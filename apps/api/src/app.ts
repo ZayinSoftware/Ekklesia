@@ -21,8 +21,8 @@ import type {
   RoleStore,
 } from "@ekklesia/core/authorization";
 import type { DashboardStore } from "@ekklesia/core/dashboard";
-import type { BuildIdentity, InstallationReportReading } from "@ekklesia/core/diagnostics";
 import type { DeviceStore } from "@ekklesia/core/devices";
+import type { BuildIdentity, InstallationReportReading } from "@ekklesia/core/diagnostics";
 import { type EkklesiaIdentityRuntime, IdentityRuntimeError } from "@ekklesia/core/identity";
 import type { InstallationStore } from "@ekklesia/core/installation";
 import type {
@@ -38,6 +38,7 @@ import type {
   ModuleStorageLookup,
   ModuleUiPublicationRegistry,
 } from "@ekklesia/core/modules";
+import type { SetupOpener } from "@ekklesia/core/setup";
 import type { Context, MiddlewareHandler } from "hono";
 import { Hono } from "hono";
 import { cors } from "hono/cors";
@@ -63,10 +64,18 @@ import {
 } from "./installation-mail-routes.js";
 import { createInstallationRoutes } from "./installation-routes.js";
 import { createInstallationSettingsRoutes } from "./installation-settings-routes.js";
+import {
+  createInstallationSetupRoutes,
+  type InstallationSetupOptions,
+} from "./installation-setup-routes.js";
 import { createInstallationSystemRoutes } from "./installation-system-routes.js";
 import { createModuleConfigurationRoutes } from "./module-configuration-routes.js";
 import { mountModuleDisplayRoutes } from "./module-display-routes.js";
 import { canonicalizeVaryHeader, mountModuleHttpRoutes } from "./module-http-routes.js";
+import {
+  createModuleInstallerRoutes,
+  type ModuleInstallerOptions,
+} from "./module-installer-routes.js";
 import { createModuleLifecycleRoutes } from "./module-lifecycle-routes.js";
 import { mountModuleRealtimeRoutes } from "./module-realtime-routes.js";
 import type { ModulePermissionScopeTypes } from "./module-request-authorization.js";
@@ -248,9 +257,21 @@ export interface CreateApiAppOptions {
   readonly system?: {
     readonly build: BuildIdentity;
     readonly readInstallationReport: () => Promise<InstallationReportReading>;
+    /** Whether this server can open the guided setup for the Dashboard. */
+    readonly setup: Pick<SetupOpener, "listens">;
     /** For tests: the clock the report's dates are judged against. */
     readonly now?: () => Date;
   };
+  /**
+   * Opening the guided setup from the Dashboard (ADR 0135 §8), for an owner who gives the password
+   * again. Optional as `system` is. See `./installation-setup-routes.js`.
+   */
+  readonly setup?: InstallationSetupOptions;
+  /**
+   * Discover and Installed (ADR 0143): asking this server to install and remove modules, and what it
+   * says. Optional as `system` is. See `./module-installer-routes.js`.
+   */
+  readonly moduleInstaller?: ModuleInstallerOptions;
   /**
    * The built Dashboard's two files, read once by production startup (ADR 0044). Required rather
    * than optional, unlike `displayHostAssets`: every installation has a Dashboard, and a missing
@@ -756,6 +777,9 @@ export function createApiApp(options: CreateApiAppOptions): Hono {
         ? {}
         : { directoryAuthority: options.accountDirectory.directoryAuthority }),
       evaluator: options.authorization.evaluator,
+      ...(options.moduleInstaller === undefined
+        ? {}
+        : { moduleRequests: options.moduleInstaller.requests }),
       platformOwners: options.authorization.store,
       registry: options.authorization.registry,
       runtime,
@@ -810,6 +834,19 @@ export function createApiApp(options: CreateApiAppOptions): Hono {
         platformOwners: options.authorization.store,
         readInstallationReport: options.system.readInstallationReport,
         runtime,
+        setup: options.system.setup,
+      }),
+    );
+  }
+
+  if (options.setup !== undefined) {
+    app.route(
+      "/",
+      createInstallationSetupRoutes({
+        platformOwners: options.authorization.store,
+        runtime,
+        setup: options.setup,
+        trustedOrigins: allowedOrigins,
       }),
     );
   }
@@ -847,6 +884,30 @@ export function createApiApp(options: CreateApiAppOptions): Hono {
       trustedOrigins: allowedOrigins,
     }),
   );
+
+  // Discover and Installed (ADR 0143), under a sibling prefix for the same reason. See
+  // `./module-installer-routes.js`.
+  if (options.moduleInstaller !== undefined) {
+    app.route(
+      "/",
+      createModuleInstallerRoutes({
+        configuration: {
+          secrets: options.moduleConfiguration.secrets,
+          store: options.moduleConfiguration.store,
+        },
+        evaluator: options.authorization.evaluator,
+        installer: options.moduleInstaller,
+        platformOwners: options.authorization.store,
+        registry: options.authorization.registry,
+        review: options.authorization.review,
+        runtime,
+        snapshot: options.moduleLifecycle.snapshot,
+        storage: { providerConfigured: options.moduleStorage.providerConfigured },
+        store: options.moduleLifecycle.store,
+        trustedOrigins: allowedOrigins,
+      }),
+    );
+  }
 
   // Same sibling-prefix rule as the lifecycle resource above: `/api/v1/modules/` belongs entirely
   // to installed modules. See `./module-configuration-routes.js`.

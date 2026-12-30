@@ -2,6 +2,8 @@
 
 - Status: Accepted on the maintainer's approval of the pull request that adds it. It records the
   maintainer's decision of 2026-12-25 (20:27 UTC), made together with 0138's.
+- Amended by [0153](0153-a-database-user-for-each-module.md) §4 (2026-12-28): Core's part of `accept` runs in a
+  database function that takes the module from the session.
 - Date: 2026-12-26
 - **Amends:** [0042](0042-bounded-streaming-request-bodies.md) (which names media over 32 MiB as having
   no path in), [0030](0030-host-provided-module-object-storage.md) (a module may receive an object it

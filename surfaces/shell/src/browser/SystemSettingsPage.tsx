@@ -15,6 +15,7 @@ import {
   type InstallationSystem,
   readInstallationSystem,
 } from "../installation-protocol.js";
+import { SetupDialog } from "./SetupDialog.js";
 import { ShellIcon, type ShellIconName } from "./shell-icons.js";
 import {
   backupsFact,
@@ -41,7 +42,7 @@ function FactCard(props: {
 }): ReactElement {
   const headingId = useId();
   const badge = "badge" in props.fact ? props.fact.badge : undefined;
-  const attention = badge?.tone === "warning";
+  const attention = "badge" in props.fact && props.fact.attention === true;
   return (
     <section
       aria-labelledby={headingId}
@@ -73,6 +74,38 @@ function FactCard(props: {
           </p>
         ) : undefined}
       </div>
+    </section>
+  );
+}
+
+/** What only the guided setup does (ADR 0135 §8), which an owner can have this server open from here. */
+function ServerCard(props: {
+  readonly config: EkklesiaHostConfig;
+  readonly system: InstallationSystem;
+}): ReactElement {
+  const headingId = useId();
+  const [open, setOpen] = useState(false);
+  return (
+    <section
+      aria-labelledby={headingId}
+      className="ek-shell-summary ek-shell-summary--compact"
+      data-testid="system-server"
+    >
+      <h2 className="ek-shell-summary__heading" id={headingId}>
+        <ShellIcon name="settingsSystem" />
+        This server
+      </h2>
+      <p className="ek-shell-summary__detail">
+        {props.system.backups.state === "not-set-up"
+          ? "Set up backups."
+          : "Move to a new server, or make a new recovery kit."}
+      </p>
+      <Button data-testid="system-server-setup" onClick={() => setOpen(true)} variant="secondary">
+        Open setup
+      </Button>
+      {open && (
+        <SetupDialog config={props.config} onDismiss={() => setOpen(false)} title="Open setup" />
+      )}
     </section>
   );
 }
@@ -113,9 +146,10 @@ function ModulesCard(props: { readonly system: InstallationSystem }): ReactEleme
 
 /**
  * `/settings/system` (ADR 0130): what this installation runs, and whether its backups and
- * certificates are fine, as the installer last recorded them. All of that is read-only. The church's
- * time zone is here too, and is the one thing the page changes (ADR 0142, `TimeZoneCard`). Permission
- * review's card stays on top when something waits (design §3.15).
+ * certificates are fine, as the installer last recorded them. The church's time zone is the one thing
+ * this page changes (ADR 0142, `TimeZoneCard`): what an owner does with the server itself is done in its
+ * guided setup, which this can open (ADR 0135 §8). Permission review's card stays on top when something
+ * waits (design §3.15).
  */
 export function SystemSettingsPage(props: {
   readonly back: PageHeaderBack;
@@ -211,6 +245,7 @@ export function SystemSettingsPage(props: {
               testId="system-certificates"
               title="Certificates"
             />
+            {state.value.setup ? <ServerCard config={config} system={state.value} /> : undefined}
           </div>
           <ModulesCard system={state.value} />
         </>

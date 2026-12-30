@@ -14,6 +14,7 @@ import {
   tarballName,
 } from "../scripts/package-release.ts";
 import {
+  catchUpEvidence,
   type Actors,
   AUTHORIZATION_BUNDLE,
   type AuthorizationVerifier,
@@ -1469,11 +1470,11 @@ describe("the release commit", () => {
   it("is the base commit plus the version edit and nothing else", async () => {
     const result = await makeReleaseCommit(env(), await plan(), await out());
     expect(result).toMatchObject({ created: true, parent: repository.main, source: "edit" });
-    expect(result.changed).toHaveLength(15);
+    expect(result.changed).toHaveLength(18);
     const changed = (
       await runGit(repository.checkout, ["diff", "--name-only", repository.main, result.commit])
     ).split("\n");
-    expect(changed).toHaveLength(15);
+    expect(changed).toHaveLength(18);
     expect(await runGit(repository.checkout, ["show", `${result.commit}:package.json`])).toContain(
       '"version": "0.2.11"',
     );
@@ -2516,6 +2517,54 @@ describe("the staging evidence lives in the draft (ADR 0108 §9)", () => {
       /holds no staging-evidence\.json, but its SHA-256 was given/u,
     );
     expect(await pullEvidence(appEnv(), state, undefined)).toBeUndefined();
+  });
+
+  it("puts the run's own copy back on a draft that fell behind it, before a re-run restores it (#396)", async () => {
+    const { state } = await recorded();
+    const first = evidence(state, ["@ekklesia/contracts"]);
+    await pushEvidence(appEnv(), state, first);
+    // The next push failed, and the run still kept the later evidence as its own copy.
+    const later = evidence(state, ["@ekklesia/contracts", "@ekklesia/design-tokens"]);
+    expect(await refusal(pullEvidence(appEnv(), state, sha256(later)))).toMatch(
+      /is not the one the earlier run kept/u,
+    );
+    expect(await catchUpEvidence(appEnv(), state, later)).toBe("replaced");
+    expect(Buffer.from((await pullEvidence(appEnv(), state, sha256(later))) as Uint8Array)).toEqual(
+      later,
+    );
+    expect(await catchUpEvidence(appEnv(), state, later)).toBe("current");
+    // The draft push's own rules hold: a copy that leaves out a package the draft names is refused.
+    expect(await refusal(catchUpEvidence(appEnv(), state, first))).toMatch(
+      /leaves out @ekklesia\/design-tokens/u,
+    );
+    // Evidence gone from the draft is attached again from the run's copy.
+    await deleteDraftAsset(state, "staging-evidence.json");
+    expect(await catchUpEvidence(appEnv(), state, later)).toBe("attached");
+    expect(Buffer.from((await pullEvidence(appEnv(), state, sha256(later))) as Uint8Array)).toEqual(
+      later,
+    );
+  });
+
+  it("reads the attestation store with the job's own token, so a spent allowance without one stops nothing (#198)", async () => {
+    const { state } = await recorded();
+    await pushEvidence(appEnv(), state, evidence(state, ["@ekklesia/contracts"]));
+    const later = evidence(state, ["@ekklesia/contracts", "@ekklesia/design-tokens"]);
+    // The runner's allowance for requests without a credential is spent, as on 0.2.13's runners.
+    bench.github.setAnonymousRateLimit(0);
+    try {
+      // Replacing the draft's evidence first asks the store whether an authorization covers the
+      // draft, which fails closed without a credential...
+      await expect(pushEvidence(appEnv(), state, later)).rejects.toThrow(/HTTP 403/u);
+      // ...and is answered with the job's own token, whose 404 is "none".
+      expect(await pushEvidence(appEnv({ storeToken: bench.readToken }), state, later)).toBe(
+        "replaced",
+      );
+    } finally {
+      bench.github.setAnonymousRateLimit(60);
+    }
+    expect(Buffer.from((await pullEvidence(appEnv(), state, sha256(later))) as Uint8Array)).toEqual(
+      later,
+    );
   });
 
   it("takes the SHA-256 from the copy this run kept before the maintainer's input, which a rerun cannot change", () => {

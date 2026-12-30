@@ -2,6 +2,8 @@
 
 - Status: Accepted
 - Date: 2026-10-15
+- Amended by [0147](0147-keeping-your-place-and-your-work.md): once it is built, a module that is set aside keeps its location and its
+  `navigation` refuses calls.
 - The module's pages in the sidebar (beneath the module in the global list; hidden when collapsed) superseded by: [0068](0068-module-focused-dashboard-navigation.md)
 - Extended by: [0069](0069-module-landing-entry-and-single-page-modules.md) (the optional `navigation.landingLabel` (the module's name when omitted), `navigation.landingIcon`, and `pages[].icon`, which supersede "no page icons"; and the module's landing view as the first entry of its navigation); a Settings page's *Back to …* beside a module's own navigation is stated there (Core issue #118)
 - Extends: [0022](0022-module-ui-authoring-and-host-contract.md),

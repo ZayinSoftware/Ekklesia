@@ -306,6 +306,13 @@ function zoneOf(value) {
   return { id: value.id, name: value.name, account: value.account.id };
 }
 
+/** A zone as a listing gives it: `active` once the domain really uses Cloudflare. */
+function listedZoneOf(value) {
+  const zone = zoneOf(value);
+  shape(typeof value.status === "string");
+  return { ...zone, status: value.status };
+}
+
 function recordOf(value) {
   shape(isObject(value) && isRecordId(value.id));
   shape(typeof value.name === "string" && typeof value.type === "string");
@@ -563,7 +570,7 @@ export function createClient({
    * refused. `count` is not relied on. A page larger than its size, an item listed twice, or
    * anything else that does not add up is a `paging` error, and the caller chooses nothing from it.
    */
-  async function every(operation, path, query, item) {
+  async function every(operation, path, query, item, perPage = limits.perPage) {
     const items = [];
     const seen = new Set();
     let size = null;
@@ -576,7 +583,7 @@ export function createClient({
       const { list, info } = await call(operation, {
         method: "GET",
         path,
-        query: { ...query, page, per_page: limits.perPage },
+        query: { ...query, page, per_page: perPage },
         validate: (result, envelope) => {
           shape(Array.isArray(result));
           shape(envelope.result_info === undefined || isObject(envelope.result_info));
@@ -587,7 +594,7 @@ export function createClient({
         throw inconsistent("its paging facts are missing");
       }
       if (info.page !== page) throw inconsistent("another page was answered");
-      if (info.per_page > limits.perPage) {
+      if (info.per_page > perPage) {
         throw inconsistent("a larger page than asked for was used");
       }
       if (size === null) size = info.per_page;
@@ -650,6 +657,10 @@ export function createClient({
   }
 
   return {
+    /** Every zone the token may read. Cloudflare gives at most 50 of them on a page. */
+    listZones: () =>
+      every("list the zones", "/zones", {}, listedZoneOf, Math.min(limits.perPage, 50)),
+
     getZone: (zoneId) =>
       call("read the zone", { method: "GET", path: zonePath(zoneId), validate: zoneOf }),
 

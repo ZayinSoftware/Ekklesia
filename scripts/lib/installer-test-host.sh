@@ -614,21 +614,34 @@ installation-report)
     if [[ "$wiring" == *"$state/report"* || "$wiring" == *EKKLESIA_INSTALLATION_REPORT_FILE* ]]; then
       fail "${service} is given the installation report."
     fi
+    if [[ "$wiring" == *"$state/setup"* || "$wiring" == *EKKLESIA_SETUP_DIR* ]]; then
+      fail "${service} is given the setup's directory."
+    fi
   done
+  # Opening the guided setup from the Dashboard (ADR 0135 §8): the running API can ask, in the one
+  # directory it can write, and can only read what it is told.
+  inside="$(compose_for "$etc" "$instance" exec -T api sh -c '
+    cd "$EKKLESIA_SETUP_DIR" && : >asked/look && rm asked/look && ls told >/dev/null && echo asks
+    if (: >told/look) 2>/dev/null || (: >look) 2>/dev/null || mv told other 2>/dev/null; then echo writable; fi')" ||
+    fail "api could not look at the setup's directory."
+  [[ "$inside" == asks ]] || fail "api cannot ask for the guided setup, or can write more than that."
   echo "ok   the report is root's, the record's last inspection, backups section and certificates, holds no path or storage identity, and reaches migrate and api alone, read-only"
   ;;
 
 # before-the-report <etc directory> <state directory> <instance>: makes an installation look as one made
-# before S10c does: resources.yaml without the report's mount, `api` running as it was made from that
-# file, the steps whose inputs include that file recorded with other inputs, and no storage-encryption
-# inspection or report. (An installation from between S10c and ADR 0130 differs only in `migrate`'s
-# mount, which nothing runs with, so `api` is all that changes for either.)
+# before S10c does: resources.yaml without the report's mount and those for the setup and the Dashboard's
+# module requests, which came later, `api` running as it was made from that file, the steps whose inputs
+# include that file recorded with other inputs, and no storage-encryption inspection or report. (An
+# installation from between S10c and ADR 0130 differs only in `migrate`'s mount, which nothing runs
+# with, so `api` is all that changes for either.)
 before-the-report)
   etc="${1:?}" state="${2:?}" instance="${3:?}"
-  sed '/^    environment:$/,/^          create_host_path: false$/d' "$etc/resources.yaml" >"$etc/resources.yaml.next"
+  # A service's environment and volumes end where the next service, or `volumes:`, begins.
+  sed '/^    environment:$/,/^ \{0,2\}[^ ]/{/^ \{0,2\}[^ ]/!d}' "$etc/resources.yaml" >"$etc/resources.yaml.next"
   chmod 600 "$etc/resources.yaml.next"
   mv -f "$etc/resources.yaml.next" "$etc/resources.yaml"
-  ! grep -q EKKLESIA_INSTALLATION_REPORT_FILE "$etc/resources.yaml" || fail "the report's mount is still in resources.yaml."
+  ! grep -q -e EKKLESIA_INSTALLATION_REPORT_FILE -e EKKLESIA_SETUP_DIR -e EKKLESIA_MODULE_REQUESTS_DIR -e create_host_path "$etc/resources.yaml" ||
+    fail "the report's mount, or what came after it, is still in resources.yaml."
   compose_for "$etc" "$instance" up --detach --no-deps --wait --wait-timeout 300 api >/dev/null 2>&1 ||
     fail "api did not start again without the report's mount."
   id="$(compose_for "$etc" "$instance" ps --quiet api)"
@@ -640,7 +653,7 @@ before-the-report)
     printf 'inputs=sha256:%s\n' "$(printf 'before the report: %s' "$step" | sha256sum | cut -d ' ' -f 1)" >"$state/steps/$step"
   done
   rm -f -- "$state/report/installation-report.json" "$state/storage-encryption.inspection"
-  rmdir -- "$state/report"
+  rmdir -- "$state/report" "$state/setup/asked" "$state/setup/told" "$state/setup"
   echo "ok   the installation now looks as one made before the report"
   ;;
 
@@ -780,6 +793,21 @@ github-release)
       "https://api.github.com/repos/${repository}/releases?per_page=100" |
     TAG="$tag" jq -r '.[] | select(.tag_name == env.TAG) | "\(.draft) \(.prerelease) \(.immutable)"' ||
     fail "the releases of ${repository} could not be read."
+  ;;
+
+# github-publish <CA file> <owner/name> <tag>: publishes a draft release on the test GitHub, with the
+# writer's token from GITHUB_FIXTURE_TOKEN.
+github-publish)
+  ca="$1" repository="$2" tag="$3"
+  as_writer() {
+    printf 'header = "Authorization: Bearer %s"\n' "${GITHUB_FIXTURE_TOKEN:?}" |
+      curl -fsS --proto =https --cacert "$ca" --config - -H "Accept: application/vnd.github+json" "$@"
+  }
+  id="$(as_writer "https://api.github.com/repos/${repository}/releases?per_page=100" |
+    TAG="$tag" jq -r '.[] | select(.tag_name == env.TAG and .draft) | .id')"
+  [[ "$id" =~ ^[0-9]+$ ]] || fail "${repository} has no draft release ${tag}."
+  as_writer --request PATCH --data '{"draft":false}' "https://api.github.com/repos/${repository}/releases/${id}" >/dev/null ||
+    fail "release ${tag} of ${repository} could not be published."
   ;;
 
 # builder <name> <memory bytes> <CPU quota>: the builder's own container carries those limits, with no

@@ -15,15 +15,16 @@ it does, are in that module's repository.
   actors    Who started the run and who triggered this attempt must both be listed maintainers. Every
             job that is handed a credential checks this first.
   plan      Read-only. Authorizes the caller, validates the version, reads every tag, release, branch,
-            CI check and ruleset it depends on, and decides `fresh` or `resume`. One release at a time
-            (ADR 0108 §20): another version that is neither finished nor resolved in main's
-            `.github/unfinished-releases.txt` stops it, and every line of that record is checked.
+            CI check, ruleset and environment it depends on, and decides `fresh` or `resume`. One
+            release at a time (ADR 0108 §20): another version that is neither finished nor resolved in
+            main's `.github/unfinished-releases.txt` stops it, and every line of that record is checked.
   commit    Builds (or, on resume, re-verifies) the release commit: main's tip with only the version
             edit applied (`release_version.py`). Nothing is pushed. Writes a bundle holding it.
   check     Run in a checkout of the release commit: every versioned file states the version.
   seal      Checks the release bundle the gate built from that commit (its files, the package naming
             the version and that commit, its manifest exactly the commit's), and seals the release
-            manifest: what the release is, which every later job checks against its SHA-256.
+            manifest: what the release is, which every later job checks against its SHA-256. Says
+            in the job's summary what the maintainer is then asked to approve.
   record    The release App's token. Re-verifies everything, main's record of unfinished versions
             included, with the drafts this token sees, then prepares a DRAFT GitHub release and
             pushes `release/v<version>` and the tag `v<version>` at the release commit, and attaches
@@ -41,10 +42,13 @@ it does, are in that module's repository.
             `authorize`: verifies the authorization over every release file with Ekklesia's pinned
             verifier, as an installer does, before it is handed on.
   finalize  The release App's token. Verifies the branch, the tag and the draft again, keeps the
-            authorization and every file it covers on `release-authorization/v<version>`, publishes
+            authorization and the release manifest on `release-authorization/v<version>`, publishes
             the release with its bundle as the release manifest classifies it, reads it back anonymously
             until GitHub reports it published and immutable with every file's exact bytes, and verifies
             its authorization over what anyone downloads.
+  check-abandon
+            Read-only, before the maintainer is asked to approve an `abandon`: the approval and the
+            App's key are protected as a release's are, and main's record lists the version.
   abandon   The release App's token, and nothing else runs. Once main's `.github/unfinished-releases.txt`
             records the version and every line of that record holds, deletes the version's draft
             releases. Its tag and release branch stay, so the version stays spent.
@@ -135,11 +139,21 @@ RECORDED_AUTHORIZATIONS = ".github/release-authorizations"
 # released versions too, so none is ever made again. A module that never released elsewhere has no file.
 EARLIER_RELEASES_FILE = ".github/earlier-releases.txt"
 ONE_RELEASE_AT_A_TIME = f'See {GUIDE}, "One release at a time".'
+# The workflow's two environments (ADR 0159): the first waits for the maintainer's approval and holds
+# nothing, the second holds the release App's key and asks nobody.
+APPROVAL_ENVIRONMENT = "release"
+KEY_ENVIRONMENT = "release-app"
+SETTINGS = f'See {GUIDE}, "Settings the release needs".'
 # The rulesets a repository administrator verified, which only an administrator is shown who may bypass:
-# the release environment's variable, set to what `release.py rulesets` prints.
+# a variable of the environment that holds the App's key, set to what `release.py rulesets` prints.
 VERIFIED_RULESETS_SETTING = "MODULE_RELEASE_AUTHORIZATION_RULESETS"
-VERIFY_RULESETS = ("A repository administrator verifies them with `release.py rulesets` and sets the release environment's "
-                   f'variable {VERIFIED_RULESETS_SETTING} to what it prints: see {GUIDE}, "Verifying the rulesets".')
+VERIFY_RULESETS = ("A repository administrator verifies them with `release.py rulesets` and sets the environment "
+                   f'{KEY_ENVIRONMENT}\'s variable {VERIFIED_RULESETS_SETTING} to what it prints: see {GUIDE}, '
+                   '"Verifying the rulesets".')
+# GitHub takes only smaller files into a release (its documentation, "About releases").
+RELEASE_FILE_LIMIT = 2 * 1024 ** 3
+# Why GitHub refused a push, by the code it gives: the rest of its answer is never repeated.
+PUSH_REFUSALS = {"GH001": "a file over 100 MiB", "GH013": "a ruleset"}
 # What protects a kept copy, and what each stops anyone doing to it.
 KEPT_COPY_RULES = (("creation", "creating"), ("update", "moving"), ("deletion", "deleting"))
 # Bounds on Ekklesia's code: its statement building answers at once, and its verifier bounds gh itself.
@@ -802,6 +816,13 @@ def one_release_at_a_time(env: Environment, version: str, refs: dict[str, str], 
     return problems
 
 
+def protection_problems(env: Environment) -> list[str]:
+    """Why the maintainer would not be asked, or why more than main would reach the App's key (ADR 0159)."""
+    return [f"{problem} {SETTINGS}" for problem in
+            [*github.environment_problems(env.github, APPROVAL_ENVIRONMENT, approval=True),
+             *github.environment_problems(env.github, KEY_ENVIRONMENT, approval=False)]]
+
+
 def plan(env: Environment) -> dict:
     version = os.environ.get("RELEASE_VERSION", "").strip()
     actors = Actors.from_process()
@@ -829,7 +850,7 @@ def plan(env: Environment) -> dict:
     branch_commit = refs.get(f"refs/heads/{branch}")
     main_tip = refs.get("refs/heads/main")
     releases = github.list_releases(env.github)
-    published, drafts = releases_for_tag(releases, tag)
+    published, _ = releases_for_tag(releases, tag)
     records, record_problems = record_at(env, sha)
     problems.extend(record_problems)
     earlier, earlier_problems = earlier_at(env, sha)
@@ -916,18 +937,24 @@ def plan(env: Environment) -> dict:
         problems.extend(rule_problems)
         warnings.extend(rule_warnings)
 
+    # 7. Will the maintainer be asked before anything is written, and does only main reach the App's key?
+    #    A dry run writes nothing and needs no setting, so it only says what a release would refuse.
+    protection = protection_problems(env)
+    if dry_run:
+        warnings.extend(f"A release would be refused: {problem}" for problem in protection)
+    else:
+        problems.extend(protection)
+
     if problems:
         raise Refused(problems)
 
-    # 7. Notes: the inputs, then a draft prepared on GitHub for the tag (when this credential can see
-    #    drafts; `record` looks again with the App's), then generated.
-    draft = drafts[0] if drafts else None
+    # 8. Notes: the inputs, or generated. They are what the maintainer is shown and approves, so nothing
+    #    is taken from a draft on GitHub, which this credential cannot read.
     module = module_at(env, base)
-    title = os.environ.get("RELEASE_TITLE", "").strip() or (draft or {}).get("name", "").strip() or f"{module.name} {tag}"
+    typed_title = os.environ.get("RELEASE_TITLE", "").strip()
+    title = typed_title or f"{module.name} {tag}"
     body = os.environ.get("RELEASE_NOTES", "").replace("\\n", "\n").strip()
     source = "inputs"
-    if not body and draft is not None and (draft.get("body") or "").strip():
-        body, source = draft["body"].strip(), "draft"
     if not body:
         published_versions = sorted((value for value in known if value in tags and versions.parse(value)),
                                     key=versions.parse)  # type: ignore[arg-type]
@@ -956,7 +983,7 @@ def plan(env: Environment) -> dict:
         "ciEvidence": description,
         "ciRecord": evidence,
         "mainRules": rules,
-        "notes": {"title": title, "body": body, "source": source},
+        "notes": {"title": title, "body": body, "source": source, "titleTyped": typed_title != ""},
         "prerelease": prerelease,
         "warnings": warnings,
     }
@@ -1048,6 +1075,11 @@ def packaged_manifest(archive: Path, module: Module) -> dict:
         return json.loads(extracted.read())
 
 
+def size_problems(files: list[dict]) -> list[str]:
+    return [f"{entry['name']} is {entry['size']} bytes, and GitHub takes only files under 2 GiB into a release."
+            for entry in files if entry["size"] >= RELEASE_FILE_LIMIT]
+
+
 def seal(env: Environment, planned: dict, committed: dict, assets: Path, out: Path) -> dict:
     """The bundle the gate built from the release commit: exactly a release's files (verified by
     `release_assets.py`), the package naming this version and this commit, and the manifest inside it
@@ -1077,6 +1109,10 @@ def seal(env: Environment, planned: dict, committed: dict, assets: Path, out: Pa
         if path.parent.resolve() != target.resolve():
             shutil.copy2(path, target / path.name)
         recorded.append({"name": path.name, "sha256": sha256_file(path), "size": path.stat().st_size})
+    # Found here, where a dry run finds it too, never once the version has a tag.
+    problems = size_problems(recorded)
+    if problems:
+        raise Refused(problems)
     manifest = (json.dumps(release_manifest(env, planned, committed, recorded), indent=2, sort_keys=True) + "\n").encode()
     (target / RELEASE_MANIFEST).write_bytes(manifest)
     state = {
@@ -1094,6 +1130,38 @@ def seal(env: Environment, planned: dict, committed: dict, assets: Path, out: Pa
     }
     (out / STATE_FILE).write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
     return state
+
+
+def notes_sha256(notes: dict) -> str:
+    """The title and notes `prepare` showed for approval, as one digest every later job checks."""
+    return sha256_bytes(json.dumps(notes, sort_keys=True).encode())
+
+
+def approval_summary(state: dict, *, dry_run: bool, resumed: bool) -> str:
+    """What the maintainer is asked to approve, in Markdown, for the summary of the job that sealed it."""
+    files = [*state["assets"], state["releaseManifest"]]
+    asked = "Every check has passed and this run has written nothing."
+    if resumed:
+        asked += " An earlier run already made this version's branch or tag, so refusing does not free the version."
+    return "\n".join([
+        f"## {state['tag']}{' (dry run: nothing is released)' if dry_run else ''}",
+        "",
+        "Every check has passed." if dry_run else
+        f"{asked} Approving publishes this release, with exactly the title and notes below.",
+        "",
+        f"- **Kind:** {'pre-release' if state['prerelease'] else 'full release'}",
+        f"- **From main at:** `{state['base']}`",
+        f"- **Release commit:** `{state['commit']}`",
+        "",
+        "| File | SHA-256 |",
+        "| --- | --- |",
+        *(f"| `{entry['name']}` | `{entry['sha256']}` |" for entry in files),
+        "",
+        f"### {state['notes']['title']}",
+        "",
+        state["notes"]["body"],
+        "",
+    ])
 
 
 def release_manifest(env: Environment, planned: dict, committed: dict, assets: list[dict]) -> dict:
@@ -1149,13 +1217,16 @@ def sealed_manifest(out: Path) -> dict:
 
 
 def read_state(env: Environment, out: Path, sealed_sha256: str) -> dict:
-    """What `prepare` handed on, trusted only once its release manifest is the one `prepare` sealed
-    (by the SHA-256 `prepare` reported), and every file is the one that manifest names."""
+    """What `prepare` handed on, trusted only once its release manifest, and its title and notes, are the
+    ones `prepare` sealed and showed for approval (by the SHA-256s `prepare` reported), and every file is
+    the one that manifest names."""
     if not SHA256_HEX.fullmatch(sealed_sha256):
         raise Refused([f"The SHA-256 of the {RELEASE_MANIFEST} that `prepare` sealed was not handed on, so nothing in the artifact is trusted."])
     state = json.loads((out / STATE_FILE).read_text(encoding="utf-8"))
     if state.get("stateFormat") != STATE_FORMAT:
         raise Refused([f"{STATE_FILE} is not a release state this tool reads."])
+    if notes_sha256(state.get("notes") or {}) != os.environ.get("RELEASE_NOTES_SHA256", "").strip():
+        raise Refused([f"The title and notes in {STATE_FILE} are not the ones `prepare` showed for approval, so nothing in the artifact is trusted."])
     sealed = state.get("releaseManifest")
     if not isinstance(sealed, dict) or sealed.get("name") != RELEASE_MANIFEST:
         raise Refused([f"{STATE_FILE} names another release manifest than {RELEASE_MANIFEST}, so nothing in the artifact is trusted."])
@@ -1343,31 +1414,55 @@ def current_drafts(env: Environment, tag: str, settle: Settle) -> list[dict]:
     return drafts
 
 
+def approved_text(state: dict) -> dict:
+    """The title and notes the maintainer was shown and approved, as GitHub names them."""
+    return {"name": state["notes"]["title"], "body": state["notes"]["body"]}
+
+
+def other_text(state: dict, release: dict) -> dict:
+    """What `release` says in place of the approved title or notes. Empty text says nothing."""
+    def plain(text: object) -> str:
+        return str(text or "").replace("\r\n", "\n").strip()
+
+    return {field: release[field] for field, approved in approved_text(state).items()
+            if plain(release.get(field)) not in ("", plain(approved))}
+
+
+def take_draft(env: Environment, state: dict, draft: dict) -> dict:
+    """An existing draft, given the approved title and notes. `prepare` cannot read drafts (its token is
+    read-only), so text of the draft's own was not shown to the maintainer: it is never published, and it
+    is replaced only by what the maintainer typed for this run."""
+    typed = {"name": state["notes"]["titleTyped"], "body": state["notes"]["source"] == "inputs"}
+    unseen = [said for field, said in (("name", "title"), ("body", "notes"))
+              if field in other_text(state, draft) and not typed[field]]
+    if unseen:
+        raise Refused([f"The draft release of {state['tag']} on GitHub has {' and '.join(unseen)} of its own, which this run's "
+                       "approval did not show. This run wrote nothing. Run the release again with that text typed into the "
+                       "run's Title and Notes, or remove it from the draft first."])
+    updated = github.api(env.github, "PATCH", f"/releases/{draft['id']}",
+                         draft_edit(state, {**approved_text(state), "prerelease": state["prerelease"]}))
+    return updated if isinstance(updated, dict) else draft
+
+
 def ensure_draft(env: Environment, state: dict, settle: Settle) -> dict:
     """The draft for this release: the one that exists, or a new one. If another appeared at the same
     time, the oldest is kept and this run deletes only the empty draft it made itself."""
     existing = current_drafts(env, state["tag"], settle)
-    fields = {"name": state["notes"]["title"], "body": state["notes"]["body"], "prerelease": state["prerelease"]}
     if len(existing) == 1:
-        draft = existing[0]
-        # Notes a maintainer wrote in the draft win over generated ones: `prepare` cannot read drafts
-        # (its token is read-only), so this is where they are found. Typed inputs win over both.
-        keep = state["notes"]["source"] != "inputs" and (draft.get("body") or "").strip() != ""
-        updated = github.api(env.github, "PATCH", f"/releases/{draft['id']}",
-                             draft_edit(state, {"prerelease": state["prerelease"]} if keep else fields))
-        return updated if isinstance(updated, dict) else draft
+        return take_draft(env, state, existing[0])
     if len(existing) > 1:
         raise Refused([f"{len(existing)} draft releases name {state['tag']}. Delete all but one on GitHub, then run again."])
     # The parent is on main already; the tag, pushed next, is what the release publishes.
     created = github.api(env.github, "POST", "/releases",
-                         {**fields, "draft": True, "tag_name": state["tag"], "target_commitish": state["base"]})
+                         {**approved_text(state), "prerelease": state["prerelease"], "draft": True,
+                          "tag_name": state["tag"], "target_commitish": state["base"]})
     if not isinstance(created, dict) or not isinstance(created.get("id"), int):
         raise Refused(["The draft release could not be created."])
     _, drafts = releases_for_tag(github.list_releases(env.github), state["tag"])
     oldest = min(drafts, key=lambda draft: draft.get("id", 0), default=None)
     if oldest is not None and oldest.get("id") != created["id"]:
         github.api(env.github, "DELETE", f"/releases/{created['id']}")
-        return oldest
+        return take_draft(env, state, oldest)
     return created
 
 
@@ -1460,7 +1555,7 @@ def record(env: Environment, out: Path, actors: Actors, app_id: int | None, sett
         if replaced is not None and read_kept_copy(env, state["version"]) is None \
                 and store_listing(env, asset_sha256(env, replaced), anonymous=True):
             raise Refused([f"The draft release of {state['tag']} holds the {RELEASE_MANIFEST} that {state['tag']}'s release "
-                           "authorization signed, and the files it signed are not kept, so a new run cannot finish "
+                           "authorization signed, and that authorization is not kept yet, so a new run cannot finish "
                            f"{state['tag']}: re-run the failed jobs of the run that authorized it. {ONE_AUTHORIZATION}"])
 
     # A ruleset that would stop the App is found before anything is written.
@@ -1803,15 +1898,20 @@ def reused_authorization(state: dict, files: dict[str, bytes], earlier: list[Ear
 
 
 def kept_files(ekklesia: Ekklesia, files: dict[str, bytes], bundle: bytes) -> dict[str, bytes]:
-    return {ekklesia.bundle_name: bundle, **files}
+    """What the kept copy is made of: the authorization, and the release manifest, which names every other
+    file by its SHA-256. The other files are not kept: a run publishes only files it built itself, and
+    GitHub refuses a push with a file over 100 MiB, which a library's source archive can be."""
+    return {ekklesia.bundle_name: bundle, RELEASE_MANIFEST: files[RELEASE_MANIFEST]}
 
 
 def kept_copy_problems(ekklesia: Ekklesia, version: str, kept: tuple[str, dict[str, bytes]], files: dict[str, bytes],
                        bundle: bytes) -> list[str]:
-    """The kept copy holds exactly these files and this bundle, byte for byte."""
+    """The kept copy holds this bundle and this release manifest, byte for byte. Copies were once kept with
+    every file of the release, so another file is allowed too, but only as this release carries it."""
     wanted = kept_files(ekklesia, files, bundle)
     held = kept[1]
-    same = held.keys() == wanted.keys() and all(sha256_bytes(held[name]) == sha256_bytes(data) for name, data in wanted.items())
+    same = wanted.keys() <= held.keys() <= {ekklesia.bundle_name, *files} and all(
+        sha256_bytes(data) == sha256_bytes(wanted[name] if name in wanted else files[name]) for name, data in held.items())
     return [] if same else [f"{authorization_ref(version)} keeps another authorization, or other files, than this run's. "
                             f"It is never changed, and nothing else is published for v{version}. {ONE_AUTHORIZATION}"]
 
@@ -1819,12 +1919,11 @@ def kept_copy_problems(ekklesia: Ekklesia, version: str, kept: tuple[str, dict[s
 def this_runs_release(ekklesia: Ekklesia, state: dict, out: Path,
                       kept: tuple[str, dict[str, bytes]] | None) -> dict[str, bytes]:
     """The files this run's release carries (Signage's ADR 0016 decision 5). Once a version's authorization is
-    kept, they are the kept copy's, whichever run finishes the version: a later run's own release
-    manifest names its own run, so it is never published. The kept copy is taken only when it
-    describes exactly this run's release: a release manifest of the same release (everything but the
-    run and what it found about main) and the same files, byte for byte as this run sealed them.
-    Anything else is refused. With nothing kept, or a kept copy of this run's own release manifest,
-    they are this run's own, which the kept copy must then hold."""
+    kept, its release manifest is the kept copy's, whichever run finishes the version: a later run's own
+    release manifest names its own run, so it is never published. The kept one is taken only when it
+    describes exactly this run's release: the same release (everything but the run and what it found
+    about main) of the same files, by their SHA-256, as this run sealed them. Anything else is refused.
+    With nothing kept, or a kept copy of this run's own release manifest, every file is this run's own."""
     own = held_files(state, out)
     held = kept[1] if kept is not None else None
     if held is None or sha256_bytes(held.get(RELEASE_MANIFEST, b"")) == state["releaseManifest"]["sha256"]:
@@ -1840,12 +1939,13 @@ def this_runs_release(ekklesia: Ekklesia, state: dict, out: Path,
     theirs = parse_manifest(held[RELEASE_MANIFEST])
     if theirs is None or describes(theirs) != describes(sealed_manifest(out)):
         raise refused(f"keeps another release of {state['tag']} (its version, commits, classification or files differ)")
-    if set(held) != {ekklesia.bundle_name, *own}:
+    # Copies were once kept with every file of the release: each must then be this release's.
+    if not set(held) <= {ekklesia.bundle_name, *own}:
         raise refused("holds other files than this release carries")
     for asset in state["assets"]:
-        if sha256_bytes(held[asset["name"]]) != asset["sha256"]:
+        if asset["name"] in held and sha256_bytes(held[asset["name"]]) != asset["sha256"]:
             raise refused(f"keeps another {asset['name']} than the one this run sealed")
-    return {name: held[name] for name in own}
+    return {**own, RELEASE_MANIFEST: held[RELEASE_MANIFEST]}
 
 
 def find_authorization(env: Environment, out: Path, sealed: str, *, bundle: Path, predicate: Path, subjects: Path,
@@ -2073,11 +2173,11 @@ def kept_copy_rule_problems(env: Environment, version: str) -> list[str]:
 
 
 def keep_authorization(env: Environment, ekklesia: Ekklesia, state: dict, files: dict[str, bytes], bundle: bytes) -> str:
-    """`finalize`, before anything is published: the bundle and every file it covers, in one parentless
+    """`finalize`, before anything is published: the bundle and the release manifest, in one parentless
     commit on `release-authorization/v<version>`, which only the release App creates and nobody updates
     or deletes. Its protection is checked first, whether the copy is kept now or was kept before, so
-    nothing is published from a copy that is no longer protected. A copy already kept must hold exactly
-    these files; it is never changed."""
+    nothing is published from a copy that is no longer protected. A copy already kept must be of exactly
+    this release (`kept_copy_problems`); it is never changed."""
     version = state["version"]
     ref = authorization_ref(version)
     problems = kept_copy_rule_problems(env, version)
@@ -2098,13 +2198,16 @@ def keep_authorization(env: Environment, ekklesia: Ekklesia, state: dict, files:
     tree = git(env, "mktree", stdin="\n".join(entries) + "\n")
     commit = git(env, "commit-tree", tree, "-m", f"Release authorization of {state['tag']}\n\n"
                  f"{RELEASE_MANIFEST} sha256:{state['releaseManifest']['sha256']}", extra=RELEASE_AUTHOR)
+    refusal = ""
     try:
         git(env, "push", "--quiet", env.remote, f"{commit}:{ref}", authenticated=True)
-    except RuntimeError:
-        pass  # kept already by an attempt GitHub had not finished answering, or refused: read what is there
+    except RuntimeError as error:
+        # Kept already by an attempt GitHub had not finished answering, or refused: read what is there.
+        code = next((code for code in PUSH_REFUSALS if code in str(error)), None)
+        refusal = f" GitHub refused the push because of {PUSH_REFUSALS[code]} ({code})." if code else ""
     kept = read_kept_copy(env, version)
     if kept is None:
-        raise Refused([f"{ref} could not be created, so the authorization is not kept and nothing is published."])
+        raise Refused([f"{ref} could not be created, so the authorization is not kept and nothing is published.{refusal}"])
     problems = kept_copy_problems(ekklesia, version, kept, files, bundle)
     if problems:
         raise Refused(problems)
@@ -2192,10 +2295,10 @@ def finalize(env: Environment, out: Path, actors: Actors, settle: Settle, sealed
         raise Refused([f"There is no release prepared for {state['tag']}: run the release again, so `record` prepares it."])
 
     # Before anything is published: the bundle `authorize` verified covers exactly this release, and it
-    # and every file it covers are kept where Write cannot reach them (Signage's ADR 0016 decision 5).
+    # and the release manifest are kept where Write cannot reach them (0108 §20).
     ekklesia = Ekklesia.load(env)
     bundle = handed_on_bundle(authorized, ekklesia)
-    # This run's own files, or, once the version is kept, the kept copy's of exactly this release.
+    # This run's own files, with the kept release manifest once the version is kept.
     files = this_runs_release(ekklesia, state, out, read_kept_copy(env, state["version"]))
     carried = files[RELEASE_MANIFEST]
     if os.environ.get("AUTHORIZED_MANIFEST_SHA256", "").strip() != sha256_bytes(carried):
@@ -2211,10 +2314,17 @@ def finalize(env: Environment, out: Path, actors: Actors, settle: Settle, sealed
     ready = ensure_assets(env, release["id"], state, out, renew_manifest=True, files=published_files,
                           held={**files, AUTHORIZATION_BUNDLE: bundle})
 
-    # Publish it, moving GitHub's latest release forward only.
+    # Publish it with the approved title and notes, moving GitHub's latest release forward only. A draft
+    # whose text was changed since the approval is left as it is: the change is neither published nor
+    # lost. Nor is it repeated here, because more people read a run than a draft.
     if ready.get("draft"):
+        if other_text(state, ready):
+            raise Refused([f"The title or notes of {state['tag']}'s draft release on GitHub were changed after the approval, "
+                           "so nothing was published and the draft was left as it is. Put back the approved ones, which "
+                           "this run's summary shows, or clear them, then re-run this run's failed jobs."])
         latest = github.api(env.github, "GET", "/releases/latest", accept_404=True)
         github.api(env.github, "PATCH", f"/releases/{release['id']}", draft_edit(state, {
+            **approved_text(state),
             "draft": False,
             "make_latest": make_latest(state["version"], prerelease,
                                        latest.get("tag_name") if isinstance(latest, dict) else None),
@@ -2266,6 +2376,37 @@ def finalize(env: Environment, out: Path, actors: Actors, settle: Settle, sealed
 # ---------------------------------------------------------------------------------------------------
 # abandon
 # ---------------------------------------------------------------------------------------------------
+def abandon_request(env: Environment, actors: Actors, version: str, *, dry_run: bool) -> None:
+    """Refuses an abandon that nobody may ask for, whatever main's record says."""
+    if dry_run:
+        raise Refused(["Abandon deletes the version's draft release, and a dry run changes nothing: run Abandon without Dry run."])
+    if not env.token:
+        raise Refused(["Abandoning a release needs a credential."])
+    problems = actor_problems(env, actors)
+    if versions.parse(version) is None:
+        problems.append(f'"{version}" is not a release version. Use MAJOR.MINOR.PATCH, such as 0.3.0: no "v", no suffix.')
+    if problems:
+        raise Refused(problems)
+
+
+def not_recorded(version: str) -> str:
+    return (f"{version} is not recorded in {UNFINISHED_RELEASES_FILE} on main. Record it there first, "
+            'through a reviewed pull request: "abandoned" when it was never authorized, or "unavailable" '
+            f"with its authorization bundle and release manifest when it was. {ONE_RELEASE_AT_A_TIME}")
+
+
+def check_abandon(env: Environment, actors: Actors, version: str, *, dry_run: bool) -> None:
+    """Read-only, before the maintainer is asked to approve an `abandon` (ADR 0159): GitHub will really
+    ask, only main reaches the App's key, and main's record lists the version. `abandon` checks the rest
+    with the drafts the App's token sees."""
+    abandon_request(env, actors, version, dry_run=dry_run)
+    problems = protection_problems(env)
+    records, record_problems = record_at(env, main_commit(env))
+    problems.extend(record_problems)
+    if recorded_as(records, version) is None:
+        problems.append(not_recorded(version))
+    if problems:
+        raise Refused(problems)
 
 
 def abandon(env: Environment, actors: Actors, version: str, *, dry_run: bool) -> dict:
@@ -2276,23 +2417,13 @@ def abandon(env: Environment, actors: Actors, version: str, *, dry_run: bool) ->
     version stays spent. Deleting a draft resolves nothing by itself: the record does, and an
     `unavailable` version's record holds on main alone, so its draft can go. It deletes, so it is never
     a dry run."""
-    if dry_run:
-        raise Refused(["Abandon deletes the version's draft release, and a dry run changes nothing: run Abandon without Dry run."])
-    if not env.token:
-        raise Refused(["Abandoning a release needs a credential."])
-    problems = actor_problems(env, actors)
-    if versions.parse(version) is None:
-        problems.append(f'"{version}" is not a release version. Use MAJOR.MINOR.PATCH, such as 0.3.0: no "v", no suffix.')
-    if problems:
-        raise Refused(problems)
+    abandon_request(env, actors, version, dry_run=dry_run)
     tag = f"v{version}"
     main = main_commit(env)
     records, problems = record_at(env, main)
     entry = recorded_as(records, version)
     if entry is None:
-        problems.append(f"{version} is not recorded in {UNFINISHED_RELEASES_FILE} on main. Record it there first, "
-                        'through a reviewed pull request: "abandoned" when it was never authorized, or "unavailable" '
-                        f"with its authorization bundle and release manifest when it was. {ONE_RELEASE_AT_A_TIME}")
+        problems.append(not_recorded(version))
     refs = remote_refs(env, "refs/tags/v*", "refs/heads/release/v*", "refs/heads/release-authorization/v*")
     releases = github.list_releases(env.github)
     # Every line of the record must hold, not only this version's: a record that does not is corrected
@@ -2324,8 +2455,15 @@ def write_outputs(values: dict[str, str]) -> None:
                 handle.write(f"{key}={value}\n")
 
 
-COMMANDS = {"actors", "plan", "commit", "check", "seal", "record", "verify", "authorization", "finalize", "abandon",
-            "rulesets"}
+def write_summary(text: str) -> None:
+    target = os.environ.get("GITHUB_STEP_SUMMARY")
+    if target:
+        with open(target, "a", encoding="utf-8") as handle:
+            handle.write(text)
+
+
+COMMANDS = {"actors", "plan", "commit", "check", "seal", "record", "verify", "authorization", "finalize",
+            "check-abandon", "abandon", "rulesets"}
 AUTHORIZATION_USAGE = ("usage: release.py authorization find --bundle FILE --predicate FILE --subjects FILE --files DIR"
                        " | authorization verify --bundle FILE --files DIR")
 
@@ -2348,7 +2486,7 @@ def options(argv: list[str], required: tuple[str, ...]) -> dict[str, Path]:
 def main(argv: list[str]) -> int:
     try:
         if not argv or argv[0] not in COMMANDS:
-            raise Refused(["usage: release.py <actors|plan|commit|check|seal ASSETS|record|verify|authorization find|authorization verify|finalize|abandon|rulesets> (inputs come from the environment)"])
+            raise Refused(["usage: release.py <actors|plan|commit|check|seal ASSETS|record|verify|authorization find|authorization verify|finalize|check-abandon|abandon|rulesets> (inputs come from the environment)"])
         command = argv[0]
         if command == "actors":
             # Before any credential is used: a writer who re-runs a maintainer's run is refused here.
@@ -2390,7 +2528,9 @@ def main(argv: list[str]) -> int:
             state = seal(env, planned, committed, Path(argv[1]), out)
             print(f"Sealed {state['tag']}: {len(state['assets'])} assets from {state['commit'][:12]}, "
                   f"described by {RELEASE_MANIFEST} (SHA-256 {state['releaseManifest']['sha256']}).")
-            write_outputs({"release_manifest_sha256": state["releaseManifest"]["sha256"]})
+            write_outputs({"release_manifest_sha256": state["releaseManifest"]["sha256"],
+                           "release_notes_sha256": notes_sha256(state["notes"])})
+            write_summary(approval_summary(state, dry_run=planned["dryRun"], resumed=planned["mode"] == "resume"))
         elif command == "record":
             result = record(env, out, Actors.from_process(), app_id_from_process(), Settle.from_process(5, 1000),
                             sealed, recorded)
@@ -2418,9 +2558,14 @@ def main(argv: list[str]) -> int:
             write_outputs({"authorization_sha256": digest})
         elif command == "authorization":
             raise Refused([AUTHORIZATION_USAGE])
-        elif command == "abandon":
-            result = abandon(env, Actors.from_process(), os.environ.get("RELEASE_VERSION", "").strip(),
-                             dry_run=os.environ.get("RELEASE_DRY_RUN", "").strip().lower() in ("true", "1", "yes"))
+        elif command in ("check-abandon", "abandon"):
+            version = os.environ.get("RELEASE_VERSION", "").strip()
+            dry_run = os.environ.get("RELEASE_DRY_RUN", "").strip().lower() in ("true", "1", "yes")
+            if command == "check-abandon":
+                check_abandon(env, Actors.from_process(), version, dry_run=dry_run)
+                print(f"main records {version}, and deleting its draft waits for the maintainer's approval.")
+                return 0
+            result = abandon(env, Actors.from_process(), version, dry_run=dry_run)
             deleted = result["deleted"]
             print(f"{result['tag']} is recorded {result['resolution']} ({UNFINISHED_RELEASES_FILE}): {deleted} draft "
                   f"release{'' if deleted == 1 else 's'} deleted. Its tag and release branch stay, and the version is "
@@ -2433,7 +2578,7 @@ def main(argv: list[str]) -> int:
             for entry in verified:
                 print(f"Ruleset {entry['id']} stops {', '.join(entry['holds'])} as the kept copy needs "
                       f"(last changed {entry['updatedAt']}).", file=sys.stderr)
-            print(f"Set the release environment's variable {VERIFIED_RULESETS_SETTING} to the line below.", file=sys.stderr)
+            print(f"Set the environment {KEY_ENVIRONMENT}'s variable {VERIFIED_RULESETS_SETTING} to the line below.", file=sys.stderr)
             print(json.dumps(verified, separators=(",", ":")))
         else:
             report = finalize(env, out, Actors.from_process(), Settle.from_process(12, 5000), sealed, authorized)

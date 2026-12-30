@@ -1,6 +1,9 @@
 # 0081: Encryption, keys, deletion, retention, and legal hold
 
 - Status: Accepted
+- Amended by [0155](0155-every-opening-is-recorded-and-people-can-see-it.md) (2026-12-28), once it is built:
+  §5, §9, §10 and §12: opening a value names a task and a person and is recorded, a drill brings entries back,
+  nobody disposes of `safeguarding` records alone, and Core itself may search a declared field.
 - Date: 2026-11-10
 - Tracking: issue #149 (Stage 2, decision A8)
 - Builds on:
@@ -39,7 +42,7 @@
     [0102](0102-stage-2-5a-installation-and-operational-setup.md); its §16 reports whether the host's
     storage is encrypted, which is separate from this ADR's encryption);
   - a hosted Ekklesia service and bring-your-own-key.
-- Implementation: **slice 1 implemented** (Stage 2 plan task 50), dormant until activation; the others not started. The slices are at the end.
+- Implementation: **not started.** The slices are at the end.
 
 > **Update — see [ADR 0083](0083-two-phase-key-destruction-and-rules-before-activation.md).** §9's
 > *Ordering* is replaced: key destruction is two-phase. The deletion's transaction marks the key

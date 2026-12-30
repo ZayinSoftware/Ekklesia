@@ -2,8 +2,9 @@ import type { DoctorCheckId, DoctorReport } from "./doctor.js";
 import { RENDERED_DOCTOR_CHECK_IDS } from "./doctor-report.js";
 
 /**
- * Doctor's one option, for a caller that must know that named checks passed, not only that the
- * installation is ready (ADR 0102 §6: the installer reports success only when `database.roles`,
+ * Doctor's options, each for a caller that has to know more than whether the installation is ready.
+ *
+ * `--require` is for one that must know that named checks passed (ADR 0102 §6: the installer reports success only when `database.roles`,
  * `database.privileges`, `database.owner-rights`, `audit.privileges` and `audit.worker` pass).
  *
  * A report can be `READY WITH WARNINGS` while one of those checks is skipped or a warning, and a
@@ -12,13 +13,20 @@ import { RENDERED_DOCTOR_CHECK_IDS } from "./doctor-report.js";
  * unchanged: the requirement adds lines after it and decides the exit code.
  *
  *   node core/dist/cli/doctor.js --require database.roles,audit.worker
+ *
+ * `--failures` is for one that compares two reports (ADR 0143 §5: a module change is done when Doctor
+ * finds nothing new): it adds one last line that names each failed check by its id, or says `none`.
  */
 
 export const DOCTOR_USAGE =
-  "Usage: doctor.js [--require <check id>[,<check id>...]]. Each id is one Doctor reports, such as database.roles.";
+  "Usage: doctor.js [--require <check id>[,<check id>...]] [--failures]. Each id is one Doctor reports, such as database.roles.";
 
 export type DoctorArguments =
-  | { readonly kind: "ok"; readonly required: readonly DoctorCheckId[] }
+  | {
+      readonly kind: "ok";
+      readonly required: readonly DoctorCheckId[];
+      readonly failures?: true;
+    }
   | { readonly kind: "usage"; readonly message: string };
 
 const KNOWN_CHECK_IDS: ReadonlySet<string> = new Set(RENDERED_DOCTOR_CHECK_IDS);
@@ -28,15 +36,20 @@ function isDoctorCheckId(value: string): value is DoctorCheckId {
 }
 
 /**
- * Doctor's own arguments: none, or `--require` with a comma-separated list of check ids, given as
- * the next argument or after `=`, and repeatable. Anything else, an empty list, or an id Doctor does
+ * Doctor's own arguments: none, `--failures`, or `--require` with a comma-separated list of check ids,
+ * given as the next argument or after `=`, and repeatable. Anything else, an empty list, or an id Doctor does
  * not report is a usage error, so a misspelt requirement can never pass by matching nothing.
  */
 export function parseDoctorArguments(args: readonly string[]): DoctorArguments {
   const required: DoctorCheckId[] = [];
+  let failures = false;
   for (let index = 0; index < args.length; index += 1) {
     const argument = args[index] as string;
     let list: string | undefined;
+    if (argument === "--failures") {
+      failures = true;
+      continue;
+    }
     if (argument === "--require") {
       list = args[index + 1];
       index += 1;
@@ -55,7 +68,17 @@ export function parseDoctorArguments(args: readonly string[]): DoctorArguments {
       if (!required.includes(id)) required.push(id);
     }
   }
-  return { kind: "ok", required: Object.freeze(required) };
+  return {
+    kind: "ok",
+    required: Object.freeze(required),
+    ...(failures ? { failures: true as const } : {}),
+  };
+}
+
+/** `--failures`' line: the id of every check that failed, in the report's order. */
+export function doctorFailuresLine(report: DoctorReport): string {
+  const failed = report.checks.filter((check) => check.status === "failure");
+  return `Failed checks: ${failed.map((check) => check.id).join(" ") || "none"}`;
 }
 
 export interface DoctorRequirementOutcome {

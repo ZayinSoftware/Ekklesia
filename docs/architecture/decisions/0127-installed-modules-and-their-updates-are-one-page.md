@@ -7,6 +7,8 @@
   - **16:41 UTC:** it is built after 0.2.11; only the design and the product documents change now.
   - **16:43 UTC:** the platform's own update is shown in Settings → System, beside its version, not
     at the top of Installed.
+- Amended by [0152](0152-the-platform-is-updated-from-the-dashboard.md) (2026-12-28): §3 left open
+  how a platform update is applied. 0152 decides it.
 - Date: 2026-12-20
 - Supersedes, in part: [0061](0061-settings-hierarchy-and-module-settings-routes.md)
   (`/settings/discover/updates` as a page), [0064](0064-stage-1-shell-review-corrections.md)

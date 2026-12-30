@@ -1593,6 +1593,8 @@ export interface DashboardSettings {
   readonly modules: readonly DashboardSettingsModule[];
   /** The Roles & Access views the server authorizes. No page consumes them until task 19b. */
   readonly access: DashboardSettingsAccess;
+  /** How many modules wait for this viewer to update them (ADR 0143). */
+  readonly updates: number;
 }
 
 const settingsSectionNames: ReadonlySet<string> = new Set(SETTINGS_SECTION_NAMES);
@@ -1621,17 +1623,23 @@ function parseSettingsAccess(value: unknown): DashboardSettingsAccess {
  * most once, the `access` views as exactly seven booleans, and module ids and names as bounded
  * strings. Anything else is a malformed response.
  *
- * A response without `access`, as an API from before ADR 0097 sends, is read as authorizing no view.
+ * A response without `access`, as an API from before ADR 0097 sends, is read as authorizing no view,
+ * and one without `updates`, from before ADR 0143, as having none.
  * Every known section name is accepted, but only the sections this build has pages for are kept.
  */
 export function parseDashboardSettings(value: unknown): DashboardSettings {
   if (
     !hasExactKeys(value, ["modules", "sections"]) &&
-    !hasExactKeys(value, ["access", "modules", "sections"])
+    !hasExactKeys(value, ["access", "modules", "sections"]) &&
+    !hasExactKeys(value, ["access", "modules", "sections", "updates"])
   ) {
     throw new HostProtocolError("HOST_RESPONSE_INVALID");
   }
   const { modules, sections } = value;
+  const updates = "updates" in value ? value.updates : 0;
+  if (typeof updates !== "number" || !Number.isSafeInteger(updates) || updates < 0) {
+    throw new HostProtocolError("HOST_RESPONSE_INVALID");
+  }
   if (!Array.isArray(sections) || !Array.isArray(modules)) {
     throw new HostProtocolError("HOST_RESPONSE_INVALID");
   }
@@ -1671,6 +1679,7 @@ export function parseDashboardSettings(value: unknown): DashboardSettings {
         shippedSettingsSections.has(section),
       ),
     ),
+    updates,
   });
 }
 
@@ -1783,6 +1792,7 @@ const EMPTY_SETTINGS: DashboardSettings = Object.freeze({
   access: NO_SETTINGS_ACCESS,
   modules: Object.freeze([]),
   sections: Object.freeze([]),
+  updates: 0,
 });
 
 const EMPTY_NAVIGATION: DashboardNavigation = Object.freeze({

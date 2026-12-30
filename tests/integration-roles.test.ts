@@ -112,6 +112,11 @@ const suites: Readonly<Record<string, Classification>> = {
     reason: "Object storage only.",
   },
   "core/tests/module-database-abi.integration.ts": runtime,
+  "core/tests/module-tables.integration.ts": {
+    kind: "single-role",
+    reason:
+      "The host's own script (ADR 0143), on a server of its own that it reaches as the installer does, over the container's socket.",
+  },
   "core/tests/identity-transaction-adapter.integration.ts": runtime,
   "core/tests/snapshot-reader.integration.ts": runtime,
   "core/tests/snapshot-reader-functions.integration.ts": runtime,
@@ -135,6 +140,7 @@ const suites: Readonly<Record<string, Classification>> = {
   "apps/api/tests/upgrade-0.2.8.integration.ts": runtime,
   "apps/api/tests/permission-records-startup.integration.ts": runtime,
   "apps/api/tests/module-start-failure.integration.ts": runtime,
+  "apps/api/tests/module-changes-undecided.integration.ts": runtime,
   "apps/api/tests/module-scoped-routes.integration.ts": runtime,
   "apps/api/tests/module-relationship-grants.integration.ts": runtime,
   "apps/api/tests/scoped-delegation.integration.ts": runtime,

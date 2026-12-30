@@ -164,6 +164,9 @@ tables. **The evaluator reads them** (task 16, above), and task 17a's routes wri
 - **What waits for review is current.** A pending declaration follows the installed module's
   description and version (`permission.pending.refreshed`); the approved one stays as it was approved.
   Only a change of meaning (baseline, scope types, `implies`) is a narrowing, an expansion, or a return.
+- **A start that fails takes nobody's access away** (ADR 0143 §6). The comparison runs twice at a start.
+  Before any module starts, it records only what is new. Once every module has started, and before the
+  first request is answered, it records the rest: what became `dormant`, returned, narrowed or widened.
 - **The host operator's way back** (ADR 0087 §8, ADR 0089, task 15a). One start with a different
   registry can make permissions dormant, Core's included, and from task 16 that suspends access. The
   operator's command returns them without any product permission:
@@ -1163,9 +1166,36 @@ Every route needs `core.authorization.roles.manage`, and every response is `no-s
 
 | Route | Does |
 | --- | --- |
-| `GET /api/v1/permission-reviews` | `{ "items": [...] }`, every item that waits, in permission-id order |
+| `GET /api/v1/permission-reviews` | `{ "items": [...] }`, every item that waits for somebody, in permission-id order |
 | `GET /api/v1/permission-reviews/:permissionId` | `{ "item": {...} }`, or `404 PERMISSION_REVIEW_NOT_FOUND` |
 | `POST /api/v1/permission-reviews/:permissionId/keep-dormant` | keeps a suspended permission dormant; empty body; `200 { "item" }` |
+
+**What the list holds** (ADR 0143 §8): every `expansion`, and a suspended permission only when
+- its module is installed, enabled or not, or it is Core's: a removed module's permissions come back with
+  the module; and
+- it would give access to somebody: it isn't `restricted`, or a role, a grant or an assignment names it
+  or what implies it.
+
+The single item is found either way, for the pages that link to one permission.
+
+**A removed module that is installed again** from the Dashboard gets back exactly the permissions that
+were active when it was removed there. The owner approves them with the module, by name
+([the server's side](../../deploy/README.md#modules-from-the-dashboard)). The rest waits, and is on this
+list from then on. The server reads which permissions are active with
+`permission-records.js --active --module <id>`, which changes nothing.
+
+**Who can use a module** is what the Dashboard says before and after installing one
+(`core/src/authorization/module-holders.ts`). Both answers apply the rules of the start and of a
+reactivation; neither is a second set of them:
+- **Before:** `returningHolders` works out the records as they will be with what the release to install
+  declares, which may be less or more than the removed one did. `returns` is `all` when whoever could use
+  the module has all of it again, `part` when somebody has less, and `none` when nobody could. `waits`
+  says whether a decision that concerns somebody will wait.
+- **After:** `moduleHolders` reads the records as they are, so an access that couldn't be given back shows
+  as that. `given`: somebody besides an owner can use it.
+
+A platform owner can use everything, so what an owner was given counts for neither `returns` nor `given`.
+`waits` is about what this list holds, and counts it as the list does.
 
 **An item:**
 - **Identity:** `{ permission, moduleId, kind, state, registered }`.

@@ -561,6 +561,7 @@ describe.sequential("the church's name and branding over HTTP, without a restart
       backups: { state: "not-reported" },
       certificates: { state: "not-reported" },
       channel: version.includes("-development") ? "development" : "release",
+      setup: false,
     });
     expect(String((shown.body as { version: unknown }).version).startsWith(version)).toBe(true);
     expect(Array.isArray((shown.body as { modules: unknown }).modules)).toBe(true);

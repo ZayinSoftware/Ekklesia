@@ -58,6 +58,7 @@ const SYSTEM = {
   certificates: { state: "not-reported" },
   channel: "release",
   modules: [],
+  setup: false,
   version: "0.2.13",
 };
 

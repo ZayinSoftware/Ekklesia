@@ -2,6 +2,8 @@
 
 - Status: Accepted
 - Date: 2026-08-21
+- Amended by [0147](0147-keeping-your-place-and-your-work.md): the host context gains two optional members, `workspace` and `unsaved`,
+  from the release that builds them.
 - Navigation member decided by: [0063](0063-module-navigation-contract-manifest-v9.md)
 - Extends: [0021](0021-modules-as-hostable-products.md)
 

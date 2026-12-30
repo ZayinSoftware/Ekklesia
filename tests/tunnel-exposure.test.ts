@@ -405,6 +405,8 @@ interface Rig {
   renew(): Promise<number>;
   renewing(intervalMs: number): () => void;
   lastRenewal: number;
+  /** When that write began: the gate can see the lease any time from then on. */
+  lastRenewalBegan: number;
 }
 
 /** A gate in front of the application, with its state, configuration and lease in a directory. */
@@ -447,12 +449,15 @@ async function rig(
     state,
     faults,
     lastRenewal: Number.NaN,
+    lastRenewalBegan: Number.NaN,
     async renew() {
       counter += 1;
+      const began = performance.now();
       await atomically(
         path.join(directory, "lease", "lease"),
         record("lease", { ...values, counter: `0123456789abcdef:${counter}` }),
       );
+      result.lastRenewalBegan = began;
       result.lastRenewal = performance.now();
       return result.lastRenewal;
     },
@@ -683,13 +688,15 @@ describe("the exposure gate (ADR 0109 §8): closed by default, and every connect
     // The guard hangs, is stopped or killed: it renews no more. Nothing else changes.
     stop();
     const last = setup.lastRenewal;
+    const began = setup.lastRenewalBegan;
     const took = await ended(streams, last);
     console.log(
       `guard bound: every connection ended ${Math.round(took)} ms after the last renewal`,
     );
     expect(took).toBeLessThanOrEqual(GUARD_BOUND_MS);
-    // Not before the lease's own expiry: the gate does not close on a healthy lease.
-    expect(took).toBeGreaterThanOrEqual(LEASE_EXPIRY_MS);
+    // Not before the lease's own expiry: the gate does not close on a healthy lease. It counts from when it
+    // sees the lease, which can be before the write that renewed it has returned here (#263).
+    expect(took + last - began).toBeGreaterThanOrEqual(LEASE_EXPIRY_MS);
     expect(await refused(setup.port)).toBe(true);
   }, 40_000);
 

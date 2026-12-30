@@ -132,10 +132,11 @@ type RequestBody =
   | { readonly kind: "json"; readonly value: unknown }
   | { readonly kind: "file"; readonly value: Blob; readonly mediaType: InstallationLogoMediaType };
 
-/** One request. A `2xx` answers its JSON; anything else throws a {@link HostInstallationError}. */
-async function request(
+/** One request. A `2xx` answers its JSON; anything else throws a {@link HostInstallationError}. Also
+ * for the module installer's requests (`module-installer-protocol.ts`). */
+export async function request(
   config: EkklesiaHostConfig,
-  method: "GET" | "PUT" | "DELETE",
+  method: "GET" | "POST" | "PUT" | "DELETE",
   rootRelativePath: string,
   body: RequestBody,
   cache: RequestCache,
@@ -187,12 +188,12 @@ async function request(
   return payload;
 }
 
-function invalid(): HostInstallationError {
+export function invalid(): HostInstallationError {
   return new HostInstallationError({ code: "HOST_RESPONSE_INVALID", status: 200 });
 }
 
 /** A plain object with exactly these keys. */
-function exact(value: unknown, keys: readonly string[]): Record<string, unknown> {
+export function exact(value: unknown, keys: readonly string[]): Record<string, unknown> {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
     throw invalid();
   }
@@ -485,13 +486,25 @@ export interface SystemModule {
   readonly restartRequired: boolean;
 }
 
-export type SystemBackupsState = "ok" | "attention" | "not-set-up" | "not-reported";
-const SYSTEM_BACKUPS_STATES: readonly SystemBackupsState[] = [
-  "ok",
-  "attention",
+/** How well backups protect the installation (ADR 0135 §9), and two that say nothing about them. */
+const SYSTEM_BACKUPS_STATES = [
   "not-set-up",
+  "place-set",
+  "first-running",
+  "backed-up",
+  "failed",
+  "overdue",
   "not-reported",
-];
+  "unreadable",
+] as const;
+export type SystemBackupsState = (typeof SYSTEM_BACKUPS_STATES)[number];
+
+export interface SystemBackups {
+  readonly state: SystemBackupsState;
+  /** With `failed` and `overdue`, and only then: the backup itself, or the check of one. */
+  readonly problem?: "backup" | "check";
+  readonly lastSuccessAt?: string;
+}
 export type SystemCertificatesState = "ok" | "attention" | "not-reported";
 const SYSTEM_CERTIFICATES_STATES: readonly SystemCertificatesState[] = [
   "ok",
@@ -504,8 +517,10 @@ export interface InstallationSystem {
   readonly version: string;
   readonly channel: "release" | "development";
   readonly modules: readonly SystemModule[];
-  readonly backups: { readonly state: SystemBackupsState; readonly lastSuccessAt?: string };
+  readonly backups: SystemBackups;
   readonly certificates: { readonly state: SystemCertificatesState; readonly validUntil?: string };
+  /** Whether this server can open the guided setup from here (ADR 0135 §8). */
+  readonly setup: boolean;
 }
 
 /** A plain object holding every required key, and no key outside required and optional. */
@@ -568,20 +583,42 @@ function parseSystemModule(value: unknown): SystemModule {
   });
 }
 
-export function parseInstallationSystem(value: unknown): InstallationSystem {
-  const record = exact(value, ["version", "channel", "modules", "backups", "certificates"]);
-  if (!Array.isArray(record.modules) || record.modules.length > 500) {
+function parseSystemBackups(value: unknown): SystemBackups {
+  const backups = within(value, ["state"], ["problem", "lastSuccessAt"]);
+  const state = oneOf(backups.state, SYSTEM_BACKUPS_STATES);
+  if ((backups.problem !== undefined) !== (state === "failed" || state === "overdue")) {
     throw invalid();
   }
-  const backups = within(record.backups, ["state"], ["lastSuccessAt"]);
+  return Object.freeze({
+    ...(backups.lastSuccessAt === undefined
+      ? {}
+      : { lastSuccessAt: instant(backups.lastSuccessAt) }),
+    ...(backups.problem === undefined
+      ? {}
+      : { problem: oneOf(backups.problem, ["backup", "check"] as const) }),
+    state,
+  });
+}
+
+export function parseInstallationSystem(value: unknown): InstallationSystem {
+  const record = exact(value, [
+    "version",
+    "channel",
+    "modules",
+    "backups",
+    "certificates",
+    "setup",
+  ]);
+  if (
+    !Array.isArray(record.modules) ||
+    record.modules.length > 500 ||
+    typeof record.setup !== "boolean"
+  ) {
+    throw invalid();
+  }
   const certificates = within(record.certificates, ["state"], ["validUntil"]);
   return Object.freeze({
-    backups: Object.freeze({
-      state: oneOf(backups.state, SYSTEM_BACKUPS_STATES),
-      ...(backups.lastSuccessAt === undefined
-        ? {}
-        : { lastSuccessAt: instant(backups.lastSuccessAt) }),
-    }),
+    backups: parseSystemBackups(record.backups),
     certificates: Object.freeze({
       state: oneOf(certificates.state, SYSTEM_CERTIFICATES_STATES),
       ...(certificates.validUntil === undefined
@@ -590,6 +627,7 @@ export function parseInstallationSystem(value: unknown): InstallationSystem {
     }),
     channel: oneOf(record.channel, ["release", "development"] as const),
     modules: Object.freeze(record.modules.map(parseSystemModule)),
+    setup: record.setup,
     version: shortText(record.version, 200),
   });
 }
@@ -602,4 +640,67 @@ export async function readInstallationSystem(
   return parseInstallationSystem(
     await request(config, "GET", INSTALLATION_SYSTEM_PATH, { kind: "none" }, "no-store", signal),
   );
+}
+
+export const INSTALLATION_SETUP_PATH = "/api/v1/installation/setup";
+
+export type SetupRequestState =
+  | { readonly state: "waiting" }
+  | { readonly state: "failed" }
+  /** `link` opens the guided setup, for whoever has it: it holds the pairing code. */
+  | { readonly state: "opened"; readonly link: string };
+
+/**
+ * `POST`: asks the server to open the guided setup (ADR 0135 §8), with the owner's password again. The
+ * answer is the request's id; a wrong password is `PASSWORD_WRONG`, and too many are `TOO_MANY_TRIES`.
+ */
+export async function requestSetup(
+  config: EkklesiaHostConfig,
+  password: string,
+  signal?: AbortSignal,
+): Promise<string> {
+  const { id } = exact(
+    await request(
+      config,
+      "POST",
+      INSTALLATION_SETUP_PATH,
+      { kind: "json", value: { password } },
+      "no-store",
+      signal,
+    ),
+    ["id"],
+  );
+  if (typeof id !== "string" || !/^[0-9a-f]{32}$/u.test(id)) {
+    throw invalid();
+  }
+  return id;
+}
+
+/** `GET`: how far that is. */
+export async function readSetupRequest(
+  config: EkklesiaHostConfig,
+  id: string,
+  signal?: AbortSignal,
+): Promise<SetupRequestState> {
+  const record = within(
+    await request(
+      config,
+      "GET",
+      `${INSTALLATION_SETUP_PATH}/${id}`,
+      { kind: "none" },
+      "no-store",
+      signal,
+    ),
+    ["state"],
+    ["link", "code"],
+  );
+  const state = oneOf(record.state, ["waiting", "failed", "opened"] as const);
+  if (state !== "opened") {
+    return Object.freeze({ state });
+  }
+  // It becomes a link, so nothing but an address of the web's.
+  if (typeof record.link !== "string" || !/^https:\/\/[!-~]{1,600}$/u.test(record.link)) {
+    throw invalid();
+  }
+  return Object.freeze({ link: record.link, state });
 }

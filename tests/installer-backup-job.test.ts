@@ -323,6 +323,19 @@ describe("a backup run", () => {
     }
   });
 
+  it("is not refused over a container of the anchors' timer that ends as the run looks at it (#332)", async () => {
+    const installation = await configured();
+    const containers = "docker-ps-label=com.docker.compose.project=ekklesia-main_backup";
+    await writeFile(path.join(installation.work, "fake", containers), "anchors\n");
+    await writeFile(path.join(installation.work, "fake", "docker-ends-anchors"), "");
+    const result = await installation.run(
+      `${STUBS}\nsource ${JSON.stringify(dockerListings)}\ncommand_backup`,
+    );
+    expect(result.code, result.output).toBe(0);
+    expect(await installation.read(`fake/${containers}`)).toBe("");
+    expect((await status(installation)).result).toBe("succeeded");
+  });
+
   it("runs nothing unless backups are configured, set up, enrolled and on the encrypted share", async () => {
     const cases: [string, string, (installation: Installation) => Promise<void>][] = [
       [
@@ -335,7 +348,7 @@ describe("a backup run", () => {
       ["step_recorded_inputs() { :; }", "the backup job is not set up yet", async () => {}],
       [
         "backup_recovery_enrolled() { return 1; }",
-        "the recovery keys are not enrolled yet",
+        "the recovery kit is not made yet",
         async () => {},
       ],
       [
@@ -408,12 +421,20 @@ describe("a backup run", () => {
     expect((await backup(installation)).code).toBe(0);
     const succeeded = await status(installation);
     expect(succeeded["last-success"]).toBe(`${succeeded.run} ${succeeded.completed}`);
+    // With its snapshots, by which another backup place is known to have all of it.
+    const parts = `${succeeded.manifest} ${succeeded.database} ${succeeded.files}`;
+    expect(parts).toMatch(/^[0-9a-f]{64} [0-9a-f]{64} [0-9a-f]{64}$/u);
+    expect(succeeded["last-parts"]).toBe(parts);
+    // An earlier version kept them for the run itself alone.
+    const file = path.join(installation.work, "state", "backup-status");
+    await writeFile(file, (await readFile(file, "utf8")).replace(/^last-parts=.*\n/mu, ""));
     for (const part of ["database", "check"]) {
       expect((await backup(installation, part)).code, part).toBe(1);
       const failed = await status(installation);
       expect(failed.result, part).toBe("failed");
       expect(failed.run, part).not.toBe(succeeded.run);
       expect(failed["last-success"], part).toBe(succeeded["last-success"]);
+      expect(failed["last-parts"], part).toBe(parts);
     }
   });
 });
@@ -539,7 +560,10 @@ describe("the backup-job step", () => {
       ],
     });
     expect(await installation.mode("etc/backup/storage/identities.json")).toBe("600");
-    expect(await installation.lines("compose-up")).toEqual(["backup-job object-storage"]);
+    expect(await installation.lines("compose-up")).toEqual([
+      // The two whose start waits for the claims (ADR 0136 §2) start again with the overlay too.
+      "backup-job object-storage api audit",
+    ]);
     // Object storage's image runs as its own user, uid 1000, which must read the file: SeaweedFS
     // stops at start when it can't (CI's real run, before this was so).
     const owned = await installation.run(

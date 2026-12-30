@@ -255,6 +255,8 @@ describe("Core's action schemas", () => {
       // recipient, the relay, or anything else from the settings.
       "settings.mail.test": ["attemptId:identifier", "source:enum", "revision:identifier"],
       "settings.mail.test.result": ["attemptId:identifier", "result:enum", "code:enum"],
+      // ADR 0135 §8: an owner had this server open the guided setup.
+      "settings.setup.open": [],
       "access.inspect": ["view:enum"],
       "account.deactivated": [],
       "account.reactivated": [],
@@ -379,6 +381,17 @@ describe("Core's action schemas", () => {
       "grant.revoke": [],
       "migrations.apply": ["moduleId:identifier", "migration:identifier"],
       "module.blocked": ["reason:enum"],
+      // ADR 0143 §3: what an owner asked, and what became of it.
+      "module.change.request": [
+        "requestId:identifier",
+        "change:enum",
+        "version:identifier",
+        "versionSha256:identifier",
+        "build:identifier",
+        "buildSha256:identifier",
+        "packageSha256:identifier",
+      ],
+      "module.change.result": ["requestId:identifier", "change:enum"],
       "module.configuration.change": ["key:identifier", "change:enum"],
       "module.disable": [],
       "module.discovered": [
@@ -388,6 +401,7 @@ describe("Core's action schemas", () => {
         "buildSha256:identifier",
       ],
       "module.enable": [],
+      "module.look": [],
       "module.removed": [
         "version:identifier",
         "versionSha256:identifier",
