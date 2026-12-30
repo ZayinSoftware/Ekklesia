@@ -6,6 +6,8 @@
 - §2, §3, §4 and §8 amended by [0169](0169-young-people-serve-by-name.md) (2026-12-30), once it is built: `children`
   can also say `"serving"`, for young people who serve. Core then refuses every way out that has no setting of its
   own, and its search leaves out whoever isn't to be found.
+- §2, §5 and §8 amended by [0171](0171-links-in-emails-without-an-account.md) (2026-12-30), once it is built: a module
+  can declare that something ordinary is reached by a link in an email, without a permission of the reader's.
 - Carries out [0154](0154-privacy-is-a-property-of-the-platform.md) §3 and §14, and what
   [0155](0155-every-opening-is-recorded-and-people-can-see-it.md) §1, §3, §6 and §11 leave to a module's declaration.
 - **Amends,** each once the part it belongs to is built:

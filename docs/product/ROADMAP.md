@@ -1339,6 +1339,8 @@ A volunteer does not need a login account to be scheduled. If a Person has an em
 
 *Decided 2026-12-30* ([ADR 0170](../architecture/decisions/0170-core-draws-the-churchs-emails.md)): the platform draws the church's emails, with one look set in Branding. So Roster's first email looks like the church's and waits for no other module.
 
+*Decided 2026-12-30* ([ADR 0171](../architecture/decisions/0171-links-in-emails-without-an-account.md)): volunteers see their dates and say that they can't come through a link in their email, without an Account. It signs nobody in, and every other module can use the same kind of link.
+
 ## Exit criteria
 
 - The current roster PDF → formatter → file distribution chain is no longer required.

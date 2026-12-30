@@ -1,0 +1,318 @@
+# 0171: A link in an email lets somebody see and answer one thing, without an Account
+
+- Status: Accepted on the maintainer's approval of the pull request that adds it. Not built.
+- Date: 2026-12-30
+- Records the maintainer's directions of 2026-12-30 (UTC):
+  - **06:01:** a volunteer opens their dates from the email and answers, without an Account. Only this recipient, only these actions, with an end,
+    able to be ended early, on record, and for every module. Scanners and previews never act. Sharing an address never mixes two people up;
+  - **06:32:** an answer can be for one task, a date, or several dates, and only those it concerns are told. **No change without its entry.** What an
+    email says about who else serves, its page says too;
+  - **07:00:** the design is approved, with a six-digit code before other people's names and a young person's dates, a public address that shows only
+    these pages, and 0.2.20 as its release.
+- **Amends,** each once the part it belongs to is built:
+
+  | Decision | What changes |
+  | --- | --- |
+  | [0161](0161-when-the-dashboard-may-have-a-public-address.md) §1, §6, §7 | A second public name, for pages without a sign-in. It has conditions of its own, stands behind the same gate and permit, and has entries of its own on the list of what answers without a sign-in (§9) |
+  | [0156](0156-modules-say-what-they-know-about-people.md) §2, §5, §8 | A module can declare that something is reached by a link. Core gives it out without a permission of the reader's. `personal` information only, and the review shows it (§2) |
+  | [0155](0155-every-opening-is-recorded-and-people-can-see-it.md) §5 | A new "who": somebody with the link that was sent to a certain person (§8) |
+
+- [0148](0148-messages-are-delivered-through-core-routes.md) and [0150](0150-what-a-message-is-for-decides-how-it-may-be-sent.md) are still proposed.
+  What this needs from them is in §10.
+- **Leaves unchanged:** how anybody signs in (0010, 0038, 0131), invitations (0079), and that no module route answers without a sign-in (0161 §7).
+- Builds on [0169](0169-young-people-serve-by-name.md) (young people who serve) and [0170](0170-core-draws-the-churchs-emails.md) (the emails, and
+  whom one can answer).
+
+## Context
+
+Most volunteers will never have an Account, and ROADMAP §10 doesn't ask for one. They still need two things: their dates as they are now, not as they
+were when the email was sent, and a way to say that they can't come.
+
+A link is the simplest way, and most products have it as a "magic link" that signs somebody in. That is what Ekklesia doesn't want: 0038 says that
+following a link never makes a session. **A link proves that somebody has an email. It doesn't prove who they are.** Emails are forwarded, lie in old
+mailboxes, and pass through programs that open every address in them. So a link may only open what is harmless in the hands of somebody who has the
+email, and may only do what can be undone.
+
+## Decision
+
+### 1. What it is
+
+**One page of Core's, for one email, that shows what this email was about.** It is no sign-in, and nothing leads from it to anything else.
+
+| With | Somebody can |
+| --- | --- |
+| **The link** | See their own part as it is now, and what changed since the email. Answer, and take the answer back |
+| **The link and a six-digit code** (§5) | See what names others, if the email had it too. See a young person's part, and answer for them |
+
+**No link ever shows** a record in People, an address, a phone number, a draft, another month, or the Dashboard. And never anything `sensitive`: Core
+refuses that from any module.
+
+**An answer never changes what is published.** It is a message to those who plan. They decide what happens.
+
+### 2. What a module says, and what Core does
+
+The link, the code, the page, the settings and the history are Core's. A module declares a **use** in its manifest:
+
+```jsonc
+"links": [{
+  "id": "my-dates",
+  "name": "See and answer one's own dates",      // read before installing, and in Settings
+  "shows": ["duty"],                             // the reader's own part. Kinds of class personal only
+  "showsOthers": ["duty", "people:name"],        // only after the code
+  "answers": ["cannot-come"]                     // tasks of the module, each of which can be taken back
+}]
+```
+
+- **Core refuses** a use with a kind above `personal`, with a kind that no task to `show` has, or with an effect other than showing: no export, no
+  print, no device, no service. A use over a record class with `children: "serving"` has to name the setting for emails, and Core leaves out whoever's
+  isn't "yes" (0169 §6). A link is a way out like the others of 0156 §2, so it may name another module's kind, such as People's names.
+- **The review before an install or an update shows it:** "Can show this to people without an Account, by a link in an email". A new use, or one that
+  shows more, is shown as new. The church can switch each use off (§11).
+- **No module route is called.** Core's page asks the module by a function that it gives Core at `register`: this use, this person's id, what the
+  email was about, and whether the reader's own part is wanted or also the others'. The module answers with blocks (0170) and with whose information
+  is in them (0156 §5), and Core draws them. So no code of a module runs in the page.
+- **The module never gets** the address, the network, the secret, whether there was a code, or that another part belongs to the same email.
+- **Who allows it.** The reader has no permission. Whoever sent the email had the permission to give this information to this recipient, and that is
+  what the link rests on. What the page may show is fixed when the email is sent, by what was chosen then. **It can never show more later.**
+- **People is asked at every opening** whether this is still this person at this address, and where names may appear (0169 §4). If People can't
+  answer, nothing opens. At an answer Core looks only whether the reference of §10 still holds, which opens nothing.
+- **There is no field for text.** People would write about their health there. An answer is a choice among what the page offers.
+
+### 3. The secret
+
+- **256 random bits, a different one in every email.** The database holds only its hash.
+- **It stands after the `#`** in the address, as 0079 has it for invitations. Browsers don't send that part along, so it isn't in the record of a
+  server, a proxy or Cloudflare. The page takes it out of the address bar and sends it to Core in the body of a `POST`. So the page needs a browser
+  that runs scripts, as every phone's does.
+- **From then on a cookie is enough,** for this page and this link: `__Host-`, `HttpOnly`, `Secure`, `SameSite=Strict`, with a random value of its
+  own. A sign-in to the Dashboard in the same browser is ignored, and the other way around.
+- **Core makes it while the email leaves:** after the last check (0150 §4), and saves the hash in the same step in which it records that a submission
+  begins (0148 §6). So a crash never leaves an email whose link is dead. A try that certainly failed loses its link, and the next one gets a new one.
+  After an uncertain try the link stays valid, and that email is never repeated by itself.
+- **The preview and a test never have one that works.** Otherwise somebody on staff could answer as a volunteer.
+- **The mail provider and the mailbox do have it,** as with a password reset today. A provider's module must not log what it submits.
+- Answers of the page say `no-store`, `no-referrer` and `noindex`, nothing is loaded from elsewhere, and a preview in a chat shows the church's name
+  and nothing more.
+
+### 4. When a link ends
+
+| It ends | |
+| --- | --- |
+| **By its time** | The day after the last date that the email was about, and never more than 60 days after sending |
+| **By the recipient** | On the page: "This isn't for me", with two taps as in §7 |
+| **By the church** | Whoever may send such an email ends one person's or those of one email. The owner ends all at once |
+| **By itself** | The address in People changes, or the person leaves People. The email comes back as undeliverable. What it was about is withdrawn. The use, the module, or links altogether are switched off. An agreement for a young person ends (0169) |
+| **With every restore, move, and return to an earlier moment** (0136, 0167) | Each link carries a random value of the installation that each of these replaces. So nobody has to think of it, and a link that was ended after the backup doesn't come back |
+
+- **Every ended or unknown link reads the same.** The page doesn't say which it was.
+- **"Send me a new one"** goes only to the address that People has now, never to one that is typed in, and the page always says the same sentence.
+  There is none if the recipient ended it, if the use is off, or if the time is over.
+- The link's own record is deleted 30 days after its end. The entries in the history stay like all others.
+
+### 5. The code
+
+| Needed for | Not needed for |
+| --- | --- |
+| **Whatever names somebody else,** also only those who serve beside the reader | One's own part, and answering for oneself |
+| **A young person's part.** People tells Core so, and the module isn't told | |
+
+- **Six digits, valid for ten minutes, with five tries.** It goes to the same address, in an email of Core's with fixed words. It is remembered on
+  that device for that link, until the link ends and for 30 days at most. So it is asked for once for each email on each phone, which is usually once
+  a month.
+- **Until then the page doesn't hold the other names,** not even hidden. It asks for them only when somebody taps. If the email had a young person's
+  part, it says only that there is more in this email, not whose.
+- **Why.** An email shows one moment. The page goes on showing every later change, to whoever has the email. For one's own dates that is a small risk.
+  For forty other people, some of them young, it is where they will be, and when. The code reaches whoever can open that mailbox **now.** A forwarded
+  email doesn't.
+- The entry says which part asked for the code, and names no other part.
+- It isn't a password, and signs nobody in.
+
+### 6. Looking
+
+- **Own part:** as it is now. What changed since the email is said for both, before and now.
+- **Others:** only who is new is marked. It isn't said that somebody is gone, or who was there before: a name may be gone because somebody has to be
+  safe.
+- **Opening changes nothing and uses nothing up,** however often it happens and whatever does it.
+- **It looks like the email.** Core draws it from the same blocks, with one more for an answer: its question, and what takes it back.
+
+### 7. Answering
+
+- **Two taps,** by two calls. The question gives a ticket, good for one answer and for ten minutes. The ticket gives no information out.
+- **One answer can hold several things,** such as one task, a whole date, or three dates. All of it is saved, or nothing.
+- **No change without its entry, and no entry without its change** *(the maintainer, 2026-12-30)*. Core opens the transaction as the module's database
+  user (0153). In it the module writes the answer, the ticket is used up, and Core writes the entry by the function of 0155 §2. All of it commits, or
+  none. **Nothing is written later, there is no list of entries to catch up on, and no setting turns this off.** The same holds for taking an answer
+  back, and for each way in which it ends.
+- **"Saved" is said only when it is known.** If the connection breaks, the page asks again with the same ticket and learns what was saved. The same
+  answer twice counts once.
+- **If it can't be saved,** nobody is told anything, and the page says that it wasn't saved, and names the church's contact (0148 §3).
+
+**What Roster does with it,** as the first use:
+
+- The choice is "I can't make it", for one task, for a whole date, or for several dates at once. "The whole date" also counts for a task on it that is
+  added later. A no to one task counts for that one only.
+- **It ends in one of four ways:** taken back by the volunteer; replaced, when somebody else is published there; kept, when staff mark that the person
+  does come; or fallen away, because the month was withdrawn, the service was canceled or the person left. A lock on the answer decides which one
+  wins, and whoever came too late is told. Where Roster ends it by itself, the entry names Roster and the cause.
+- **Only those who plan a ministry that it concerns are told,** and only about their own spots: those whom the ministry has named for it, if they may
+  plan it. If there is nobody, whoever sent the email. One person gets one email for one answer. It names the volunteer only if their name may appear
+  in emails, and otherwise says "Somebody can't make it", for adults alike.
+- The volunteer gets a confirmation, with the way to take it back.
+- The roster stays as it is until somebody changes it. Only the spots that are meant are marked.
+
+### 8. What the history says
+
+- **"Opened with the link sent to Karen Lund",** never "Karen Lund opened". Nobody can know who held the phone. It adds: "This can also have been a
+  program that checks emails." It says which email it was and who sent it, and never the address.
+- **The recipient stands among those who acted** (0155 §5), with the newest known name. Otherwise erasing Karen would also remove whose link opened
+  other people's dates.
+- **Recorded:** made, opened, code asked for, code refused, answered, taken back, how the answer ended, ended. Unknown links are counted together, not
+  one by one, or a stranger could fill the store.
+- **A link that opens a young person's part** would tell, by its entry, who the guardian is. So Core marks that entry with People's `sensitive` kind
+  for the agreement, and administrators who read the audit see it redacted (0080 §9). It is a mark: nothing of that kind was shown, and the person's
+  own history says so. The entries of the others may name the guardian: that says only that this person gets the roster.
+- **Of two adults at one address an entry names one,** never both. The first page makes one entry for each part, with that part's own person. What
+  names others is opened through one part, and that person is named.
+
+### 9. The page's own public name
+
+- **A name such as `go.example.org`,** beside the Dashboard's or without one. It answers with these pages and nothing else: no Dashboard, no sign-in,
+  no file storage. **A church can have links while its Dashboard stays private.**
+- **One name for all public pages.** Public events (0.2.17) need the same. Whichever is built first brings it, and the other uses it. The keyholders'
+  page has its own (0162).
+- **One level below the church's domain,** as 0161 §2 has it for Cloudflare.
+- **It is on 0161's list of names,** with the same gate and the same permit, which closes it within two seconds and opens it again when all checks
+  pass. After a restore or a move it comes back closed.
+
+| Condition of 0161 §3 | For this name |
+| --- | --- |
+| No open finding that applies, each visitor's real address, the reviewed list of routes with limits, encrypted disks, a backup off the server, Doctor's checks | All of them |
+| No module with people's information before the installation is ready (0160 §2) | Yes. This page is about people |
+| The owner's two-step sign-in, and one Account only | **Not needed.** Nobody can sign in there |
+
+- 0160's rule for the Dashboard stays as it is: a public one with the owner's Account alone, or staff Accounts and a private one. **This name isn't
+  the Dashboard,** as long as it really answers nothing else. So that is checked twice: the gate refuses every other path at this name, and so does
+  the API, which knows by which name a request came.
+- **No cookie is made for the whole domain, and the Dashboard refuses requests that come from this name.** A browser counts the two as the same site.
+- **On 0161 §7's list there are entries of Core's:** open the page, look, ask for a code, give the code, ask, answer, a new link. Each has limits for
+  one link, for one visitor's network, and for all together.
+- **What passes through Cloudflare** can be read by that company's machines for a moment, names included. With the church's own router it can't. Setup
+  says so where the church chooses. A public address means for this page's information what this decision says. For everything else the question stays
+  with 0164.
+- **Without a public name no email has a link.** It then says whom to call or write to (0148 §3). The dates themselves stand in every email, so that
+  it makes sense when a link has ended, or while the name is closed.
+
+### 10. What this needs from messages (0148 and 0150)
+
+Both are still proposed. Their revision of 2026-12-30 has what this needs, and this waits until they are accepted:
+
+- **A reference that lives as long as the link** (0150 §3). The handle for a message ends when it has left. With its answer for the address People
+  gives Core a second one, for this person, this address, this module and this use. Core asks with it each time the page is opened. People marks it as
+  ended when the person is deleted, the address changes, or an agreement ends. So they are gone from the page at once, also for an answer, where Core
+  reads only that mark. Core still knows no person.
+- **The hash is saved with "submission begins"** (0148 §6).
+- **No link is rewritten** (0148 §4). A route whose provider can't leave links alone carries none. For a plain mail server the owner confirms it once.
+
+This decision adds:
+
+- **One email for a shared address has one link with several parts.** Each is checked, answered and ended by itself. **No value in the database joins
+  two of them.** Otherwise a copied one would say who lives together, and who somebody's guardian is. So:
+
+  | What would join them | Instead |
+  | --- | --- |
+  | The secret's hash | One for each part, made from the secret and the part's number |
+  | The devices that gave the code, the provider's id for the email, the number of the try | Sealed, or kept once for the email, with nothing that leads to a part |
+  | The number of a request, which entries of one request share (0155 §3) | The page asks for each part in a request of its own |
+  | The recipient among those who acted (0155 §5) | A row for each part, with the name sealed in it |
+  | The exact time | Whole minutes in everything readable. If all parts end together, only the day |
+  | What counts the limits for a link | Counts by a part's own hash |
+  | The order of the rows | Random ids (0156 §3) |
+
+  In a small church the times still hint at it, as 0156 §3 says.
+- **The email with the code** is Core's own. It is checked as 0150 checks a contact check: no consent is needed for a message that somebody has just
+  asked for.
+
+### 11. Settings
+
+**Settings → Email → Links in emails:** the public name and whether it is open, each module's uses in words with a switch, how many links work now,
+and a button that ends them all. Ending never asks for the sign-in again. Switching on does (0165), because it lets people see something without an
+Account.
+
+### 12. When openings can't be recorded, or have stopped
+
+0155 §11 stops openings when the history has had no complete copy for 72 hours, and goes on recording. So:
+
+| | |
+| --- | --- |
+| Opening the page, and names after the code | Nothing is shown. "Your dates can't be shown right now", with the church's contact |
+| **Answering on a page that is open already** | **Goes on,** if the answer's own entry can be saved with it. It gives nothing out, and the check before it opens nothing (§10) |
+| The emails to those who plan, and the confirmation to the volunteer | They give something out, so they wait. The page says that the church may see it late, and asks the volunteer to call too |
+| The answer's entry can't be saved either | Nothing is saved (§7) |
+
+### 13. What this can't promise
+
+- **Whoever has the email can open the link,** see that person's dates, and answer for them. That is why an answer changes nothing by itself, can be
+  taken back, and is confirmed by email.
+- **Some programs that check emails open pages as a person does,** and [run the scripts on
+  them](https://berthub.eu/articles/posts/shifting-cyber-norms-microsoft-post/). They see one person's own dates. They get no other name, and an
+  answer takes two taps on a page that says what they mean. A program that taps everything can't be ruled out.
+- **A code protects against a forwarded email, and not against somebody who reads the mailbox.**
+
+## What is tried first
+
+Before anything is built on it:
+
+1. Emails with such links to Microsoft's and Google's mail with their scanners on: does the part after the `#` arrive in place, and what do they open
+   and tap?
+2. Whether SendGrid's switch on one email wins over the setting on the account, which rewrites every link.
+3. The phone's own browsers inside mail apps: does the page work there, and does the device remember the code?
+
+If the first fails, the design comes back to the maintainer. The secret doesn't move into the part that servers see without that.
+
+## What has to be shown
+
+- A program that opens the link with scripts on, and one that also taps the first button: no answer is recorded, and nobody else's name was given.
+- A forwarded email shows that person's own part and nothing else. The code goes to the first mailbox.
+- **Every other path at this name is refused,** by the gate alone and by the API alone, also with a Dashboard cookie and with a paired screen's
+  credential. The Dashboard refuses a request that a page at this name makes.
+- No log of the server, the proxy or the tunnel holds a secret or a code. The whole database, searched for both, holds only hashes.
+- The process is ended at each step of sending: no email has left whose link is dead, and no link works whose email certainly didn't leave.
+- Each way of §4 to end a link, also while the page is open: the next tap shows nothing. All ended ones and an invented one answer the same, in words,
+  status and about the same time.
+- A backup is restored, a move is made, an earlier moment is brought back: no link from before works, also one that was ended after the backup.
+- **The entry can't be written,** at each step, for an answer, for taking it back, and for each of the four ways it ends: nothing is saved, nobody is
+  told, and the page doesn't say "saved". And the other way around: the module's write fails, and there is no entry.
+- Openings have stopped: a new page shows nothing, one that is open can still answer, and the answer and its entry are both there.
+- An answer is taken back while staff publish somebody else: one of them wins, and the other is told.
+- Answers for one task, a date and several dates: only those who plan these ministries get an email, and it names no other ministry.
+- Two people at one address, two adults, and a guardian with a young person: what Roster receives is the same as for two people with an address each.
+  One part ends, and the other works. A copied database joins none of them, with 0156's test that follows equal values from row to row, times to the
+  microsecond included.
+- An agreement for a young person is taken back while the guardian's page is open: the next tap shows nothing more of them.
+- What others are shown is compared with a plain list, for each choice of the email, before and after the code.
+- A manifest with a use for a `sensitive` kind, an export or a device is refused. A module without a use can't get a link.
+
+## Consequences
+
+- A volunteer needs nothing but their email. The church needs a public name, or it stays with calling.
+- Every later module gets the same way: signing up for an event, agreeing to texts, answering an invitation to help. Each is a use of its own, seen by
+  the church before it is installed.
+- Core gets a page that everybody on the internet can reach. It is small, holds no code of a module, and has the limits, the gate and the closing of 0161.
+- The page behind a link is one more place where a name appears. A guardian is told so before they agree (0169 §3).
+- The code is one step more than a plain link. It is the price for showing who else is there.
+
+## Alternatives
+
+- **A magic link that signs somebody in,** as the sign-in library offers it. Rejected: 0038 and 0079. It would make every email a key to an Account.
+- **An Account for every volunteer.** Rejected: most don't want one, and ROADMAP §10 doesn't ask for it. Whoever has one can sign in from 0.2.23 on.
+- **The link alone, also for other people's names.** Simpler. Rejected by the maintainer's decision for the code (§5).
+- **A code for everything.** Rejected: for one's own dates it protects little and costs everybody a step.
+- **A link that works once.** Rejected: scanners would use it up, and people open an email more than once.
+- **A signed link without a record in the database.** Rejected: it couldn't be ended.
+- **The secret in the path.** Rejected: it would be in every log on the way.
+- **A page that the module draws.** Rejected: 0161 §7, and each module would have to get all of this right.
+- **The page at the Dashboard's public address.** Rejected: a church would have to make its Dashboard public for it, and could then have no staff
+  Accounts until the owner's bypass ends.
+- **Answer by replying to the email.** Rejected: the address is often read by nobody, and what people write there would be kept.
+- **An answer that takes the person off the roster at once.** Rejected: whoever has the email could empty a roster.
+- **Write the entry shortly after the answer,** so that an answer is never lost. Rejected by the maintainer: no change without its entry.

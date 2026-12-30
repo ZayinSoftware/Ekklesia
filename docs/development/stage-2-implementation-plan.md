@@ -481,7 +481,7 @@ security fixes from the maintainer's private register.
 | **0.2.17** | 20–24, 46, 52, 53a–53d | Public events for a church's website | **People** is built, with invented people only |
 | **0.2.18** | 25, 26, rest of 26a, 29, 30, 43, 47, 53e, and the administrator's removal of a second step (26d) | A one-time link for staff Accounts; signing somebody out everywhere (#311) | People's search |
 | **0.2.19** | 26b, passkeys (rest of 26d) | Messages from modules, and whom people can answer (ADRs 0148, 0150); one look for the church's emails (ADR 0170); the church's name and logos for modules (#377); rooms and Devices (ADR 0138); ADR 0157 | **Roster** is built, with invented people only |
-| **0.2.20** | 26c, 27a (**R2a**), 37, 38 | Stage 2.5b's recovery kit, key-set backup, inventory, drill, and the history's copy with its warnings | — |
+| **0.2.20** | 26c, 27a (**R2a**), 37, 38 | Stage 2.5b's recovery kit, key-set backup, inventory, drill, and the history's copy with its warnings; links in emails without an Account (ADR 0171) | — |
 | **0.2.21** | 27b (**R2b**), 39, 40, 44 | Stage 2.5b's activation command, and separate readiness (ADR 0164) | A rehearsal of everything, with invented people |
 | **0.2.22** | 45, 48, 48a, 55, 57, first part of 56b | — | **The earliest use by staff with real people's information,** in People. Roster waits for 0.2.23 |
 | **0.2.23** | 31–33, 41, 42, first part of 35 | Fixes from the independent security test | **The release to plan with.** Volunteers sign in. **Roster** can be used with real people's information, young people who serve included (ADR 0169) |
@@ -500,7 +500,8 @@ security fixes from the maintainer's private register.
   conditions are met there. One that is public already is the only exception (ADR 0160 §3 has its exact
   limits), and it ends with 0.2.16: from then on it meets the same conditions, or closes. Until 27b, an
   installation has either a public Dashboard with the owner's Account alone, or staff Accounts and a
-  private one. What is tested:
+  private one. A public name that answers nothing but the pages behind links in emails isn't the Dashboard, and has
+  conditions of its own ([ADR 0171](../architecture/decisions/0171-links-in-emails-without-an-account.md) §9). What is tested:
   - **With 0.2.14,** the installer's own tests, with stand-ins for Cloudflare and for the certificate
     authority: an installation that is recorded as public goes on through every way in, and a restore opens at
     exactly its names. Another name, a private installation that becomes public, a private one's backup restored
@@ -514,6 +515,9 @@ security fixes from the maintainer's private register.
 - **0.2.19 is the fullest release.** If it is too full, Roster moves to 0.2.20, together with what it needs from
   Core: messages from modules, the look of emails, the contact, and the name and logos. The releases after it keep
   their numbers.
+- **Links in emails** come with 0.2.20, and with 0.2.21 at the latest, so that the rehearsal and the independent test
+  have them. If one of these releases is too full, the links give way first, before keyholder recovery and the end of
+  the owner's bypass.
 - **Four tasks come before something they need by their own entries.** Two are only cut into independent
   parts. Two need a decision first, and nothing of them is built before it is accepted:
 
