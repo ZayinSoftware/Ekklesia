@@ -84,7 +84,14 @@ export interface ModuleOffer extends IntroducedModule, ApprovedPackage {
 export type FoundModule =
   | ModuleOffer
   | (IntroducedModule & { readonly state: "needs-module"; readonly needs: readonly NamedModule[] })
-  | (IntroducedModule & { readonly state: "needs-platform" });
+  | (IntroducedModule & { readonly state: "needs-platform" | "needs-release" });
+
+/** A module that an update of the system left behind, since none of its versions ran on the new one. It
+ * waits for one that does. */
+export interface LeftModule extends IntroducedModule {
+  /** The version that was found since, which its update installs; or what that one waits for. */
+  readonly found: FoundModule | null;
+}
 
 export type ModuleChangeVerb = "install" | "update" | "remove" | "restart";
 
@@ -106,7 +113,9 @@ export interface ModuleInstaller {
   /** Whether the viewer may. */
   readonly owner: boolean;
   readonly installed: readonly InstalledModule[];
+  /** The other ones, but for those that are `left`. */
   readonly found: readonly FoundModule[];
+  readonly left: readonly LeftModule[];
   /** The last look, and the last one that could ask about every module; `null` before the first. */
   readonly lookedAt: string | null;
   readonly completeAt: string | null;
@@ -226,13 +235,21 @@ function parseFound(value: unknown): FoundModule {
       });
     }
     case "needs-platform":
+    case "needs-release": {
+      const { introduction, rest } = introduced(value, ["state"]);
       return Object.freeze({
-        ...introduced(value, ["state"]).introduction,
-        state: "needs-platform",
+        ...introduction,
+        state: oneOf(["needs-platform", "needs-release"] as const, rest.state),
       });
+    }
     default:
       throw invalid();
   }
+}
+
+function parseLeft(value: unknown): LeftModule {
+  const { introduction, rest } = introduced(value, ["found"]);
+  return Object.freeze({ ...introduction, found: orNull(parseFound, rest.found) });
 }
 
 export function parseModuleRequest(value: unknown): ModuleRequest {
@@ -264,6 +281,7 @@ export function parseModuleInstaller(value: unknown): ModuleInstaller {
     "completeAt",
     "found",
     "installed",
+    "left",
     "lookedAt",
     "open",
     "owner",
@@ -273,6 +291,7 @@ export function parseModuleInstaller(value: unknown): ModuleInstaller {
     completeAt: orNull(time, given.completeAt),
     found: list(parseFound, given.found),
     installed: list(parseInstalled, given.installed),
+    left: list(parseLeft, given.left),
     lookedAt: orNull(time, given.lookedAt),
     open: orNull(parseModuleRequest, given.open),
     owner: flag(given.owner),

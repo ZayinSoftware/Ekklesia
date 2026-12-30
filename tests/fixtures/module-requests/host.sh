@@ -4,11 +4,15 @@
 # A module here is a directory whose files say how it behaves:
 #   ekklesia.package.json  its identity, `<id> <version> <target>`
 #   description.json       what the image's `describe-module-package` says of it
-#   suits                  `no` when it is made for a newer platform
+#   needs                  `newer` or `older` when it is made for another platform
+#   refused-by             the images that don't run it, one a line: another release of the platform's
 #   requires               the modules it needs, `<id>` or `<id> <exact version>` each
 #   migrations             its migrations, `<identity>@<SHA-256>` each
 #   refused                the image's verifier refuses it
-#   clashes                the platform's checks refuse it beside the other modules
+#   clashes                the platform's checks refuse it beside the other modules, and name nobody
+#   clashes-with-signage   the same, where Signage is
+#   broken                 the platform's checks refuse it by itself, and not because it doesn't fit
+#   changed                it isn't what was installed any more
 #   does-not-start         the API ends again and again with it
 #   makes-doctor-fail      Doctor fails `module.tables` with it
 #   ends-while-checked     the API ends while Doctor looks at the installation with it
@@ -107,10 +111,20 @@ module_package_command() {
   fi
   echo "A line of Docker's own."
   printf 'identity=%s\n' "$(cat -- "$staging/module/ekklesia.package.json")"
-  printf 'suits=%s\n' "$(cat -- "$staging/module/suits" 2>/dev/null || echo yes)"
-  printf 'module=%s\n' "$(cat -- "$staging/module/description.json")"
+  ! grep -qxF -- "${modules_image:-$image_tag}" "$staging/module/refused-by" 2>/dev/null || echo older >"$staging/module/needs"
+  if [[ -e "$staging/module/needs" ]]; then
+    printf 'suits=no\nneeds=%s\nmodule=%s\n' "$(cat -- "$staging/module/needs")" "$(module_introduction "$staging/module")"
+  else
+    printf 'suits=yes\nmodule=%s\n' "$(cat -- "$staging/module/description.json")"
+  fi
 }
+validate_module_set() {
+  printf 'image validate-modules %s\n' "${1#"$WORK/"}" >>"$WORK/calls"
+  host_validate "$1"
+}
+installed_module_check() { [[ ! -e "$state_directory/modules/$1/changed" ]]; }
 module_package_identity() { cat -- "$1/ekklesia.package.json"; }
+module_introduction() { sed -E 's/,"target".*$/}/' "$1/description.json"; }
 
 # --- Compose ---
 
@@ -119,7 +133,6 @@ compose() {
   [[ "$1" != run && "$1" != stop && "$1" != up ]] || printf 'compose %s\n' "$*" >>"$WORK/calls"
   case "$*" in
   "run --rm --no-deps -T migrations") host_plan "$storage" ;;
-  *" core/dist/cli/validate-modules.js") [[ -z "$(find "$storage" -name clashes -print -quit)" ]] ;;
   *" core/dist/cli/doctor.js --failures") host_doctor ;;
   *" core/dist/cli/apply-migrations.js "*) host_apply "${@:8}" ;;
   *" core/dist/cli/permission-records.js --active --module "*)
@@ -239,21 +252,33 @@ host_pending() {
     grep -vxFf "$WORK/applied" "$file" || true
   done
 }
-host_plan() {
-  local module needed version migration
+# host_validate <module storage>: as the image's own validate-modules says it: every module that the image doesn't
+# run and every requirement that isn't met, by id; or that they clash, which names nobody.
+host_validate() {
+  local module id refused=0
   for module in "$1"/*/; do
-    [[ -f "$module/requires" ]] || continue
-    while read -r needed version; do
-      [[ -d "$1/$needed" ]] || {
-        echo "[MODULE_DEPENDENCY_MISSING] $(basename -- "$module"): Required module ${needed} is not installed."
-        return 1
-      }
-      [[ -z "$version" || "$(awk '{ print $2 }' "$1/$needed/ekklesia.package.json")" == "$version" ]] || {
-        echo "[MODULE_DEPENDENCY_INCOMPATIBLE] $(basename -- "$module"): Required module ${needed} is another version."
-        return 1
-      }
-    done <"$module/requires"
+    [[ -d "$module" ]] || continue
+    id="$(basename -- "$module")"
+    ! grep -qxF -- "${modules_image:-$image_tag}" "$module/refused-by" 2>/dev/null || {
+      echo "[MODULE_PLATFORM_INCOMPATIBLE] ${id} (compatibility.platform): ${id} requires another platform."
+      refused=1
+    }
+    [[ ! -e "$module/broken" ]] || {
+      echo "[MODULE_MANIFEST_INVALID] ${id} (name): Invalid input: expected string."
+      refused=1
+    }
   done
+  host_requirements "$1" || refused=1
+  [[ -z "$(find "$1" -name clashes -print -quit)" ]] &&
+    { [[ ! -d "$1/signage" ]] || [[ -z "$(find "$1" -name clashes-with-signage -print -quit)" ]]; } || {
+    echo "[PERMISSION_DUPLICATE] Two modules declare the same permission."
+    refused=1
+  }
+  return "$refused"
+}
+host_plan() {
+  local migration
+  host_requirements "$1" || return 1
   echo "Migration plan ($(wc -l <"$WORK/applied") applied, $(host_pending "$1" | wc -l) pending, 0 approval-blocked, 0 retained):"
   while IFS= read -r migration; do
     printf -- '- [applied] %s sha256=%s\n' "${migration%%@*}" "${migration##*@}"
@@ -261,6 +286,24 @@ host_plan() {
   while IFS= read -r migration; do
     [[ -z "$migration" ]] || printf -- '- [pending] %s sha256=%s\n' "${migration%%@*}" "${migration##*@}"
   done < <(host_pending "$1")
+}
+host_requirements() {
+  local module needed version unmet=0
+  for module in "$1"/*/; do
+    [[ -f "$module/requires" ]] || continue
+    while read -r needed version; do
+      [[ -d "$1/$needed" ]] || {
+        echo "[MODULE_DEPENDENCY_MISSING] $(basename -- "$module") (dependencies.modules.required.${needed}): Required module ${needed} is not installed."
+        unmet=1
+        continue
+      }
+      [[ -z "$version" || "$(awk '{ print $2 }' "$1/$needed/ekklesia.package.json")" == "$version" ]] || {
+        echo "[MODULE_DEPENDENCY_INCOMPATIBLE] $(basename -- "$module") (dependencies.modules.required.${needed}): ${needed} is another version."
+        unmet=1
+      }
+    done <"$module/requires"
+  done
+  return "$unmet"
 }
 # host_apply [--approve <migration>…] --only-approved: all of them, or none.
 host_apply() {

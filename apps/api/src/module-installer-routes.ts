@@ -18,6 +18,7 @@ import {
   type DiscoveredModule,
   findingModuleId,
   isOpenModuleRequest,
+  type LeftModule,
   type ModuleAccess,
   type ModuleConfigurationStore,
   type ModuleFinding,
@@ -135,8 +136,15 @@ export type FoundModuleView = IntroducedModuleView &
         readonly accessWaits: boolean;
       })
     | { readonly state: "needs-module"; readonly needs: readonly NamedModuleView[] }
-    | { readonly state: "needs-platform" }
+    | { readonly state: "needs-platform" | "needs-release" }
   );
+
+/** A module that an update of the platform left behind, in the version it had (ADR 0176). It waits for one
+ * that suits, and installing that one is its update. */
+export interface LeftModuleView extends IntroducedModuleView {
+  /** The version of it that was found since, or what that one waits for. */
+  readonly found: FoundModuleView | null;
+}
 
 export interface ModuleRequestView {
   readonly id: string;
@@ -155,7 +163,9 @@ export interface ModuleInstallerResponse {
   /** Whether the viewer may change what is installed. */
   readonly owner: boolean;
   readonly installed: readonly InstalledModuleView[];
+  /** The other ones, but for those that are `left`. */
   readonly found: readonly FoundModuleView[];
+  readonly left: readonly LeftModuleView[];
   /** The last look, and the last one that could ask about every module; `null` before the first. */
   readonly lookedAt: string | null;
   readonly completeAt: string | null;
@@ -211,13 +221,36 @@ type ReadyFinding = Extract<ModuleFinding, { readonly state: "ready" }>;
 const isReady = (finding: ModuleFinding): finding is ReadyFinding => finding.state === "ready";
 
 /** The update found for an installed module, while it still replaces the version that is installed. */
-export function moduleUpdate(
+function moduleUpdate(
   findings: ModuleFindings | undefined,
   { id, version }: Pick<DiscoveredModule["manifest"], "id" | "version">,
 ): ReadyFinding | undefined {
   return findings?.modules
     .filter(isReady)
     .find(({ offer }) => offer.module.id === id && offer.replaces === version);
+}
+
+/** The modules that an update of the platform left behind, and that aren't there again: the server looks
+ * again after a change, and until then the ones that are here are as this process has them. */
+function leftModules(
+  findings: ModuleFindings | undefined,
+  installed: ReadonlySet<string>,
+): readonly LeftModule[] {
+  return (findings?.left ?? []).filter(({ id }) => !installed.has(id));
+}
+
+/** How many of the modules on Installed have an update that is ready. */
+export function countModuleUpdates(
+  findings: ModuleFindings | undefined,
+  installed: readonly DiscoveredModule["manifest"][],
+): number {
+  const left = leftModules(findings, new Set(installed.map(({ id }) => id)));
+  return [
+    ...installed.filter((manifest) => moduleUpdate(findings, manifest) !== undefined),
+    ...left.filter(({ id }) =>
+      findings?.modules.some((finding) => isReady(finding) && findingModuleId(finding) === id),
+    ),
+  ].length;
 }
 
 /** The digest from `{ "digest": … }`, and nothing beside it. */
@@ -241,6 +274,7 @@ export function createModuleInstallerRoutes(options: CreateModuleInstallerRoutes
   const manifests = new Map<string, DiscoveredModule["manifest"]>(
     options.snapshot.discoveredModules.map(({ manifest }) => [manifest.id, manifest]),
   );
+  const installedIds: ReadonlySet<string> = new Set(manifests.keys());
   const asking = [
     refuseCrossSite,
     requireTrustedOrigin(options.trustedOrigins),
@@ -253,6 +287,7 @@ export function createModuleInstallerRoutes(options: CreateModuleInstallerRoutes
     const findings = await requests.findings();
     return {
       findings,
+      left: leftModules(findings, installedIds),
       modules: (findings?.modules ?? []).filter(
         (finding) =>
           !manifests.has(findingModuleId(finding)) &&
@@ -260,12 +295,12 @@ export function createModuleInstallerRoutes(options: CreateModuleInstallerRoutes
       ),
     };
   };
-  const namesIn = (modules: readonly ModuleFinding[]) => {
+  const namesIn = (modules: readonly ModuleFinding[], left: readonly LeftModule[]) => {
     const names = new Map(
-      modules.map((finding) => {
-        const { id, name } = isReady(finding) ? finding.offer.module : finding.module;
-        return [id, name];
-      }),
+      [
+        ...left,
+        ...modules.map((finding) => (isReady(finding) ? finding.offer.module : finding.module)),
+      ].map(({ id, name }) => [id, name]),
     );
     // A module that is neither installed nor found is named by its id, as a person would write it.
     return (id: string): NamedModuleView => ({
@@ -399,7 +434,8 @@ export function createModuleInstallerRoutes(options: CreateModuleInstallerRoutes
         };
       }
       case "needs-platform":
-        return { ...introduce(finding.module), state: "needs-platform" };
+      case "needs-release":
+        return { ...introduce(finding.module), state: finding.state };
     }
   };
 
@@ -416,13 +452,13 @@ export function createModuleInstallerRoutes(options: CreateModuleInstallerRoutes
 
   routes.get(MODULE_INSTALLER_PATH, refuseCrossSite, requireManage, async (c) => {
     try {
-      const [available, owner, { findings, modules }, open] = await Promise.all([
+      const [available, owner, { findings, left, modules }, open] = await Promise.all([
         requests.listens(),
         isOwner(getAuthorizedPrincipal(c)),
         found(),
         openRequest(true),
       ]);
-      const named = namesIn(modules);
+      const named = namesIn(modules, left);
       const returning = await options.review.returningHolders(
         new Map(
           (available ? modules.filter(isReady) : []).map(({ offer: { module, returns } }) => [
@@ -431,14 +467,22 @@ export function createModuleInstallerRoutes(options: CreateModuleInstallerRoutes
           ]),
         ),
       );
+      const views = available
+        ? modules.map((finding) => viewOfFinding(finding, returning, named)).sort(byName)
+        : [];
+      const leftIds = new Set(left.map(({ id }) => id));
       return c.json(
         {
           available,
           completeAt: findings?.completeAt ?? null,
-          found: available
-            ? modules.map((finding) => viewOfFinding(finding, returning, named)).sort(byName)
-            : [],
+          found: views.filter(({ id }) => !leftIds.has(id)),
           installed: await installed(available ? findings : undefined, named),
+          left: left
+            .map((module) => ({
+              ...introduce(module),
+              found: views.find(({ id }) => id === module.id) ?? null,
+            }))
+            .sort(byName),
           lookedAt: findings?.lookedAt ?? null,
           open: open === undefined ? null : viewOfRequest(open.id, open.status, named),
           owner,
@@ -454,9 +498,11 @@ export function createModuleInstallerRoutes(options: CreateModuleInstallerRoutes
     const id = c.req.param("id");
     try {
       const status = await requests.told(id);
-      return status === undefined
-        ? c.json({ code: "NOT_FOUND" }, 404)
-        : c.json(viewOfRequest(id, status, namesIn((await found()).modules)), 200);
+      if (status === undefined) {
+        return c.json({ code: "NOT_FOUND" }, 404);
+      }
+      const { left, modules } = await found();
+      return c.json(viewOfRequest(id, status, namesIn(modules, left)), 200);
     } catch {
       return c.json({ code: "MODULE_INSTALLER_READ_FAILED" }, 503);
     }
@@ -551,16 +597,26 @@ export function createModuleInstallerRoutes(options: CreateModuleInstallerRoutes
         );
   });
 
-  const askAboutInstalled = (c: Context, verb: "remove" | "restart", module: string) =>
-    manifests.has(module)
-      ? inTurn(() => ask(c, { module, verb }), c)
-      : c.json({ code: "MODULE_NOT_INSTALLED" }, 404);
-  routes.post(`${MODULE_PATH}/remove`, ...asking, requireOwner, (c) =>
-    askAboutInstalled(c, "remove", c.req.param("moduleId")),
-  );
-  routes.post(`${MODULE_PATH}/restart`, ...asking, requireManage, (c) =>
-    askAboutInstalled(c, "restart", c.req.param("moduleId")),
-  );
+  const askAbout = (c: Context, request: ModuleRequest, isThere: () => Promise<boolean>) =>
+    inTurn(
+      async () =>
+        (await isThere()) ? ask(c, request) : c.json({ code: "MODULE_NOT_INSTALLED" }, 404),
+      c,
+    );
+  routes.post(`${MODULE_PATH}/remove`, ...asking, requireOwner, (c) => {
+    const module = c.req.param("moduleId");
+    // One that an update left behind isn't waited for any more.
+    return askAbout(
+      c,
+      { module, verb: "remove" },
+      async () =>
+        manifests.has(module) || (await found()).left.some((waiting) => waiting.id === module),
+    );
+  });
+  routes.post(`${MODULE_PATH}/restart`, ...asking, requireManage, (c) => {
+    const module = c.req.param("moduleId");
+    return askAbout(c, { module, verb: "restart" }, async () => manifests.has(module));
+  });
 
   return routes;
 }

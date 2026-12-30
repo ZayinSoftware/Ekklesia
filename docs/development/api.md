@@ -828,13 +828,13 @@ nothing: it leaves this server a request, and reads what the server says
 
 | Route | Who | What it does |
 | --- | --- | --- |
-| `GET /api/v1/module-installer` | `core.modules.lifecycle.manage` | `installed`; `found`, the other modules of the last look; `lookedAt` and `completeAt`; `open`, what the server is doing; `available`, whether it listens; `owner`, whether the viewer may install and remove |
+| `GET /api/v1/module-installer` | `core.modules.lifecycle.manage` | `installed`; `found`, the other modules of the last look; `left`, those that an update of the platform left behind; `lookedAt` and `completeAt`; `open`, what the server is doing; `available`, whether it listens; `owner`, whether the viewer may install and remove |
 | `GET …/requests/<id>` | the same | Where one request stands: `waiting`, `working` with its `step`, `done`, or `failed` with a `reason` and what is `blockedBy` |
 | `POST …/look` | the same | Looks for releases now. One that is open already is answered instead of a second |
 | `POST …/modules/<id>/restart` | the same | Starts the API again, after a module was turned on or off with `PUT /api/v1/module-lifecycle/<id>/enabled` |
-| `POST …/modules/<id>/install` | a platform owner | `{"digest"}`: installs exactly the offer with that digest, which `found` gave |
+| `POST …/modules/<id>/install` | a platform owner | `{"digest"}`: installs exactly the offer with that digest, which `found` gave, or the `found` of one that is `left` |
 | `POST …/modules/<id>/update` | a platform owner | `{"digest"}`: updates to exactly the offer with that digest, which the module's `update` gave |
-| `POST …/modules/<id>/remove` | a platform owner | Removes the module and keeps its data |
+| `POST …/modules/<id>/remove` | a platform owner | Removes the module and keeps its data. One that is `left` isn't waited for any more |
 
 Each `POST` needs a trusted `Origin`, answers `202` with the request's `id`, and is refused with:
 
@@ -856,6 +856,12 @@ Each `POST` needs a trusted `Origin`, answers `202` with the request's `id`, and
 - `accessReturns` and `accessWaits`, of one that isn't installed: whether whoever could use it before it
   was removed can again (`all`, `part` or `none`), by what its new release declares; and whether some of
   its access will wait then ([who can use a module](authorization.md)).
+
+**What a module that isn't installed waits for:** `ready` is one that can be installed now. `needs-module`
+names what has to be there first. `needs-platform` is one whose newest release needs a newer platform, and
+`needs-release` one whose newest was made for older ones, so it needs a release of its own. A module in `left`
+([ADR 0176](../architecture/decisions/README.md)) has the version it had, and in `found` the same of its
+newest release, or `null` when nothing was found. It never is in the other `found` too.
 
 **How it is asked.** `EKKLESIA_MODULE_REQUESTS_DIR` holds `asked`, where a request is an empty file whose
 name is all of it, and `told`, which only root writes. The request is recorded first, as

@@ -26,7 +26,7 @@ import {
   getAuthorizedPrincipal,
   requirePermission,
 } from "./authorization-middleware.js";
-import { moduleUpdate } from "./module-installer-routes.js";
+import { countModuleUpdates } from "./module-installer-routes.js";
 
 export const DASHBOARD_SETTINGS_PATH = "/api/v1/dashboard/settings";
 
@@ -149,10 +149,10 @@ export function createDashboardSettingsRoutes(options: CreateDashboardSettingsRo
     if (requests === undefined || !(await requests.listens())) {
       return 0;
     }
-    const findings = await requests.findings();
-    return options.snapshot.discoveredModules.filter(
-      ({ manifest }) => moduleUpdate(findings, manifest) !== undefined,
-    ).length;
+    return countModuleUpdates(
+      await requests.findings(),
+      options.snapshot.discoveredModules.map(({ manifest }) => manifest),
+    );
   };
 
   /** What can't be read is no reason to have no navigation. System says that it can't be. */

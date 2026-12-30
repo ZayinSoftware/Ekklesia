@@ -103,21 +103,35 @@ export interface ModuleOffer {
  *
  * - `ready`: it can be installed, or updated, now; `digest` is the SHA-256 of the offer's kept bytes;
  * - `needs-platform`: its newest release needs a newer platform, and no other one suits;
+ * - `needs-release`: its releases were all made for older platforms, so it needs one for this platform;
  * - `needs-module`: it needs another module, or another version of one, first.
  *
  * A module with nothing to say, such as an installed one that is current, isn't listed.
  */
 export type ModuleFinding =
   | { readonly state: "ready"; readonly digest: string; readonly offer: ModuleOffer }
-  | { readonly state: "needs-platform"; readonly module: ModuleIntroduction }
+  | {
+      readonly state: "needs-platform" | "needs-release";
+      readonly module: ModuleIntroduction;
+    }
   | { readonly state: "needs-module"; readonly module: ModuleDescription };
+
+/**
+ * A module that an update of the platform left behind, since none of its versions suited the new one
+ * (ADR 0176): it isn't installed, and its data waits for a version that suits. In the version it had.
+ */
+export interface LeftModule extends ModuleIntroduction {
+  readonly icon?: ModuleNavigationIcon;
+}
 
 export interface ModuleFindings {
   readonly format: typeof MODULE_OFFER_FORMAT;
-  /** The last look, and the last one that could ask about every module: the same when it went well. */
-  readonly lookedAt: string;
+  /** The last look, and the last one that could ask about every module: the same when it went well.
+   * `null` before the first. */
+  readonly lookedAt: string | null;
   readonly completeAt: string | null;
   readonly modules: readonly ModuleFinding[];
+  readonly left: readonly LeftModule[];
 }
 
 export const MODULE_REQUEST_VERBS = Object.freeze([
@@ -274,6 +288,15 @@ function readIntroductionFields(given: Readonly<Record<string, unknown>>): Modul
 const readIntroduction: Read<ModuleIntroduction> = (value) =>
   readIntroductionFields(record(value, INTRODUCTION_KEYS, ["description"]));
 
+const readLeft: Read<LeftModule> = (value) => {
+  const given = record(value, INTRODUCTION_KEYS, ["description", "icon"]);
+  return {
+    ...readIntroductionFields(given),
+    // It was made for an older platform, and may have an icon this one can't draw.
+    ...(isModuleNavigationIcon(given.icon) ? { icon: given.icon } : {}),
+  };
+};
+
 const readAccess: Read<ModuleAccess> = (value) => {
   const kind = (value as { readonly kind?: unknown } | null)?.kind;
   if (kind === "module") {
@@ -349,7 +372,7 @@ const readFinding: Read<ModuleFinding> = (value) => {
     const given = record(value, ["state", "digest", "offer"]);
     return { state, digest: digest(given.digest), offer: readOffer(given.offer) };
   }
-  if (state === "needs-platform") {
+  if (state === "needs-platform" || state === "needs-release") {
     return { state, module: readIntroduction(record(value, ["state", "module"]).module) };
   }
   if (state === "needs-module") {
@@ -363,18 +386,22 @@ export function parseModuleOffer(text: string): ModuleOffer | undefined {
   return readDocument(text, MODULE_FINDINGS_MAX_BYTES, readOffer);
 }
 
+const eachOnce = (ids: readonly string[]): boolean => new Set(ids).size === ids.length;
+
 /** What the last look found; `undefined` when the document is not whole and valid, or names a module
- * twice. */
+ * twice. An installer from before modules could be left behind doesn't say that none was. */
 export function parseModuleFindings(text: string): ModuleFindings | undefined {
   return readDocument(text, MODULE_FINDINGS_MAX_BYTES, (value) => {
-    const given = record(value, ["format", "lookedAt", "completeAt", "modules"]);
+    const given = record(value, ["format", "lookedAt", "completeAt", "modules"], ["left"]);
     const modules = listOf(readFinding)(given.modules);
-    return new Set(modules.map(findingModuleId)).size === modules.length
+    const left = given.left === undefined ? [] : listOf(readLeft)(given.left);
+    return eachOnce(modules.map(findingModuleId)) && eachOnce(left.map(({ id }) => id))
       ? {
           format: readFormat(given.format),
-          lookedAt: instant(given.lookedAt),
+          lookedAt: nullable(instant)(given.lookedAt),
           completeAt: nullable(instant)(given.completeAt),
           modules,
+          left,
         }
       : unreadable();
   });

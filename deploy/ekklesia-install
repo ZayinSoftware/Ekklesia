@@ -69,6 +69,7 @@
 # claims:taken (a takeover in charge, still isolated), claims-stop:containers, :locked, :noted and :recorded
 # (a server stopping because another is in charge),
 # module-change:opened, :stopped, :changed, :migrated, :started, :recording, :undoing and :undone,
+# modules-places:update and :out (each module an update of the platform brings along, or leaves behind),
 # and tunnel:provisioned (a managed tunnel's client finished, its connector token not yet stored).
 # EKKLESIA_INSTALL_FAULT=cloudflare:<point> kills a managed tunnel's API client at one of its own points
 # instead (deploy/scripts/cloudflare-tunnel.mjs), such as cloudflare:tunnel:answered.
@@ -10945,8 +10946,8 @@ fetch_modules() {
 inputs_modules() { printf '%s\n' "${module_pins[@]}" | digest_of; }
 
 # module_package_command <command> <packages> <staging> <arguments...>: one of the image's own commands
-# for module packages (core/dist/cli), alone: no network, no capability, a read-only root, and nothing
-# of the installation. It reads /package, and writes only /staging.
+# for module packages (core/dist/cli), or of the release's in hand (modules_for), alone: no network, no
+# capability, a read-only root, and nothing of the installation. It reads /package, and writes only /staging.
 module_package_command() {
   local command="$1" packages="$2" staging="$3"
   shift 3
@@ -10955,7 +10956,7 @@ module_package_command() {
     --cap-drop ALL --security-opt no-new-privileges \
     -e EKKLESIA_MODULE_VERIFIER_SCRATCH_DIR=/run/ekklesia-verifier \
     -v "$packages:/package:ro" -v "$staging:/staging" \
-    --entrypoint node "$image_tag" "core/dist/cli/${command}.js" "$@"
+    --entrypoint node "${modules_image:-$image_tag}" "core/dist/cli/${command}.js" "$@"
 }
 
 # module_package_identity <directory>: an extracted package's own `<id> <version> <target>`, from its
@@ -30720,7 +30721,7 @@ readonly MODULE_FREE_KILOBYTES=$((512 * 1024))
 module_requests_directory() { printf '%s/module-requests' "$state_directory"; }
 module_asked_directory() { printf '%s/asked' "$(module_requests_directory)"; }
 module_told_directory() { printf '%s/told' "$(module_requests_directory)"; }
-module_offers_directory() { printf '%s/module-offers' "$state_directory"; }
+module_offers_directory() { printf '%s' "${modules_kept:-${state_directory}/module-offers}"; }
 module_looked_file() { printf '%s/looked' "$(module_offers_directory)"; }
 # The door: `closed` while a change is not decided, where the API can only read; and what the API answers
 # it with once every module has started.
@@ -30734,6 +30735,14 @@ module_change_file() { printf '%s/module-change.journal' "$state_directory"; }
 # The migrations approved with the change, `<identity>@<SHA-256>` each.
 module_approved_file() { printf '%s/approved' "$(module_change_directory)"; }
 recorded_module_change() { marker_get "$(module_change_file)" "$1"; }
+
+# modules_for <directory> <checkout> <commit> <image>: from here on in this run, modules are looked for, checked
+# and offered for that release of the platform, by its own catalog and its own image, and what is found is kept in that
+# directory of root's (--- The modules with another release of the platform ---). Without it, for the installed one.
+modules_kept="" modules_checkout="" modules_revision="" modules_image=""
+modules_for() { modules_kept="$1" modules_checkout="$2" modules_revision="$3" modules_image="$4" modules_unfit=(); }
+# `<module> <version>`: known not to work with that release, whatever both say of themselves (ADR 0176 §4).
+declare -A modules_unfit=()
 
 # --- Step: module-requests ---
 
@@ -31094,21 +31103,27 @@ tell_module_refusal() {
 installed_module_pin() { sed -n 's/^pin=//p' "$(modules_file)" | ID="$1" awk '$1 == ENVIRON["ID"]'; }
 installed_module_version() { installed_module_pin "$1" | awk '{ print $2 }'; }
 
-# write_modules_without <id> [<pin> <SHA-256 of its ekklesia.package.json>]: the modules record without
-# that module, or with it as given, last; then the step's own marker and the record's line, which name
-# the pins. Interrupted, it is written again whole.
-write_modules_without() {
-  local id="$1" pin content="" count=0
+# write_modules_changed [<id> <pin or empty> <SHA-256 of its ekklesia.package.json or empty>]...: the
+# modules record without each of these modules, or with it as given, last; then the step's own marker and
+# the record's line, which name the pins. Interrupted, it is written again whole.
+write_modules_changed() {
+  local pin id content="" added="" count=0 changed=" "
+  while (($# > 0)); do
+    id="$1"
+    changed+="${id} "
+    if [[ -n "$2" ]]; then
+      added+="pin=${2}"$'\n'"package=${id} ${3}"$'\n'
+      count=$((count + 1))
+    fi
+    shift 3
+  done
   read_recorded_packages
   while IFS= read -r pin; do
-    [[ -n "$pin" && "${pin%% *}" != "$id" ]] || continue
+    [[ -n "$pin" && "$changed" != *" ${pin%% *} "* ]] || continue
     content+="pin=${pin}"$'\n'"package=${pin%% *} $(recorded_digest_of "${pin%% *}")"$'\n'
     count=$((count + 1))
   done < <(sed -n 's/^pin=//p' "$(modules_file)")
-  if [[ -n "${2-}" ]]; then
-    content+="pin=${2}"$'\n'"package=${id} ${3}"$'\n'
-    count=$((count + 1))
-  fi
+  content+="$added"
   printf 'selection=%s\n%s' "$count" "$content" | write_file "$(modules_file)" 600 root:root
   mapfile -t module_pins < <(sed -n 's/^pin=//p' "$(modules_file)")
   mark_step modules "$(inputs_modules)"
@@ -31136,41 +31151,59 @@ refresh_record_step() {
 
 # --- What a set of modules would be ---
 
-# module_set <without> [<directory of the module to put in its place>]: a directory with every installed
-# module but that one, and what takes its place. Never module storage itself, and never written to by
-# what is given it.
+# module_set <set> [<module>=[<directory>]]...: a directory with every installed module but these, and
+# what takes the place of each: the module in that directory, or nothing. Never module storage itself, and
+# never written to by what is given it.
 module_set_directory() { printf '%s/set' "$(module_change_directory)"; }
 module_set() {
-  local set entry
-  set="$(module_set_directory)"
-  rm -rf -- "$set"
-  install -d -m 755 -o root -g root -- "$(module_change_directory)" "$set"
+  local set="$1" change entry id
+  local -A places=()
+  shift
+  for change in "$@"; do places["${change%%=*}"]="${change#*=}"; done
+  rm -rf -- "${set:?}"
+  [[ -d "${set%/*}" ]] || install -d -m 755 -o root -g root -- "${set%/*}"
+  install -d -m 755 -o root -g root -- "$set"
   while IFS= read -r entry; do
-    [[ -n "$entry" && "$entry" != "$1" ]] || continue
+    [[ -n "$entry" && -z "${places[$entry]+set}" ]] || continue
     cp -a -- "$state_directory/modules/$entry" "$set/$entry" || return 1
   done < <(module_storage_listing)
-  [[ -z "${2-}" ]] || cp -a -- "$2" "$set/$1"
+  for id in "${!places[@]}"; do
+    [[ -z "${places[$id]}" ]] || cp -a -- "${places[$id]}" "$set/$id" || return 1
+  done
 }
 
-# in_module_set <service> <arguments...>: a one-off container of that service, with that set in place of
-# module storage. Compose takes the caller's variable before its env file's.
+# in_module_set <set> <service> <arguments...>: a one-off container of that service, with that set in place
+# of module storage, from the image of the release in hand (modules_for). Compose takes the caller's
+# variables before its env file's.
 in_module_set() {
-  local service="$1"
-  shift
-  EKKLESIA_MODULES_HOST_DIR="$(module_set_directory)" compose run --rm --no-deps -T "$service" "$@" 2>&1
+  local set="$1" service="$2"
+  shift 2
+  local -x EKKLESIA_MODULES_HOST_DIR="$set" EKKLESIA_IMAGE="${modules_image:-$image_tag}"
+  compose run --rm --no-deps -T "$service" "$@" 2>&1
 }
 
-# plan_module_set <module>: what the set means for the database, by the owner role's read-only plan,
-# which reads no module's code. Sets `module_plan` to `clean`, with `module_migrations` the module's
-# migrations it would apply, each `<identity>@<SHA-256>`; or to `needs`, with `module_blocked` the module
-# whose requirements the set does not meet. Fails when neither can be said.
+# validate_module_set <set>: the checks that the image starts with, or the release's in hand (modules_for), on that
+# set. They load what each module says of its tables, and that may be a package nobody has approved. So they are
+# alone with the set, as module_package_command is with a package: no network, no capability, a read-only root, and
+# nothing of the installation, neither its files nor its credentials.
+validate_module_set() {
+  docker run --rm --network none --read-only --tmpfs /tmp:rw,nosuid,nodev,noexec,size=64m \
+    --cap-drop ALL --security-opt no-new-privileges \
+    -e EKKLESIA_MODULES_DIR=/modules -v "$1:/modules:ro" \
+    --entrypoint node "${modules_image:-$image_tag}" core/dist/cli/validate-modules.js 2>&1
+}
+
+# plan_module_set <module>: what the set of a change means for the database, by the owner role's
+# read-only plan, which reads no module's code. Sets `module_plan` to `clean`, with `module_migrations` the
+# module's migrations it would apply, each `<identity>@<SHA-256>`; or to `needs`, with `module_blocked` the
+# module whose requirements the set does not meet. Fails when neither can be said.
 module_plan=""
 module_blocked=""
 module_migrations=()
 plan_module_set() {
   local output status=0 line identity
   module_plan="" module_blocked="" module_migrations=()
-  output="$(in_module_set migrations)" || status=$?
+  output="$(in_module_set "$(module_set_directory)" migrations)" || status=$?
   printf '%s\n' "$output" >"$state_directory/logs/module-plan.log"
   if ((status != 0)); then
     module_blocked="$(sed -n -E 's/^\[MODULE_(DEPENDENCY|CAPABILITY)_(MISSING|INCOMPATIBLE)\] ([a-z0-9-]+)[ :].*/\3/p' <<<"$output" | sed -n 1p)"
@@ -31198,10 +31231,13 @@ plan_module_set() {
 # --- Looking for releases ---
 
 # module_catalog: `<module id> <repository>` for each module of the installed revision's reviewed
-# catalog. The service's own copy of `deploy` is that revision's; a checkout is asked for it by commit.
+# catalog, or of the release's in hand (modules_for), whose checkout was verified. The service's own copy of
+# `deploy` is that revision's; a checkout is asked for it by commit.
 module_catalog() {
   local catalog
-  if [[ -f "$checkout/.tree" ]]; then
+  if [[ -n "$modules_checkout" ]]; then
+    catalog="$(cat -- "$modules_checkout/deploy/module-catalog")" || return 1
+  elif [[ -f "$checkout/.tree" ]]; then
     catalog="$(cat -- "$checkout/deploy/module-catalog")" || return 1
   else
     catalog="$(git -c safe.directory="$checkout" -C "$checkout" show "$(recorded_composition revision):deploy/module-catalog" 2>/dev/null)" || return 1
@@ -31216,7 +31252,7 @@ module_targets() {
 }
 
 # module_platform: which platform an offer was made for: another one's offers are never used.
-module_platform() { recorded_composition revision; }
+module_platform() { if [[ -n "$modules_revision" ]]; then printf '%s' "$modules_revision"; else recorded_composition revision; fi; }
 
 prerelease_modules() {
   [[ "$(recorded_composition kind)" == development || "$(recorded_composition installed-as-prerelease)" == true ]]
@@ -31245,10 +31281,11 @@ newest_module_versions() {
 }
 
 # module_fetch <module> <repository>: the module's newest release that suits, verified and kept with
-# what its package says of itself; and, when none does, what introduces the newest that needs a newer
-# platform. Dies when it cannot be said, and what was kept stays.
+# what its package says of itself; and, when none does, what introduces the newest, and whether it needs a
+# newer platform (`later.json`) or was made for older ones (`older.json`). Dies when it cannot be said, and
+# what was kept stays.
 module_fetch() {
-  local id="$1" repository="$2" kept next installed versions version target file status output identity prerelease later="" tried=0
+  local id="$1" repository="$2" kept next installed versions version target file status output identity prerelease other="" needs tried=0
   kept="$(module_offers_directory)/${id}"
   next="$(module_offers_directory)/.${id}.next"
   installed="$(installed_module_version "$id")"
@@ -31300,7 +31337,9 @@ module_fetch() {
       continue
     }
     if [[ "$(sed -n 's/^suits=//p' <<<"$output")" != yes ]]; then
-      [[ -n "$later" ]] || later="$(sed -n 's/^module=//p' <<<"$output")"
+      [[ -z "$other" ]] || continue
+      other="$(sed -n 's/^module=//p' <<<"$output")"
+      needs="$(sed -n 's/^needs=//p' <<<"$output")"
       continue
     fi
     # Module storage is root's, and readable by the API's user: this is what is put there.
@@ -31318,51 +31357,67 @@ module_fetch() {
   done
   # Nothing suits: what was offered before is not any more.
   rm -rf -- "$next" "$kept"
-  [[ -n "$later" ]] || return 0
+  [[ -n "$other" ]] || return 0
   install -d -m 700 -o root -g root -- "$kept"
-  printf '%s\n' "$later" | write_file "$kept/later.json" 600 root:root
-  say "Module ${id}'s newest release needs a newer platform."
+  if [[ "$needs" == older ]]; then
+    printf '%s\n' "$other" | write_file "$kept/older.json" 600 root:root
+    say "Module ${id} has no release for this platform yet: its newest was made for older ones."
+  else
+    printf '%s\n' "$other" | write_file "$kept/later.json" 600 root:root
+    say "Module ${id}'s newest release needs a newer platform."
+  fi
+}
+
+# module_offer_content <module> [<identity>@<SHA-256>]...: the offer of the version kept of that module, with
+# its own of these migrations, which a plan says would be applied.
+module_offer_content() {
+  local id="$1" kept installed migration migrations="" permission returns=""
+  shift
+  kept="$(module_offers_directory)/${id}"
+  installed="$(installed_module_version "$id")"
+  for migration in "$@"; do
+    [[ "${migration%%:*}" == "$id" ]] || continue
+    migrations+="${migrations:+,}{\"id\":\"${migration%%@*}\",\"sha256\":\"${migration##*@}\"}"
+  done
+  if [[ -z "$installed" && -f "$(module_access_file "$id")" ]]; then
+    while IFS= read -r permission; do returns+="${returns:+,}\"${permission}\""; done <"$(module_access_file "$id")"
+  fi
+  printf '{"format":1,"module":%s,"repository":"%s","sha256":"%s","prerelease":%s,"replaces":%s,"migrations":[%s],"returns":[%s]}\n' \
+    "$(cat -- "$kept/description.json")" "$(marker_get "$kept/release" repository)" "$(marker_get "$kept/release" sha256)" \
+    "$(marker_get "$kept/release" prerelease)" "$(json_or_null "$installed")" "$migrations" "$returns"
 }
 
 # module_finding <module>: what is told of it (module-offer.ts, ModuleFinding), from what is kept and
 # what is installed now, or nothing. Writes the offer, whose bytes' SHA-256 the owner approves. Fails
 # when it cannot be said.
 module_finding() {
-  local id="$1" kept installed version description migration migrations="" replaces permission returns=""
+  local id="$1" kept installed version said
   kept="$(module_offers_directory)/${id}"
   installed="$(installed_module_version "$id")"
   rm -f -- "$kept/offer.json"
   version="$(marker_get "$kept/release" version)"
   if [[ -n "$version" && "$(marker_get "$kept/release" platform)" == "$(module_platform)" ]] &&
     { [[ -z "$installed" ]] || [[ "$(version_order "$version" "$installed")" == 1 ]]; }; then
-    module_set "$id" "$kept/module" && plan_module_set "$id" || return 1
-    description="$(cat -- "$kept/description.json")"
+    module_set "$(module_set_directory)" "${id}=${kept}/module" && plan_module_set "$id" || return 1
     if [[ "$module_plan" == needs ]]; then
-      printf '{"state":"needs-module","module":%s}' "$description"
+      printf '{"state":"needs-module","module":%s}' "$(cat -- "$kept/description.json")"
       return 0
     fi
-    for migration in "${module_migrations[@]}"; do
-      migrations+="${migrations:+,}{\"id\":\"${migration%%@*}\",\"sha256\":\"${migration##*@}\"}"
-    done
-    replaces="$(json_or_null "$installed")"
-    if [[ -z "$installed" && -f "$(module_access_file "$id")" ]]; then
-      while IFS= read -r permission; do returns+="${returns:+,}\"${permission}\""; done <"$(module_access_file "$id")"
-    fi
-    printf '{"format":1,"module":%s,"repository":"%s","sha256":"%s","prerelease":%s,"replaces":%s,"migrations":[%s],"returns":[%s]}\n' \
-      "$description" "$(marker_get "$kept/release" repository)" "$(marker_get "$kept/release" sha256)" \
-      "$(marker_get "$kept/release" prerelease)" "$replaces" "$migrations" "$returns" | write_file "$kept/offer.json" 600 root:root
+    module_offer_content "$id" "${module_migrations[@]}" | write_file "$kept/offer.json" 600 root:root
     printf '{"state":"ready","digest":"%s","offer":%s}' "$(sha256sum -- "$kept/offer.json" | awk '{ print $1 }')" \
       "$(cat -- "$kept/offer.json")"
     return 0
   fi
-  [[ ! -f "$kept/later.json" ]] ||
-    printf '{"state":"needs-platform","module":%s}' "$(cat -- "$kept/later.json")"
+  for said in later:needs-platform older:needs-release; do
+    [[ ! -f "$kept/${said%%:*}.json" ]] ||
+      printf '{"state":"%s","module":%s}' "${said#*:}" "$(cat -- "$kept/${said%%:*}.json")"
+  done
 }
 
 # tell_module_findings: every module's finding, made again. Fails when one could not be; the others are
 # told all the same.
 tell_module_findings() {
-  local entry id finding findings="" problem=0 looked complete listed catalog=()
+  local entry id finding findings="" left="" problem=0 looked complete listed catalog=()
   listed="$(module_catalog)" || return 1
   # Read whole first: what is run for one module would read the rest of a list it is given.
   mapfile -t catalog <<<"$listed"
@@ -31378,11 +31433,21 @@ tell_module_findings() {
     # What a removal kept is over once the module is there again.
     [[ -z "$(installed_module_pin "$id")" ]] || module_change_open || rm -f -- "$(module_access_file "$id")"
   done
+  # What an update of the platform left behind waits until it is there again.
+  for entry in "$(modules_left_directory)"/*; do
+    id="${entry##*/}"
+    [[ -f "$entry" && "$id" =~ ^${MODULE_ID_WORDS}$ ]] || continue
+    if [[ -z "$(installed_module_pin "$id")" ]]; then
+      left+="${left:+,}$(cat -- "$entry")"
+    else
+      module_change_open || rm -f -- "$entry"
+    fi
+  done
   looked="$(marker_get "$(module_looked_file)" at)"
   complete="$(marker_get "$(module_looked_file)" complete)"
-  [[ -z "$looked" ]] ||
-    printf '{"format":1,"lookedAt":"%s","completeAt":%s,"modules":[%s]}\n' "$looked" "$(json_or_null "$complete")" \
-      "$findings" | write_file "$(module_told_directory)/modules.json" 640 0:1000
+  [[ -z "${looked}${left}" ]] ||
+    printf '{"format":1,"lookedAt":%s,"completeAt":%s,"modules":[%s],"left":[%s]}\n' "$(json_or_null "$looked")" \
+      "$(json_or_null "$complete")" "$findings" "$left" | write_file "$(module_told_directory)/modules.json" 640 0:1000
   module_change_open || rm -rf -- "$(module_change_directory)"
   return "$problem"
 }
@@ -31528,8 +31593,8 @@ module_room_for() {
 # module_check_set: with every installed module: their manifests, their permissions, and the public page
 # they share.
 module_check_set() {
-  module_set "$module_name" "$(module_change_directory)/incoming/$module_name"
-  in_module_set migrate node core/dist/cli/validate-modules.js >"$state_directory/logs/module-set.log" || {
+  module_set "$(module_set_directory)" "${module_name}=$(module_change_directory)/incoming/${module_name}"
+  validate_module_set "$(module_set_directory)" >"$state_directory/logs/module-set.log" || {
     tail -n 20 -- "$state_directory/logs/module-set.log" >&2
     module_refuse CHECK_FAILED "" "the installed modules with module ${module_name} ${1} were refused by the platform's own checks."
   }
@@ -31547,12 +31612,52 @@ module_prepare_update() {
   module_prepare_offer
 }
 
+# module_unpack <module> <directory>: the package kept of that module once more, whole, by the image's own
+# verifier, which loads the module too, and what is in it, in that directory, as module storage has it. Fails
+# when it is refused, with why in `module_refusal`.
+module_unpack() {
+  local id="$1" to="$2" kept version target staging
+  kept="$(module_offers_directory)/${id}"
+  version="$(marker_get "$kept/release" version)"
+  target="$(marker_get "$kept/release" target)"
+  staging="${to}/.staging"
+  install -d -m 755 -o root -g root -- "$to"
+  rm -rf -- "$staging" "${to:?}/$id"
+  install -d -m 700 -o 1000 -g 1000 -- "$staging"
+  module_package_command verify-module-package "$kept/package" "$staging" "/package/${id}-${version}-${target}.tar.gz" \
+    --sha256 "$(marker_get "$kept/release" sha256)" --extract-to /staging/module >"$state_directory/logs/module-${id}.log" 2>&1 || {
+    tail -n 20 -- "$state_directory/logs/module-${id}.log" >&2
+    module_refusal="module ${id} ${version} was refused by the image's verifier"
+    return 1
+  }
+  [[ "$(module_package_identity "$staging/module")" == "${id} ${version} ${target}" ]] || {
+    module_refusal="the package kept for module ${id} ${version} (${target}) is another one"
+    return 1
+  }
+  cp -R -- "$staging/module" "$to/$id" && rm -rf -- "$staging" && chown -R root:root -- "$to/$id" &&
+    chmod -R a+rX,go-w -- "$to/$id" || {
+    module_refusal="module ${id} ${version}'s package could not be unpacked"
+    return 1
+  }
+}
+
+# module_kept_pin <module>: the pin of the version kept of it, as an operator would write it.
+module_kept_pin() {
+  local release flag="" pin
+  release="$(module_offers_directory)/${1}/release"
+  [[ "$(marker_get "$release" prerelease)" != true ]] || flag=" prerelease"
+  pin="${1} $(marker_get "$release" version) $(marker_get "$release" target) $(marker_get "$release" repository) $(marker_get "$release" sha256)${flag}"
+  valid_module_pin "$pin" && printf '%s' "$pin"
+}
+
+# module_package_digest <module's directory>: what the modules record holds of it.
+module_package_digest() { sha256sum -- "$1/ekklesia.package.json" | awk '{ print $1 }'; }
+
 # module_prepare_offer: the approved offer, ready to be put in module storage.
 module_prepare_offer() {
-  local kept version target repository sha256 file incoming staging size pin flag=""
+  local kept version target incoming size pin
   kept="$(module_offers_directory)/${module_name}"
   incoming="$(module_change_directory)/incoming"
-  staging="$(module_change_directory)/staging"
   # The offer, made again from what is kept and what is installed now: the owner approved exactly it.
   module_finding "$module_name" >/dev/null || die "what module ${module_name} would change could not be planned."
   [[ "$module_plan" != needs ]] ||
@@ -31561,9 +31666,6 @@ module_prepare_offer() {
     module_refuse OFFER_CHANGED "" "the offer approved for module ${module_name} is not the one there is now."
   version="$(marker_get "$kept/release" version)"
   target="$(marker_get "$kept/release" target)"
-  repository="$(marker_get "$kept/release" repository)"
-  sha256="$(marker_get "$kept/release" sha256)"
-  file="${module_name}-${version}-${target}.tar.gz"
   if [[ "$module_verb" == update ]]; then
     say "Updating module ${module_name} $(installed_module_version "$module_name") to ${version} (${target}), as the owner approved it: offer ${module_digest_asked}."
   else
@@ -31571,36 +31673,21 @@ module_prepare_offer() {
   fi
   size="$(du -sk -- "$kept/module" | awk '{ print $1 }')"
   module_room_for $((2 * size))
-  # The package once more, whole, by the image's own verifier, which loads the module too.
-  install -d -m 700 -o 1000 -g 1000 -- "$staging"
-  module_package_command verify-module-package "$kept/package" "$staging" "/package/$file" --sha256 "$sha256" \
-    --extract-to /staging/module >"$state_directory/logs/module-${module_name}.log" 2>&1 || {
-    tail -n 20 -- "$state_directory/logs/module-${module_name}.log" >&2
-    module_refuse CHECK_FAILED "" "module ${module_name} ${version} was refused by the image's verifier."
-  }
-  [[ "$(module_package_identity "$staging/module")" == "${module_name} ${version} ${target}" ]] ||
-    module_refuse CHECK_FAILED "" "the package kept for module ${module_name} ${version} (${target}) is another one."
-  install -d -m 755 -o root -g root -- "$incoming"
-  cp -R -- "$staging/module" "$incoming/$module_name"
-  rm -rf -- "$staging"
-  chown -R root:root -- "$incoming/$module_name"
-  chmod -R a+rX,go-w -- "$incoming/$module_name"
+  module_unpack "$module_name" "$incoming" || module_refuse CHECK_FAILED "" "${module_refusal}."
   module_check_set "$version"
   rm -rf -- "$(module_set_directory)"
   ((${#module_migrations[@]} == 0)) || printf '%s\n' "${module_migrations[@]}" >"$(module_approved_file)"
   # Durable before the journal names them.
   sync --file-system "$(module_change_directory)"
-  [[ "$(marker_get "$kept/release" prerelease)" != true ]] || flag=" prerelease"
-  pin="${module_name} ${version} ${target} ${repository} ${sha256}${flag}"
-  valid_module_pin "$pin" || die "module ${module_name}'s pin could not be made."
+  pin="$(module_kept_pin "$module_name")" || die "module ${module_name}'s pin could not be made."
   module_begin "pin=${pin}
-package=$(sha256sum -- "$incoming/$module_name/ekklesia.package.json" | awk '{ print $1 }')"
+package=$(module_package_digest "$incoming/$module_name")"
 }
 
-# module_active_permissions: the module's permissions that authorize now, one a line.
+# module_active_permissions <module>: its permissions that authorize now, one a line.
 module_active_permissions() {
   local output active
-  output="$(compose run --rm --no-deps -T migrations node core/dist/cli/permission-records.js --active --module "$module_name" 2>&1)" || {
+  output="$(compose run --rm --no-deps -T migrations node core/dist/cli/permission-records.js --active --module "$1" 2>&1)" || {
     tail -n 5 <<<"$output" >&2
     return 1
   }
@@ -31612,13 +31699,13 @@ module_active_permissions() {
 module_prepare_remove() {
   [[ -n "$(installed_module_pin "$module_name")" ]] ||
     module_refuse NOT_INSTALLED "" "module ${module_name} is not installed."
-  module_set "$module_name"
+  module_set "$(module_set_directory)" "${module_name}="
   plan_module_set "$module_name" || die "what removing module ${module_name} would change could not be planned."
   rm -rf -- "$(module_set_directory)"
   [[ "$module_plan" != needs ]] ||
     module_refuse REQUIRED "$module_blocked" "module ${module_blocked} needs module ${module_name}, which is not removed before it."
   module_room_for 0
-  module_active_permissions >"$(module_change_directory)/access" ||
+  module_active_permissions "$module_name" >"$(module_change_directory)/access" ||
     module_refuse BUSY "" "which of module ${module_name}'s permissions are active could not be read, so it is not removed."
   # Durable before the journal: its removal alone says what comes back with it.
   sync --file-system "$(module_change_directory)"
@@ -31806,18 +31893,22 @@ module_put_tables_back() {
   tail -n 1 -- "$state_directory/logs/module-tables.log"
 }
 
-# module_place: module storage as the change has it: what is there set aside, and what comes in put there,
-# each by one rename.
+# module_place: module storage as the change has it.
 module_place() {
-  local storage="$state_directory/modules" incoming previous
-  incoming="$(module_change_directory)/incoming/${module_name}"
-  previous="$(module_change_directory)/previous"
-  if [[ "$module_verb" != install ]]; then
-    install -d -m 755 -o root -g root -- "$previous"
-    mv -T -- "$storage/$module_name" "$previous/$module_name"
+  local incoming=""
+  [[ "$module_verb" == remove ]] || incoming="$(module_change_directory)/incoming/${module_name}"
+  module_put_in_place "$module_name" "$incoming" "$(module_change_directory)/previous"
+  sync -- "$state_directory/modules"
+}
+# module_put_in_place <module> <directory or empty> <aside>: what module storage has of it set aside, and that
+# directory put there, each by one rename.
+module_put_in_place() {
+  local storage="$state_directory/modules"
+  if [[ -d "$storage/$1" ]]; then
+    install -d -m 755 -o root -g root -- "$3"
+    mv -T -- "$storage/$1" "$3/$1"
   fi
-  [[ "$module_verb" == remove ]] || mv -T -- "$incoming" "$storage/$module_name"
-  sync -- "$storage"
+  [[ -z "$2" ]] || mv -T -- "$2" "$storage/$1"
 }
 
 # module_migrate: the approved migrations, in one transaction. Whatever else is pending, or no longer is,
@@ -31886,8 +31977,8 @@ module_go_on() {
   module_open_door
   fault_point module-change answering
   case "$module_verb" in
-  install | update) write_modules_without "$module_name" "$(recorded_module_change pin)" "$(recorded_module_change package)" ;;
-  remove) write_modules_without "$module_name" ;;
+  install | update) write_modules_changed "$module_name" "$(recorded_module_change pin)" "$(recorded_module_change package)" ;;
+  remove) write_modules_changed "$module_name" "" "" ;;
   esac
   fault_point module-change recorded
   module_close
@@ -32048,6 +32139,18 @@ module_change() {
   fi
 }
 
+# module_let_go: the request in hand, when it is to remove a module that an update of the platform left behind:
+# only what lists it is there to go, and nothing starts again. Fails for any other.
+module_let_go() {
+  [[ "$module_verb" == remove && -z "$(installed_module_pin "$module_name")" &&
+    -f "$(modules_left_directory)/${module_name}" ]] || return 1
+  rm -f -- "$(modules_left_directory)/${module_name}"
+  say "Module ${module_name}, which an update left behind, is not waited for any more. Its data is kept."
+  # Nobody waits for a restart, so what is told is right before this is.
+  module_attempt tell_module_findings
+  tell_module_request "done"
+}
+
 # module_settle: an attempt at the change ended without ending it. It is undone, unless it is decided:
 # then what is left of it is the next run's.
 module_settle() {
@@ -32079,6 +32182,228 @@ module_change_resume() {
     fi
   fi
   module_settle
+}
+
+# --- The modules with another release of the platform ---
+# An update of the platform brings each module's newest version that suits the new release along, and leaves
+# behind one that has none, if an owner says so (ADR 0176). That is the update's own change, with its journal,
+# its copy and its undo (--- An update on trial ---). What is here says which modules it is about and puts them
+# in their places, in this order, after modules_for:
+#
+#   modules_look            asks GitHub for their releases. The only one that needs a network
+#   modules_fit             what becomes of each installed module with that release: `fit`, and all of them, `set`
+#   modules_ready           each new package once more, by that release's own verifier, which loads it
+#   modules_access          which permissions of each that is left behind are active
+#   modules_change_places   module storage, its record, and what is kept of those left behind
+#
+# Everything before the last one changes nothing of the installation, and writes only to the directory that
+# modules_for names. So `fit` and the offers (module_offer_content) are the same as long as neither what is kept
+# there nor what is installed has changed, whatever was released since.
+
+# What is kept of a module that an update of the platform left behind, until it is installed again or the owner
+# lets it go: what introduces it, for Installed to go on listing it.
+modules_left_directory() { printf '%s/modules-left' "$state_directory"; }
+
+# modules_look: of each installed module, its newest version that suits the release, verified and kept. Dies when
+# that can't be said of one.
+modules_look() {
+  local entry id repository listed catalog=()
+  listed="$(module_catalog)" || die "the module catalog of the release looked at could not be read."
+  [[ -n "$module_ca_file" ]] || resolve_module_ca
+  [[ -d "$(module_offers_directory)" ]] || install -d -m 700 -o root -g root -- "$(module_offers_directory)"
+  mapfile -t catalog <<<"$listed"
+  for entry in "${catalog[@]}"; do
+    read -r id repository <<<"$entry"
+    [[ -z "$id" || -z "$(installed_module_pin "$id")" ]] || module_fetch "$id" "$repository"
+  done
+}
+
+# modules_refused <set>: what the release's own checks refuse of that set, a line each: `platform <module>` for one
+# that it doesn't run, `needs <module> <other>` for one whose requirement of another isn't met. Or `unclear` alone, when
+# they refuse anything else of it too: one that is broken, there twice or in a circle, or that isn't an installed one,
+# is no module to go without (ADR 0176 §5). Nothing when they accept it all.
+modules_refused() {
+  local output status=0 refused what id
+  output="$(validate_module_set "$1")" || status=$?
+  printf '%s\n' "$output" >"$state_directory/logs/modules-fit.log"
+  ((status != 0)) || return 0
+  # Each of its findings is a line that begins with its code (validate-modules.ts).
+  refused="$(sed -n -E \
+    -e 's/^\[MODULE_(PLATFORM|SDK)_INCOMPATIBLE\] ([a-z0-9-]+) \(compatibility\.(platform|moduleSdk)\): .*/platform \2/p' -e t \
+    -e 's/^\[MODULE_(DEPENDENCY|CAPABILITY)_(MISSING|INCOMPATIBLE)\] ([a-z0-9-]+) \(dependencies\.(modules|capabilities)\.required\.([a-z][a-z0-9-]*)[.a-z0-9-]*\): .*/needs \3 \5/p' -e t \
+    -e 's/^\[.*/unclear/p' <<<"$output" | sort -u)"
+  while read -r what id _; do
+    [[ "$what" != unclear && -n "$id" && -n "$(installed_module_pin "$id")" ]] || refused=unclear
+  done <<<"$refused"
+  printf '%s\n' "$refused"
+}
+
+modules_unclear() {
+  tail -n 5 -- "$state_directory/logs/modules-fit.log" >&2
+  note "the modules are refused together, and not only because one doesn't fit (${state_directory}/logs/modules-fit.log)."
+}
+
+# modules_fit [<module>...]: what becomes of each installed module with the release, from what is kept and what is
+# installed alone, without those modules. Writes `fit`, a line each, in the modules record's order:
+#   <module> keep                  the installed version stays: the release accepts it, and there is no newer one
+#   <module> update <version>      the version kept takes its place
+#   <module> out platform          the release accepts no version of it that there is, or none works with it
+#   <module> out needs <other>     it requires a module that is out, or not in that version
+#   <module> out asked             the one asked for
+# and `set`, a directory with all of them, which the release's own checks accept. No update pushes another module
+# out: the one that isn't accepted beside the others falls back to the version installed, or theirs do. Fails when it
+# can't be said, and when what is installed isn't what was, or is refused for more than not fitting: nothing is left
+# behind for that.
+modules_fit() {
+  local asked=" $* " kept catalog refused id version installed repository why needed moved introduction
+  local ids=() places=()
+  local -A becomes=() accepted=()
+  kept="$(module_offers_directory)"
+  catalog="$(module_catalog)" || return 1
+  [[ -d "$kept" ]] || install -d -m 700 -o root -g root -- "$kept"
+  rm -rf -- "$kept/fit" "$kept/left"
+  verify_modules || return 1
+  refused="$(modules_refused "$state_directory/modules")"
+  [[ "$refused" != unclear ]] || {
+    modules_unclear
+    return 1
+  }
+  while read -r id _ _ repository _; do
+    [[ -n "$id" ]] || continue
+    ids+=("$id")
+    # A module that the release's own catalog doesn't have isn't started by it, whatever it says of itself.
+    installed="$(installed_module_version "$id")"
+    ! grep -qxF "$id $repository" <<<"$catalog" || grep -qxF "platform $id" <<<"$refused" ||
+      [[ -n "${modules_unfit["$id $installed"]-}" ]] || accepted["$id"]=1
+    version="$(marker_get "$kept/$id/release" version)"
+    if [[ "$asked" == *" $id "* ]]; then
+      becomes["$id"]="out asked"
+    elif [[ -n "$version" && -z "${modules_unfit["$id $version"]-}" &&
+      "$(marker_get "$kept/$id/release" platform)" == "$(module_platform)" &&
+      "$(version_order "$version" "$installed")" == 1 ]]; then
+      becomes["$id"]="update $version"
+    elif [[ -n "${accepted[$id]-}" ]]; then
+      becomes["$id"]=keep
+    else
+      becomes["$id"]="out platform"
+    fi
+  done < <(sed -n 's/^pin=//p' "$(modules_file)")
+  while :; do
+    places=()
+    for id in "${ids[@]}"; do
+      case "${becomes[$id]}" in
+      update*) places+=("$id=$kept/$id/module") ;;
+      out*) places+=("$id=") ;;
+      esac
+    done
+    module_set "$kept/set" "${places[@]}" || return 1
+    refused="$(modules_refused "$kept/set")"
+    [[ -n "$refused" ]] || break
+    # One at a time, for the others may be accepted without it; and first one that the release doesn't run, for who
+    # needs it follows from that.
+    read -r why id needed <<<"$(sort -r <<<"$refused" | sed -n 1p)"
+    moved=""
+    if [[ "$why" == unclear ]]; then
+      # Then without the new versions, where the release accepts the installed ones, which it was asked about alone.
+      # One that it doesn't accept isn't left behind for this.
+      for id in "${ids[@]}"; do
+        [[ "${becomes[$id]}" != update* || -z "${accepted[$id]-}" ]] || becomes["$id"]=keep moved=1
+      done
+    elif [[ "${becomes[$id]}" == update* && -n "${accepted[$id]-}" ]]; then
+      becomes["$id"]=keep moved=1
+    elif [[ "$why" == needs && "${becomes[$needed]-}" == update* && -n "${accepted[$needed]-}" ]]; then
+      becomes["$needed"]=keep moved=1
+    elif [[ "$why" == needs ]]; then
+      becomes["$id"]="out needs $needed" moved=1
+    elif [[ "${becomes[$id]}" == update* ]]; then
+      becomes["$id"]="out platform" moved=1
+    fi
+    [[ -n "$moved" ]] || {
+      modules_unclear
+      return 1
+    }
+  done
+  install -d -m 700 -o root -g root -- "$kept/left"
+  for id in "${ids[@]}"; do
+    [[ "${becomes[$id]}" == out* ]] || continue
+    introduction="$(module_introduction "$state_directory/modules/$id")" && [[ "$introduction" == "{"*"}" ]] || return 1
+    printf '%s\n' "$introduction" | write_file "$kept/left/$id" 600 root:root
+  done
+  for id in "${ids[@]}"; do printf '%s %s\n' "$id" "${becomes[$id]}"; done | write_file "$kept/fit" 600 root:root
+}
+
+# module_introduction <directory>: what introduces the module there to a person (module-offer.ts), from its own
+# manifest, which was checked when it was installed.
+module_introduction() {
+  docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+    -v "$1:/module:ro" --entrypoint node "$image_tag" -e \
+    'const { id, name, description, version, navigation } = JSON.parse(require("node:fs").readFileSync("/module/ekklesia.module.json", "utf8")); console.log(JSON.stringify({ id, name, description, version, icon: navigation?.icon }))' 2>/dev/null
+}
+
+# modules_fitting: the lines of `fit`, read whole, for what is run for one module would read the rest.
+modules_fitting=()
+modules_read_fit() { mapfile -t modules_fitting <"$(module_offers_directory)/fit"; }
+
+# modules_ready: each update's package once more, by the release's own verifier, which loads the module, ready to be
+# put in module storage. Dies when one is refused.
+modules_ready() {
+  local kept line id what
+  kept="$(module_offers_directory)"
+  rm -rf -- "$kept/incoming"
+  modules_read_fit
+  for line in "${modules_fitting[@]}"; do
+    read -r id what _ <<<"$line"
+    [[ "$what" != update ]] || module_unpack "$id" "$kept/incoming" || die "${module_refusal}."
+  done
+  sync --file-system "$kept"
+}
+
+# modules_access: of each module that is left behind, the permissions that authorize now, which come back with it.
+# Needs the database, and nobody may change them any more. Dies when they can't be read.
+modules_access() {
+  local kept line id what
+  kept="$(module_offers_directory)"
+  rm -rf -- "$kept/access"
+  install -d -m 700 -o root -g root -- "$kept/access"
+  modules_read_fit
+  for line in "${modules_fitting[@]}"; do
+    read -r id what _ <<<"$line"
+    [[ "$what" != out ]] || module_active_permissions "$id" >"$kept/access/$id" ||
+      die "which of module ${id}'s permissions are active could not be read."
+  done
+  sync --file-system "$kept"
+}
+
+# modules_change_places: what `fit` says, done, with everything of the installation stopped and copied: each update in
+# the place of the version before, each module that is left behind out of module storage, and the record of both. A
+# module's data stays, and so do its permissions, for when it is back, and what introduces it. Nothing here can be
+# gone on with, or undone: the update's own copy puts all of it back.
+modules_change_places() {
+  local kept line id what record=()
+  kept="$(module_offers_directory)"
+  # What one that was cut off here had set aside: its update was undone from the copy.
+  rm -rf -- "$kept/previous"
+  modules_read_fit
+  for line in "${modules_fitting[@]}"; do
+    read -r id what _ <<<"$line"
+    case "$what" in
+    update)
+      module_put_in_place "$id" "$kept/incoming/$id" "$kept/previous"
+      record+=("$id" "$(module_kept_pin "$id")" "$(module_package_digest "$state_directory/modules/$id")")
+      ;;
+    out)
+      install -d -m 700 -o root -g root -- "$(module_access_directory)" "$(modules_left_directory)"
+      mv -fT -- "$kept/access/$id" "$(module_access_file "$id")"
+      mv -fT -- "$kept/left/$id" "$(modules_left_directory)/$id"
+      module_put_in_place "$id" "" "$kept/previous"
+      record+=("$id" "" "")
+      ;;
+    esac
+    fault_point modules-places "$what"
+  done
+  ((${#record[@]} == 0)) || write_modules_changed "${record[@]}"
+  rm -rf -- "$kept/previous"
+  sync --file-system "$state_directory"
 }
 
 # --- Command: maintenance modules ---
@@ -32149,6 +32474,9 @@ command_maintenance_modules() {
     find "$(module_offers_directory)" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
     rm -f -- "$(module_told_directory)/modules.json"
   fi
+  # What an update of the platform left behind is listed from now on, not only once that look is over.
+  [[ -f "$(module_told_directory)/modules.json" || -z "$(find "$(modules_left_directory)" -mindepth 1 -maxdepth 1 -print -quit 2>/dev/null)" ]] ||
+    module_attempt tell_module_findings
   while :; do
     module_attempt update_take_requests
     read_module_requests
@@ -32160,6 +32488,7 @@ command_maintenance_modules() {
         continue
       fi
       take_module_request "$name"
+      ! module_let_go || continue
       changed_any=1
       module_change
       if ((module_changes_failed)); then

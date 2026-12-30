@@ -14,6 +14,9 @@
 - Amended by [0156](0156-modules-say-what-they-know-about-people.md) §6, §8 and §10 (2026-12-28), once it is built: the review
   also shows what a module knows about people, what for, and who else gets it, and calls for protected
   information are refused until the door opens.
+- Amended by [0176](0176-an-update-brings-the-modules-along.md) §1 to §3 (2026-12-30), once it is built: an update
+  of the platform can bring modules along, with offers made for the new version, and can take one out that has no
+  version for it, which then waits for its own update under Installed (§2, §4, §8).
 - Date: 2026-12-26
 - Amends:
   - [0106](0106-dependencies-decide-order-not-a-pull-request-limit.md) rule 9 and ROADMAP §23: when

@@ -9,6 +9,7 @@ import {
   isDevelopmentVersion,
   isVersionBelow,
   isVersionCompatible,
+  isVersionPast,
   lowestAdmittedVersion,
   MODULE_MANIFEST_FIRST_PLATFORM_VERSIONS,
   manifestPlatformRangePrecedesManifestVersion,
@@ -56,6 +57,22 @@ describe("version helpers", () => {
     expect(lowestAdmittedVersion("*")).toBe("0.0.0");
     expect(lowestAdmittedVersion(">=0.2.11 <0.2.10")).toBeUndefined();
     expect(lowestAdmittedVersion("not a range")).toBeUndefined();
+  });
+
+  it.each<[string, string, boolean]>([
+    ["0.3.0", ">=0.2.13 <0.3.0", true],
+    ["0.2.12", ">=0.2.13 <0.3.0", false],
+    ["0.2.14", ">=0.2.13 <0.3.0", false],
+    ["0.4.0", "^0.2.0 || ^0.3.0", true],
+    ["0.4.0", "^0.2.0 || ^0.5.0", false],
+    ["1.0.0", "*", false],
+    // As the release it is checked as.
+    ["0.2.0-development", "<0.2.0", true],
+    ["0.2.0-development", ">=0.3.0", false],
+    ["not-a-version", "<0.1.0", false],
+    ["0.1.0", "not a range", false],
+  ])("say whether %s is past everything %s admits: %s", (version, range, past) => {
+    expect(isVersionPast(version, range)).toBe(past);
   });
 
   it("orders strict versions only", () => {

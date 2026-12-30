@@ -40,6 +40,7 @@ interface Findings {
     };
     readonly module?: { readonly id: string; readonly version: string };
   }[];
+  readonly left: readonly { readonly id: string; readonly version: string }[];
 }
 
 /** With what differs from run to run as the fixtures have it. */
@@ -53,9 +54,14 @@ export interface FakeModule {
   readonly id: string;
   readonly version?: string;
   readonly target?: string;
-  readonly suits?: "no";
+  /** It is made for another platform: a newer one, or older ones. */
+  readonly needs?: "newer" | "older";
+  /** The images that don't run it: another release of the platform's. */
+  readonly refusedBy?: readonly string[];
   readonly requires?: readonly string[];
   readonly migrations?: readonly string[];
+  /** What else it says of itself, or instead (Core's `describeModule`). */
+  readonly says?: Readonly<Record<string, unknown>>;
   /** How it misbehaves (host.sh). */
   readonly flags?: readonly string[];
   /** How its release does: `prerelease`, `no-answer`, `unauthorized`, `unpublished`. */
@@ -89,18 +95,16 @@ async function moduleDirectory(directory: string, module: FakeModule): Promise<s
       name: id,
       description: `What "${id}" is for, isn't it?`,
       version,
-      ...(module.suits === "no"
-        ? {}
-        : {
-            target,
-            platform: ">=0.2.12 <0.3.0",
-            access: [{ kind: "files" }],
-            permissions: [readPermission(id)],
-          }),
+      target,
+      platform: ">=0.2.12 <0.3.0",
+      access: [{ kind: "files" }],
+      permissions: [readPermission(id)],
+      ...module.says,
     })}\n`,
   );
   for (const [file, lines] of [
-    ["suits", module.suits === undefined ? undefined : [module.suits]],
+    ["needs", module.needs === undefined ? undefined : [module.needs]],
+    ["refused-by", module.refusedBy],
     ["requires", module.requires],
     ["migrations", module.migrations],
   ] as const) {
@@ -200,6 +204,7 @@ export class ModuleHost {
   }
 
   async write(file: string, content: string): Promise<void> {
+    await mkdir(path.dirname(this.path(file)), { recursive: true });
     await writeFile(this.path(file), content);
   }
 

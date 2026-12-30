@@ -862,6 +862,8 @@ if (MODE === "release") {
     // The module's updates, without and with a migration: published when the test comes to them.
     "0.2.0": { bytes: await newerModule("0.2.0"), variation: { draft: true } },
     "0.3.0": { bytes: await newerModule("0.3.0"), variation: { draft: true } },
+    // One that looks around when it is looked at with another release of the platform.
+    "0.4.0": { bytes: await newerModule("0.4.0"), variation: { draft: true } },
   };
   const moduleRefspecs = [`${moduleBase}:refs/heads/main`];
   for (const version of Object.keys(MODULES)) {

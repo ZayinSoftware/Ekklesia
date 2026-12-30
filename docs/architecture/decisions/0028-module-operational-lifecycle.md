@@ -4,6 +4,8 @@
 - Date: 2026-08-22
 - Amended by: [0143](0143-modules-are-installed-from-the-dashboard.md) §6: what a module may do as it
   starts while a change of modules isn't decided yet, and `whenOpen`, for what it begins after that.
+- Amended by: [0176](0176-an-update-brings-the-modules-along.md) §5 (2026-12-30), once it is built: an optional
+  dependency on a version that doesn't fit turns off that link alone, as when the other module isn't there.
 - Extends: [0006](0006-versioned-capabilities-and-compiled-module-runtime.md),
   [0015](0015-static-module-http-routing-and-runtime-lifecycle.md),
   [0025](0025-trusted-module-ui-asset-publication.md),
