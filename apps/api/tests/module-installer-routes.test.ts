@@ -398,7 +398,7 @@ describe("what there is", () => {
     const mail = { name: "Example Mail", purpose: "Sends what you write." };
     const service = (id: string, words: object) => ({ kind: "service", service: id, ...words });
     const countdown = discovered("countdown", "Countdown", {
-      compatibility: { moduleSdk: "^0.2.14", platform: "^0.2.14" },
+      compatibility: { moduleSdk: "^0.2.15", platform: "^0.2.15" },
       dataReadableBy: [],
       externalConnections: [
         { id: "video", ...video },
