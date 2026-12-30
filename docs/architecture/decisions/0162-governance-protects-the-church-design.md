@@ -16,7 +16,7 @@ says.
 
 | Operation | | What protects it |
 | --- | --- | --- |
-| See or change a phone number, email, home address, household | P | Encrypted, recorded, with the person's own history (0155). Entries about contact details: as long as those about `sensitive` information, redacted for whoever reads the audit |
+| See or change a phone number, email, home address, household | P | Encrypted, recorded, with the person's own history (0155). Entries about contact details: kept like those about `sensitive` information, redacted for whoever reads the audit |
 | Open `sensitive` information with a standing permission | P | The same, and a permission of its own for it (0078) |
 | Contact people for the church | P | Recorded where it discloses something |
 | Rosters, announcements, calendar, displays, Signage | P | |
@@ -351,10 +351,11 @@ for nobody's yes. They only make sure that an older place can't be taken for a c
 it. The restored one can't know of it, so it says from when on something can be missing: the place's last sign of life.
 
 - **Everybody on the list is told at once and asked.** An end is asked for again in the usual way. One key alone agrees to nothing.
-- **An administrator's authority over the church rests** until two keyholders who count confirm them by name, once. Everyday work goes on.
-- **Unless it is shown that nothing is missing.** 0177 says how, for every kind of withdrawal, and when one question to two keyholders is
-  enough for all administrators together. What its recorder in the building or the old server's disk shows is taken over, because it only takes
-  away. Neither ever shows who is a keyholder.
+- **An administrator's authority over the church rests** until two keyholders who count confirm the administrators, once and all together.
+  Everyday work goes on.
+- **Only a proof of the end makes that unnecessary** (0177): a planned stop, whose last line is in every place, or the very disk that the
+  server ran on last. Recorders that fell silent in the same minute are no proof, and nobody's word is.
+- **What a recorder in the building, or that disk, shows** is taken over, because it only takes away. Neither ever shows who is a keyholder.
 
 ### Taking over
 

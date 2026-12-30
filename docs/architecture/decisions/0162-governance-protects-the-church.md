@@ -116,10 +116,10 @@ With the permission for it, and nothing else:
 - **Contact details of adults (email, phone, home address) are `personal`, not `sensitive`.** 0078 §1 gave them as an example of
   `sensitive`; 0081 §1 and 0154 §5 have them as `personal`. That contradiction ends here. They stay encrypted and recorded. What says more
   about somebody than how to reach them, such as a number left for a recovery group, stays `sensitive` (0156).
-- **The other class shortens no history.** Entries about contact details stay **as long as those about `sensitive` information** (0155 §10), as
-  they would have. The class says how something is protected and who may see it. How long its history stays is a decision of its own, and only
-  the maintainer makes it. The same holds whenever a class is lowered, or values move to another kind. An entry that names several kinds stays
-  for the longest of their periods.
+- **The other class shortens no history.** Entries about contact details are kept **like those about `sensitive` information** (0155 §10), as
+  they would have been. The class says how something is protected and who may see it. How long its history stays is a decision of its own, and
+  only the maintainer makes it. The same holds whenever a class is lowered, or values move to another kind. An entry that names several kinds
+  stays for the longest of their periods.
 - **Nor does it open the history wider.** Administrators who read the audit see entries about contact details redacted, as 0080 §9 has it
   for `sensitive` ones.
 
@@ -292,8 +292,8 @@ backup isn't this, and changes nothing about who may agree: §10.) Three things 
   together open everything.
 - It is checked against the last anchor and stays a chain of its own beside the new one, because a chain can't be joined into another (0080
   §6). Nobody leaves out, merges, shortens or rewrites a part of it.
-- **Its entries stay for as long as they would have,** counted from their own dates. Holds go on, and entries that may not be shown (0155
-  §9) stay restricted before anybody is shown anything. Who may read the rest follows the same rules as before.
+- **Everything in it is kept for as long as it would have been,** counted from the entries' own dates. Holds go on, and entries that may not be
+  shown (0155 §9) stay restricted before anybody is shown anything. Who may read the rest follows the same rules as before.
 - **A person still sees who opened their information in the old installation.** Their old reference is joined to their new record only where
   the information that was brought over names it, sealed, or where somebody checked who they are. A name or an address joins nothing (0155
   §4). Who has no record in the new one can still ask.
@@ -385,8 +385,9 @@ Settings → Keyholders, the Overview and Doctor show one of three states. It sa
   counts.
 - **What can be missing** is an end that was in effect here and not safe for a restore when the server was lost. Whoever asked for it was told
   so. After the restore everybody on the list is told from when on something can be missing, and is asked. One key alone agrees to nothing. An
-  administrator's authority over the church rests until two keyholders who count confirm them by name, unless it is shown that nothing is
-  missing. 0177 says for every kind of withdrawal how that is shown, an administrator's own new password among them.
+  administrator's authority over the church rests until two keyholders who count confirm the administrators, once and all together. Only a
+  proof of the end makes that unnecessary: the server was stopped as planned, or the very disk that it ran on last is read (0177). 0177 also
+  has the rule for every other kind of withdrawal, an administrator's own new password among them.
 - **A place is taken out** by an entry in the place itself. If it is gone, more than half of the keyholders agree to go on without it (with
   three that is two, and never fewer than two), and that counts after 30 days.
 - **Only one installation can go on from there, as long as the places can be reached.** A restore takes over by writing the next number into
@@ -444,8 +445,8 @@ and §3c hold as soon as they are built,** with keyholders or without.
 | 0154 §5 | An administrator alone can't change the sign-in of anyone who may agree | They can, so that nobody stays locked out, and then the Account can neither open, give nor agree until it is shown to be the same person (§3c). For administrators and protected accounts two keyholders |
 | 0078 §10 | A custodian agrees to lower a permission's level | Two keyholders, besides the custodian where there is one |
 | 0078 §1, §11 | Contact details are an example of `sensitive` | `personal`, for adults (§3). It changes nothing about how long entries are kept |
-| 0155 §10 | One period for each class | Entries that name contact details stay as long as those about `sensitive` information. The rest of `personal` stays as it is |
-| 0156 §1 | An entry's period follows from the kind's class | A kind may say that its entries stay as long as those about `sensitive` information. Core refuses less than its class has, and an update can't lower it |
+| 0155 §10 | One period for each class | Entries that name contact details are kept like those about `sensitive` information. The rest of `personal` stays as it is |
+| 0156 §1 | An entry's period follows from the kind's class | A kind may say that its entries are kept like those about `sensitive` information. Core refuses less than its class has, and an update can't lower it |
 | 0080 §9 | Entries about `personal` information are shown in full to whoever reads the audit | Those about contact details stay redacted |
 | 0081 §5 | One administrator allows information to be stored readable | Two keyholders |
 | 0081 §8 | Where there is one administrator, a legal hold ends after 72 hours. Periods are one administrator's | Two keyholders instead of the 72 hours, and for shortening what exists. A module's data, and more people than §3b allows: two keyholders |
@@ -467,7 +468,7 @@ only.
   reads their addresses, which are encrypted. Keyholders get to open nobody's information.
 - **Where the entry is made:** in the audit, for each request, yes, no and carried-out change. Openings are recorded as 0155 has it.
 - **When it ends:** a former keyholder's address with their role. What they agreed to stays with its signatures, because a restore needs it.
-  Entries about contact details stay as long as those about `sensitive` information, as before this decision. The periods are 0155's.
+  Entries about contact details are kept like those about `sensitive` information, as before this decision. The periods are 0155's.
 
 ## Consequences
 
