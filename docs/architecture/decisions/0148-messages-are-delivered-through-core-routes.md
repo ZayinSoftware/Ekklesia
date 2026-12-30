@@ -22,9 +22,9 @@
 - **Would amend, once accepted:**
   - [0037](0037-host-provided-outbound-email.md): "Core only, for now"; "There is no `from` field,
     anywhere" (§3 below: a module names an approved sender, never an address); the optional
-    reply-to, which for a module's message Core sets from the contact (§3); "no attachments" (§5: a finished
-    message may have them); and the durable queue, provider adapters and bulk mail it deferred. Its other
-    message rules, its one provider seam and its tests against provider names in Core stay.
+    reply-to, which for a module's message Core sets from the contact (§3); and the durable queue, provider
+    adapters and bulk mail it deferred. Its other message rules, its one provider seam and its tests against
+    provider names in Core stay.
   - [0107](0107-dashboard-mail-settings.md) §1: what Settings → Email holds becomes the account route,
     and church mail's when the owner says so (§2). How those settings are stored and changed is unchanged.
   - [0050](0050-module-database-abi-v1.md) and [0096](0096-relationship-grants-in-the-module-transaction.md)
@@ -151,7 +151,7 @@ never assumes the rest:
 | Deadline | It stops trying after a time that Core gives | The deadline ends when the message is submitted: §7 |
 | Replies | It can pass on what people answer | Only STOP, START and HELP are acted on, where they arrive (ADR 0150) |
 | Pictures inside the message | It takes a small picture as part of the email, such as the logo | The church's name stands there in type |
-| Leaves the message alone | It can send without counting opens and clicks, and without adding anything, such as a footer | No personal links in its emails, and it can't be the account route's provider |
+| Leaves the message alone | It sends without counting opens or clicks, and without changing or adding anything, such as a footer | It can't be chosen for any route |
 | Limits | Size, attachments, messages a minute, recipients a day | Core's own defaults |
 
 A capability that depends on the church's plan with the provider is checked when the provider is
@@ -159,18 +159,23 @@ connected, not assumed from the provider's name.
 
 **Opens and clicks are not tracked.** A service that counts them sends every link through an address of its own
 and adds a picture that reports each opening. It then sees who opens what, gets every secret link first, and
-changes what was approved.
+changes what was approved. **So church mail goes out only through a service that was shown to leave it alone.**
+The church route isn't *Ready* before that.
 
-- **The provider's module switches this off on every message,** and doesn't rely on a setting in the church's
-  account there. SendGrid's account setting
+- **A provider's module switches it off on every message,** and doesn't rely on a setting in the church's
+  account there. It declares the capability only after a real message has shown it. SendGrid's account setting
   ["rewrites all the links and URLs in your emails"](https://www.twilio.com/docs/sendgrid/ui/account-and-settings/tracking.md),
   and [a single message can switch it off](https://www.twilio.com/docs/sendgrid/for-developers/sending-email/smtp-filters.md).
-  Its pages don't say which of the two wins, so its module declares this only after a real try.
-- **A module that can't says so.** Settings → Email then tells the owner what the service adds, and the route
-  carries no personal links.
+  Its pages don't say which of the two wins, so that is tried first.
 - **Plain SMTP can't tell us.** Behind it may be the church's own server, or a service that changes links. So
-  the owner confirms once in Settings → Email that it doesn't. Without that, emails on this route have no
-  personal links. Other SMTP settings ask again. Core's own account mail over SMTP stays as it is today.
+  before church mail goes out that way:
+  - Core sends the owner a test email with a link. The owner copies the link's address out of that email into
+    Settings → Email, and Core compares it. A service that counts clicks has changed it.
+  - A service that only counts opens doesn't show that way. So the owner also confirms that it counts and adds
+    nothing.
+  - Other SMTP settings need both again.
+- **Account mail over SMTP stays as it is today.** Settings → Email asks the same about it, and a missing answer
+  stops no password reset.
 - **A provider's module writes nothing of what it submits** into a log, a table, or an error.
 
 **Submitting answers one of four things,** and nothing else: *taken*, with the provider's id; *refused*,
@@ -190,8 +195,9 @@ services.delivery.email.send(transaction, {
   sender,         // optional: an approved sender's id
   contact,        // the contact the email names, as it was approved, or none (§3)
   recipient,      // a one-time handle, never an address (ADR 0150 §3)
-  content,        // subject, and blocks that Core draws, or a finished message
-  look,           // with blocks: the id of the look that was approved
+  content,        // subject, and blocks that Core draws
+  look,           // the id of the look that was approved
+  cover,          // whose information it holds, and which kinds (0155 §1, 0150 §4)
   personal,       // whether the content holds details of this recipient (ADR 0150 §3)
   approval,       // the module's own reference to the exact version that was approved
   notBefore,      // optional: at most one hour ahead
@@ -216,12 +222,12 @@ services.delivery.email.closeMailing(transaction, {
 - **What was handed over can't be edited,** only cancelled while it waits, one message or a whole mailing.
   Core seals the content together with the delivery and its handle, so one person's text can't be paired with
   another's address in the queue.
-- **Normally a module hands over blocks, and Core draws them.** They say what the email says, such as a
-  heading, groups with rows, and a button, and nothing about colors, sizes, or HTML. One function of Core's
-  makes the preview, the test, and the email from them (ADR 0170).
-- **A finished message,** HTML, plain text, and attachments, is for a module that draws its own, as
-  Communications will with its designer. The module declares that in its manifest, and the review before
-  installing shows it. Blocks can't bring an attachment.
+- **A module hands over blocks, and Core draws them.** They say what the email says, such as a heading, groups
+  with rows, and a button, and nothing about colors, sizes, or HTML. One function of Core's makes the preview,
+  the test, and the email from them (ADR 0170).
+- **HTML and attachments are not taken from a module yet,** whatever its manifest says. They come with the
+  decision on Communications' designer, which has to keep every promise of this ADR and of 0170: no tracking,
+  nothing loaded from elsewhere, and a preview that is what is sent.
 - **The look is approved too.** The preview gives back an id for the church's branding and for the drawing
   function, each as it was. The approval keeps it, and the handover names it. If Core can't draw exactly that
   any more, it answers *refused*, and staff look again. How long it can is for ADR 0170.
@@ -298,8 +304,19 @@ services.delivery.email.closeMailing(transaction, {
   recorded, the message becomes `unknown`, not `queued`.
 - **Core repeats a submission by itself only when it is certain that the message was not taken:** *not
   sent*, or *refused for now*. It waits longer each time, asks again each time about the approval (§5) and
-  the recipient (ADR 0150 §3), and stops at `expiresAt`. An *uncertain* one is repeated only when the
-  provider declares repeat-safe submission, within the time it states, and the message has no personal link.
+  the recipient (ADR 0150 §3), and stops at `expiresAt`. That is a new submission with a new id, made from the
+  answers of that moment.
+- **An *uncertain* one is repeated only as exactly the same submission,** and only where the provider declares
+  repeat-safe submission, within the time it states:
+  - Core asks everything again, for every part. It submits again, under the same id, only if every answer is yes
+    and the address, the parts, the greeting, and the content all come out as before. To compare, the
+    submission's record holds a keyed fingerprint of them, sealed, and not the address. What Core adds itself,
+    such as the date and the link to stop, comes from that record, so it is the same again.
+  - **If anything differs, nothing is sent, and it stays `unknown`:** another address, somebody who isn't at that
+    address any more, a consent taken back, an approval that ended, another name to greet. An id is never used
+    again for something else, and no part of it goes out by itself under a new one. Somebody who is new at that
+    address isn't part of it, and gets an email of their own.
+  - With a personal link it always differs, because its secret isn't kept (below).
 - **`unknown` ends only with evidence that it was taken:** a report or a found record that carries the id of
   that submission. **A lookup that finds nothing changes nothing.**
 - **A person may send an `unknown` one again,** after reading that the recipient may get it twice. That is
@@ -318,17 +335,16 @@ whom to greet (0150 §3). Core then submits them as one email:
 - **Joining changes no part.** It sets parts that were approved one below another, the reader's own first,
   under one greeting. What is the same for several of them, such as the whole schedule, stands once, below
   them.
-- **Only what fits together is joined:** blocks of the same mailing with the same subject, opening text,
+- **Only what fits together is joined:** messages of the same mailing with the same subject, opening text,
   sender, look, and contact, as long as the result isn't too large for one email (ADR 0170). Everything else
-  goes as emails of its own. A finished message is never joined. If two people would get exactly the same one,
-  such as a newsletter, it goes to their address once.
+  goes as emails of its own. A newsletter that is the same for everybody is there once.
 - **One submission has one answer,** which counts for every part. A provider that can stop in time gets the
   earliest of their deadlines.
 - **Nothing that can be read in the database says which messages went out together.** It would say who lives
   with whom, and for a young person who the guardian is. A submission has an id of its own, which the provider
-  and its reports get. The list of its deliveries is sealed and padded, for every submission alike. A
-  delivery records the size of its own part, never of the whole, and its states carry their time to the minute.
-  In a mailing to a few people the times can still be a hint.
+  and its reports get. The exact list of its parts is saved before it is submitted, sealed and padded, for every
+  submission alike. A delivery records the size of its own part, never of the whole, and its states carry their
+  time to the minute. In a mailing to a few people the times can still be a hint.
 
 **A personal link is filled in at the last moment** (ADR 0171), when all checks have passed:
 
@@ -337,7 +353,7 @@ whom to greet (0150 §3). Core then submits them as one email:
   link never worked.
 - **A link ends with its try only if that try was certainly not taken.** The next try gets a new one. After an
   uncertain try the link stays valid, because the email may have arrived. Such a message is never repeated by
-  itself, also not where the provider takes a repeat once: with another secret it is another message.
+  itself, also not where the provider takes a repeat once: with another secret it is another submission.
 - What was approved is where the link stands, what it allows, and until when. The module, the preview, and a
   test never have one that works.
 
@@ -433,6 +449,7 @@ proposed here.
 | How long the undo time is, and how long a queue waits before a retry | 30 seconds; 1, 5, 15, then 60 minutes |
 | The longest deadline | Seven days after the handover. A longer wait belongs in the module's schedule |
 | How much of a shared daily quota is left for account mail | A tenth, and at least 100 messages |
+| Whether the copied link and the owner's word are enough for plain SMTP (§4) | Yes. More can't be seen from here, and most churches will send this way |
 | Reports without a public address, as in a local installation | Ask the provider now and then where it can be asked; otherwise *Sent* stays |
 | What a normal and a sudden large send is | Decided with real use |
 | Who gets a reply to a text, for a shared inbox later | Core passes it on, People says whose number it is, and Communications holds the inbox. A decision of its own, when it is built |
@@ -444,8 +461,8 @@ proposed here.
 - Some messages end as "We can't tell". That is less comfortable than a guess, and true.
 - Core gains a queue, its worker, a few tables, and the church's contact. It gains no knowledge of people,
   content or providers.
-- A church whose mail service changes links can send, but without personal links. Its emails then name the
-  contact.
+- A church whose mail service counts opens or clicks switches that off there before church mail goes out through
+  it. Account mail isn't held back by that.
 - Installed modules are trusted code in the API's process (0084 §3). A module that opens a connection of
   its own can go around all this. The manifest's list of outside connections and review are what catch
   that, not this contract.
@@ -471,6 +488,14 @@ proposed here.
 - Between approval and sending, the logo is changed, the contact is changed, links are switched off, and
   Ekklesia is updated, each on its own: what leaves is what was approved, or nothing.
 - A module's own SQL calls the queue's function with content that Core didn't seal: nothing leaves.
+- **A joined submission is uncertain, and the provider takes a repeat once.** Before the repeat the address
+  changes, one person leaves the shared address, one of two takes their consent back, one approval ends, the
+  greeting's name changes, each on its own: none of its parts is submitted again, neither under the old id nor a
+  new one, and it stays *We can't tell*. If nothing changed, it is submitted again, letter by letter as before. A
+  third person who is new at the address gets an email of their own.
+- A mail server for tests that rewrites links, and a provider for tests that can't leave messages alone: the church
+  route never becomes *Ready*, nothing leaves, and a password reset over the same server does.
+- A module hands over HTML or an attachment: it is refused.
 - The process is ended at every step around a submission with a personal link: no email that arrived has a link
   that never worked, and none was repeated after an uncertain try.
 - A planted secret and a planted name are looked for in the logs, tables, and errors of Core and of the provider

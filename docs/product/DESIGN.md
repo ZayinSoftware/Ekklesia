@@ -2222,7 +2222,7 @@ Modules supply the details a message can use. There is no fixed list in the prod
 - **Results say what is known, and no more:** Waiting, Sent, Delivered, Not delivered, Not sent with the reason, or We can't tell. *Sent* means that the provider took the message. It is not called delivered.
 - **Every message has a time after which it must not go out,** and staff see it when they approve: "Not after Sunday, 9:00". A message that was held for too long, by a limit or an outage, is shown as *Not sent: its time had passed*. It is never sent late, and never disappears without a word. Mail that has left can still arrive later, so a message that is only true for a day names the day.
 - Before sending, staff see when a limit would hold messages back, how many, and until when.
-- **Opens and clicks are not tracked,** by the product or by a provider for it.
+- **Opens and clicks are not tracked,** by the product or by a provider for it. Church email goes out only through a service that was checked for this.
 - **An email says how to answer, or says that nobody reads replies.** The church sets one contact for its email: a phone number, an email address, or both, confirmed before an email names it. The address an email was sent from never counts as one. An email that offers no way to answer warns staff before they send it.
 - *We can't tell* stays until there is evidence. Ekklesia does not send such a message again by itself. A person can, after reading that some recipients may get it twice.
 

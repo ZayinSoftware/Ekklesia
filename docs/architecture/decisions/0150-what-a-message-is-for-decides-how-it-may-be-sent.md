@@ -6,7 +6,7 @@
   its own later approval, and nothing here is built before that.
 - Date: 2026-12-27. **Revised on 2026-12-30, still Proposed,** for the first email a module will send:
   one email for people who share an address, what a personal link needs from People, and what a test holds
-  (§3), and messages while openings are stopped (§4).
+  (§3), and the entry that is saved before each email (§4).
 - Records the maintainer's decisions of 2026-12-27: every path to the outside follows the platform's
   rules, also a module that sends without Communications; account security is not a label a module can
   pick; consent and opt-outs survive a change of provider; and Core gets no directory of the church
@@ -63,8 +63,9 @@ church ever needs one, it is a decision of its own.
 ### 2. Kinds, senders, and who may send
 
 - **A module declares its kinds of messages** in its manifest, each with a name people understand, a class,
-  and whether its messages hold information about people: "Monthly schedule", service, yes. The review before
-  installing shows them, and an update that adds one or changes it is asked about again.
+  and which kinds of information about people its messages can hold, or none (0156): "Monthly schedule",
+  service, names and duties. The review before installing shows them, and an update that adds one or changes it
+  is asked about again.
 - **In Settings → Email the owner sees every kind,** with its module, its sender, and how much was sent.
   The owner can switch a kind off, or treat a service kind as an announcement, never the other way round.
 - **A sender is given to a module** by the owner (ADR 0148 §3).
@@ -149,8 +150,9 @@ everybody arrives once.
 **A personal link outlives the handle.** The handle ends when the delivery leaves the queue, and the link in the
 email works for longer (ADR 0171). So People gives Core a second reference with its answer, for this person,
 this address, the module, and what the link is for. It ends with the link. Core asks People with it **each time
-the link is used,** so somebody who was deleted, or whose address is no longer theirs, is gone from the page at
-once. It is no more a directory than a handle is. In a joined email each part has its own.
+the link is used.** And People marks it as ended in the same transaction in which the person is deleted, the
+address changes, or an agreement ends, through a function of Core's. So they are gone from the page at once. It is
+no more a directory than a handle is. In a joined email each part has its own.
 
 **Who the content is for.** Core can't check that a personal text belongs to the handle beside it: it
 knows neither. The sending module makes a message and names its handle in one step, from the same
@@ -175,17 +177,31 @@ whatever was checked before:
 | 5. People says yes, with preferences, consent, and safeguarding as they are now | Yes | Yes, except consent. Not asked for the church's own contact, which is no person | The Account's own email | Doesn't depend on People |
 | 6. The address carries no mark of Core's for this class (§5) | Yes | Yes | Yes | **A mark never stops it** |
 | 7. No limit is reached | Yes | Its own (0151 §3) | Yes | Its own, never those of church mail (0148 §8) |
-| 8. Openings aren't stopped (0155 §11), if its kind holds information about people (§2) | Yes | Holds none | Yes | Holds none |
+| 8. Openings aren't stopped (0155 §11), and this submission's entry is on disk (below) | Yes | Yes, except for the church's own contact | Yes | **This never stops it** |
 
 - **A check can only take a recipient away or hold the message.** It never adds someone, and never changes
   the text. A question without an answer holds it, too.
 - **Filling in isn't a check.** The greeting and a personal link go into the places that were approved for them,
   after all checks have passed. Setting parts for one address below one another changes none of them.
-- **While openings are stopped,** nothing about people is given out, and an email would do that. So a schedule
-  waits, until its deadline at most, and a newsletter without anybody's details still goes.
+- **While openings are stopped, church mail waits,** until its deadline at most. Every email gives at least an
+  address to an outside service, a newsletter too.
 - **A mark doesn't stop account security,** because someone who unsubscribed from a newsletter must still
   be able to reset a password. Such mail leaves only when someone enters that address to sign in, to
   register, or to invite, or to warn its owner.
+
+**The entry comes first.** An email hands information about people to an outside service. So before each submission
+Core saves who that is about, and waits until it is on disk, in the order of 0155 §2:
+
+- **For what the message says,** the module hands over a cover with it, as 0155 §1 asks of every way out: whose
+  information is in it, and which kinds. It is sealed with the content. A kind that the manifest doesn't declare,
+  or a message without a cover, is refused at the handover.
+- **For the recipient's address,** the cover comes with People's answer. It is an entry of its own, because one
+  entry for both would say who a young person's guardian is.
+- **Every part of a joined email has its own entry.** Exactly which parts are in it stands in the sealed record of
+  the submission (0148 §6), saved before it as well. No entry names a delivery, or says which went together.
+- **If an entry can't be saved, nothing is submitted.** The message waits.
+- **It reads "Sent to", with the service's name** (0155 §7), and never "received". What became of the message is the
+  delivery's state (0148 §6). If it certainly wasn't taken, a second entry says so. A repeat has entries of its own.
 
 ### 5. Consent belongs to People, the opt-out mark to Core
 
@@ -259,9 +275,10 @@ well, so what is approved already contains them. In a joined email that choice i
   person" with its own record and under its own permission. Core can't answer "what did this person get".
 - **Who can see it:** the owner sees totals and problems in Settings → Email. A module sees its own
   deliveries.
-- **The security audit** records what changes the rules: a route, a sender, the contact, the owner's word that a
-  mail service leaves links alone (0148 §4), a kind switched, a limit, a message to many approved, and by
-  whom. It holds counts, never recipients or text.
+- **The security audit** records what changes the rules: a route, a sender, the contact, the check and the owner's
+  word that a mail service leaves messages alone (0148 §4), a kind switched, a limit, a message to many approved,
+  and by whom. It holds counts, never recipients or text. Whose information went out is in the record of openings
+  (§4), which doesn't say with which message.
 - **How long:** a recommendation is below. After it, only counts for each day and kind stay.
 
 ### 7. What a message may contain
@@ -296,7 +313,6 @@ design: one email for a shared address, a preview of one person at a time, and w
 | Someone who signs up on a public form and isn't in People | People keeps them as a contact waiting to be matched. For People's design |
 | Who can see an opt-out reason | The staff who may see that person's contact details |
 | How a church writes to people when People isn't installed | It can't at first, apart from tests |
-| When the entry "sent to" (0155 §7) is made for the people a message names | In the same step that records that the submission begins (0148 §6). The module hands the entry over with the message. Made earlier, it would also stand there for an email that never left. To be settled with the calls that 0155 brings |
 
 ## Consequences
 
@@ -317,8 +333,12 @@ design: one email for a shared address, a preview of one person at a time, and w
   preview, every error, and the results read the same. So do an adult and a young person whose guardian gets
   the email.
 - People names a handle of another mailing or another module: Core doesn't use it.
-- Openings are stopped: a schedule waits and leaves when they go on, or ends at its deadline. A newsletter and a
-  password reset go.
+- Openings are stopped: a schedule and a newsletter wait and leave when they go on, or end at their deadline. A
+  password reset goes.
+- **The entry can't be saved,** at each step and for one part of two: nothing is submitted. The process is ended
+  between the entry and the submission: the entry stays, and a second one says that nothing went out.
+- Every email is compared with its cover by 0155's test kit, with invented people who have values of their own. One
+  name in it that the cover leaves out fails the module.
 - A handle is used by another module, for another kind, for a second delivery, and after its deadline: each
   is refused, and nothing leaves.
 - Someone with a mark for "complained" asks for a password reset, and gets it.
