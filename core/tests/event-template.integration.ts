@@ -38,7 +38,7 @@ import {
 const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const coreMigrationsDirectory = path.join(repositoryRoot, "core", "drizzle");
 const templateModule = path.join(repositoryRoot, "templates", "module");
-const versions = { moduleSdkVersion: "0.2.15", platformVersion: "0.2.15" } as const;
+const versions = { moduleSdkVersion: "0.2.17", platformVersion: "0.2.17" } as const;
 
 let name: string;
 let runtimeUrl: string;

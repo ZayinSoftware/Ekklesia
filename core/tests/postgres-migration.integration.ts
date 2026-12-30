@@ -1943,8 +1943,8 @@ describe.sequential("live PostgreSQL migration timeout precedence", () => {
 describe.sequential("live PostgreSQL retained history for an uninstalled module", () => {
   const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
   const templateModule = path.join(repositoryRoot, "templates", "module");
-  // The template runs from 0.2.12, the first release that provides what it uses (its range says so).
-  const versions = { moduleSdkVersion: "0.2.15", platformVersion: "0.2.15" } as const;
+  // The template runs from 0.2.17, the first release that provides what it uses (its range says so).
+  const versions = { moduleSdkVersion: "0.2.17", platformVersion: "0.2.17" } as const;
 
   async function coreWithoutNewestMigration(directory: string): Promise<string> {
     const target = path.join(directory, "core-drizzle");
