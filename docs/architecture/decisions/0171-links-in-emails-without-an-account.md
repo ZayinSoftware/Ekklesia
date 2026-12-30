@@ -205,17 +205,20 @@ day.
   no draft and no other month. How much of the roster an email holds goes in steps: one's own dates; who serves with them; their ministries' month;
   the whole roster.
   - **The church sets the most that any roster email may hold,** in Settings → Email, beside that kind of email (0150 §1). It starts at "who serves
-    with them". It counts for everybody who serves, whoever sends the email and whatever somebody chose. Letting it hold more has its entry. The one
-    thing beside it is a person whom the sender names by hand, such as a church leader: they get what the sender picks for them, by the sender's
-    permission and nobody's wish.
+    with them". It counts for everybody who serves, whoever sends the email and whatever somebody chose. Letting it hold more has its entry.
+  - **A second line of the same setting is for people whom the sender adds by name,** such as a church leader who doesn't serve that month: "People a
+    sender adds by name can get", which starts at the whole roster. The church can set it lower, down to the first line. Such a person gets what the
+    sender picks for them, up to that. Only a single name counts, picked for this email or kept in the module's list of others who get it, which its
+    page shows by name: never a group, a ministry or everybody. Core shows them by name before sending, "3 people get more than usual", and the entry
+    says that they were added by name. So a mistake of the module's is seen.
   - **Somebody gets what they chose, but never more** than the church allows, than whoever sends it may send, or than each name on it allows (0169
     §3). Whoever hasn't chosen gets what the sender picks. The sender reads before sending how many get which.
   - **The page offers only what the church allows.** A request for more, made without the page, is refused, and nothing is saved.
   - **If the church allows less later,** it holds from the next email on, and on the pages behind those already sent. Each larger choice is lowered
     with it and stays there. If the church then allows more again, nobody gets more until they choose it.
   - **People gives the module the step with the handle** (0150 §3), or that nothing was chosen. The module hands it over with each part, and Core
-    refuses a part above the church's limit, unless its person was named by hand. Nobody chooses the step for a young person, so their part reads like
-    that of everybody who hasn't chosen.
+    refuses a part above the church's limit, or above the second line for somebody added by name. Nobody chooses the step for a young person, so their
+    part reads like that of everybody who hasn't chosen.
 - **What staff have limited stays, whatever is chosen here** (0169 §3), **and the page never says that something is limited.** It shows somebody their
   own choice, not what holds in the end. Whoever reads that mailbox may be the one who shouldn't know. So every such page has the same two sentences,
   whether they apply or not: "If the church has limited something, it stays. Ask the office." And, where somebody chooses for themselves: "If somebody
