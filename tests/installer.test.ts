@@ -958,8 +958,9 @@ describe("the installer's first use (ADR 0102 §8, S2b)", () => {
     }
     // Exactly two children read it: the initial-owner command and, in a compromise recovery's
     // takeover, the owner's reset (ADR 0117), each with no password in its arguments. An upgrade
-    // hands it on only to the new release's installer, which runs in the installer's place and
-    // keeps it on its own descriptor in turn (slice S9-2).
+    // hands it on only to the installer that runs in this one's place, the new release's (slice S9-2) or,
+    // for an update on trial, whichever goes on with it (ADR 0152), and which keeps it on its own
+    // descriptor in turn.
     const lines = code.split("\n");
     const readers = lines.flatMap((line, index) =>
       line.includes('<&"$operator_input"') ? [{ line: line.trim(), index }] : [],
@@ -967,6 +968,7 @@ describe("the installer's first use (ADR 0102 §8, S2b)", () => {
     expect(readers.map(({ line }) => line)).toEqual([
       '<&"$operator_input" {operator_input}<&- {lock_fd}>&- || status=$?',
       '<&"$operator_input" {operator_input}<&- {lock_fd}>&- || status=$?',
+      'exec <&"$operator_input" {operator_input}<&-',
       'exec <&"$operator_input" {operator_input}<&-',
     ]);
     expect(lines.slice((readers[0]?.index ?? 0) - 2, readers[0]?.index).join("\n")).toContain(
@@ -1013,16 +1015,14 @@ describe("the installer's first use (ADR 0102 §8, S2b)", () => {
     expect(steps.indexOf("backup-schedule")).toBe(steps.indexOf("backup-job") + 1);
     // Every step has its case in the install run's loop: one without is silently never run (the
     // backup-schedule step, on CI's install runs, before this was checked).
+    expect(code).toContain('\n  for step in "${STEPS[@]}"; do install_step "$step"; done\n');
     const loop = code.slice(
-      code.indexOf('  for step in "${STEPS[@]}"; do\n    case "$step" in'),
-      code.indexOf(
-        "\n    esac\n  done\n",
-        code.indexOf('  for step in "${STEPS[@]}"; do\n    case "$step" in'),
-      ),
+      code.indexOf("\ninstall_step() {\n"),
+      code.indexOf("\n  esac\n}\n", code.indexOf("\ninstall_step() {\n")),
     );
     expect(loop.length).toBeGreaterThan(0);
     for (const step of steps) {
-      expect(loop, step).toMatch(new RegExp(`\\n    ${step}\\)[ \\n]`, "u"));
+      expect(loop, step).toMatch(new RegExp(`\\n  ${step}\\)[ \\n]`, "u"));
     }
     // Doctor, then the owner, then publish last (ADR 0109 §12, ADR 0113 §1): nothing is published
     // before the owner exists.
