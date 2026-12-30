@@ -8,8 +8,9 @@
   real use. Where the two disagree, the ADR counts.
 - **It moves no release.** Which task stands in which release is in the [Stage 2 plan](stage-2-implementation-plan.md#the-releases-up-to-030), and the
   gates are in the [privacy plan](../architecture/privacy/implementation-plan.md#when-real-information-may-go-in).
-- Roster and People are modules in repositories of their own. **Neither repository exists yet.** The maintainer has them created, and each is added to
-  the first-party modules in one small pull request here (ADR 0141 §1).
+- Roster and People are modules in repositories of their own, [`ZayinSoftware/Roster`](https://github.com/ZayinSoftware/Roster) and
+  [`ZayinSoftware/People`](https://github.com/ZayinSoftware/People). Both exist since 2026-12-30 and hold no feature. Each is added to the first-party
+  modules in one small pull request here (ADR 0141 §1).
 
 ## 1. What the maintainer approved
 
@@ -109,7 +110,7 @@ Each line waits for the ones above it:
 
 1. ADRs 0169 to 0172 (pull request #452) and 0174 (#454) are accepted by the maintainer. They wait for the pull requests of 0161 (#432), 0162 (#448)
    and 0167 (#435). 0148 and 0150 are on `main` as proposed, and steps 7, 10 and 12 begin only when they are accepted.
-2. The maintainer has the repositories for People and Roster created, from the module template, with the same rules as the others.
+2. The repositories for People and Roster exist, made from the module template, with the same rules as the others. **Done.**
 3. The tracking issue for this plan exists, with the steps of §3 as its list (Stage 2 plan, §9). Each step is then a pull request of its own, or a
    few.
 
@@ -152,8 +153,8 @@ page comes.
 | | Shown | Step | Where |
 | --- | --- | --- | --- |
 | **P1** | Two people with the same settings, one of them young: Roster's calls and tables, every entry of an opening, error, email, page and printout are the same but for the name | 4, 6, 10, 13 | Core, module, real |
-| **P2** | **What a guardian answered comes back nowhere:** not on the page, in an email, an error or a log. After a yes to "Is there anyone", no link makes the name appear | 15 | Core, module |
-| **P3** | **Nothing without its entry:** agreeing, not agreeing, changing, taking back, ending, a choice, a no to the website. The entry is refused at each step, and nothing is saved | 13 to 17 | Core |
+| **P2** | **What a guardian answered comes back nowhere:** not on the page, in an email, an error or a log. After a yes to the safety question (0169 §5), no link makes the name appear, whatever was answered about serving | 15 | Core, module |
+| **P3** | **Nothing without its entry:** agreeing, not agreeing, changing, taking back, ending, a choice, a no to the website, and also the email with a guardian's questions and the page that asks them. The entry is refused at each step, and nothing is saved, sent or asked | 13 to 17 | Core |
 | **P4** | **A choice gives nothing more:** every combination of what the church allows, what the sender may send, what was chosen, and each name's setting, against a plain list. Somebody the sender adds by name gets no more than the setting's second line, and a group is never a name. A request for more that the page never makes is refused | 10, 14 | Core, module |
 | **P5** | What staff limited, no link widens. An update, an import, a merge and a restore widen nothing either | 4, 14 | Module |
 | **P6** | An agreement is taken back: the name is gone from every roster, page and new email at the next tap, past months included. The same when the guardian leaves People, and after a restore. If a PDF for a website names him, whoever may put it there is asked to replace it | 6, 15, 17 or 18 | Real |
