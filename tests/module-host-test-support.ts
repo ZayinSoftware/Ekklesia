@@ -60,6 +60,8 @@ export interface FakeModule {
   readonly refusedBy?: readonly string[];
   readonly requires?: readonly string[];
   readonly migrations?: readonly string[];
+  /** What else it says of itself, or instead (Core's `describeModule`). */
+  readonly says?: Readonly<Record<string, unknown>>;
   /** How it misbehaves (host.sh). */
   readonly flags?: readonly string[];
   /** How its release does: `prerelease`, `no-answer`, `unauthorized`, `unpublished`. */
@@ -97,6 +99,7 @@ async function moduleDirectory(directory: string, module: FakeModule): Promise<s
       platform: ">=0.2.12 <0.3.0",
       access: [{ kind: "files" }],
       permissions: [readPermission(id)],
+      ...module.says,
     })}\n`,
   );
   for (const [file, lines] of [

@@ -174,6 +174,21 @@ describe("which version of each module goes with another release", () => {
     expect(await fit(host)).toEqual(["signage update 0.5.0", "calendar update 0.2.0"]);
   });
 
+  it.each<[string, readonly FakeModule[], readonly string[]]>([
+    ["signage 0.5.0", [newer(SIGNAGE, "0.5.0")], ["signage keep"]],
+    ["signage 0.4.0", [newer(SIGNAGE, "0.5.0")], ["signage update 0.5.0"]],
+    ["signage 0.4.0", [], ["signage out platform"]],
+  ])("takes nothing that is known not to work with it: %s", async (unfit, releases, expected) => {
+    const host = await installedWith([SIGNAGE], releases);
+    await run(host, `modules_unfit[${JSON.stringify(unfit)}]=1`, "modules_look", "modules_fit");
+    expect(await fit(host)).toEqual(expected);
+    // That is about one release alone.
+    await run(host, `modules_unfit[${JSON.stringify(unfit)}]=1`, FOR, "modules_fit");
+    expect(await fit(host)).toEqual([
+      releases.length === 0 ? "signage keep" : "signage update 0.5.0",
+    ]);
+  });
+
   it("goes by the new release's own catalog", async () => {
     const host = await installedWith([SIGNAGE, CALENDAR], [newer(SIGNAGE, "0.5.0")], ["calendar"]);
     await run(host, "modules_look", "modules_fit");
@@ -288,6 +303,22 @@ describe("putting them in their places", () => {
       `${JSON.stringify({ id: "signage", name: "signage", description: 'What "signage" is for, isn\'t it?', version: "0.4.0" })}\n`,
     );
     expect(await host.read("state/module-access/signage")).toBe("signage.read\n");
+  });
+
+  it("puts them there again after a run that was cut off, and undone from the update's copy", async () => {
+    const host = await installedWith([old(SIGNAGE), CALENDAR], [newer(CALENDAR, "0.2.0")]);
+    await host.write("permissions", "signage.read active\n");
+    const kept = "state/{modules,modules-left,module-access} etc/modules";
+    const copy = `mkdir -p "$WORK/kept"; cd "$WORK"; tar -cf "$WORK/kept/all" $(ls -d ${kept} 2>/dev/null)`;
+    const back = `cd "$WORK"; rm -rf ${kept}; tar -xf "$WORK/kept/all"`;
+    await run(host, ...ALL.slice(0, -1), copy);
+    const cut = await host.run(
+      ["export EKKLESIA_INSTALL_FAULT=modules-places:out", FOR, "modules_change_places"].join("\n"),
+    );
+    expect(cut.code).not.toBe(0);
+    await run(host, back, ...ALL.slice(1));
+    expect(await host.installed()).toEqual(["calendar"]);
+    expect(await host.pinned()).toEqual(["calendar 0.2.0"]);
   });
 
   it("changes nothing where every module stays as it is", async () => {

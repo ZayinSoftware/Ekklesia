@@ -30253,7 +30253,9 @@ recorded_module_change() { marker_get "$(module_change_file)" "$1"; }
 # and offered for that release of the platform, by its own catalog and its own image, and what is found is kept in that
 # directory of root's (--- The modules with another release of the platform ---). Without it, for the installed one.
 modules_kept="" modules_checkout="" modules_revision="" modules_image=""
-modules_for() { modules_kept="$1" modules_checkout="$2" modules_revision="$3" modules_image="$4"; }
+modules_for() { modules_kept="$1" modules_checkout="$2" modules_revision="$3" modules_image="$4" modules_unfit=(); }
+# `<module> <version>`: known not to work with that release, whatever both say of themselves (ADR 0176 §4).
+declare -A modules_unfit=()
 
 # --- Step: module-requests ---
 
@@ -31706,14 +31708,14 @@ modules_refused() {
 # installed alone, without those modules. Writes `fit`, a line each, in the modules record's order:
 #   <module> keep                  the installed version stays: the release accepts it, and there is no newer one
 #   <module> update <version>      the version kept takes its place
-#   <module> out platform          the release accepts no version of it that there is
+#   <module> out platform          the release accepts no version of it that there is, or none works with it
 #   <module> out needs <other>     it requires a module that is out, or not in that version
 #   <module> out asked             the one asked for
 # and `set`, a directory with all of them, which the release's own checks accept. No update pushes another module
 # out: the one that isn't accepted beside the others falls back to the version installed, or theirs do. Fails when it
 # can't be said.
 modules_fit() {
-  local asked=" $* " kept catalog refused id version repository why needed moved introduction
+  local asked=" $* " kept catalog refused id version installed repository why needed moved introduction
   local ids=() places=()
   local -A becomes=() accepted=()
   kept="$(module_offers_directory)"
@@ -31725,12 +31727,15 @@ modules_fit() {
     [[ -n "$id" ]] || continue
     ids+=("$id")
     # A module that the release's own catalog doesn't have isn't started by it, whatever it says of itself.
-    ! grep -qxF "$id $repository" <<<"$catalog" || grep -qxF "platform $id" <<<"$refused" || accepted["$id"]=1
+    installed="$(installed_module_version "$id")"
+    ! grep -qxF "$id $repository" <<<"$catalog" || grep -qxF "platform $id" <<<"$refused" ||
+      [[ -n "${modules_unfit["$id $installed"]-}" ]] || accepted["$id"]=1
     version="$(marker_get "$kept/$id/release" version)"
     if [[ "$asked" == *" $id "* ]]; then
       becomes["$id"]="out asked"
-    elif [[ -n "$version" && "$(marker_get "$kept/$id/release" platform)" == "$(module_platform)" &&
-      "$(version_order "$version" "$(installed_module_version "$id")")" == 1 ]]; then
+    elif [[ -n "$version" && -z "${modules_unfit["$id $version"]-}" &&
+      "$(marker_get "$kept/$id/release" platform)" == "$(module_platform)" &&
+      "$(version_order "$version" "$installed")" == 1 ]]; then
       becomes["$id"]="update $version"
     elif [[ -n "${accepted[$id]-}" ]]; then
       becomes["$id"]=keep
@@ -31834,6 +31839,8 @@ modules_access() {
 modules_change_places() {
   local kept line id what record=()
   kept="$(module_offers_directory)"
+  # What one that was cut off here had set aside: its update was undone from the copy.
+  rm -rf -- "$kept/previous"
   modules_read_fit
   for line in "${modules_fitting[@]}"; do
     read -r id what _ <<<"$line"
