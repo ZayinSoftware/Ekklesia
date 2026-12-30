@@ -1446,8 +1446,10 @@ plan_hostname_claim() {
 # api and object-storage never join a network shared with unrelated containers: object storage's own
 # endpoints answer any peer (#357). The installation keeps `<project>_ingress`, internal, on a /24 of
 # 10.249.0.0/16 chosen when its host names are claimed (the deploy smokes take 10.249.20-219, and
-# compose.proxy.yaml's `edge` 10.249.250), and the operator connects only their proxy to it, at the
-# one address outside the range Docker hands out. The API trusts that address alone to name clients.
+# compose.proxy.yaml's `edge` 10.249.250), and the operator connects only their proxy to it, at an
+# address outside the range Docker hands out. The API trusts that address alone to name clients. The API
+# has a fixed one there, too: it holds that address in turn with the waiting page (ADR 0152 §9), so a proxy
+# that looked its name up once finds either.
 readonly INGRESS_OCTET_FIRST=220
 readonly INGRESS_OCTET_LAST=249
 
@@ -1456,6 +1458,11 @@ ingress_address() {
   local subnet
   subnet="$(recorded_network ingress-subnet)"
   printf '%s.254' "${subnet%.0/24}"
+}
+api_address() {
+  local subnet
+  subnet="$(recorded_network ingress-subnet)"
+  printf '%s.252' "${subnet%.0/24}"
 }
 
 # cidr_bounds <a.b.c.d[/len]>: its first and last address, as integers.
@@ -1538,6 +1545,7 @@ services:
   api:
     networks:
       ingress:
+        ipv4_address: $(api_address)
         aliases:
           - api.${project}
     environment: *ekklesia-client-address
@@ -1727,6 +1735,7 @@ services:
   api:
     networks:
       ingress:
+        ipv4_address: $(api_address)
         aliases:
           - api.${project}
     environment: *ekklesia-client-address
@@ -5016,6 +5025,7 @@ services:
   api:
     networks:
       ingress:
+        ipv4_address: $(api_address)
         aliases:
           - api.${project}
     environment: *ekklesia-client-address
@@ -6344,6 +6354,7 @@ services:
   api:
     networks:
       ingress:
+        ipv4_address: $(api_address)
         aliases:
           - api.${project}
     environment: *ekklesia-client-address
@@ -19554,6 +19565,7 @@ quiesce_stop() {
     fi
     failed=""
     compose stop --timeout "$QUIESCE_STOP_SECONDS" "$service" >/dev/null 2>&1 || failed=1
+    [[ "$service" != api ]] || waiting_page waiting_page_stand
     # Docker is given a moment to start it again.
     without_lock sleep "$QUIESCE_SETTLE_SECONDS"
     for earlier in "${@:3}"; do
@@ -19744,13 +19756,19 @@ start_quiesced_writers() {
   local file stopped restarting service
   file="$(quiesced_file)"
   # An update whose restore point did not come about: nothing is on trial, so they answer again.
-  if update_by_trial && [[ "$(recorded_upgrade step)" == restore-point && -e "$(module_door_file)" ]]; then
+  if update_by_trial && [[ "$(recorded_upgrade step)" == restore-point && -e "$(module_door_file)" ]] &&
+    ! waiting_page_stands; then
     module_open_door
   fi
   stopped=" $(marker_get "$file" stopped) "
   restarting=" $(marker_get "$file" restarting) "
   for service in audit api; do
     [[ "$stopped" == *" ${service} "* ]] || continue
+    if [[ "$service" == api ]] && waiting_page_stands; then
+      [[ "$restarting" == *" api "* ]] || module_start_api_unseen ||
+        die "$(writer_title api) did not start again after the quiesced backup $(marker_get "$file" run); the next tick tries again."
+      module_open_door
+    fi
     if [[ "$restarting" == *" ${service} "* ]]; then
       # The very container, which its restart policy keeps restarting from here, as before the run.
       compose start "$service" >"$state_directory/logs/quiesce.log" 2>&1 ||
@@ -27835,7 +27853,7 @@ upgrade_finish() {
 readonly -a UPDATE_STAYS=(upgrade upgrade.answers upgrade-copy upgrade-trial.lock update-offer releases logs quiesced backup-status
   backup-staging backup-check backup-prune backup-keys anchors-staging anchors.lock build-context build-dns
   module-staging module-packages module-offers module-requests setup claims claims-server claims-waiting
-  claims.lock start maintenance managed-proxy)
+  claims.lock start maintenance managed-proxy waiting)
 
 # What an update may add to the database before it is decided is taken to be at most the database again: a
 # migration that rewrites every table. And this much stays free (KiB).
@@ -28245,6 +28263,7 @@ update_run() {
   update_stand_by
   update_tell_step
   say ""
+  waiting_page waiting_page_prepare updating backup "$(update_seconds)"
   say "==> Updating instance ${instance} to release ${release_version}. The Dashboard and its API stop now."
   module_attempt update_ways_back
   if ((attempt_status == 0 && !update_stopping)); then
@@ -28373,6 +28392,7 @@ update_try() {
   mapfile -t -O "${#options[@]}" options < <(upgrade_answers_options)
   say "==> Trying release $(recorded_upgrade to), before anybody is answered."
   update_tell_step
+  waiting_page waiting_page_say updating installing
   # Every process of the trial inherits this lock, and so says how long there still is one.
   exec {trial_lock}>>"$(update_trial_lock_file)"
   if ! flock -n "$trial_lock"; then
@@ -28580,7 +28600,7 @@ update_install_run() {
   step_number=0
   step_total="${#UPDATE_TRIAL_STEPS[@]}"
   for step in "${UPDATE_TRIAL_STEPS[@]}"; do
-    [[ "$step" != services ]] || ((upgrading)) || update_went_back
+    [[ "$step" != services ]] || ((upgrading)) || update_answers_again
     install_step "$step"
   done
   current_step=""
@@ -28637,8 +28657,13 @@ update_start_services() {
       die "service ${network%%/*} could not be kept from the network ${network#*/}."
   done
   for service in "${services[@]}"; do
-    docker start "$(update_container "$service")" >/dev/null || update_unwell NOT_STARTED "service ${service} did not start."
+    if [[ "$service" == api ]] && waiting_page_stands; then
+      waiting_page_start_api
+    else
+      docker start "$(update_container "$service")" >/dev/null
+    fi || update_unwell NOT_STARTED "service ${service} did not start."
   done
+  waiting_page waiting_page_say updating checking
   for service in "${services[@]}"; do
     until update_service_ready "$service"; do
       restarts="$(docker inspect --format '{{.RestartCount}}' "$(update_container "$service")" 2>/dev/null)" || restarts=0
@@ -28647,6 +28672,7 @@ update_start_services() {
         compose logs --no-log-prefix --tail 20 "$service" >&2 2>/dev/null || true
         update_unwell NOT_STARTED "service ${service} did not become ready."
       fi
+      [[ "$service" != api ]] || waiting_page_follow "$restarts"
       without_lock sleep 1
       waited=$((waited + 1))
     done
@@ -28714,6 +28740,7 @@ update_undo() {
   [[ -n "$(recorded_upgrade undone)" ]] || upgrade_journal_set undone "$(now_moment)"
   update_tell_step
   say "==> The update of instance ${instance} to release $(recorded_upgrade to) stops here: $(update_reason_words "$(recorded_upgrade reason)"). Putting release $(recorded_upgrade from) back."
+  waiting_page waiting_page_say undoing stopping
   update_trial_over || die "something that the trial of release $(recorded_upgrade to) began still runs."
   step="$(recorded_upgrade step)"
   case "$step" in
@@ -28721,9 +28748,13 @@ update_undo() {
     resume_interrupted
     ((resume_failed == 0)) || die "what the interrupted restore point stopped did not start again."
     ;;
-  copying) update_go_back ;;
+  copying)
+    update_page_stands
+    update_go_back
+    ;;
   trial | undoing)
     update_remove_trial
+    update_page_stands
     update_go_back
     ;;
   esac
@@ -28737,10 +28768,26 @@ update_undo() {
     refuse_claimed_elsewhere "Release $(recorded_upgrade from) was not started here."
   fi
   # Nothing of the database was changed, so nobody waits for the rest.
-  [[ -n "$(recorded_upgrade began)" ]] || update_went_back
+  [[ -n "$(recorded_upgrade began)" ]] || waiting_page_stands || update_went_back
   update_installed_answers
   update_install_run
   update_undone
+}
+
+# update_page_stands: while an update is undone and the API isn't running, the waiting page stands in its place.
+update_page_stands() {
+  waiting_page waiting_page_stand
+  waiting_page waiting_page_say undoing putting-back
+}
+
+# update_answers_again: the installed release's API answers. Where the waiting page stands, it does until the
+# API has started, behind the closed door, with every module.
+update_answers_again() {
+  if waiting_page_stands; then
+    waiting_page waiting_page_say undoing checking
+    module_start_api_unseen || die "release $(recorded_upgrade from)'s API did not start."
+  fi
+  update_went_back
 }
 
 # update_went_back: people are answered again, by the installed release: once PostgreSQL runs on what was put back.
@@ -28817,6 +28864,11 @@ update_installed_answers() {
 update_stuck() {
   [[ -n "$(recorded_upgrade stuck)" ]] || upgrade_journal_set stuck "$(now_moment)" || true
   update_tell_step
+  # Nobody is answered, and an API that didn't start is in the page's place.
+  if [[ -e "$(module_door_file)" && -f "$(waiting_directory)/about" ]]; then
+    module_attempt module_stop_api
+    waiting_page waiting_page_say stuck
+  fi
   printf 'ekklesia-install: release %s could not be put back yet. Nothing was deleted: the copy, the restore point and the journal stay, and this host tries again by itself when it starts and every hour. Once what is said above is put right, it can be done at once: %s\n' \
     "$(recorded_upgrade from)" "$(rollback_next_command)" >&2
 }
@@ -28921,6 +28973,163 @@ upgrade_answers_options() {
   elif [[ "$etc_root" != /etc/ekklesia || "$state_root" != /var/lib/ekklesia ]]; then
     printf '%s\n' --answers "$(saved_answers_file)"
   fi
+}
+
+# --- The waiting page (ADR 0152 §9) ------------------------------------------------------------------
+# While an update or a change of the modules has the API stopped, or keeps it behind the closed door, a small page
+# answers in its place: a container of its own from the installed release's image, with no secret, no database,
+# nothing it can write and, on the internal ingress network, no way out.
+#
+# **It stands where the API stands.** Every proxy and tunnel reaches the API by one name and one address on the
+# ingress network, and the two hold them in turn. While the API waits behind the closed door it has both, and the
+# page runs in its network place: behind that door the API listens to nobody, so the port is free. Right before
+# the door opens the page goes (module_open_door).
+#
+#   1. waiting_page_prepare   with the API still answering: the look, the state, and the container, not started
+#   2. waiting_page_stand     the API has stopped: the page has its name and address
+#   3. waiting_page_start_api the API starts behind the closed door, and the page moves into its place
+#   4. waiting_page_over      both containers and the directory are gone
+#
+# Where the page stands, the door is closed or the API is stopped, so nothing else starts the API meanwhile.
+#
+# In <STATE_ROOT>/<instance>/waiting, root's alone; an update that is undone doesn't touch it (UPDATE_STAYS):
+#   about   the image, since when people wait, and how long it may take
+#   page/   all that the page gets, read-only: state.json (surfaces/shell/src/waiting/state.ts) and look.json, the
+#           church's name and logo as the API told them last
+#
+# **A page decides nothing.** One that can't be shown is noted, and the change goes on without (waiting_page). One
+# that can't be taken away stops what comes after it: the API could not answer there.
+readonly WAITING_LABEL=org.ekklesia.install.waiting
+readonly WAITING_TARGET=/run/ekklesia/waiting
+# A little more than the largest look there is (apps/api/src/waiting-look.ts).
+readonly WAITING_LOOK_BYTES=400000
+
+waiting_directory() { printf '%s/waiting' "$state_directory"; }
+waiting_about() { marker_get "$(waiting_directory)/about" "$1"; }
+
+# waiting_page <function> <arguments...>: a part of showing the page, which stops nothing when it fails.
+waiting_page() {
+  "$@" || note "the page that stands in for the Dashboard meanwhile could not be shown as it should be."
+}
+
+# waiting_page_containers [place]: this installation's, one a line: `own`, with the API's name and address, or
+# `api`, in the API's network place.
+waiting_page_containers() {
+  docker ps --all --quiet --no-trunc --filter "label=${WAITING_LABEL}${1:+=$1}" --filter "label=${ID_LABEL}=${install_id}"
+}
+waiting_page_stands() {
+  local list
+  [[ -f "$(waiting_directory)/about" ]] && list="$(waiting_page_containers)" && [[ -n "$list" ]]
+}
+
+# waiting_page_make <own|api> <docker options...>: the container, not started. Prints its id.
+waiting_page_make() {
+  local place="$1"
+  shift
+  docker create --pull never --name "${project}-waiting-${place}" --label "${WAITING_LABEL}=${place}" \
+    --label "${ID_LABEL}=${install_id}" --label "${INSTANCE_LABEL}=${instance}" --label "${PROJECT_LABEL}=${project}" \
+    --restart unless-stopped --no-healthcheck --user 1000:1000 --read-only --cap-drop ALL \
+    --security-opt no-new-privileges:true --memory 160m --cpus 0.5 --pids-limit 64 \
+    --mount "type=bind,source=$(waiting_directory)/page,target=${WAITING_TARGET},readonly" "$@" \
+    "$(waiting_about image)" node apps/api/dist/waiting-page.js 2>/dev/null
+}
+waiting_page_make_own() {
+  waiting_page_make own --network "$(ingress_network)" --network-alias "api.${project}" --ip "$(api_address)"
+}
+
+# waiting_page_remove [place]: its containers, gone.
+waiting_page_remove() {
+  local list attempt
+  for attempt in 1 2 3; do
+    list="$(waiting_page_containers "$@")" || return 1
+    [[ -n "$list" ]] || return 0
+    ((attempt == 1)) || without_lock sleep 1
+    # shellcheck disable=SC2086 # one argument per container
+    docker rm --force $list >/dev/null 2>&1 || true
+  done
+  list="$(waiting_page_containers "$@")" && [[ -z "$list" ]]
+}
+
+# waiting_page_prepare <state> <stage, or nothing> <seconds, or nothing>: everything of the page but that it runs,
+# while the API still answers. An installation that nothing reaches from outside has none.
+waiting_page_prepare() {
+  local api image look
+  case "$(recorded_network proxy)" in existing | other | tunnel | caddy) ;; *) return 0 ;; esac
+  waiting_page_over || return 1
+  api="$(update_container api)" && [[ -n "$api" ]] && image="$(docker inspect --format '{{.Image}}' "$api")" || return 1
+  install -d -m 700 -o root -g root -- "$(waiting_directory)" &&
+    install -d -m 750 -o root -g 1000 -- "$(waiting_directory)/page" || return 1
+  look="$(without_lock timeout 20 docker exec "$api" node apps/api/dist/waiting-look.js 2>/dev/null | head -c "$WAITING_LOOK_BYTES")" &&
+    printf '%s\n' "$look" | write_file "$(waiting_directory)/page/look.json" 640 0:1000 ||
+    note "the church's name and logo could not be copied for the page that stands in for the Dashboard."
+  printf 'image=%s\nsince=%s\nseconds=%s\n' "$image" "$(now_moment)" "${3-}" |
+    write_file "$(waiting_directory)/about" 600 root:root || return 1
+  waiting_page_say "$1" "${2-}" && waiting_page_make_own >/dev/null
+}
+
+# waiting_page_say <updating|undoing|stuck|restarting> [stage]: what the page says from now on.
+waiting_page_say() {
+  local seconds
+  [[ -f "$(waiting_directory)/about" ]] || return 0
+  seconds="$(waiting_about seconds)"
+  {
+    printf '{"format":"ekklesia-waiting","version":1,"state":"%s"' "$1"
+    [[ -z "${2-}" ]] || printf ',"stage":"%s"' "$2"
+    [[ "$1" != updating && "$1" != restarting ]] ||
+      printf ',"since":"%s","seconds":%s' "$(waiting_about since)" "${seconds:-null}"
+    printf '}\n'
+  } | write_file "$(waiting_directory)/page/state.json" 640 0:1000
+}
+
+# waiting_page_stand: the page, with the API's name and address. The API is stopped.
+waiting_page_stand() {
+  local own
+  [[ -f "$(waiting_directory)/about" ]] || return 0
+  waiting_page_remove api && own="$(waiting_page_containers own)" || return 1
+  if [[ -n "$own" ]]; then
+    ! docker start "$own" >/dev/null 2>&1 || return 0
+    waiting_page_remove own || return 1
+  fi
+  own="$(waiting_page_make_own)" && docker start "$own" >/dev/null
+}
+
+# waiting_page_start_api: the API's container, made already, starts where the page stands, behind the closed door,
+# and the page moves into its network place. Fails when the API doesn't start.
+waiting_page_start_api() {
+  local api page=""
+  api="$(update_container api)" && [[ -n "$api" && -e "$(module_door_file)" ]] || return 1
+  if ! waiting_page_remove api || ! page="$(waiting_page_make api --network "container:${api}")"; then
+    note "the page that stands in for the Dashboard could not be moved to where the API starts."
+  fi
+  # From here to the page's start nobody is answered, so everything else is done before.
+  waiting_page_remove own && docker start "$api" >/dev/null || return 1
+  [[ -z "$page" ]] || waiting_page docker start "$page" >/dev/null
+}
+
+# waiting_page_follow <how often the API was started again>: an API that ended and started again behind the closed
+# door has a new network place, and the page follows it there.
+waiting_page_followed=0
+waiting_page_follow() {
+  local page
+  if (($1 > 0 && $1 != waiting_page_followed)) && page="$(waiting_page_containers api)" && [[ -n "$page" ]]; then
+    docker restart --timeout 0 "$page" >/dev/null 2>&1 || true
+  fi
+  waiting_page_followed="$1"
+}
+
+# waiting_page_over: nothing is left of the page.
+waiting_page_over() {
+  [[ -d "$(waiting_directory)" ]] || return 0
+  waiting_page_remove && rm -rf -- "$(waiting_directory)"
+}
+
+# update_seconds: about how long nobody will be answered during an update: a backup, as long as the last one took;
+# the database copied and synced at 50 MB a second; and what an update of a nearly empty installation takes.
+update_seconds() {
+  local held=0
+  read -r held _ <<<"$(volume_room "${project}_postgres-data" 2>/dev/null)" || true
+  [[ "$held" =~ ^[0-9]+$ ]] || held=0
+  printf '%s' "$((90 + $(move_seconds "$(backup_status_file)") + held / 51200))"
 }
 
 # --- An update from the Dashboard (ADR 0152 §2, §3, §11) ---------------------------------------------
@@ -30228,6 +30437,8 @@ readonly MODULE_START_SECONDS=180
 readonly MODULE_WAITING_LOOKS=50
 # How long a change waits for the platform to be healthy before it begins.
 readonly MODULE_HEALTHY_SECONDS=60
+# How long the waiting page takes a change to last, before it says that it takes longer.
+readonly MODULE_AWAY_SECONDS=60
 # What stays free on the disk that holds module storage, beside twice the module's own size.
 readonly MODULE_FREE_KILOBYTES=$((512 * 1024))
 
@@ -31161,7 +31372,10 @@ module_stop_api() {
   for ((attempt = 1; attempt <= QUIESCE_STOP_ATTEMPTS; attempt++)); do
     compose stop --timeout "$QUIESCE_STOP_SECONDS" api >/dev/null 2>&1 || true
     state="$(writer_state api)" || die "Docker could not say whether the API is stopped."
-    [[ "$state" != stopped ]] || return 0
+    [[ "$state" != stopped ]] || {
+      waiting_page waiting_page_stand
+      return 0
+    }
   done
   die "the API could not be stopped (it is ${state}: $(live_writer_containers api))."
 }
@@ -31180,6 +31394,8 @@ module_wait_for() {
 # module_close_door: the API answers nobody from its next start on, until module_open_door.
 module_close_door() { printf 'closed\n' | write_file "$(module_door_file)" 640 0:1000; }
 module_open_door() {
+  # It stands where the API answers from now on (waiting_page_stands).
+  waiting_page_over || die "the waiting page that stands in the API's place could not be taken away, so nobody is answered yet."
   rm -f -- "$(module_door_file)"
   sync -- "$(module_told_directory)"
   rm -f -- "$(module_started_file)"
@@ -31234,7 +31450,12 @@ module_start_api() {
   }
   # Said by an earlier start; one that waits behind the door now says it again.
   rm -f -- "$(module_started_file)"
-  compose up --detach --no-deps api >"$state_directory/logs/module-start.log" 2>&1 || {
+  if waiting_page_stands; then
+    compose up --no-start --no-deps api >"$state_directory/logs/module-start.log" 2>&1 &&
+      waiting_page_start_api >>"$state_directory/logs/module-start.log" 2>&1
+  else
+    compose up --detach --no-deps api >"$state_directory/logs/module-start.log" 2>&1
+  fi || {
     tail -n 5 -- "$state_directory/logs/module-start.log" >&2
     return 1
   }
@@ -31244,11 +31465,23 @@ module_start_api() {
     restarts="$(docker inspect --format '{{.RestartCount}}' "${id:-none}" 2>/dev/null)" || restarts=0
     [[ -n "$first" ]] || first="$restarts"
     ((restarts - first < 2)) || break
+    waiting_page_follow "$restarts"
     without_lock sleep 1
     waited=$((waited + 1))
   done
   compose logs --no-log-prefix --tail 20 api >&2 2>/dev/null || true
   return 1
+}
+
+# module_start_api_unseen: the same behind the closed door, which the caller opens: until then the waiting page
+# stands. An API that was never stopped answers already, and goes on.
+module_start_api_unseen() {
+  if [[ ! -e "$(module_door_file)" ]]; then
+    ! healthy api || return 0
+    module_stop_api
+    module_close_door
+  fi
+  module_start_api
 }
 
 # doctor_agrees <checks failed before>: Doctor fails nothing now that it did not fail before the change.
@@ -31338,6 +31571,7 @@ module_unwell() {
 module_go_on() {
   if [[ "$(recorded_module_change step)" == stopping ]]; then
     tell_module_request working stopping
+    waiting_page waiting_page_prepare restarting "" "$MODULE_AWAY_SECONDS"
     module_stop_api
     fault_point module-change stopped
     [[ "$module_verb" == restart ]] || tell_module_request working changing
@@ -31427,6 +31661,7 @@ module_close() {
 # module_undo: module storage as it was, and the API started with it. Fails while it cannot be put back,
 # and the journal stays; a server put back whose API is still not healthy is told as such.
 module_undo() {
+  local started=0
   [[ "$(recorded_module_change step)" == undone ]] || module_put_back
   # Put back, once and for all: it is on the disk, and what it was put back from goes, before anybody is
   # answered.
@@ -31434,9 +31669,17 @@ module_undo() {
   rm -rf -- "$(module_change_directory)"
   sync -- "$state_directory"
   fault_point module-change put-back
-  module_ended went-back
-  module_open_door
-  if module_start_api; then
+  # Where the waiting page stands, it goes on standing until the API has started behind the closed door.
+  if waiting_page_stands; then
+    ! module_start_api_unseen || started=1
+    module_ended went-back
+    module_open_door
+  else
+    module_ended went-back
+    module_open_door
+    ! module_start_api || started=1
+  fi
+  if ((started)); then
     say "The change was undone: module ${module_name} is as it was, and the API is healthy."
   else
     printf 'NOT_UNDONE \n' >"${state_directory}/.module-undo"
