@@ -120,10 +120,10 @@ it("finds each update that was asked for and has no end, and the next API ends i
     `SELECT metadata ->> 'planId' AS plan, outcome, reason_code, actor_kind
        FROM ekklesia_core_security_audit WHERE action = 'platform.update.result' ORDER BY position`,
   );
-  const never = { actor_kind: "system", outcome: "refused", reason_code: "not-asked" };
+  const unknown = { actor_kind: "system", outcome: "failed", reason_code: "unknown" };
   expect(rows).toEqual([
     { actor_kind: "system", outcome: "succeeded", plan: plan("1"), reason_code: null },
-    { ...never, plan: plan("2") },
-    { ...never, plan: plan("3") },
+    { ...unknown, plan: plan("2") },
+    { ...unknown, plan: plan("3") },
   ]);
 });

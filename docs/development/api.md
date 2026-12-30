@@ -908,10 +908,13 @@ hours later, nor a restart, nor an audit that can't be written for a while, nor 
 
 Nor does an API that stops, or can't ask, after it recorded the request and before the server has it. Each `now`
 and `at` in the audit without an end is looked for when an API starts, and after a request that failed
-(`readOpenPlatformUpdates`). When the server has no such request, plan or end, and nothing it has yet to tell, the
-update ends as `refused`, `not-asked`. It is never asked for a second time: whoever approved it was told that it
-failed, or nothing at all, and an update may only begin by an approval that is known to have been given. An error
-in spite of which the server has the request is no failure: the answer is its `id`, as always.
+(`readOpenPlatformUpdates`). When the server has neither the request nor a plan of it, and nothing it has yet to
+tell, the update gets its end from what is known: that of the last update, when it was that one; `refused`,
+`not-asked`, when this very API saw that asking failed and that the server had nothing of it; and otherwise
+`failed`, `unknown`. That nothing is there any more proves nothing by itself: the server keeps a request's state for
+a week, and a restore can bring back an audit that is older than the update. It is never asked for a second time:
+whoever approved it was told that it failed, or nothing at all. An error in spite of which the server has the
+request is no failure: the answer is its `id`, as always.
 
 `core/tests/platform-update.test.ts` and `apps/api/tests/platform-update-routes.test.ts` cover this side, over
 the very words that `tests/installer-platform-update.test.ts` has the installer write;
