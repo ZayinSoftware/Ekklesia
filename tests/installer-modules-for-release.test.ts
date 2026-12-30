@@ -81,7 +81,7 @@ describe("which version of each module goes with another release", () => {
       [
         newer(CALENDAR, "0.2.0"),
         newer(CALENDAR, "0.3.0"),
-        newer(CALENDAR, "0.4.0", { suits: "no" }),
+        newer(CALENDAR, "0.4.0", { needs: "newer" }),
       ],
       ["signage keep", "calendar update 0.3.0"],
     ],
@@ -229,7 +229,7 @@ describe("which version of each module goes with another release", () => {
   it("leaves the installed release's own offers alone", async () => {
     const host = await installedWith(
       [SIGNAGE],
-      [newer(CALENDAR, "0.2.0"), { ...PEOPLE, suits: "no" }],
+      [newer(CALENDAR, "0.2.0"), { ...PEOPLE, needs: "newer" }],
     );
     await host.ask("look");
     await host.serve();
@@ -321,12 +321,20 @@ describe("putting them in their places", () => {
 
 describe("a module that an update left behind", () => {
   /** The new release is the installed one from now on, and Signage waits. */
-  async function left(): Promise<ModuleHost> {
+  async function left(looked = true): Promise<ModuleHost> {
     const host = await installedWith([old(SIGNAGE), CALENDAR]);
+    if (looked) {
+      await host.ask("look");
+      await host.serve();
+    }
     await host.write("permissions", "signage.read active\n");
     await run(host, ...ALL);
     await host.write("etc/composition", `kind=release\nrevision=${NEXT_REVISION}\n`);
     await host.write("etc/module-requests/revision", `revision=${NEXT_REVISION}\n`);
+    return host;
+  }
+  async function leftAndLooked(): Promise<ModuleHost> {
+    const host = await left();
     await host.serve();
     return host;
   }
@@ -334,7 +342,7 @@ describe("a module that an update left behind", () => {
     (await host.findings()).left.map(({ id, version }) => `${id} ${version}`);
 
   it("is told as waiting until it is installed again, and then has its data and its access back", async () => {
-    const host = await left();
+    const host = await leftAndLooked();
     expect(await waiting(host)).toEqual(["signage 0.4.0"]);
     expect(await host.found()).toEqual([]);
     const stored = (await host.stored()).filter((line) => line.startsWith("signage: "));
@@ -351,8 +359,23 @@ describe("a module that an update left behind", () => {
     expect(await host.read("permissions")).toBe("signage.read active\n");
   });
 
+  it.each([
+    ["one that had looked before", true],
+    ["one that never had", false],
+  ])("is told before the new release's first look is over, on %s, and offline", async (_, looked) => {
+    const host = await left(looked);
+    // As it is while that look goes on.
+    await host.run("module_look() { :; }\ncommand_maintenance_modules");
+    expect(await waiting(host)).toEqual(["signage 0.4.0"]);
+    expect(await host.findings()).toMatchObject({ completeAt: null, lookedAt: null, modules: [] });
+    await host.write("offline", "");
+    await host.serve();
+    expect(await waiting(host)).toEqual(["signage 0.4.0"]);
+    expect(await host.findings()).toMatchObject({ completeAt: null, modules: [] });
+  });
+
   it("isn't waited for any more once an owner removes it, which stops nothing", async () => {
-    const host = await left();
+    const host = await leftAndLooked();
     const stops = (await host.calls()).filter((call) => call.startsWith("compose stop")).length;
     expect(await host.change("remove", "signage")).toMatchObject(DONE);
     expect(await waiting(host)).toEqual([]);

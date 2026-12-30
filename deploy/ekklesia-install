@@ -30781,10 +30781,11 @@ newest_module_versions() {
 }
 
 # module_fetch <module> <repository>: the module's newest release that suits, verified and kept with
-# what its package says of itself; and, when none does, what introduces the newest that needs a newer
-# platform. Dies when it cannot be said, and what was kept stays.
+# what its package says of itself; and, when none does, what introduces the newest, and whether it needs a
+# newer platform (`later.json`) or was made for older ones (`older.json`). Dies when it cannot be said, and
+# what was kept stays.
 module_fetch() {
-  local id="$1" repository="$2" kept next installed versions version target file status output identity prerelease later="" tried=0
+  local id="$1" repository="$2" kept next installed versions version target file status output identity prerelease other="" needs tried=0
   kept="$(module_offers_directory)/${id}"
   next="$(module_offers_directory)/.${id}.next"
   installed="$(installed_module_version "$id")"
@@ -30836,7 +30837,9 @@ module_fetch() {
       continue
     }
     if [[ "$(sed -n 's/^suits=//p' <<<"$output")" != yes ]]; then
-      [[ -n "$later" ]] || later="$(sed -n 's/^module=//p' <<<"$output")"
+      [[ -z "$other" ]] || continue
+      other="$(sed -n 's/^module=//p' <<<"$output")"
+      needs="$(sed -n 's/^needs=//p' <<<"$output")"
       continue
     fi
     # Module storage is root's, and readable by the API's user: this is what is put there.
@@ -30854,10 +30857,15 @@ module_fetch() {
   done
   # Nothing suits: what was offered before is not any more.
   rm -rf -- "$next" "$kept"
-  [[ -n "$later" ]] || return 0
+  [[ -n "$other" ]] || return 0
   install -d -m 700 -o root -g root -- "$kept"
-  printf '%s\n' "$later" | write_file "$kept/later.json" 600 root:root
-  say "Module ${id}'s newest release needs a newer platform."
+  if [[ "$needs" == older ]]; then
+    printf '%s\n' "$other" | write_file "$kept/older.json" 600 root:root
+    say "Module ${id} has no release for this platform yet: its newest was made for older ones."
+  else
+    printf '%s\n' "$other" | write_file "$kept/later.json" 600 root:root
+    say "Module ${id}'s newest release needs a newer platform."
+  fi
 }
 
 # module_offer_content <module> [<identity>@<SHA-256>]...: the offer of the version kept of that module, with
@@ -30883,7 +30891,7 @@ module_offer_content() {
 # what is installed now, or nothing. Writes the offer, whose bytes' SHA-256 the owner approves. Fails
 # when it cannot be said.
 module_finding() {
-  local id="$1" kept installed version
+  local id="$1" kept installed version said
   kept="$(module_offers_directory)/${id}"
   installed="$(installed_module_version "$id")"
   rm -f -- "$kept/offer.json"
@@ -30900,8 +30908,10 @@ module_finding() {
       "$(cat -- "$kept/offer.json")"
     return 0
   fi
-  [[ ! -f "$kept/later.json" ]] ||
-    printf '{"state":"needs-platform","module":%s}' "$(cat -- "$kept/later.json")"
+  for said in later:needs-platform older:needs-release; do
+    [[ ! -f "$kept/${said%%:*}.json" ]] ||
+      printf '{"state":"%s","module":%s}' "${said#*:}" "$(cat -- "$kept/${said%%:*}.json")"
+  done
 }
 
 # tell_module_findings: every module's finding, made again. Fails when one could not be; the others are
@@ -30935,9 +30945,9 @@ tell_module_findings() {
   done
   looked="$(marker_get "$(module_looked_file)" at)"
   complete="$(marker_get "$(module_looked_file)" complete)"
-  [[ -z "$looked" ]] ||
-    printf '{"format":1,"lookedAt":"%s","completeAt":%s,"modules":[%s],"left":[%s]}\n' "$looked" "$(json_or_null "$complete")" \
-      "$findings" "$left" | write_file "$(module_told_directory)/modules.json" 640 0:1000
+  [[ -z "${looked}${left}" ]] ||
+    printf '{"format":1,"lookedAt":%s,"completeAt":%s,"modules":[%s],"left":[%s]}\n' "$(json_or_null "$looked")" \
+      "$(json_or_null "$complete")" "$findings" "$left" | write_file "$(module_told_directory)/modules.json" 640 0:1000
   module_change_open || rm -rf -- "$(module_change_directory)"
   return "$problem"
 }
@@ -31604,6 +31614,8 @@ module_let_go() {
     -f "$(modules_left_directory)/${module_name}" ]] || return 1
   rm -f -- "$(modules_left_directory)/${module_name}"
   say "Module ${module_name}, which an update left behind, is not waited for any more. Its data is kept."
+  # Nobody waits for a restart, so what is told is right before this is.
+  module_attempt tell_module_findings
   tell_module_request "done"
 }
 
@@ -31778,7 +31790,7 @@ modules_fit() {
 module_introduction() {
   docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
     -v "$1:/module:ro" --entrypoint node "$image_tag" -e \
-    'const { id, name, description, version } = JSON.parse(require("node:fs").readFileSync("/module/ekklesia.module.json", "utf8")); console.log(JSON.stringify({ id, name, description, version }))' 2>/dev/null
+    'const { id, name, description, version, navigation } = JSON.parse(require("node:fs").readFileSync("/module/ekklesia.module.json", "utf8")); console.log(JSON.stringify({ id, name, description, version, icon: navigation?.icon }))' 2>/dev/null
 }
 
 # modules_fitting: the lines of `fit`, read whole, for what is run for one module would read the rest.
@@ -31913,6 +31925,9 @@ command_maintenance_modules() {
     find "$(module_offers_directory)" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
     rm -f -- "$(module_told_directory)/modules.json"
   fi
+  # What an update of the platform left behind is listed from now on, not only once that look is over.
+  [[ -f "$(module_told_directory)/modules.json" || -z "$(ls -A -- "$(modules_left_directory)" 2>/dev/null)" ]] ||
+    module_attempt tell_module_findings
   while :; do
     module_attempt update_take_requests
     read_module_requests
@@ -31924,10 +31939,7 @@ command_maintenance_modules() {
         continue
       fi
       take_module_request "$name"
-      if module_let_go; then
-        changed="$module_name"
-        continue
-      fi
+      ! module_let_go || continue
       changed_any=1
       module_change
       if ((module_changes_failed)); then

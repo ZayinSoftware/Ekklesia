@@ -212,13 +212,24 @@ describe("inspecting a module package without running it (ADR 0143 §4)", () => 
     });
     expect(inspection).toMatchObject({
       introduction: { id: "example", name: "Example", version: "0.1.0" },
+      needs: "newer",
       suits: false,
     });
     await expect(readdir(extractTo)).rejects.toMatchObject({ code: "ENOENT" });
-    expect(describeInspection(inspection).slice(0, 2)).toEqual([
+    expect(describeInspection(inspection).slice(0, 3)).toEqual([
       "identity=example 0.1.0 any",
       "suits=no",
+      "needs=newer",
     ]);
+  });
+
+  it.each([
+    ["the platform", { platform: ">=0.1.0 <0.2.0", moduleSdk: ">=0.2.0" }],
+    ["the module SDK", { platform: ">=0.2.0", moduleSdk: "^0.1.4" }],
+  ])("says of one that was made for older versions of %s", async (_label, compatibility) => {
+    const { inspection } = await inspected({ manifest: (made) => ({ ...made, compatibility }) });
+    expect(inspection).toMatchObject({ needs: "older", suits: false });
+    expect(describeInspection(inspection)).toContain("needs=older");
   });
 
   it("introduces a module whose manifest version this platform doesn't read yet", async () => {
@@ -239,6 +250,7 @@ describe("inspecting a module package without running it (ADR 0143 §4)", () => 
         description: "From later.",
         version: "0.1.0",
       },
+      needs: "newer",
       suits: false,
     });
   });
@@ -333,6 +345,11 @@ const findings = {
   modules: [
     { state: "ready", digest, offer },
     { state: "needs-platform", module: { id: "calendar", name: "Calendar", version: "0.3.0" } },
+    { state: "needs-release", module: { id: "rota", name: "Rota", version: "0.4.0" } },
+  ],
+  left: [
+    { id: "rota", name: "Rota", version: "0.3.0" },
+    { id: "songs", name: "Songs", description: "What to sing.", version: "0.1.0", icon: "music" },
   ],
 };
 const status = {
@@ -366,7 +383,9 @@ describe("reading what the installer wrote", () => {
       "ready",
       "needs-module",
       "needs-platform",
+      "needs-release",
     ]);
+    expect(read?.left.map(({ id }) => id)).toEqual(["rota"]);
     const statuses = (await written("statuses.jsonl")).trimEnd().split("\n");
     const reasons = new Set<string | null | undefined>();
     const steps = new Set<string | null | undefined>();
@@ -406,7 +425,33 @@ describe("reading what the installer wrote", () => {
     expect(parseModuleOffer(JSON.stringify(given))).toBeUndefined();
   });
 
+  it("reads what is told before the first look, and by an installer from before modules were left", () => {
+    const before = {
+      format: 1,
+      lookedAt: null,
+      completeAt: null,
+      modules: [],
+      left: findings.left,
+    };
+    expect(parseModuleFindings(JSON.stringify(before))).toEqual(before);
+    expect(parseModuleFindings(JSON.stringify({ ...findings, left: undefined }))).toEqual({
+      ...findings,
+      left: [],
+    });
+  });
+
+  it("lists a module that was left behind with an icon this platform can't draw, without it", () => {
+    const [rota] = findings.left;
+    const told = { ...findings, left: [{ ...rota, icon: "from-before" }] };
+    expect(parseModuleFindings(JSON.stringify(told))?.left).toEqual([rota]);
+  });
+
   it("refuses findings that name a module twice, or that are not whole", () => {
+    expect(
+      parseModuleFindings(
+        JSON.stringify({ ...findings, left: [findings.left[0], findings.left[0]] }),
+      ),
+    ).toBeUndefined();
     expect(
       parseModuleFindings(
         JSON.stringify({ ...findings, modules: [findings.modules[0], findings.modules[0]] }),

@@ -4,7 +4,7 @@
 # A module here is a directory whose files say how it behaves:
 #   ekklesia.package.json  its identity, `<id> <version> <target>`
 #   description.json       what the image's `describe-module-package` says of it
-#   suits                  `no` when it is made for a newer platform
+#   needs                  `newer` or `older` when it is made for another platform
 #   refused-by             the images that don't run it, one a line: another release of the platform's
 #   requires               the modules it needs, `<id>` or `<id> <exact version>` each
 #   migrations             its migrations, `<identity>@<SHA-256>` each
@@ -109,12 +109,12 @@ module_package_command() {
   fi
   echo "A line of Docker's own."
   printf 'identity=%s\n' "$(cat -- "$staging/module/ekklesia.package.json")"
-  if grep -qxF -- "${modules_image:-$image_tag}" "$staging/module/refused-by" 2>/dev/null; then
-    echo suits=no
+  ! grep -qxF -- "${modules_image:-$image_tag}" "$staging/module/refused-by" 2>/dev/null || echo older >"$staging/module/needs"
+  if [[ -e "$staging/module/needs" ]]; then
+    printf 'suits=no\nneeds=%s\nmodule=%s\n' "$(cat -- "$staging/module/needs")" "$(module_introduction "$staging/module")"
   else
-    printf 'suits=%s\n' "$(cat -- "$staging/module/suits" 2>/dev/null || echo yes)"
+    printf 'suits=yes\nmodule=%s\n' "$(cat -- "$staging/module/description.json")"
   fi
-  printf 'module=%s\n' "$(cat -- "$staging/module/description.json")"
 }
 module_package_identity() { cat -- "$1/ekklesia.package.json"; }
 module_introduction() { sed -E 's/,"target".*$/}/' "$1/description.json"; }
