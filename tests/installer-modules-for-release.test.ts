@@ -25,7 +25,7 @@ const NEXT = "ekklesia-main-upgrade";
 const NEXT_REVISION = "9c0d1e2f3a4b9c0d1e2f3a4b9c0d1e2f3a4b9c0d";
 const KEPT = "state/update-offer/modules";
 /** The release in hand, as the update names it. */
-const FOR = `modules_for "$state_directory/update-offer/modules" "$WORK/next" ${NEXT_REVISION} ${NEXT}`;
+const FOR = `release_work="$WORK/release-work"; mkdir -p -- "$release_work"; modules_for "$state_directory/update-offer/modules" "$WORK/next" ${NEXT_REVISION} ${NEXT}`;
 
 const newer = (
   module: FakeModule,
