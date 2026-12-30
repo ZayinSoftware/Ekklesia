@@ -6,15 +6,18 @@
   - **12:53:** the printed roster is on the pilot church's website and in its app today, as a picture, and many people look things up there during the
     month. It has to stay, and a better version is welcome;
   - **13:15:** the design is approved, and one should also be able to see the whole month. Once Ekklesia's own app is out and people are signed in
-    there, that church no longer needs the page.
+    there, that church no longer needs the page;
+  - **13:27:** everybody chooses for themselves the first time through a link in an email that works for about a week, and a parent for their child
+    (0169 §5, 0171 §7).
 - **Amends,** each once the part it belongs to is built:
 
   | Decision | What changes |
   | --- | --- |
   | [0155](0155-every-opening-is-recorded-and-people-can-see-it.md) §3, §7 | A new way out: a page that anybody can open. Its entry comes first, with everybody on it. The finished page is kept on the server and shown again and again without a new entry, and whoever looks isn't recorded (§5) |
-  | [0156](0156-modules-say-what-they-know-about-people.md) §2, §5 | A task can have the effect `public`, and an answer says `as: "public"`. Kinds of class `personal` only (§4) |
+  | 0155 §11 | **One narrow exception.** While openings have stopped, a page that is there already can stay, but only if the entry for exactly this copy was itself copied elsewhere and checked (§5). Nothing new is opened |
+  | [0156](0156-modules-say-what-they-know-about-people.md) §2, §5 | A task can have the effect `public`, and an answer says `as: "public"`. It joins the ways out in which another module's kinds may stand, such as People's names. Kinds of class `personal` only (§4) |
   | [0161](0161-when-the-dashboard-may-have-a-public-address.md) §7, with [0171](0171-links-in-emails-without-an-account.md) §9 | One more entry on the list of what answers without a sign-in, at the public name of the links in emails. It is the only page there that another website may show in a box (§7). 0161 says that nothing on its list tells what is installed. This page does, as the pages behind links do: one sees that the church has a roster, and who is on it |
-  | [0169](0169-young-people-serve-by-name.md) §3, §5, §6 | A setting *on the website*, which 0169 §6 asked for, and one more question for a guardian (§3) |
+  | [0169](0169-young-people-serve-by-name.md) §3, §5, §6 | A setting *on the website*, which 0169 §6 asked for, and one more place in the question to a guardian (§3) |
   | [0172](0172-a-printout-can-be-saved-as-an-open-pdf.md) §1, §2 | A second kind of printout, for a website. The one for the team says that it isn't (§9) |
 
 - **Leaves unchanged:** no module's route answers without a sign-in (0161 §7). Nothing `sensitive` or `safeguarding` gets such a page, and nothing
@@ -59,12 +62,19 @@ The people in the examples are made up: Karen Lund; Theo Fields, who is 13; and 
 
 - **One form for everybody: "Karen L."** The first name, and the first letter of the family name. Nobody can be set apart by the form, so it says
   nothing about age.
-- **Two that would read the same get more letters,** as many as needed and three at most. That is reckoned from the names on the page alone, so it
-  never tells that somebody else is hidden. If three don't tell them apart, they read the same, and finding shows both.
+- **Two who would read the same read the same.** Finding "Karen L." then shows the dates of both. More letters would put more on the website than
+  somebody was told, and with a short family name the whole of it.
 - **Somebody with one name** has that one. Which part is the family name, People says, not Core.
 - **"Covered"** stands for whoever isn't named (§3). It is one word for every reason: said no, wasn't told yet, or has a limit.
-- **A position can say what a name doesn't.** "Junior helper" says "young" beside any name, and Ekklesia can't recognise that. So whoever puts a
-  roster on the website sees it first as it will read, and a guardian sees the very line (§3).
+
+**What a ministry and a position are called there is decided for the website.** "Junior helper" says "young" beside any name. Ekklesia can't recognise
+that, so it never puts such a name there by itself:
+
+- **Whoever puts a ministry on the website (§4) sets how it and each of its positions read there,** such as "Helper" for "Junior helper". Beside it
+  stands the question: "Does one of these say how old somebody is? Then call it something else here."
+- **A position that nobody has looked at isn't shown,** also a new one, and one that was renamed since. The line then has the ministry and the name. A
+  ministry that nobody has looked at isn't on the page.
+- The PDF for the website (§9) uses the same words. Whoever puts a roster there sees it first as it will read, and a guardian sees the very line (§3).
 
 ### 3. Who is named
 
@@ -75,70 +85,88 @@ page that names people needs a question of its own.
 | --- | --- | --- |
 | **An adult without a limit** | "Covered" | Named seven days after they were told, unless they said no |
 | **An adult with a limit of 0169 §3,** for whatever reason | "Covered" | Named only after a yes of their own to exactly this. Being told changes nothing |
-| **A young person who serves** | "Covered" | Named only after a guardian's yes to exactly this |
+| **A young person who serves** | "Covered" | Named only after a guardian's yes to exactly this, and seven days |
 
-**Adults are told before, not asked.** Once, before their name is public for the first time, in an email of its own: "From January 10 your name is on
-our website, as Karen L., with the dates you serve. If you don't want that, choose No here."
+**Adults are told before, not asked.** Once, before their name is public for the first time, in the email with the link to their own choices (0171
+§7): "From January 10 anybody can read on our website who serves when. You are there as Karen L., unless you say no here or the church has limited it.
+If that's fine, you don't need to do anything." If the page is turned on later, that email comes once more, about this alone.
 
 - **Nobody has to answer.** What is kept is "told on January 3, hasn't said no". Ekklesia never writes "agreed" about somebody who only didn't answer.
-- **The seven days begin when the email has left.** If it comes back, or if Ekklesia may not write to this person, they haven't been told.
+- **The seven days begin when the email has left.** The link works for the same seven days. If the email comes back, or if Ekklesia may not write to
+  this person, they haven't been told.
 - **The email also says whom to call or write to** (0148 §3). So a no doesn't hang on the link, which may be closed just then, or missing where a
   church has no public address.
 - **Without an email address,** somebody from the church tells them and notes the day in People. It then says who noted it.
+- **At an address that several people use** each has a part of their own, and a no of their own. Somebody whom staff have limited reads the same as
+  everybody, and no part is about somebody young (0171 §7).
 - **A church can tell everybody at once,** a week before its first month there. Then the page begins complete. Who is new later is told the same way:
   whoever has the permission of §4 is reminded, and starts it. Nothing is sent by itself.
-- **No is always possible:** with the link in that email, or by telling somebody who looks after these settings. The link can take back only a no that
-  was given with it. No update, import or merge ever turns a no into a yes (0169 §3).
-- **It is People's own email and its own use of 0171.** The module that made the roster learns nothing of it. It isn't sent about a young person, or
-  to somebody who has a limit.
+- **No is always possible:** with the link, later with "Change your choices" in every roster email, or by telling somebody who looks after these
+  settings. What staff have set stays, whatever a link says. No update, import or merge ever turns a no into a yes (0169 §3).
+- **Whoever has a limit says yes where the limit was set.** If they chose it through a link, their email says that they aren't on the website, and
+  they can say yes there. If staff set it, they tell the staff.
+- **It is People's own use of 0171.** The module that made the roster learns nothing of it.
 
-**A guardian is asked in person,** by the office, together with the other questions of 0169 §5:
+**A guardian is asked together with the other questions of 0169 §5,** through the link and after the code, or in person:
 
-- The website is a question of its own, apart from the email and paper. It starts at no.
-- **Naomi sees the line as it would stand there,** with date, ministry, position and "Theo F.", and reads: "Anybody can read this."
-- **It isn't offered if somebody shouldn't learn when Theo serves** (0169 §5). Only the office's page says why.
-- She takes it back by telling the office, and it ends with the agreement. When he turns 18 it stays as it is until he decides (0169 §12).
+- The website is one place of three, by itself, and starts at no. It is there once the owner has turned the page on. If that happens later, a new
+  email asks about it.
+- **Naomi sees the line as it would stand there,** with date, ministry, position and "Theo F.", and reads: "Anybody can read this." Her yes counts
+  after seven days, like an adult's silence. So whoever reads the email that confirms it can still call.
+- **If somebody shouldn't learn when Theo serves** (0169 §5), it stays at no. The page behind the link doesn't say so. When she is asked in person,
+  the office's page doesn't offer the website, says that this is because of that answer, and asks the office not to explain it at the desk: whoever
+  stands there may be the very person.
+- She takes it back with a new link or by telling the office, and it ends with the agreement. When he turns 18 it stays as it is until he decides
+  (0169 §12).
 
 *This is the one place where the first approved design said "never" for a young person. The design of 13:15 has "no, until a guardian says yes to
 exactly this".*
 
 ### 4. Who puts it there
 
-- **It is off until the platform owner turns it on,** in Settings, *On the website*. That asks for the sign-in again (0165). The owner confirms that
-  the church's volunteers know about it. It is shown as *confirmed by you*, never as checked.
+- **It is off until the platform owner turns it on,** in Settings, *On the website*. Once 0077's administrators have taken the owner's place, they do,
+  as in 0161 §3. It asks for the sign-in again (0165). Whoever does it confirms that the church's volunteers know about it, and that the church's
+  privacy notice names the website. That is shown as *confirmed by you*, never as checked.
 - **A permission of its own,** apart from publishing in the Dashboard, sending and printing. It can be given for one ministry (0095), and nobody gives
   it to themselves (0154 §5).
 - **Each ministry can stay off the website.** A new one starts off. Whoever has the permission for one ministry changes that ministry's part, and the
   others stay as they are.
 - **From then on it belongs to publishing.** Whoever publishes a month and has the permission finds "On the website too" already chosen. If somebody
   without it publishes, the page keeps what it has, and whoever has the permission reads that there is something newer.
+- **If nobody has the permission for a ministry any more,** its part stays as it is, and an administrator is told.
 - **Whoever has the permission reads how many are "Covered", and not why.**
 
-A module declares this as a task with the effect `public` (0156 §2). It can use another module's kinds, such as People's names, like the other ways
-out. **Core refuses the task,** already when the module is installed, if one of its kinds isn't `personal`, or if the kind that holds the names
-doesn't say which setting allows it (`onlyIf`, 0169 §6). The review before installing says **"Can put names on a page that anybody can open"**, and an
-update that adds it is shown as new.
+A module declares this as a task with the effect `public` (0156 §2). **Core refuses the task,** already when the module is installed, if one of its
+kinds isn't `personal`, or if the kind that holds the names doesn't say which setting allows it (`onlyIf`, 0169 §6). The review before installing says
+**"Can put names on a page that anybody can open"**, and an update that adds it is shown as new.
 
 ### 5. How the page is made
 
 - **Core makes a finished copy.** The module says what stands where: dates, ministries, positions, and the ids of people. Core opens the names
   together with their setting, leaves out whoever's isn't "yes", shortens them, and draws the page in the church's look (0170). No code of a module
   runs in the page.
-- **The entry comes first, with everybody on it** (0155 §7): "Your name was put on the church's website, until January 31". It is on disk before the
-  copy can be seen. If it can't be saved, or openings have stopped (0155 §11), there is no new copy.
+- **The entry comes first, with everybody on it** (0155 §7): "Your name and the dates you serve were put on the church's website, until January 31".
+  It is on disk before the copy can be seen. If it can't be saved, or openings have stopped (0155 §11), there is no new copy.
 - **A copy is made whole, never edited.** A new one is made when a month is published there, when somebody's seven days are over, and after §6. Each
   has an entry of its own, and the one before is destroyed. In a person's history they are folded into one line: "On the church's website from January
   3 to 31". Taking it down is an entry too.
+- **When nobody acted, the entry names nobody.** If Core makes a copy because somebody's seven days are over, or because somebody said no at night, it
+  says "Ekklesia" and what set it off (0155 §5), and never the one who published last. What allows it is that the ministry's part is on, not a
+  permission that this person may have lost.
 - **It is stored sealed,** under a key of its own, with the references of those on it. For as long as it can be seen, it is public. Afterwards it is
   `personal` again, and it also stands in backups. It is on Core's own list of what is about whom, so a request to erase finds it (0157).
 - **A visitor's request opens nothing new.** Core answers it from the copy, and asks neither the module nor People.
-- **Visitors aren't recorded.** There is nobody to name. The page sets no cookie, reads none, and loads nothing from anywhere else.
-- **If openings have stopped,** the page that is there stays: its entry was made before. It can still be taken down.
+- **Visitors aren't recorded.** There is nobody to name. The page sets no cookie, reads none, and loads nothing from anywhere else. For the limits of
+  §7 a visitor's address is kept in memory for a short time, and in no log.
+- **When openings have stopped** (0155 §11), there is no new copy. **The page that is there stays only if the entry for exactly this copy is among
+  those that were copied elsewhere and checked.** Otherwise it goes with everything else, and comes back when openings do. Core looks at this for each
+  visit, as 0155 asks for every release. The reason for the stop is that openings pile up whose entries could die with the server. Here nothing piles
+  up: the one opening is the publication, and its entry is safe. The page can still be taken down, and then it stays away.
 
 ### 6. Taking a name off
 
 **First the page goes, then it comes back without the name.** That is the order for a no, a guardian who takes it back, an agreement that ended, a new
-limit, a changed name, a merge, an erasure or a restriction (0157), and a ministry that is taken off the website:
+limit, a changed name, a merge, an erasure or a restriction (0157), a month that is withdrawn, and a ministry that is taken off the website:
 
 1. **The copy can no longer be shown.** That commits together with the change itself, or neither does. No module has to remember it: Core does it
    whenever a name on the copy changes, or a setting that `onlyIf` names (§4).
@@ -147,9 +175,20 @@ limit, a changed name, a merge, an erasure or a restriction (0157), and a minist
 
 A new roster is different: the copy that is there stays until the new one is ready.
 
+**The module.** If Roster is removed or switched off, or if Core doesn't start it because of an open finding (0161), the page goes and stays away.
+While Roster is only being updated the page stays, because the copy is Core's. The month ends without the module: Core puts the day and the time zone
+into the copy when it makes it.
+
 **After a restore, a move, or going back to an earlier moment,** the page stays closed until somebody with the permission puts the roster there again,
-and Core draws it anew. A backup may not know who said no since. So whoever's setting changed since then starts at no (0169 §12), and if the history's
-copy can't show who that was, all adults count as not told. The public name itself opens again only by the owner (0161 §6).
+and Core draws it anew. The public name itself opens again only by the owner (0161 §6). A backup may not know who said no since, so the history's copy
+decides (0155 §11):
+
+- **What it shows, holds:** a no since the backup, and a yes that was taken back since.
+- **If it can't show everything that changed, nobody is named,** not even an adult who had been told. Each of them needs a yes of their own to exactly
+  this: through a new link, or by telling the church. A young person needs the guardian's again. **Telling them and waiting a week isn't enough
+  here,** because somebody may have said no already, and silence can't show that. The email says why it comes: "We had to restore Ekklesia, and can't
+  know whether you said no since January 3. So your name stays off our website until you say yes."
+- This takes two failures at once. Whoever is new after it is told as in §3.
 
 ### 7. The box on a website
 
@@ -187,8 +226,8 @@ their own decision describes.
 
 For a church without a public address, and in case a website or an app doesn't take the box. Somebody puts it there by hand, as today.
 
-- **It is a printout by 0172,** with the names, the setting and the permission of this decision, and an entry of its own. It has the whole month, and
-  says until when it holds.
+- **It is a printout by 0172,** with the names, the words for positions, the setting and the permission of this decision, and an entry of its own. It
+  has the whole month, and says until when it holds.
 - **Nobody can take it back.** So Core remembers, until that month ends, whom such a file names. If one of them is no longer to be named, whoever has
   the permission reads: "Somebody in the file of January 3 doesn't want to be there any more. Please replace it." It doesn't say who.
 - **The team's printout says at the bottom that it isn't for the website,** on paper and as a PDF. A guardian who agreed to paper didn't agree to this
@@ -224,17 +263,26 @@ Before anything is built on it, with an empty test page:
 
 - **Who is named:** for every combination of settings, limits and days since the telling, the page is compared with a plain list. An email that came
   back counts as not told.
-- **How names read:** two and three people who read the same, somebody with one name, other scripts. A hidden person with the same first name and
-  letter changes nothing on the page.
+- **How names read:** never more than one letter of a family name, on the page, in its source, in the PDF and in every email that announces it. Tried
+  with two and three people who read the same, somebody with one name, a family name of one letter, and other scripts. A hidden person with the same
+  first name and letter changes nothing on the page.
+- **Words that say an age:** a position "Junior helper" that is called "Helper" on the website: "Junior" is nowhere on the page, in its source, in
+  finding, in the PDF, or in the line that a guardian sees. Before anybody has looked at it, and after it was renamed, the position isn't there at
+  all.
 - **What is on it:** the page is searched for everything else that Roster and People hold about these people. None of it is there, nor in its source.
 - **Taking a name off:** at each step of §6 the process is ended, the database refuses, and openings are stopped. Once the change is saved, the name
   is never shown again. The same when two change something at once, and while a new copy is being made.
-- **The entry can't be written:** no copy is shown. If it is written, it lists everybody on the page and nobody else.
-- **A restore, a move, an earlier moment:** the page is closed. Put there again, it doesn't have a name that was taken off after the backup, also
-  without the history's copy.
+- **The entry can't be written:** no copy is shown. If it is written, it lists everybody on the page and nobody else. A copy that Core made by itself
+  names nobody as having acted, also when whoever published last has lost the permission since.
+- **Openings have stopped,** once with the page's entry copied and checked, and once without: the first page stays, the second is gone at the next
+  visit. Neither gets a new copy. A no takes the first one away, and it stays away.
+- **The module** is removed, switched off, and not started because of a finding: the page is gone. While it is updated, the page stays.
+- **A restore, a move, an earlier moment:** the page is closed. Put there again, it doesn't have a name that was taken off after the backup.
+- **The same without the history's copy:** an adult's no, a limited adult's taken back yes and a guardian's taken back yes were lost. After a new
+  telling and after seven days, and after thirty, none of them is named, nor is anybody else who hasn't said yes again.
 - **Neighbours:** a script that a test puts into the page reads no cookie, opens no page behind a link, and sends nothing. The Dashboard and every
   other path refuse to be framed, by an allowed website too. A website that isn't entered can't show the box.
-- **The month ends** at midnight in the church's time zone, with the module and every job switched off, and when the clocks change.
+- **The month ends** at midnight in the church's time zone, with every job stopped, while the module is being updated, and when the clocks change.
 - **Without the script** the whole month can be read. With a keyboard and a screen reader, a date, the month and a name can be chosen.
 - **A thousand people behind one address** open the page within a minute, and each gets it. None of these requests asks for a person in the database.
 - **Refused manifests:** a `sensitive` kind, and names without a setting.
@@ -257,9 +305,16 @@ Before anything is built on it, with an empty test page:
 - **Whole names.** Rejected: anybody can search for them, and the short form is enough to find oneself.
 - **Never a young person.** The first design had it, and the maintainer could choose it. Rejected: "Covered" hides a no as well, so a guardian can
   decide.
+- **More letters where two read the same.** The first draft. Rejected: it puts more on the website than the maintainer asked for, and changes a line
+  after somebody was told how it reads.
 - **Short names for young people only.** Rejected: the short name would then say who is young.
 - **Name everybody without telling them.** Rejected: a website reaches everybody, and the safe setting has to be the one at first (0154 §2).
-- **Wait for a yes from every adult.** Rejected: most never answer, and the page would stay empty. It holds for whoever has a limit.
+- **Wait for a yes from every adult.** Rejected: most never answer, and the page would stay empty. It holds for whoever has a limit, and after a
+  restore that can't show who said no.
+- **Close the page whenever openings have stopped.** Simpler, and without an exception to 0155 §11. Rejected: it protects nothing once the entry is
+  safe elsewhere, and people would lose the roster because a storage in the building is broken.
+- **Leave it to a list of words** to find positions that say an age. Rejected: no list has all of them in every language, and "Kids' check-in" is done
+  by adults.
 - **One password for the page.** Rejected: after a month everybody knows it. Who should see more gets it in the email, after the code (0171).
 - **Let each date disappear when it is over.** The first draft. The maintainer asked for the whole month.
 - **A page of the module's own, or data that the website draws itself.** Rejected: 0161 §7, and names would leave without Core knowing whose.

@@ -7,9 +7,9 @@
   that something was opened or answered with the link that was sent to a certain person.
 - §10 amended by [0169](0169-young-people-serve-by-name.md) (2026-12-30), once it is built: entries that name people
   on a roster stay for 10 years, for everybody.
-- §3 and §7 amended by [0174](0174-a-published-roster-can-have-a-public-page.md) (2026-12-30), once it is built: a
+- §3, §7 and §11 amended by [0174](0174-a-published-roster-can-have-a-public-page.md) (2026-12-30), once it is built: a
   page that anybody can open is a way out of its own. Its entry comes first, with everybody on it, and visitors aren't
-  recorded.
+  recorded. While openings have stopped, it can stay only if that entry was itself copied elsewhere and checked.
 - Records the maintainer's directions of 2026-12-28 (UTC):
   - **00:54:** access to sensitive information is recorded every time it is used;
   - **01:40**, the privacy brief: every person can see how their protected information was opened, no entry
