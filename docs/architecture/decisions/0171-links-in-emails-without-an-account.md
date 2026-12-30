@@ -307,13 +307,15 @@ information. **This one use may go beyond that** *(the maintainer, 2026-12-30, 1
 - **One name for all public pages.** Public events (0.2.17) need the same. Whichever is built first brings it, and the other uses it. The keyholders'
   page has its own (0162).
 - **One level below the church's domain,** as 0161 §2 has it for Cloudflare.
-- **It has an entry of its own in 0161's record and permit.** So it can be open while the Dashboard's address is closed, and the other way around. The
-  same gate ends every connection within two seconds. It opens again by itself when its own checks pass, unless the church closed or removed it. After
-  a restore or a move only the owner opens it (0161 §6).
+- **It is the second name that 0161 foresees** (its order of the work, step 5), with an entry of its own in the record and the permit. Everything that
+  0161 §5 and §6 say about the public address holds for each name by itself: the trial with its short permit, what opens it, and what closes it. So it
+  can be open while the Dashboard's address is closed, and the other way around. When one closes, the same gate ends every connection to that name
+  within two seconds, and the other one's go on. It opens again by itself when its own checks pass, unless the church closed or removed it. After a
+  restore or a move only the owner opens it.
 
 | Condition of 0161 §3 | For this name |
 | --- | --- |
-| No open finding that applies, each visitor's real address, the reviewed list of routes with limits, encrypted disks, a backup off the server, Doctor's checks | All of them |
+| No open finding that applies, each visitor's real address, the reviewed list of routes with limits, encrypted disks, a backup off the server, Stage 2.5a's other open checks, Doctor's checks | All of them |
 | No module with people's information before the installation is ready (0160 §2) | Yes. This page is about people |
 | The owner's two-step sign-in, and one Account only | **Not needed.** Nobody can sign in there. So this name doesn't count where 0161 §3 refuses a second Account "while a public address is set up" |
 | No module route answers without a sign-in (0161 §7) | Yes, also for a church that has only this name |
@@ -321,14 +323,15 @@ information. **This one use may go beyond that** *(the maintainer, 2026-12-30, 1
 - 0160's rule for the Dashboard stays as it is: a public one with the owner's Account alone, or staff Accounts and a private one. **This name isn't
   the Dashboard,** as long as it really answers nothing else. So that is checked twice: Ekklesia's own proxy behind the gate refuses every other path
   at this name, and so does the API, which knows by which name a request came. The gate can't do it, because it passes the encrypted connection on and
-  never reads it (0109 §8). It tells the names apart by the one that a connection asks for before it is encrypted, and leads each to an entrance of
-  its own.
+  never reads it (0109 §8). It tells the names apart by the one that a connection asks for before it is encrypted, and leads each to entrances of its
+  own: here one for these pages, one for the waiting page, and one for the trial (0161 §6). There the proxy refuses a request for any other name, so
+  nobody reaches the Dashboard by asking for this name first.
 - **One exception: the waiting page** (0152) answers here too while something is updated, if the name was open. When that is done, it loads the same
   address again, with the part after the `#`, which it neither sends nor keeps. It never names the Dashboard or leads there. If the name was closed,
   nobody gets an answer.
 - **No cookie is made for the whole domain, and the Dashboard refuses requests that come from this name.** A browser counts the two as the same site.
-- **On 0161 §7's list there are entries of Core's:** open the page, look, ask for a code, give the code, ask, answer, a new link. Each has limits for
-  one link, for one visitor's network, and for all together.
+- **On 0161 §7's list there are entries of Core's,** and they are the first that show what a church uses: open the page, look, ask for a code, give
+  the code, ask, answer, a new link. Each has limits for one link, for one visitor's network, and for all together.
 - **What passes through Cloudflare** can be read by that company's machines for a moment, names included. With the church's own router it can't. Setup
   says so where the church chooses. A public address means for this page's information what this decision says. For everything else the question stays
   with 0164.
@@ -416,8 +419,9 @@ If the first fails, the design comes back to the maintainer. The secret doesn't 
 - A program that opens the link with scripts on, and one that also taps the first button: no answer is recorded, and nobody else's name was given.
 - A forwarded email shows that person's own part and nothing else. The code goes to the first mailbox.
 - **Every other path at this name is refused,** by the proxy alone and by the API alone, also with a Dashboard cookie and with a paired screen's
-  credential. The Dashboard refuses a request that a page at this name makes. One of the two names is closed, by a check and by the owner: the other
-  one stays as it is.
+  credential. The Dashboard refuses a request that a page at this name makes. A connection asks for this name before it is encrypted and for the
+  Dashboard's inside it, and the other way around: refused. One of the two names is closed, by a check and by the owner, and one is tried while it is
+  closed: the other one stays as it is, with the connections it has.
 - A link is opened while an update runs: the waiting page comes, and then the volunteer's page, without another tap in the email. The secret is in no
   request to the waiting page.
 - No log of the server, the proxy or the tunnel holds a secret or a code. The whole database, searched for both, holds only hashes.

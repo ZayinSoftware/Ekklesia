@@ -813,11 +813,12 @@ These safeguards are in place before the transitional platform-owner model is re
 
 ### Two-step sign-in
 
-*Product decision, 2026-12-20 (#309; Core ADR 0131, proposed).* Any Account can turn on two-step sign-in, with an authenticator-app code or a passkey, and one-time recovery codes for a lost device. It never uses email or text-message codes, so it works whether or not a church installs an email or text provider module (#301, #307).
+*Product decision, 2026-12-20 (#309; Core ADR 0131, accepted 2026-12-29).* Any Account can turn on two-step sign-in, with an authenticator-app code or a passkey, and one-time recovery codes for a lost device. It never uses email or text-message codes, so it works whether or not a church installs an email or text provider module (#301, #307).
 
 - While an Account has two-step on, its password needs only 8 characters instead of 15. Every other password check still applies.
 - A password shorter than 15 characters never protects an Account on its own: turning two-step off with one needs a new, longer password.
 - No sign-in method, such as a later Google or Apple sign-in, skips the second step.
+- *Added 2026-12-29 ([ADR 0161](../architecture/decisions/0161-when-the-dashboard-may-have-a-public-address.md), [ADR 0165](../architecture/decisions/0165-the-sign-in-is-asked-for-again-before-critical-changes.md)):* authenticator-app and recovery codes come first, in 0.2.16. The platform owner needs them before the Dashboard can have a public address. Before a module or the platform is installed or updated, and before other changes to who gets in, the person signed in is asked again: for the app's six digits, or for the password without two-step sign-in.
 - Passkeys need the installation's domain name, so an address-only trial offers app codes only.
 
 It is built in Stage 2, Track A, after 0.2.11 (task 26d of the Stage 2 implementation plan), before invitations and registration, and before People stores member data.

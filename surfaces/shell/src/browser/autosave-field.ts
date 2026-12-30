@@ -45,30 +45,30 @@ export interface AutosavedField<Value> {
   readonly retry: () => void;
 }
 
-export interface AutosaveFieldOptions<Value> {
+export interface AutosaveFieldOptions<Value, View = InstallationSettings> {
   /** The settings the page shows, or nothing while they are being read. */
-  readonly view: InstallationSettings | undefined;
+  readonly view: View | undefined;
   /** This field's value and revision in a view of the settings. */
-  readonly field: (view: InstallationSettings) => {
+  readonly field: (view: View) => {
     readonly value: Value;
     readonly revision: number;
   };
   /** Stores a value at the revision it was read at, and answers with the settings after it. */
-  readonly save: (revision: number, value: Value) => Promise<InstallationSettings>;
+  readonly save: (revision: number, value: Value) => Promise<View>;
   /** Which change this is, for the words of a failure (`actionFailure`). */
   readonly action: IdentityAction;
   /** Words for the server's refusal of the value itself, or nothing for any other failure. Only
    * for a field whose value the owner types, which can be refused for what it holds. */
   readonly refusal?: (failure: InstallationFailure) => string | undefined;
   /** The page's `adopt` and `recover` from `useIdentitySettings`: both safe once the page is gone. */
-  readonly adopt: (view: InstallationSettings) => void;
+  readonly adopt: (view: View) => void;
   readonly recover: (failure: ActionFailure) => void;
   /** Called only while the page shows, for a failure that drops the pick (see above). */
   readonly notify: (failure: ActionFailure) => void;
 }
 
-export function useAutosavedField<Value>(
-  options: AutosaveFieldOptions<Value>,
+export function useAutosavedField<Value, View = InstallationSettings>(
+  options: AutosaveFieldOptions<Value, View>,
 ): AutosavedField<Value> {
   const { field, view } = options;
   const [pick, setPick] = useState<Value | undefined>(undefined);
@@ -178,6 +178,7 @@ export function useAutosavedField<Value>(
     choose,
     retry,
     status: shownStatus,
-    value: view === undefined ? undefined : (pick ?? stored?.value),
+    // A pick can be `null` (no value at all), so only `undefined` means there is none.
+    value: view === undefined ? undefined : pick === undefined ? stored?.value : pick,
   };
 }

@@ -288,6 +288,8 @@ function SettingsPageView(props: {
   /** What Branding shares with the shell: what it reads or saves, and the shell's own read after a
    * change whose outcome isn't known. */
   readonly identity: SharedIdentity;
+  /** Told the church's time zone whenever Settings → System reads or saves it (ADR 0142). */
+  readonly onTimeZone: (timeZone: string | null) => void;
   readonly returnTo: SettingsReturn;
   readonly access: (settings: DashboardSettings) => AccessEnvironment;
   readonly settings: DashboardSettings | undefined;
@@ -450,7 +452,11 @@ function SettingsPageView(props: {
         <NotFoundPage history={history} />
       ) : page.section === "system" ? (
         // What the installation runs (ADR 0130), under Permission review's card (design §3.15).
-        <SystemSettingsPage back={settingsBack(history, returnTo)} config={config}>
+        <SystemSettingsPage
+          back={settingsBack(history, returnTo)}
+          config={config}
+          onTimeZone={props.onTimeZone}
+        >
           {props.settings !== undefined && showsSystemReviewCard(props.settings) ? (
             <SystemReviewCard
               config={config}
@@ -559,6 +565,7 @@ function MountedModule(props: {
       navigation={navigation}
       onAuthorizationResponse={props.onAuthorizationResponse}
       principal={bootstrap.principal}
+      timeZone={bootstrap.timeZone}
     />
   );
 }
@@ -767,6 +774,16 @@ export function HostApp(props: HostAppProps): ReactElement {
     );
   }, [config]);
   useEffect(() => () => navigationReload.current?.abort(), []);
+
+  /** The church's time zone as Settings → System last read or saved it (ADR 0142), so a module opened
+   * next is given it without another load. */
+  const recordTimeZone = useCallback((timeZone: string | null): void => {
+    setState((current) =>
+      current.status === "ready" && current.bootstrap.timeZone !== timeZone
+        ? { ...current, bootstrap: { ...current.bootstrap, timeZone } }
+        : current,
+    );
+  }, []);
 
   /**
    * There are other modules than before (ADR 0143): the sidebar and the settings are read again, and
@@ -1300,6 +1317,7 @@ export function HostApp(props: HostAppProps): ReactElement {
               serverReturns={serverReturns}
               identity={sharedIdentity}
               onRetry={retryBootstrap}
+              onTimeZone={recordTimeZone}
               page={settingsPage}
               returnTo={{
                 moduleName: (moduleId) =>

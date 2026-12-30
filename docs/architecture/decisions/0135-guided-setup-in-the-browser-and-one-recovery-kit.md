@@ -16,6 +16,9 @@
   - **Amended by [0160](0160-people-and-roster-come-first-on-the-way-to-0-3-0.md) (2026-12-28):**
     until ADR 0161 is built, setup doesn't offer *Anywhere* to a new installation (§6). One that is
     public already keeps its address until then (0160 §3).
+  - **Amended by [0161](0161-when-the-dashboard-may-have-a-public-address.md)
+    (2026-12-29; §6), once it is built:** *Anywhere* adds a public address to the inside one, in three ways, and a church's
+    own web server isn't one of them for now.
   - **Amended by [0167](0167-changes-reach-the-backup-within-seconds.md) (2026-12-30), once it is
     built:** the Dashboard also says up to when changes are backed up, and has *Back up now* (§9), and a restore
     offers the newest point first (§10). The one recovery kit doesn't change.
