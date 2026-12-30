@@ -247,16 +247,28 @@ changes nothing about who may agree: §10.) Three things hold, whatever the way 
 
 **3. It loses no history without saying so.**
 
-- The old installation's history is taken over whole, as its sealed copy (0155 §11), and checked against the last anchor. It stays a chain
-  of its own beside the new one, because a chain can't be joined into another (0080 §6). Nobody leaves out, merges, shortens or rewrites a
-  part of it.
-- Its entries stay for as long as they would have, counted from their own dates, and holds go on. Who may read them follows the same rules
-  as before, and a person still sees who opened their information in the old installation.
+- **The old installation hands its history over itself,** running, or restored under §10: the sealed copy whole, and the keys of the
+  history's groups and directories, and no other key (0155 §11). The recovery kit and a backup are never the way for it, because the two
+  together open everything.
+- It is checked against the last anchor and stays a chain of its own beside the new one, because a chain can't be joined into another (0080
+  §6). Nobody leaves out, merges, shortens or rewrites a part of it.
+- **Its entries stay for as long as they would have,** counted from their own dates. Holds go on, and entries that may not be shown (0155
+  §9) stay restricted before anybody is shown anything. Who may read the rest follows the same rules as before.
+- **A person still sees who opened their information in the old installation.** Their old reference is joined to their new record only where
+  the information that was brought over names it, sealed, or where somebody checked who they are. A name or an address joins nothing (0155
+  §4). Who has no record in the new one can still ask.
+- **What was erased in the old one stays erased,** whatever file it comes in with. As long as the old one or a backup of it exists, it
+  counts as a place that still holds the information: an erasure, or the end of a period, is complete only when it is done in both.
+- **The old one closes its history with a last entry, and opens nothing about people after it.** If it goes on working, the handover is done
+  again, up to the new end.
 - **What is missing is named,** from when to when, in the new history and to the people who ask for theirs. It is never left out silently.
+  That is so too if the old installation can't be brought back at all: then nobody can read its history, and the new one says so.
 - The new history begins with which installation it follows, up to which anchor, who did it and what came over. The old one records the
   same.
 - **Until the new one has the whole old history, checked, the old installation is kept.** The product doesn't remove it: `discard` refuses
   once there is an Account (0102 §5).
+- **An ordinary export brought into a new installation isn't silent either.** An export with people's information names the installation it
+  came from, and the import records that, and that the history isn't with it. What somebody types in by hand can't be recognised.
 
 **This decision builds no tool for it.** Until there is one that keeps these rules, Ekklesia doesn't offer to take the information over, and
 the page doesn't promise it. A church in that place keeps its old installation, where everyday work goes on. Whoever controls the server can

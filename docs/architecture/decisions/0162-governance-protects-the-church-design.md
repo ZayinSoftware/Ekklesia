@@ -299,9 +299,15 @@ and to any such tool later:
 5. a new installation without two keyholders: nothing about people comes in;
 6. a class, a level or a period lower than in the old one: refused;
 7. an old history with a gap, with a changed entry, or shorter than its last anchor: taken over with that finding named, never as whole;
-8. a person asks who opened their information: entries of the old and the new installation, or the gap, named;
-9. what a legal hold covers: goes along with its hold, or stays;
-10. `discard` on an old installation that had an Account: refused.
+8. the handover of the history opens nothing else: with what it gives, no record of a person in the old installation can be read;
+9. a person asks who opened their information: entries of the old and the new installation, or the gap, named. Somebody with the same name or
+   address gets none of them. A restricted entry stays restricted;
+10. a file from before an erasure: the person doesn't come back;
+11. an erasure in the new one while the old one is kept: not called complete until it is done in both;
+12. an opening in the old one after its last entry: refused, or the handover counts as not done;
+13. what a legal hold covers: goes along with its hold, or stays;
+14. an ordinary export brought in: the history says from which installation, and that its history isn't here;
+15. `discard` on an old installation that had an Account: refused.
 
 ## 7. Mail, and without it
 
