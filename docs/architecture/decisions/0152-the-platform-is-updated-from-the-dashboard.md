@@ -13,7 +13,8 @@
     password again (§2).
 - Amended by [0176](0176-an-update-brings-the-modules-along.md) (2026-12-30), once it is built: a module that the
   new version doesn't accept no longer stands in the way of it, and an update can bring the modules along (§3,
-  §14).
+  §14); and after one that failed over a module, the next goes without that version, and doesn't wait an hour
+  (§2, §8).
 - Date: 2026-12-28
 - Amends (each keeps its text and has a cross-reference to this ADR):
   - [0102](0102-stage-2-5a-installation-and-operational-setup.md) §5: who confirms an upgrade, which
