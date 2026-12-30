@@ -311,7 +311,7 @@ describe("with the modules", () => {
         },
       ],
     },
-    only: { digest: ONLY, migrations: 1, seconds: 330 },
+    only: { digest: ONLY, migrations: 1, seconds: 90 },
   } as unknown as PlatformUpdateView;
   const SIGNAGE_LEFT = { id: "signage", name: "Signage", screens: true };
   const without = (
@@ -354,7 +354,49 @@ describe("with the modules", () => {
     expect(required("platform-update-only").textContent).toBe("Only 0.2.16");
     await choose("tonight");
     await press("platform-update-only");
+    await press("platform-update-confirm");
     expect(asked).toEqual([{ body: { at: TONIGHT, digest: ONLY, notice: false }, path: "plan" }]);
+  });
+
+  it("shows of either choice what that one does, before it can be approved", async () => {
+    await openAll();
+    const shown = () => {
+      const text = (id: string) => required(id).textContent ?? "";
+      return {
+        away: text("platform-update-away"),
+        back: text("platform-update-no-way-back"),
+        changes: /Database changes(\d+)/u.exec(text("platform-update-details"))?.[1],
+        does: text("platform-update-confirm"),
+        modules: /Calendar|Signage/u.test(required("platform-update-dialog").textContent ?? ""),
+        other: text("platform-update-only"),
+        title: required("platform-update-dialog").querySelector("h2")?.textContent,
+      };
+    };
+    const all = {
+      away: "The Dashboard will be away for about 6 minutes.",
+      back: "You can’t go back to the old versions after this.",
+      changes: "2",
+      does: "Update all",
+      modules: true,
+      other: "Only 0.2.16",
+      title: "Update all?",
+    };
+    expect(shown()).toEqual(all);
+    await press("platform-update-only");
+    expect(asked).toEqual([]);
+    expect(shown()).toEqual({
+      away: "The Dashboard will be away for about 2 minutes.",
+      back: "You can’t go back to 0.2.15 after this update.",
+      changes: "1",
+      does: "Update",
+      modules: false,
+      other: "Update all",
+      title: "Update to 0.2.16?",
+    });
+    await press("platform-update-only");
+    expect(shown()).toEqual(all);
+    await press("platform-update-confirm");
+    expect(asked).toEqual([{ body: { at: null, digest: DIGEST, notice: false }, path: "plan" }]);
   });
 
   it("offers no such choice when a module works only with its own update", async () => {
@@ -449,6 +491,7 @@ describe("with the modules", () => {
     await press("platform-update-confirm");
     await until(() => expect(asked).toHaveLength(1));
     await press("platform-update-only");
+    await press("platform-update-confirm");
     await until(() => expect(asked).toHaveLength(2));
     expect(asked.map(({ body }) => (body as { digest: string }).digest)).toEqual([all, only]);
   });

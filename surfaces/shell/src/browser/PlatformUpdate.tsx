@@ -206,7 +206,11 @@ function WarnDialog(
 function AskDialog(props: Shown & { readonly question: UpdateQuestion }) {
   const { controls, now, question } = props;
   const { changed, since, view } = question;
-  const { offer, only } = view;
+  const { only } = view;
+  /** Without the modules' updates, which is another offer: the window then shows that one. */
+  const [alone, setAlone] = useState(false);
+  const offer =
+    alone && only !== null ? { ...view.offer, ...only, updates: [], without: [] } : view.offer;
   const { updates, without } = offer;
   const all = updates.length > 0;
   const version = view.version ?? "";
@@ -235,9 +239,9 @@ function AskDialog(props: Shown & { readonly question: UpdateQuestion }) {
     );
   }
   const unable = controls.asking || (tonight && night === undefined);
-  const update = (digest: string) =>
+  const update = () =>
     controls.update(
-      digest,
+      offer.digest,
       tonight && timeZone !== undefined && night !== undefined
         ? { at: night, isNew, kind: "tonight", timeZone }
         : { kind: "now", notice: others > 0 },
@@ -250,11 +254,11 @@ function AskDialog(props: Shown & { readonly question: UpdateQuestion }) {
             <Button
               className="ek-shell-update-only"
               data-testid="platform-update-only"
-              disabled={unable}
-              onClick={() => update(only.digest)}
+              disabled={controls.asking}
+              onClick={() => setAlone(!alone)}
               variant="quiet"
             >
-              {`Only ${version}`}
+              {alone ? "Update all" : `Only ${version}`}
             </Button>
           ) : undefined}
           <Button data-testid="platform-update-close" onClick={controls.close}>
@@ -266,7 +270,7 @@ function AskDialog(props: Shown & { readonly question: UpdateQuestion }) {
             <Button
               data-testid="platform-update-confirm"
               disabled={unable}
-              onClick={() => update(offer.digest)}
+              onClick={update}
               variant={without.length > 0 ? "danger" : "primary"}
             >
               {all && without.length === 0 ? "Update all" : "Update"}
