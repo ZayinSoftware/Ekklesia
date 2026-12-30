@@ -848,6 +848,17 @@ Each `POST` needs a trusted `Origin`, answers `202` with the request's `id`, and
 **What `installed` and `found` say beside the module itself:**
 - `update`: the newer version, the approval it takes (`digest`, `sha256`, `repository`, `migrations`), and
   what the new version can do, each with `isNew`. `null` when there is none.
+- `people`, of an update and of a module to install: what its manifest says about people (ADR 0156 §8), in
+  the parts `kinds`, `passesOn`, `tasks`, `services`, `searched`, `readable`, `content` and `aboutNobody`.
+  `null` when the manifest is older than version 12 and doesn't say it.
+  - Each thing has `changes`: what is new beside the installed version. `compared` is `false` when that
+    version doesn't say it either, or there is none; then everything is `new`.
+  - `readBy`, of a kind in an update: who has its permission now, besides the owners. `null` when nobody can,
+    because the permission comes with the update.
+  - `noticeChanges`: a kind or a purpose is new, or a service gets something new. The church's privacy notice
+    has to say so first.
+  - Whoever agrees is recorded with each of these changes, as `module.change.people`
+    ([security audit](security-audit.md)).
 - `accessGiven` and `accessWaits`, of an installed module: somebody besides an owner can use it now; and
   some of its access waits in Permission review.
 - `accessReturns` and `accessWaits`, of one that isn't installed: whether whoever could use it before it

@@ -2794,6 +2794,33 @@ html:has(.ek-shell-mobile-bar) {
   font-weight: ${designToken("typography.weight-medium")};
 }
 
+/* What it says about people: a heading for each part, and a line's own facts beneath it. */
+.ek-shell-module-people {
+  display: grid;
+  gap: ${designToken("spacing.lg")};
+}
+
+.ek-shell-module-details .ek-shell-module-people {
+  color: ${designToken("text.primary")};
+  margin-top: ${designToken("spacing.md")};
+}
+
+.ek-shell-module-people li {
+  display: block;
+  overflow-wrap: anywhere;
+}
+
+.ek-shell-module-people .ek-badge {
+  margin-left: ${designToken("spacing.sm")};
+}
+
+.ek-shell-module-people small {
+  color: ${designToken("text.secondary")};
+  display: block;
+  font-size: ${designToken("typography.size-sm")};
+  font-weight: ${designToken("typography.weight-regular")};
+}
+
 .ek-shell-module-can svg {
   color: ${designToken("accent.strong")};
   flex: none;

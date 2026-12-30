@@ -772,6 +772,12 @@ const rules: readonly [string, (manifest: Draft, data: Draft) => void, readonly 
     ["DATA_UNDECLARED data.encryptionExceptions.0.field"],
   ],
   [
+    "more than an installation can show",
+    (_, data) =>
+      data.aboutNobody.push(...Array.from({ length: 4000 }, (_, n) => `people_archive_${n}`)),
+    ["DATA_TOO_LARGE data"],
+  ],
+  [
     "an upgrade step without a field",
     (_, data) => {
       data.upgradeSteps[0].reads = [];

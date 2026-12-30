@@ -31,6 +31,71 @@ interface IntroducedModule extends NamedModule {
   readonly icon?: string;
 }
 
+/** A kind of information about people by its name, and the module it comes from when that is another one. */
+export interface NamedKind {
+  readonly name: string;
+  readonly module: string | null;
+}
+
+/** Something a module says about people. `changes`: what is new about it beside the version that is here,
+ * as fixed words; empty when nothing is. */
+interface Said {
+  readonly id: string;
+  readonly name: string;
+  readonly changes: readonly string[];
+}
+
+export interface KnownKind extends Said {
+  readonly dataClass: "personal" | "sensitive" | "safeguarding";
+  readonly purpose: string;
+  /** Whether the person may leave it out. */
+  readonly optional: boolean;
+  /** For how many days it is kept; `null` until somebody deletes it. */
+  readonly days: number | null;
+  readonly copyOf: NamedKind | null;
+  /** Who can read it now, besides the owners; `null` when nobody has that permission yet. */
+  readonly readBy: { readonly everyone: boolean; readonly people: number } | null;
+}
+
+export interface KnownTask extends Said {
+  readonly kinds: readonly NamedKind[];
+  readonly effect: string;
+  /** Where it goes, when it is sent to a service. */
+  readonly service: string | null;
+}
+
+export interface KnownService extends Said {
+  readonly purpose: string;
+  readonly receives: readonly NamedKind[];
+  readonly alsoLearns: string | null;
+  /** Two-letter codes; `null` when the module doesn't say, or says that it doesn't know. */
+  readonly countries: readonly string[] | null;
+  readonly keeps: string | null;
+  /** Whether the module works without it. */
+  readonly optional: boolean;
+}
+
+/** What a module says that it knows about people, and what it does with it (ADR 0156 §8). */
+export interface ModulePeople {
+  /** Whether the version that is here says all this too, so that `changes` tell what an update does. */
+  readonly compared: boolean;
+  /** Empty: it says that it keeps no records about people. */
+  readonly kinds: readonly KnownKind[];
+  readonly passesOn: readonly (Said & Pick<NamedKind, "module">)[];
+  readonly tasks: readonly KnownTask[];
+  readonly services: readonly KnownService[];
+  /** `kinds`: all that being found says about somebody. */
+  readonly searched: readonly (Said & { readonly kinds: readonly NamedKind[] })[];
+  /** `asks`: only once an administrator allows it. */
+  readonly readable: readonly (Said & { readonly asks: boolean })[];
+  readonly content: readonly (Said & { readonly where: string })[];
+  readonly aboutNobody: readonly Said[];
+  /** Whether it says that some of it can be about children. */
+  readonly children: boolean;
+  /** Whether the church's privacy notice has to say something new first. */
+  readonly noticeChanges: boolean;
+}
+
 /** What an owner approves of a package: exactly this one, and what putting it in place does. */
 interface ApprovedPackage {
   readonly digest: string;
@@ -38,6 +103,8 @@ interface ApprovedPackage {
   readonly repository: string;
   readonly sha256: string;
   readonly migrations: number;
+  /** `null` when it doesn't say whether it knows anything about people. */
+  readonly people: ModulePeople | null;
 }
 
 export interface ModuleUpdate extends ApprovedPackage {
@@ -161,6 +228,13 @@ function list<T>(parse: (value: unknown) => T, value: unknown): readonly T[] {
   return Object.freeze(value.map(parse));
 }
 
+/** A two-letter code, which the browser has a name for. */
+function country(value: unknown): string {
+  const code = text(value);
+  if (!/^[A-Z]{2}$/u.test(code)) throw invalid();
+  return code;
+}
+
 /** What every module here says about itself, and the rest of `keys`. */
 function introduced(
   value: unknown,
@@ -202,17 +276,123 @@ function parseAccess(value: unknown): ModuleAccess {
   });
 }
 
+function parseKind(value: unknown): NamedKind {
+  const { module, name } = exact(value, ["module", "name"]);
+  return Object.freeze({ module: orNull(text, module), name: text(name) });
+}
+
+/** One thing a module says, with the rest of its `keys` read by `read`. */
+function said<Rest>(
+  keys: readonly string[],
+  read: (given: Record<string, unknown>) => Rest,
+): (value: unknown) => Said & Rest {
+  return (value) => {
+    const given = exact(value, ["changes", "id", "name", ...keys]);
+    return Object.freeze({
+      changes: list(text, given.changes),
+      id: text(given.id),
+      name: text(given.name),
+      ...read(given),
+    });
+  };
+}
+
+const parseSaid = said([], () => ({}));
+
+function parsePeople(value: unknown): ModulePeople {
+  const given = exact(value, [
+    "aboutNobody",
+    "children",
+    "compared",
+    "content",
+    "kinds",
+    "noticeChanges",
+    "passesOn",
+    "readable",
+    "searched",
+    "services",
+    "tasks",
+  ]);
+  return Object.freeze({
+    aboutNobody: list(parseSaid, given.aboutNobody),
+    children: flag(given.children),
+    compared: flag(given.compared),
+    content: list(
+      said(["where"], ({ where }) => ({ where: text(where) })),
+      given.content,
+    ),
+    kinds: list(
+      said(["copyOf", "dataClass", "days", "optional", "purpose", "readBy"], (kind) => ({
+        copyOf: orNull(parseKind, kind.copyOf),
+        dataClass: oneOf(["personal", "sensitive", "safeguarding"] as const, kind.dataClass),
+        days: orNull(count, kind.days),
+        optional: flag(kind.optional),
+        purpose: text(kind.purpose),
+        readBy: orNull((holders) => {
+          const { everyone, people } = exact(holders, ["everyone", "people"]);
+          return Object.freeze({ everyone: flag(everyone), people: count(people) });
+        }, kind.readBy),
+      })),
+      given.kinds,
+    ),
+    noticeChanges: flag(given.noticeChanges),
+    passesOn: list(
+      said(["module"], ({ module }) => ({ module: orNull(text, module) })),
+      given.passesOn,
+    ),
+    readable: list(
+      said(["asks"], ({ asks }) => ({ asks: flag(asks) })),
+      given.readable,
+    ),
+    searched: list(
+      said(["kinds"], ({ kinds }) => ({ kinds: list(parseKind, kinds) })),
+      given.searched,
+    ),
+    services: list(
+      said(["alsoLearns", "countries", "keeps", "optional", "purpose", "receives"], (service) => ({
+        alsoLearns: orNull(text, service.alsoLearns),
+        countries:
+          service.countries === "unknown"
+            ? null
+            : orNull((codes) => list(country, codes), service.countries),
+        keeps: orNull(text, service.keeps),
+        optional: flag(service.optional),
+        purpose: text(service.purpose),
+        receives: list(parseKind, service.receives),
+      })),
+      given.services,
+    ),
+    tasks: list(
+      said(["effect", "kinds", "service"], (task) => ({
+        effect: text(task.effect),
+        kinds: list(parseKind, task.kinds),
+        service: orNull(text, task.service),
+      })),
+      given.tasks,
+    ),
+  });
+}
+
 function parsePackage(given: Record<string, unknown>): ApprovedPackage {
   return {
     digest: text(given.digest),
     migrations: count(given.migrations),
+    people: orNull(parsePeople, given.people),
     repository: webAddress(given.repository),
     sha256: text(given.sha256),
   };
 }
 
 function parseUpdate(value: unknown): ModuleUpdate {
-  const given = exact(value, ["access", "digest", "migrations", "repository", "sha256", "version"]);
+  const given = exact(value, [
+    "access",
+    "digest",
+    "migrations",
+    "people",
+    "repository",
+    "sha256",
+    "version",
+  ]);
   return Object.freeze({
     ...parsePackage(given),
     access: list((entry) => {
@@ -256,6 +436,7 @@ function parseFound(value: unknown): FoundModule {
         "accessWaits",
         "digest",
         "migrations",
+        "people",
         "repository",
         "sha256",
         "state",

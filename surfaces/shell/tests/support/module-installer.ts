@@ -10,6 +10,100 @@ import type {
  * for tests of Discover and Installed.
  */
 
+/** What an invented module says about people, as the API sends it for a first install. */
+export const PEOPLE = {
+  aboutNobody: [{ changes: ["new"], id: "teams_team", name: "teams_team" }],
+  children: false,
+  compared: false,
+  content: [{ changes: ["new"], id: "posts", name: "Posts", where: "Teams → Posts" }],
+  kinds: [
+    {
+      changes: ["new"],
+      copyOf: null,
+      dataClass: "personal",
+      days: 1095,
+      id: "team",
+      name: "Team",
+      optional: true,
+      purpose: "So that everyone knows who serves",
+      readBy: null,
+    },
+    {
+      changes: ["new"],
+      copyOf: { module: "People", name: "Health" },
+      dataClass: "sensitive",
+      days: null,
+      id: "health",
+      name: "Health notes",
+      optional: false,
+      purpose: "So that leaders can help",
+      readBy: null,
+    },
+  ],
+  noticeChanges: true,
+  passesOn: [{ changes: ["new"], id: "people:name", module: "People", name: "Name" }],
+  readable: [
+    { asks: false, changes: ["new"], id: "teams_member.team_id", name: "Which team" },
+    { asks: true, changes: ["new"], id: "member.since", name: "Since when" },
+  ],
+  searched: [
+    {
+      changes: ["new"],
+      id: "member.role",
+      kinds: [{ module: null, name: "Team" }],
+      name: "Role",
+    },
+  ],
+  services: [
+    {
+      alsoLearns: "When somebody opens the message",
+      changes: ["new"],
+      countries: ["CH", "US"],
+      id: "example-mail",
+      keeps: "30 days",
+      name: "Example Mail",
+      optional: true,
+      purpose: "Sends the newsletter",
+      receives: [
+        { module: null, name: "Team" },
+        { module: "People", name: "Name" },
+      ],
+    },
+    {
+      alsoLearns: null,
+      changes: ["new"],
+      countries: null,
+      id: "maps",
+      keeps: null,
+      name: "Maps",
+      optional: true,
+      purpose: "Shows the way",
+      receives: [],
+    },
+  ],
+  tasks: [
+    {
+      changes: ["new"],
+      effect: "show",
+      id: "see-team",
+      kinds: [{ module: null, name: "Team" }],
+      name: "See a team",
+      service: null,
+    },
+    {
+      changes: ["new"],
+      effect: "service",
+      id: "send-newsletter",
+      kinds: [
+        { module: null, name: "Team" },
+        { module: "People", name: "Name" },
+      ],
+      name: "Send the newsletter",
+      service: "Example Mail",
+    },
+  ],
+};
+
 /** As the API sends it: a module it works with is named by `module`, which the shell reads as `id`. */
 export const OFFER = {
   access: [
@@ -24,6 +118,7 @@ export const OFFER = {
   id: "announcements",
   migrations: 1,
   name: "Announcements",
+  people: null,
   repository: "https://github.com/example-org/announcements",
   sha256: "5".repeat(64),
   state: "ready",
@@ -57,6 +152,7 @@ export const UPDATE = {
   ],
   digest: "c".repeat(64),
   migrations: 0,
+  people: null,
   repository: "https://github.com/example-org/countdown",
   sha256: "6".repeat(64),
   version: "0.5.0",

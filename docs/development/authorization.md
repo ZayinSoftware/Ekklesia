@@ -1199,7 +1199,12 @@ reactivation; neither is a second set of them:
 - **After:** `moduleHolders` reads the records as they are, so an access that couldn't be given back shows
   as that. `given`: somebody besides an owner can use it.
 
-A platform owner can use everything, so what an owner was given counts for neither `returns` nor `given`.
+**Who has one permission** is what the Dashboard says when an update lets another permission read a kind of
+information (ADR 0156 §8). `permissionHolders` gives, for each active permission of a module, whether
+`everyone` who is signed in has it, and how many `people` have it through a role or a grant.
+
+A platform owner can use everything, so what an owner was given counts for neither `returns` nor `given`, nor
+in `people`.
 `waits` is about what this list holds, and counts it as the list does.
 
 **An item:**

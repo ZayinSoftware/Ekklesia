@@ -6,6 +6,7 @@ import {
   createAuthenticatedPrincipal,
   type EkklesiaPrincipal,
   EMPTY_MODULE_SECRET_SOURCE,
+  type ModuleManifest,
   parseModuleManifest,
 } from "@ekklesia/contracts";
 import { buildSecurityAuditEnvelope, type SecurityAuditRecordInput } from "@ekklesia/core/audit";
@@ -19,6 +20,7 @@ import {
   composePlatformPermissionRegistry,
   createModuleRequests,
   type DiscoveredModule,
+  describeModule,
   type ModuleRequestStatus,
 } from "@ekklesia/core/modules";
 import {
@@ -174,6 +176,67 @@ const FINDINGS = {
   ],
 };
 
+/** An invented module that knows who is on a team, and works with the kinds of another one. */
+const teams = (more: Readonly<Record<string, unknown>> = {}): DiscoveredModule =>
+  discovered("teams", "Teams", {
+    compatibility: { moduleSdk: ">=0.2.17 <0.3.0", platform: ">=0.2.17 <0.3.0" },
+    content: [],
+    data: teamsData(),
+    dataReadableBy: [],
+    database: { abi: 1 },
+    dependencies: {
+      modules: { optional: { directory: "^0.4.0", elsewhere: "^1.0.0" }, required: {} },
+    },
+    externalConnections: [],
+    manifestVersion: 12,
+    permissions: [teamsPermission("view"), teamsPermission("notes.view")],
+    ...more,
+  });
+const teamsPermission = (id: string) => ({
+  access: "read",
+  baseline: "restricted",
+  description: `See ${id}`,
+  id: `teams.${id}`,
+  label: id,
+  protection: "internal",
+});
+const TEAM = {
+  dataClass: "personal",
+  id: "team",
+  name: "Team",
+  optional: true,
+  purpose: "So that everyone knows who serves",
+  readPermission: "teams.view",
+  recordClass: "membership",
+};
+const teamsData = (kind: object = {}, more: object = {}) => ({
+  aboutNobody: ["teams_team"],
+  kinds: [{ ...TEAM, ...kind }],
+  passesOn: ["directory:name", "elsewhere:last-seen"],
+  recordClasses: [
+    {
+      basis: "operational",
+      children: false,
+      deletionMode: "delete",
+      description: "Who is on which team.",
+      id: "membership",
+      retention: { defaultDays: 365, maximumDays: null, minimumDays: 0 },
+      subjects: "single",
+      tables: [
+        {
+          about: [{ column: "person_id", kind: "team", subject: "person" }],
+          columns: [],
+          recordIdColumn: "id",
+          table: "teams_member",
+        },
+      ],
+    },
+  ],
+  subjects: [{ is: "person-in-people", type: "person" }],
+  tasks: [{ effect: "show", id: "see-team", kinds: ["team"], name: "See a team" }],
+  ...more,
+});
+
 let directory: string;
 let records: SecurityAuditRecordInput[];
 const follow = vi.fn();
@@ -210,11 +273,14 @@ function harness(
   change: {
     readonly record?: (record: SecurityAuditRecordInput) => Promise<unknown>;
     readonly holders?: PermissionReview["moduleHolders"];
+    readonly reading?: PermissionReview["permissionHolders"];
     readonly returning?: PermissionReview["returningHolders"];
     readonly store?: ReturnType<typeof createInMemoryModuleLifecycleStore>;
+    readonly modules?: readonly DiscoveredModule[];
   } = {},
 ) {
-  const registry = composePlatformPermissionRegistry(MODULES);
+  const { modules = MODULES } = change;
+  const registry = composePlatformPermissionRegistry(modules);
   const app = new Hono();
   app.route(
     "/",
@@ -246,10 +312,11 @@ function harness(
       registry,
       review: {
         moduleHolders: change.holders ?? (async () => new Map()),
+        permissionHolders: change.reading ?? (async () => new Map()),
         returningHolders: change.returning ?? (async () => new Map()),
       },
       runtime,
-      snapshot: moduleLifecycleSnapshotFor(MODULES),
+      snapshot: moduleLifecycleSnapshotFor(modules),
       storage: { providerConfigured: false },
       store: change.store ?? createInMemoryModuleLifecycleStore(),
       trustedOrigins: new Set([ORIGIN]),
@@ -316,6 +383,7 @@ describe("what there is", () => {
           accessWaits: false,
           digest: DIGEST,
           migrations: 1,
+          people: null,
           repository: "https://github.com/example-org/announcements",
           sha256: PACKAGE,
           state: "ready",
@@ -353,6 +421,7 @@ describe("what there is", () => {
             ],
             digest: DIGEST,
             migrations: 1,
+            people: null,
             repository: "https://github.com/example-org/countdown",
             sha256: PACKAGE,
             version: "0.5.0",
@@ -511,6 +580,180 @@ describe("what there is", () => {
     const response = await harness({ store }).get();
     expect(response.status).toBe(503);
     expect(response.body).toEqual({ code: "MODULE_INSTALLER_READ_FAILED" });
+  });
+});
+
+describe("what a module says about people (ADR 0156 §8)", () => {
+  /** What the last look found: this version of Teams, over `replaces`. */
+  const finds = async (next: DiscoveredModule, replaces: string | null) => {
+    const { access: _access, ...module } = describeModule(next.manifest as ModuleManifest, "any");
+    const modules = [ready("teams", "Teams", replaces, [], { ...module, version: "0.5.0" })];
+    await writeFile(
+      path.join(directory, "told", "modules.json"),
+      JSON.stringify({ ...FINDINGS, modules }),
+    );
+  };
+  const agreed = () =>
+    records
+      .filter(({ action }) => action === "module.change.people")
+      .map(({ metadata }) => {
+        const { change, item, part } = metadata as Record<string, string>;
+        return `${part} ${item} ${change}`;
+      });
+
+  it("is all of it before an install, with the names of other modules' kinds, and is recorded", async () => {
+    await finds(teams(), null);
+    const reading = vi.fn<PermissionReview["permissionHolders"]>(async () => new Map());
+    const directoryModule = teams({
+      data: teamsData(
+        { copyOf: undefined, id: "name", name: "Name", readPermission: "directory.view" },
+        {
+          passesOn: [],
+          tasks: [],
+          recordClasses: teamsData().recordClasses.map((recordClass) => ({
+            ...recordClass,
+            tables: [
+              {
+                about: [{ column: "person_id", kind: "name", subject: "person" }],
+                columns: [],
+                recordIdColumn: "id",
+                table: "directory_person",
+              },
+            ],
+          })),
+          aboutNobody: [],
+        },
+      ),
+      dependencies: { modules: { optional: {}, required: {} } },
+      id: "directory",
+      name: "Directory",
+      permissions: [{ ...teamsPermission("view"), id: "directory.view" }],
+    });
+    const { get, post } = harness({ modules: [directoryModule], reading });
+    const [found] = (await get()).body.found;
+    expect(found.people).toEqual({
+      aboutNobody: [{ changes: ["new"], id: "teams_team", name: "teams_team" }],
+      children: false,
+      compared: false,
+      content: [],
+      kinds: [
+        {
+          changes: ["new"],
+          copyOf: null,
+          dataClass: "personal",
+          days: 365,
+          id: "team",
+          name: "Team",
+          optional: true,
+          purpose: "So that everyone knows who serves",
+          readBy: null,
+        },
+      ],
+      noticeChanges: true,
+      passesOn: [
+        { changes: ["new"], id: "directory:name", module: "Directory", name: "Name" },
+        // Not here: named by its id.
+        { changes: ["new"], id: "elsewhere:last-seen", module: "Elsewhere", name: "Last seen" },
+      ],
+      readable: [],
+      searched: [],
+      services: [],
+      tasks: [
+        {
+          changes: ["new"],
+          effect: "show",
+          id: "see-team",
+          kinds: [{ module: null, name: "Team" }],
+          name: "See a team",
+          service: null,
+        },
+      ],
+    });
+    // Who can read a kind is only asked about a version that is here.
+    expect(reading.mock.calls.flat()).toEqual([[]]);
+
+    const { body, status } = await post("/modules/teams/install", { digest: DIGEST });
+    expect(status).toBe(202);
+    expect(records.map(({ action }) => action)[0]).toBe("module.change.request");
+    expect(records[1]).toEqual(
+      expect.objectContaining({
+        action: "module.change.people",
+        actor: { id: "u_owner", kind: "account" },
+        metadata: { change: "new", item: "team", part: "kinds", requestId: body.id },
+        targetId: "teams",
+      }),
+    );
+    expect(agreed()).toEqual([
+      "kinds team new",
+      "passesOn directory:name new",
+      "passesOn elsewhere:last-seen new",
+      "tasks see-team new",
+      "aboutNobody teams_team new",
+    ]);
+  });
+
+  it("is what an update changes, with who can read it from then on", async () => {
+    await finds(teams({ data: teamsData({ readPermission: "teams.notes.view" }) }), "0.4.0");
+    const reading = vi.fn<PermissionReview["permissionHolders"]>(
+      async () =>
+        new Map([
+          ["teams.view", { everyone: true, people: 0 }],
+          ["teams.notes.view", { everyone: false, people: 3 }],
+        ]),
+    );
+    const { dashboard, get, post } = harness({ modules: [teams()], reading });
+    const [installed] = (await get()).body.installed;
+    expect(reading).toHaveBeenCalledWith(["teams"]);
+    expect(installed.update.people).toMatchObject({
+      aboutNobody: [{ changes: [] }],
+      compared: true,
+      kinds: [{ changes: ["permission"], readBy: { everyone: false, people: 3 } }],
+      noticeChanges: false,
+      tasks: [{ changes: [] }],
+    });
+    // The Dashboard's own reader takes all of it.
+    expect((await readModuleInstaller(dashboard)).installed[0]?.update?.people).toEqual(
+      installed.update.people,
+    );
+    expect((await post("/modules/teams/update", { digest: DIGEST })).status).toBe(202);
+    expect(agreed()).toEqual(["kinds team permission"]);
+  });
+
+  it("says that nobody has a permission that comes with the update", async () => {
+    const permissions = [teamsPermission("view"), teamsPermission("list")];
+    await finds(teams({ data: teamsData({ readPermission: "teams.list" }), permissions }), "0.4.0");
+    const reading = async () => new Map([["teams.view", { everyone: false, people: 9 }]]);
+    const { get } = harness({ modules: [teams()], reading });
+    const [installed] = (await get()).body.installed;
+    expect(installed.update.people.kinds).toMatchObject([
+      { changes: ["permission"], readBy: null },
+    ]);
+  });
+
+  it("is new altogether where the version that is here doesn't say anything", async () => {
+    await finds(teams(), "0.4.0");
+    const older = discovered("teams", "Teams", {
+      permissions: [{ baseline: "restricted", description: "See", id: "teams.view" }],
+    });
+    const reading = async () => new Map([["teams.view", { everyone: false, people: 2 }]]);
+    const { get } = harness({ modules: [older], reading });
+    const [installed] = (await get()).body.installed;
+    expect(installed.update.people).toMatchObject({
+      compared: false,
+      kinds: [{ changes: ["new"], readBy: { everyone: false, people: 2 } }],
+    });
+  });
+
+  it("asks for nothing when what is agreed to can't be recorded", async () => {
+    await finds(teams(), null);
+    const record = async ({ action }: SecurityAuditRecordInput) => {
+      if (action === "module.change.people") throw new Error(`away: ${SECRET}`);
+    };
+    const { post } = harness({ record });
+    const response = await post("/modules/teams/install", { digest: DIGEST });
+    expect(response.status).toBeGreaterThanOrEqual(500);
+    expect(response.text).not.toContain("s3cret");
+    expect(await asked()).toEqual([]);
   });
 });
 

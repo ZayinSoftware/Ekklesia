@@ -11,10 +11,12 @@ import { type SecurityAuditRecordInput, securityAuditContextFields } from "@ekkl
 import {
   type AuthorizationPlatformOwnerPort,
   CORE_MODULES_LIFECYCLE_MANAGE,
+  type PermissionHolders,
   type PermissionReview,
   type ReturningHolders,
 } from "@ekklesia/core/authorization";
 import {
+  agreedChanges,
   type DiscoveredModule,
   findingModuleId,
   isOpenModuleRequest,
@@ -34,10 +36,12 @@ import {
   type ModuleRequestVerb,
   type ModuleStorageAvailability,
   moduleAccess,
+  modulePeopleStatement,
   newModuleRequestId,
   observeModulePermissions,
   recordedModuleVersion,
   resolveModuleLifecycleView,
+  reviewModulePeople,
 } from "@ekklesia/core/modules";
 import { type Context, Hono } from "hono";
 import {
@@ -48,6 +52,7 @@ import {
 } from "./authorization-middleware.js";
 import { CORE_MUTATION_MAX_BODY_BYTES, platformBodyLimit } from "./body-limits.js";
 import { refuseCrossSite } from "./fetch-metadata.js";
+import { type ModulePeopleView, modulePeopleView } from "./module-people-view.js";
 import { requirePlatformOwner } from "./platform-owner-gate.js";
 import { serviceAuditContext } from "./request-audit-context.js";
 
@@ -88,6 +93,8 @@ interface ApprovedPackageView {
   readonly sha256: string;
   /** How many migrations it applies. */
   readonly migrations: number;
+  /** What it knows about people, and what of it is new (ADR 0156 §8); `null` when it doesn't say. */
+  readonly people: ModulePeopleView | null;
 }
 
 export interface ModuleUpdateView extends ApprovedPackageView {
@@ -172,7 +179,10 @@ export interface ModuleInstallerOptions {
 export interface CreateModuleInstallerRoutesOptions extends AuthorizationMiddlewareOptions {
   readonly installer: ModuleInstallerOptions;
   readonly platformOwners: AuthorizationPlatformOwnerPort;
-  readonly review: Pick<PermissionReview, "moduleHolders" | "returningHolders">;
+  readonly review: Pick<
+    PermissionReview,
+    "moduleHolders" | "permissionHolders" | "returningHolders"
+  >;
   readonly snapshot: ModuleLifecycleSnapshot;
   readonly store: ModuleLifecycleStore;
   readonly configuration: {
@@ -280,9 +290,22 @@ export function createModuleInstallerRoutes(options: CreateModuleInstallerRoutes
     named: (id: string) => NamedModuleView,
   ): ModuleAccessView =>
     access.kind === "module" ? { ...access, name: named(access.module).name } : access;
-  const viewOfPackage = ({ digest, offer }: ReadyFinding): ApprovedPackageView => ({
+  /** `holders`: who has the reading permissions of the version that it replaces, when it replaces one. */
+  const viewOfPackage = (
+    { digest, offer }: ReadyFinding,
+    named: (id: string) => NamedModuleView,
+    holders: ReadonlyMap<string, PermissionHolders> = new Map(),
+  ): ApprovedPackageView => ({
     digest,
     migrations: offer.migrations.length,
+    people:
+      offer.module.people === undefined
+        ? null
+        : modulePeopleView(offer.module.people, manifests.get(offer.module.id), {
+            holders,
+            manifests,
+            named,
+          }),
     repository: offer.repository,
     sha256: offer.sha256,
   });
@@ -290,12 +313,13 @@ export function createModuleInstallerRoutes(options: CreateModuleInstallerRoutes
     finding: ReadyFinding,
     manifest: DiscoveredModule["manifest"],
     named: (id: string) => NamedModuleView,
+    holders: ReadonlyMap<string, PermissionHolders>,
   ): ModuleUpdateView => {
     const key = (access: ModuleAccess) =>
       access.kind === "module" ? `module ${access.module}` : access.kind;
     const now = new Set(moduleAccess(manifest).map(key));
     return {
-      ...viewOfPackage(finding),
+      ...viewOfPackage(finding, named, holders),
       access: finding.offer.module.access.map((access) => ({
         ...viewOfAccess(access, named),
         isNew: !now.has(key(access)),
@@ -329,10 +353,21 @@ export function createModuleInstallerRoutes(options: CreateModuleInstallerRoutes
     findings: ModuleFindings | undefined,
     named: (id: string) => NamedModuleView,
   ): Promise<readonly InstalledModuleView[]> => {
-    const [configuration, settings, holders] = await Promise.all([
+    const updates = new Map(
+      [...manifests].flatMap(([id, manifest]) => {
+        const update = moduleUpdate(findings, manifest);
+        return update === undefined ? [] : [[id, update] as const];
+      }),
+    );
+    const [configuration, settings, holders, reading] = await Promise.all([
       options.store.readConfiguration(),
       options.configuration.store.readSettings(),
       options.review.moduleHolders(),
+      options.review.permissionHolders(
+        [...updates].flatMap(([id, { offer }]) =>
+          (offer.module.people?.data.kinds.length ?? 0) > 0 ? [id] : [],
+        ),
+      ),
     ]);
     const access = new Map(
       [...manifests].map(([id, manifest]) => [id, requiredModules(moduleAccess(manifest))]),
@@ -349,7 +384,7 @@ export function createModuleInstallerRoutes(options: CreateModuleInstallerRoutes
           return [];
         }
         const { icon } = moduleManifestNavigation(manifest);
-        const update = moduleUpdate(findings, manifest);
+        const update = updates.get(view.moduleId);
         const { given = true, waits = false } = holders.get(view.moduleId) ?? {};
         return {
           ...introduce({ ...manifest, ...(icon === undefined ? {} : { icon }) }),
@@ -363,7 +398,7 @@ export function createModuleInstallerRoutes(options: CreateModuleInstallerRoutes
           restartRequired: view.restartRequired,
           screens: manifest.entrypoints.display !== undefined,
           state: view.runtime.state,
-          update: update === undefined ? null : viewOfUpdate(update, manifest, named),
+          update: update === undefined ? null : viewOfUpdate(update, manifest, named, reading),
         };
       })
       .sort(byName);
@@ -380,7 +415,7 @@ export function createModuleInstallerRoutes(options: CreateModuleInstallerRoutes
         const { returns = "none", waits = false } = returning.get(module.id) ?? {};
         return {
           ...introduce(module),
-          ...viewOfPackage(finding),
+          ...viewOfPackage(finding, named),
           access: module.access.map((access) => viewOfAccess(access, named)),
           accessReturns: returns,
           accessWaits: waits,
@@ -475,6 +510,7 @@ export function createModuleInstallerRoutes(options: CreateModuleInstallerRoutes
     c: Context,
     request: ModuleRequest,
     approved: Readonly<Record<string, string>> = {},
+    agreed: ReturnType<typeof agreedChanges> = [],
   ): Promise<Response> => {
     if (!(await requests.listens())) {
       return c.json({ code: "MODULE_INSTALLER_UNAVAILABLE" }, 409);
@@ -503,6 +539,17 @@ export function createModuleInstallerRoutes(options: CreateModuleInstallerRoutes
             targetId: request.module,
           },
     );
+    // Whoever agrees to a change is recorded with what was new in it (ADR 0156 §8).
+    if (request.verb !== "look") {
+      for (const { change, id: item, part } of agreed) {
+        await record({
+          ...who,
+          action: "module.change.people",
+          metadata: { change, item, part, requestId: id },
+          targetId: request.module,
+        });
+      }
+    }
     await requests.ask(id, request);
     results.follow();
     return c.json({ id }, 202);
@@ -530,10 +577,16 @@ export function createModuleInstallerRoutes(options: CreateModuleInstallerRoutes
         return c.json({ code: "OFFER_CHANGED" }, 409);
       }
       const { module: approved, sha256 } = finding.offer;
+      const replaced = manifests.get(module);
       return ask(
         c,
         { digest, module, verb },
         { ...recordedModuleVersion(approved.version), packageSha256: sha256 },
+        approved.people === undefined
+          ? []
+          : agreedChanges(
+              reviewModulePeople(approved.people, replaced && modulePeopleStatement(replaced)),
+            ),
       );
     }, c);
   };

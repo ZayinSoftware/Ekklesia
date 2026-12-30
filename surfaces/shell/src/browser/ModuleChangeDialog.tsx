@@ -5,6 +5,7 @@ import type {
   ModuleInstaller,
   ModuleUpdate,
 } from "../module-installer-protocol.js";
+import { ModulePeople } from "./ModulePeople.js";
 import { ModuleIcon } from "./module-icon.js";
 import {
   ACCESS_RETURNS,
@@ -201,6 +202,9 @@ function AskDialog(props: {
           access={approved.access.map((access) => ({ isNew: false, ...access }))}
           iconOf={iconOf}
         />
+      )}
+      {approved === undefined ? undefined : (
+        <ModulePeople people={approved.people} updates={action.kind === "update"} />
       )}
       {action.kind === "update" ? (
         <Note icon="noWayBack" testId="module-change-no-way-back">

@@ -391,6 +391,13 @@ describe("Core's action schemas", () => {
         "buildSha256:identifier",
         "packageSha256:identifier",
       ],
+      // ADR 0156 §8: what of it was new about people, one record each.
+      "module.change.people": [
+        "requestId:identifier",
+        "part:enum",
+        "item:identifier",
+        "change:enum",
+      ],
       "module.change.result": ["requestId:identifier", "change:enum"],
       "module.configuration.change": ["key:identifier", "change:enum"],
       "module.disable": [],

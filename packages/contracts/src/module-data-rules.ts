@@ -56,8 +56,13 @@ export const MODULE_DATA_ISSUE_CODES = Object.freeze([
   "MANIFEST_EXCEPTION_NOT_ALLOWED",
   "MANIFEST_UPGRADE_STEP_EMPTY",
   "MANIFEST_FILES_NOT_AVAILABLE",
+  "MANIFEST_DATA_TOO_LARGE",
 ] as const);
 export type ModuleDataIssueCode = (typeof MODULE_DATA_ISSUE_CODES)[number];
+
+/** The most that a manifest may say in `content`, `data` and `externalConnections` together, as JSON. An
+ * installation shows all of it beside every other module's before it installs one (ADR 0156 §8). */
+export const MODULE_DATA_MAX_LENGTH = 64 * 1024;
 
 /** What the rules read of a manifest of version 12. */
 export interface ManifestWithData {
@@ -113,6 +118,23 @@ export function aboutOfTable(
     current = tables.get(current.partOf.table)?.table;
   }
   return current.about;
+}
+
+/**
+ * What a search hit on a field says (ADR 0156 §4): the field's own kind, and those of whom its record is about,
+ * because it says that this person has such a record.
+ */
+export function kindsOfHit(
+  data: Pick<ModuleDataDeclaration, "recordClasses">,
+  field: Pick<ModuleProtectedFieldDeclaration, "kind" | "storedIn">,
+): readonly string[] {
+  const tables = new Map<string, Pick<MappedTable, "table">>();
+  for (const table of data.recordClasses.flatMap((recordClass) => recordClass.tables)) {
+    // A table named twice is refused; until then the first one counts, as in the checks below.
+    if (!tables.has(table.table)) tables.set(table.table, { table });
+  }
+  const about = field.storedIn.flatMap(({ table }) => aboutOfTable(tables, table) ?? []);
+  return [...new Set([field.kind, ...about.map(({ kind }) => kind)])];
 }
 
 /**
@@ -638,13 +660,8 @@ export function refineModuleData(manifest: ManifestWithData, report: ReportDataI
       if (why !== undefined) {
         report("MANIFEST_FIELD_SEARCH_NOT_ALLOWED", why, [...at, "search"]);
       } else {
-        const said = new Set([
-          field.kind,
-          ...field.storedIn.flatMap(({ table }) =>
-            (aboutOfTable(tables, table) ?? []).map((entry) => entry.kind),
-          ),
-        ]);
-        if (!data.tasks.some((task) => [...said].every((id) => task.kinds.includes(id)))) {
+        const said = kindsOfHit(data, field);
+        if (!data.tasks.some((task) => said.every((id) => task.kinds.includes(id)))) {
           report(
             "MANIFEST_FIELD_SEARCH_NOT_ALLOWED",
             `A hit says ${list(said)}. Declare a task for the search that names all of it.`,
@@ -782,6 +799,14 @@ export function refineModuleData(manifest: ManifestWithData, report: ReportDataI
       });
     }
   });
+  const { length } = JSON.stringify([manifest.content, data, manifest.externalConnections]);
+  if (length > MODULE_DATA_MAX_LENGTH) {
+    report(
+      "MANIFEST_DATA_TOO_LARGE",
+      `content, data and externalConnections are ${length} characters long as JSON. The most is ${MODULE_DATA_MAX_LENGTH}.`,
+      ["data"],
+    );
+  }
 }
 
 /** Why Core may not search a field (ADR 0156 §4): a hit says more than the value. */

@@ -837,6 +837,21 @@ your newest migration, from its drizzle snapshot and without a database. A churc
 The last one needs the version before. Give the packager the manifest of your last release, and you learn it before a church
 does: `--previous-manifest last-release/ekklesia.module.json`.
 
+**What a church reads before it installs your module.** The Dashboard shows what you say here in your own words, so
+write names and purposes for somebody who has never seen your code:
+
+- your kinds with their purpose, how long you keep them, and whether they are sensitive;
+- your services with what each one gets, where it is, and how long it keeps it;
+- where people can appear in what users write.
+
+The tasks, what is searched, what stands readable and the tables about nobody are behind "More about people".
+
+**An update can't change any of it quietly.** What is new or changed comes first and is marked, and whoever agrees is
+recorded with it. If you let another permission read a kind, the Dashboard says how many people have that permission. A new
+kind, another purpose, or a service that gets more also asks the church to change its privacy notice first.
+
+`content`, `data` and `externalConnections` together are at most 64 KiB as JSON.
+
 **What loading means today.** Core checks and keeps all of this. No call opens protected information yet, so declaring a
 kind opens nothing. Each rule is refused with a stable code from `MODULE_DATA_ISSUE_CODES`, and with the place in the
 manifest.
