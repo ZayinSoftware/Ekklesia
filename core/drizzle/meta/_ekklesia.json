@@ -171,7 +171,13 @@
       }
     },
     {
-      "tag": "0028_rooms_and_device_names",
+      "tag": "0028_encryption_keys",
+      "destructive": {
+        "mode": "none"
+      }
+    },
+    {
+      "tag": "0029_rooms_and_device_names",
       "destructive": {
         "mode": "none"
       }

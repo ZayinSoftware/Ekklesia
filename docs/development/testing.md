@@ -2360,7 +2360,7 @@ the network for `pnpm install`, and takes about half an hour.
 **Historical, not current.** This is evidence that each earlier decision still holds as it was made.
 It is not part of `pnpm test:migrations:integration` or CI, and a pass says nothing about the current
 release. The current release's earlier-release evidence is the suites that still run in the current
-tree: `earlier-release-0017`, `-0019`, `-0023`, `-0024`, `-0025`, `-0028`, and `-account-reads`.
+tree: `earlier-release-0017`, `-0019`, `-0023`, `-0024`, `-0025`, `-0029`, and `-account-reads`.
 
 `earlier-release-0024` (#273, step 273e) needs the build of `586380d`, the `main` before migration
 0024, and skips itself without it:
@@ -2382,17 +2382,17 @@ EKKLESIA_EARLIER_CORE_DIST=/tmp/ekklesia-c144ed6/core/dist \
   bash scripts/test-migrations-integration.sh core/tests/earlier-release-0025.integration.ts
 ```
 
-`earlier-release-0028` (ADR 0138) needs the build of `f7d6da5`, the `main` before migration 0028, and
+`earlier-release-0029` (ADR 0138) needs the build of `0ad5369`, the `main` before migration 0029, and
 skips itself without it:
 
 ```sh
-git worktree add --detach /tmp/ekklesia-f7d6da5 f7d6da5
-(cd /tmp/ekklesia-f7d6da5 && pnpm install --frozen-lockfile && pnpm --filter "@ekklesia/core..." build)
-EKKLESIA_EARLIER_CORE_DIST=/tmp/ekklesia-f7d6da5/core/dist \
-  bash scripts/test-migrations-integration.sh core/tests/earlier-release-0028.integration.ts
+git worktree add --detach /tmp/ekklesia-0ad5369 0ad5369
+(cd /tmp/ekklesia-0ad5369 && pnpm install --frozen-lockfile && pnpm --filter "@ekklesia/core..." build)
+EKKLESIA_EARLIER_CORE_DIST=/tmp/ekklesia-0ad5369/core/dist \
+  bash scripts/test-migrations-integration.sh core/tests/earlier-release-0029.integration.ts
 ```
 
-### Devices, rooms, and names (migration 0028)
+### Devices, rooms, and names (migration 0029)
 
 - **`core/tests/rooms-and-device-names.integration.ts`**: what the migration does to devices that share
   a name; what two names are compared by, in several scripts; one of two people getting a name both

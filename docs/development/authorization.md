@@ -400,11 +400,11 @@ Core reads version 10 (Stage 2 implementation plan, task 5), and **nothing above
   withdrawn.
 - `protectedLevelRefusal` (`core/src/authorization/protection.ts`) says why protected levels cannot
   be used: `owner-bypass` while `OWNER_BYPASS_IN_FORCE` (the evaluator's owner path) is true, and
-  `encryption-inactive` in production until `encryptionActivation()` (`core/src/encryption/`) reports
-  active. In this release it is always `owner-bypass`, so module discovery refuses every protected
+  `encryption-inactive` in production until encryption is active (`encryptionActivationFor`,
+  [Platform encryption](encryption.md)). In this release it is always `owner-bypass`, so module discovery refuses every protected
   level on a permission, bucket, or audit action (`MODULE_PROTECTION_LEVEL_UNAVAILABLE`). Task 27b
-  sets `OWNER_BYPASS_IN_FORCE` to false when it removes the bypass, and task 50 replaces the
-  activation check.
+  sets `OWNER_BYPASS_IN_FORCE` to false when it removes the bypass, and passes the activation read
+  from the database, which discovery does not have.
 
 ## API startup: discovery, composition, and enforcement
 

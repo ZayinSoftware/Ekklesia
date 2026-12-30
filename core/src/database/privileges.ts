@@ -128,6 +128,12 @@ export const CORE_TABLE_MANIFEST: Readonly<Record<string, CoreTableManifestEntry
   ekklesia_core_device: table(dml),
   ekklesia_core_device_pairing_request: table(dml),
   ekklesia_core_device_permission: table(dml),
+  // What production needs before it may encrypt, and the activation record (ADR 0081; plan task 50):
+  // the runtime role reads it, so nothing in the API process can activate encryption.
+  ekklesia_core_encryption_setup: table(
+    readOnly,
+    "Written only by Stage 2.5b's activation command, as the owner (ADR 0081, plan D5).",
+  ),
   // The event log (ADR 0085 §2.5): readable, as ADR 0075's privacy rules assume, and never written by
   // the runtime role. Only the capture trigger appends, and only task 11's fenced Core functions will
   // change delivery state.
@@ -169,6 +175,9 @@ export const CORE_TABLE_MANIFEST: Readonly<Record<string, CoreTableManifestEntry
     readAndUpdate,
     "One row, seeded by migration 0025; changed in place, never inserted or deleted (ADR 0102 §9).",
   ),
+  // Platform encryption's keys, wrapped (ADR 0081 §3): created, retired, and their uses counted by
+  // the runtime role, and never deleted. A lost row would make what it encrypted unreadable.
+  ekklesia_core_key: table(noDelete, "Retired, never deleted (ADR 0081 §3)."),
   ekklesia_core_migrations: table(readOnly, "Written only by pnpm migrations:apply, as the owner."),
   ekklesia_core_module_configuration: table(dml),
   // The module inventory (migration 0017, ADR 0086 §3): written only by reconciliation, as the runtime.
@@ -184,7 +193,7 @@ export const CORE_TABLE_MANIFEST: Readonly<Record<string, CoreTableManifestEntry
   ekklesia_core_role: table(noDelete, "Archived, never deleted (ADR 0076 §3, ADR 0087 §1)."),
   ekklesia_core_role_assignment: table(dml),
   ekklesia_core_role_permission: table(dml),
-  // Rooms (migration 0028, ADR 0138 §2): archived, so their ids keep resolving, never deleted.
+  // Rooms (migration 0029, ADR 0138 §2): archived, so their ids keep resolving, never deleted.
   ekklesia_core_room: table(noDelete, "Archived, never deleted (ADR 0138 §2)."),
   // The security audit (ADR 0080 §6, layer 3; ADR 0084 P2 and P4). The runtime role reads every
   // audit table and writes none: it appends only through the definer append function. The sealer

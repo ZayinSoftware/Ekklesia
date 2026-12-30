@@ -288,6 +288,22 @@ address, a sender, the password, or anything else from the settings, and none na
 | `settings.mail.test` | each test message, committed durably before the relay is reached (refused when PostgreSQL runs with `fsync` off) | `attemptId`, `source` (`host` or `dashboard`), and the Dashboard settings' `revision` (`none` for host mail): the one revision the message may be sent with. A test whose attempt can't be recorded is not sent. |
 | `settings.mail.test.result` | each test message's outcome | `attemptId`, `result` (`accepted` by the relay, which is not delivery to an inbox; `rejected`; `not-sent`; or `unknown`), and a fixed mail error `code` (`none` when accepted; `MAIL_SETTINGS_CHANGED` when the settings changed after the attempt was recorded). `failed`, with the result as its reason code, unless accepted. Durable like the attempt, but best effort: the message may already have gone. |
 
+### Platform encryption's keys (ADR 0081 §10)
+
+Five records, each in the `platform` category, `administrative`, with the installation as target. None
+holds a key, a value, or whose data it is. Reading an encrypted value writes none of them
+([encryption.md](encryption.md)).
+
+| Action | Written for | What it holds |
+| --- | --- | --- |
+| `encryption.root.create` | the root key, by the host's command, with the `--operator` label | `version`, `provider` (`local`), and `fingerprint`, which reveals nothing about the key |
+| `encryption.key.create` | a domain's first domain key or data key, in the transaction that stores it | `keyId`, `purpose`, `domain`, `dataClass`, `version` |
+| `encryption.key.rotate` | a new data key in place of one that reached its limit or a year | the same |
+| `encryption.key.unavailable` | a recorded key that cannot be used, once each time that begins (`failed`; the reason code says why) | nothing else |
+| `encryption.integrity.failure` | five stored values in one domain failing their integrity check within ten minutes (`failed`) | `domain`, `failures` |
+
+The last two are boundary records: best effort, written after the call that met the failure.
+
 ### The operator's terminal reset of an owner's password (ADR 0117)
 
 `pnpm accounts:reset-owner-password` writes three records in its own transaction, each as the
@@ -321,7 +337,7 @@ tables.
 | | `DELETE` | `account.deleted`, actor `database` |
 | `ekklesia_core_verification` | `INSERT` of a `reset-password:` row, or of a `reset-password-sha256:` row, the form one is stored in since ADR 0121 | `auth.password.reset.request`, with the Account from the row's value. **The identifier, the token or its hash, is never copied.** Anything else: nothing. The operator's terminal reset (ADR 0117) writes its own `auth.password.reset.request` as the `operator`, so this trigger stays silent for its row. |
 | `ekklesia_core_grant`, `_platform_owner`, `_platform_owner_bootstrap` | `INSERT`, `UPDATE`, `DELETE`, `TRUNCATE` | `database.change.unattributed`: the table, the operation, and the primary key (none for `TRUNCATE`). Never a column value. **A relationship grant's row** (migration `core:0023_relationship_grants`, ADR 0096 §6) is described only by its owning module's own records: its insert by `grant.relationship.create` naming it, from the module whose namespace its `source_ref` carries, as its creating actor; its revocation, changing nothing else, by that module's `grant.relationship.revoke`, or by an operator's or Core's `grant.revoke` (the start-fresh purge, also for an earlier release's row with no reference); its deletion by `grant.revoke`. No relationship record describes an explicit grant, and an explicit grant keeps migration 0021's rules. |
-| `ekklesia_core_device`, `_device_permission`, `_device_pairing_request`, `ekklesia_core_room`, `ekklesia_core_module_state`, `_module_configuration`, `_module_inventory` (migration `core:0017_device_module_audit`, ADR 0086 §4) | `INSERT`, `UPDATE`, `DELETE`, `TRUNCATE` | `database.change.unattributed`, the same way, from a capture function of their own. An update that changes only `last_seen_at` or `updated_at` records nothing. A service record describes its rows by the device, the pairing request, the room, or the module it targets. Since `core:0028_rooms_and_device_names` (ADR 0138 §12), a change to an existing device or room is described only by the record naming what changed: a name by `device.rename` or `room.rename`, a room by `device.move`, a revocation by `device.revoke`, an archiving by `room.archive`. A change of a room's place in the order records nothing. The purge describes pairing-request deletions in its own transaction. A configuration row's key is `<module>:<key>`, the key's name and never its value. |
+| `ekklesia_core_device`, `_device_permission`, `_device_pairing_request`, `ekklesia_core_room`, `ekklesia_core_module_state`, `_module_configuration`, `_module_inventory` (migration `core:0017_device_module_audit`, ADR 0086 §4) | `INSERT`, `UPDATE`, `DELETE`, `TRUNCATE` | `database.change.unattributed`, the same way, from a capture function of their own. An update that changes only `last_seen_at` or `updated_at` records nothing. A service record describes its rows by the device, the pairing request, the room, or the module it targets. Since `core:0029_rooms_and_device_names` (ADR 0138 §12), a change to an existing device or room is described only by the record naming what changed: a name by `device.rename` or `room.rename`, a room by `device.move`, a revocation by `device.revoke`, an archiving by `room.archive`. A change of a room's place in the order records nothing. The purge describes pairing-request deletions in its own transaction. A configuration row's key is `<module>:<key>`, the key's name and never its value. |
 | `ekklesia_core_role`, `_role_permission`, `_role_assignment`, `_permission_record` (migration `core:0018_roles_permission_records`, ADR 0087 §4) | `INSERT`, `UPDATE`, `DELETE`, `TRUNCATE` | `database.change.unattributed`, the same way, from a capture function of their own. **A service record covers only the exact change it names**: its action, the row's owner, and, where it names them, the permission and the kind of change, so adding one permission to a role never covers another permission or a rename beside it. Every column group an `UPDATE` changes must be named (ADR 0087 §4's table). An update that changes only `updated_at` (or `state_changed_at`) records nothing. **A permission record's return to `active`** (from `dormant` or `pending_review`) is described only by `permission.reactivate` for it, in a session whose `session_user` owns the table, and only if the approved declaration does not widen (migration `core:0020_permission_reactivation`, ADR 0089 §4). The runtime role, a session that `SET ROLE` to the owner, and an owner-owned definer function all leave it unattributed. A role permission's key is `<role id>:<permission id>`. An Account's deletion takes its assignments with it unrecorded by any service, so each is recorded here, as its grants are. |
 | `ekklesia_core_account_status` (migration `core:0019_account_status`, ADR 0088 §6) | `INSERT`, `UPDATE`, `DELETE` | `database.change.unattributed`, by Account, from a capture function of its own. A deactivation is left to `account.deactivated` naming that Account, a reactivation to `account.reactivated`, and nothing else names either. A row removed by the Account's own deletion is covered by `account.deleted`. No service updates a row. `TRUNCATE` is refused by the event log's trigger. |
 
@@ -1043,15 +1059,15 @@ every audited change, sign-ins included, because restore detection cannot run.
     declaration, and a grant at a type no installed module owns counts again under it. It never
     writes the new action itself. Assess scoped authorization and the module inventory before
     rolling back (`deploy/README.md`, *Rolling back*).
-- **Migration `core:0028_rooms_and_device_names`** (ADR 0138 §12) adds the rooms table with its capture
+- **Migration `core:0029_rooms_and_device_names`** (ADR 0138 §12) adds the rooms table with its capture
   and its privileges, and replaces migration 0017's capture function, recording its new digest. A
   change to an existing device is now described only by the record naming what changed, where before any
   service record about the device in the same transaction described it. A record's target may be a
   `room`. The migration keys the names of the devices there are, with their capture lifted for that one
   statement: it changes no name, and the run's own `migrations.apply` records it. A history the release
   before sealed keeps every link exactly.
-  - **Shown with the earlier release's own code** (pre-PR `main`, `f7d6da5`) by
-    `core/tests/earlier-release-0028.integration.ts`:
+  - **Shown with the earlier release's own code** (pre-PR `main`, `0ad5369`) by
+    `core/tests/earlier-release-0029.integration.ts`:
     - **It runs.** It lists screens under the names they have now, and pairs and revokes them. One it
       pairs holds no key; where it took a name another has, this release asks for a new one.
     - **Its protection check fails** on the replaced function (`function-changed`, `digest-changed`), so

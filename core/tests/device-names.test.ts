@@ -48,7 +48,7 @@ describe("a device's or a room's name (ADR 0138 §2, §3)", () => {
 
 describe("what two names are compared by", () => {
   it("is the same expression in the migration that keyed the devices there were", async () => {
-    const migration = await readFile(path.join(drizzle, "0028_rooms_and_device_names.sql"), "utf8");
+    const migration = await readFile(path.join(drizzle, "0029_rooms_and_device_names.sql"), "utf8");
     const key = new PgDialect().sqlToQuery(nameKeyOf("Foyer TV"));
     expect(key.params).toEqual(["Foyer TV"]);
     expect(migration).toContain(key.sql.replace("$1::text", '"name"'));

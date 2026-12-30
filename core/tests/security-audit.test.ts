@@ -79,8 +79,8 @@ const migrations = async () =>
     path.join(coreRoot, "drizzle", "0027_password_reset_stored_hashed.sql"),
     "utf8",
   )) +
-  // Migration 0028 replaces 0017's capture function and adds rooms to it (ADR 0138 §12).
-  (await readFile(path.join(coreRoot, "drizzle", "0028_rooms_and_device_names.sql"), "utf8"));
+  // Migration 0029 replaces 0017's capture function and adds rooms to it (ADR 0138 §12).
+  (await readFile(path.join(coreRoot, "drizzle", "0029_rooms_and_device_names.sql"), "utf8"));
 /**
  * Triggers a later migration dropped and did not create again: created once, and expected no more.
  * One dropped and then created again is expected, as its newest definition.
@@ -352,6 +352,24 @@ describe("Core's action schemas", () => {
       // ADR 0138 §12: that it was renamed, never a name.
       "device.rename": [],
       "device.revoke": ["permissionsRevoked:count"],
+      // ADR 0081 §10: which key and which domain, never a key, a value, or whose it is.
+      "encryption.integrity.failure": ["domain:identifier", "failures:count"],
+      "encryption.key.create": [
+        "keyId:identifier",
+        "purpose:enum",
+        "domain:identifier",
+        "dataClass:enum",
+        "version:count",
+      ],
+      "encryption.key.rotate": [
+        "keyId:identifier",
+        "purpose:enum",
+        "domain:identifier",
+        "dataClass:enum",
+        "version:count",
+      ],
+      "encryption.key.unavailable": [],
+      "encryption.root.create": ["version:count", "provider:enum", "fingerprint:identifier"],
       "events.consumer.convert": [
         "subscription:identifier",
         "reason:enum",

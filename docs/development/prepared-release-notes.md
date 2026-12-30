@@ -68,7 +68,7 @@ No migration, and no API, permission, or module contract changes.
   If some already do, the one paired first keeps the name, and the page asks for a new name for the
   others. Until then they work as before.
 
-**For operators.** Migration `core:0028_rooms_and_device_names` is applied by `pnpm migrations:apply`, as
+**For operators.** Migration `core:0029_rooms_and_device_names` is applied by `pnpm migrations:apply`, as
 every migration is. It adds a table for the rooms and gives each device a room and a kind. It changes no
 credential. If you go back to an earlier version, screens keep working and can still be paired, but the
 security audit isn't sealed until this version runs again.
@@ -272,3 +272,16 @@ make its `release-app` environment and put the release App's key there: *Moving 
 one* in `docs/module-development/releasing.md`. Without it, a release stops before anything is built.
 
 No migration, and no API, permission, or module contract changes.
+
+## The groundwork for encrypting private records (ADR 0081, Stage 2 plan task 50)
+
+**For operators. Migration `core:0028_encryption_keys` is applied by `pnpm migrations:apply`**, as every
+migration is. It adds two empty tables. **Nothing is encrypted yet, and there is nothing to do:** this is
+the part that later releases build on, and no installation can turn it on in this one. Don't create an
+encryption key or set `EKKLESIA_ENCRYPTION_KEY_DIR`: outside development, the command refuses.
+
+Doctor has three new checks, for the root key, the stored keys, and the recovery kit, which pass because
+there are none. When Doctor can't reach the database, it now reports encryption as not checked. The API
+logs one more line when it starts: "Encryption is not activated, and nothing is encrypted".
+
+No HTTP API, permission, or module contract changes.

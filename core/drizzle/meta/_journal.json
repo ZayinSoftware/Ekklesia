@@ -201,8 +201,15 @@
     {
       "idx": 28,
       "version": "7",
-      "when": 1798357457303,
-      "tag": "0028_rooms_and_device_names",
+      "when": 1798328703540,
+      "tag": "0028_encryption_keys",
+      "breakpoints": true
+    },
+    {
+      "idx": 29,
+      "version": "7",
+      "when": 1798610217509,
+      "tag": "0029_rooms_and_device_names",
       "breakpoints": true
     }
   ]

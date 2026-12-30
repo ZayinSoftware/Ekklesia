@@ -42,10 +42,10 @@ import {
 } from "./support/restricted-database.js";
 
 /**
- * Migration 0028 (ADR 0138 §2, §3, §12) against the release before it: the earlier release's own built
+ * Migration 0029 (ADR 0138 §2, §3, §12) against the release before it: the earlier release's own built
  * code, loaded from `EKKLESIA_EARLIER_CORE_DIST` (its `core/dist`), run against a database this release
- * migrated through 0028. Skipped when the variable is unset, so CI does not need a second build; run it
- * by building the earlier commit (`f7d6da5`) in a worktree and pointing the variable at it
+ * migrated through 0029. Skipped when the variable is unset, so CI does not need a second build; run it
+ * by building the earlier commit (`0ad5369`) in a worktree and pointing the variable at it
  * (docs/development/testing.md, *Historical compatibility*).
  *
  * The earlier release knows no rooms and no name keys. It lists, pairs, and revokes screens as before; a
@@ -54,8 +54,8 @@ import {
  * everything once it runs again.
  */
 
-const MIGRATION = "0028_rooms_and_device_names";
-const BEFORE = "0027_password_reset_stored_hashed";
+const MIGRATION = "0029_rooms_and_device_names";
+const BEFORE = "0028_encryption_keys";
 const earlier = process.env.EKKLESIA_EARLIER_CORE_DIST;
 /** A build with the migration before this one and without this one. */
 const earlierFits =
@@ -74,7 +74,7 @@ async function migrationsFor(
   coreMigrationsDirectory: string,
   discover: Loaded["discoverAllMigrations"],
 ) {
-  const modules = await mkdtemp(path.join(tmpdir(), "ekklesia-earlier-28-no-modules-"));
+  const modules = await mkdtemp(path.join(tmpdir(), "ekklesia-earlier-devices-no-modules-"));
   try {
     return await discover({
       coreMigrationsDirectory,
@@ -144,10 +144,10 @@ afterAll(async () => {
   }
 }, 120_000);
 
-describe.skipIf(!earlierFits)("the earlier release against a database migrated to 0028", () => {
+describe.skipIf(!earlierFits)("the earlier release against a database migrated to 0029", () => {
   it("pairs, lists, and revokes screens, stops sealing, refuses to migrate, and this release rolls forward with every screen as it was", async () => {
     const report: Record<string, unknown> = {};
-    const name = `ekk_earlier28_${process.pid}_${randomBytes(3).toString("hex")}`;
+    const name = `ekk_earlierdev_${process.pid}_${randomBytes(3).toString("hex")}`;
     tracked.add(name);
     const url = (await createRestrictedDatabase(name)).runtimeUrl;
     const current = await migrationsFor(path.join(here, "..", "drizzle"), discoverAllMigrations);

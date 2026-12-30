@@ -1662,7 +1662,7 @@ describe("Doctor's reading", () => {
         // plus task 14's 8 triggers and 1 function on its four role and permission-record tables,
         // plus task 15's 5 triggers and 4 functions on account status and the session table, plus
         // migration 0024's creation rule, 1 trigger and 1 function on the Account table, plus
-        // migration 0028's 2 triggers on rooms (ADR 0138).
+        // migration 0029's 2 triggers on rooms (ADR 0138).
         integrity: {
           ok: true,
           triggersChecked: 67,
