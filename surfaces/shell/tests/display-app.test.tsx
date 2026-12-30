@@ -5,12 +5,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HostApp } from "../src/browser/HostApp.js";
 import { createMemoryHostHistory } from "../src/browser/host-history.js";
 import { DisplayApp } from "../src/display/DisplayApp.js";
+import type { DisplayConnectivitySource } from "../src/display/offline-status.js";
 import type {
   EkklesiaHostConfig,
   HostEventSourceFactory,
   HostEventSourceOptions,
 } from "../src/host-protocol.js";
-import type { DisplayConnectivitySource } from "../src/display/offline-status.js";
 import { deepQuery, isolatedMountTarget, isolatedText } from "./support/isolated-dom.js";
 import { act, beginSteps, endSteps } from "./support/react-steps.js";
 
@@ -1199,15 +1199,39 @@ describe("display host — continuity across reconnects and revocation", () => {
       );
     });
     await flush();
-    expect(query("display-host-error")).not.toBeNull();
+    // It says that it waits, not that something is wrong with it, and stays still while it asks again.
+    const waiting = query("display-host-connecting");
+    expect(waiting?.textContent).toBe("Connecting to the serverTrying again…");
+    const asked = vi.mocked(fetch).mock.calls.length;
+    // React shows what changed at the end of each of these.
+    for (const pause of [50, 80, 120]) {
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, pause));
+      });
+    }
+    expect(vi.mocked(fetch).mock.calls.length).toBeGreaterThan(asked + 1);
+    expect(query("display-host-connecting")).toBe(waiting);
+    expect(container.querySelector("button")).toBeNull();
 
     up = true;
     await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 200));
+      await new Promise((resolve) => setTimeout(resolve, 500));
     });
     await flush();
     expect(display.counts.mounts).toBe(1);
-    expect(query("display-host-error")).toBeNull();
+    expect(query("display-host-connecting")).toBeNull();
+  });
+
+  it("still offers Retry when the server answers with something it can't use", async () => {
+    const fetch = vi.fn(async () =>
+      json({ surprising: true }),
+    ) as unknown as typeof globalThis.fetch;
+    await act(async () => {
+      root.render(<DisplayApp config={{ apiBaseUrl, fetch }} moduleId="announcements" />);
+    });
+    await flush();
+    expect(query("display-host-error")?.querySelector("button")?.textContent).toBe("Retry");
+    expect(query("display-host-connecting")).toBeNull();
   });
 
   it("re-resolves a running display periodically, remounting only for a new version", async () => {

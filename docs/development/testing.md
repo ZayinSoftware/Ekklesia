@@ -892,7 +892,9 @@ proven here:
 - `surfaces/shell/tests/display-app.test.tsx` covers a running module display:
   - moved to another module, or refused while still paired, it goes to `/display/setup`;
   - an unpaired screen still shows a code;
-  - a person previewing the page is never moved.
+  - a person previewing the page is never moved;
+  - while the server doesn't answer it says that it is connecting, asks again at least every ten seconds, and
+    doesn't blink meanwhile.
 - `surfaces/shell/tests/display-setup-app.test.tsx` covers the setup page:
   - it pairs with no module and waits, named;
   - it opens the module it is set to show;

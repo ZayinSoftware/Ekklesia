@@ -509,7 +509,7 @@ function displayState(page) {
       return {
         pairing: Boolean(${find("display-pairing")}),
         hostLoading: Boolean(${find("display-host-loading")}) || Boolean(${find("display-loading")}),
-        hostError: Boolean(${find("display-host-error")}) || Boolean(${find("display-error")}),
+        hostError: Boolean(${find("display-host-error")}) || Boolean(${find("display-host-connecting")}) || Boolean(${find("display-error")}),
         hostOffline: Boolean(${find("display-offline")}),
         mounted: (${find("display-module-container")}?.childElementCount ?? 0) > 0,
         signageOffline: stage ? stage.dataset.offline === "true" : null,

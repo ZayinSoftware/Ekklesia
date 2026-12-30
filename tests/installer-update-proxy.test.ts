@@ -257,7 +257,7 @@ checkout=/installed; update_images /new; dns_image_tag; echo
 
 describe("the new release's proxy, once the update stays", () => {
   const REPLACE = `${DECIDED}; update_replace_proxy`;
-  const WAIT = "--detach --no-deps --wait --wait-timeout 60";
+  const WAIT = "--detach --no-deps --timeout 1 --wait --wait-timeout 60";
 
   it("takes the place of the one before when everybody is answered, and nothing is kept", async () => {
     const made = await installation();
@@ -276,7 +276,7 @@ describe("the new release's proxy, once the update stays", () => {
     expect((await calls(made)).slice(1)).toEqual([
       "UP api postgres",
       `NEW ${WAIT} routing tunnel-gate tunnel-guard`,
-      "CONNECTOR",
+      "CONNECTOR --timeout 1",
     ]);
   });
 

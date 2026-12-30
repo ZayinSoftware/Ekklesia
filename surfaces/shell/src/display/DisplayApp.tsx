@@ -15,7 +15,7 @@ import {
   type DisplayConnectivitySource,
   watchDisplayConnectivity,
 } from "./offline-status.js";
-import { PairingScreen } from "./PairingScreen.js";
+import { DisplayNotice, PairingScreen } from "./PairingScreen.js";
 
 type DisplayState =
   | { readonly status: "loading"; readonly generation: number }
@@ -31,6 +31,9 @@ type DisplayState =
   /** Still a paired display, but set to show something else now: on its way to the platform's
    * setup page, which opens whatever it shows now (ADR 0065). */
   | { readonly status: "moving" }
+  /** The server doesn't answer: it is off, starting, or being updated. It is asked again, and `tries`
+   * makes each time a new one (ADR 0152 §12). */
+  | { readonly status: "connecting"; readonly tries: number }
   | { readonly status: "unavailable" }
   | { readonly status: "failed" };
 
@@ -80,6 +83,8 @@ export const DISPLAY_PERIODIC_REVALIDATION_MS = 5 * 60_000;
  * Retry. */
 export const DISPLAY_RETRY_BASE_MS = 2_000;
 export const DISPLAY_RETRY_MAX_MS = 60_000;
+/** While the server doesn't answer at all: a screen is back soon after it is. */
+export const DISPLAY_CONNECTING_MAX_MS = 10_000;
 
 /** Whether a fresh resolution describes exactly the display already mounted. Compared structurally:
  * the descriptor and principal are small, server-produced, and carry nothing volatile, so any
@@ -372,14 +377,21 @@ export function DisplayApp(props: DisplayAppProps): ReactElement {
       failures.current = 0;
       return;
     }
-    if (state.status !== "failed" && state.status !== "unavailable") {
+    if (
+      state.status !== "connecting" &&
+      state.status !== "failed" &&
+      state.status !== "unavailable"
+    ) {
       return;
     }
-    const delay = Math.min(DISPLAY_RETRY_MAX_MS, retryBaseMs * 2 ** Math.min(failures.current, 10));
+    const delay = Math.min(
+      state.status === "connecting" ? DISPLAY_CONNECTING_MAX_MS : DISPLAY_RETRY_MAX_MS,
+      retryBaseMs * 2 ** Math.min(failures.current, 10),
+    );
     failures.current += 1;
     const timer = setTimeout(() => setAttempt((value) => value + 1), delay);
     return () => clearTimeout(timer);
-  }, [retryBaseMs, state.status]);
+  }, [retryBaseMs, state]);
 
   useEffect(() => {
     if (!connectivitySource) {
@@ -407,7 +419,10 @@ export function DisplayApp(props: DisplayAppProps): ReactElement {
   useEffect(() => {
     const abort = new AbortController();
     revalidation.current.inFlight?.abort();
-    setState({ generation: attempt, status: "loading" });
+    // Asked again while it is connecting, it stays so: nothing blinks on a wall every few seconds.
+    setState((current) =>
+      current.status === "connecting" ? current : { generation: attempt, status: "loading" },
+    );
     void bootstrapDisplayHost(config, moduleId, abort.signal)
       .then((bootstrap) => {
         if (abort.signal.aborted) {
@@ -426,6 +441,13 @@ export function DisplayApp(props: DisplayAppProps): ReactElement {
           return;
         }
         console.error("[ekklesia] display host bootstrap failed", error);
+        if (error instanceof HostProtocolError && error.code === "HOST_REQUEST_FAILED") {
+          setState((current) => ({
+            status: "connecting",
+            tries: current.status === "connecting" ? current.tries + 1 : 1,
+          }));
+          return;
+        }
         setState(
           error instanceof HostProtocolError && error.code === "DISPLAY_NOT_AVAILABLE"
             ? { status: "unavailable" }
@@ -452,6 +474,13 @@ export function DisplayApp(props: DisplayAppProps): ReactElement {
       ) : undefined}
       {state.status === "moving" ? (
         <DisplayMessage testId="display-host-moving">Switching this display…</DisplayMessage>
+      ) : undefined}
+      {state.status === "connecting" ? (
+        <DisplayNotice
+          hint="Trying again…"
+          testId="display-host-connecting"
+          title="Connecting to the server"
+        />
       ) : undefined}
       {state.status === "unavailable" ? (
         <DisplayMessage onRetry={retry} testId="display-host-unavailable">

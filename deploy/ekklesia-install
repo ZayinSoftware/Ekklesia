@@ -5552,13 +5552,13 @@ act_tunnel_services() {
   act_connector
 }
 
-# act_connector: the tunnel's connector, last: it runs unless the tunnel is closed.
+# act_connector [<options of `up`>]: the tunnel's connector, last: it runs unless the tunnel is closed.
 act_connector() {
   if [[ -n "$tunnel_closed" ]]; then
     stop_connector
   else
     images_on_disk compose tunnel
-    compose up --detach --no-deps tunnel >>"$state_directory/logs/services.log" 2>&1 ||
+    compose up --detach --no-deps "$@" tunnel >>"$state_directory/logs/services.log" 2>&1 ||
       die "the tunnel's connector could not be created."
   fi
 }
@@ -28768,6 +28768,9 @@ readonly -a UPDATE_PROXY_SERVICES=(routing routing-remote tunnel-gate tunnel-gua
 # How long one may take to be healthy, and one that is healthy to answer as it should: people wait for it.
 readonly UPDATE_PROXY_SECONDS=60
 readonly UPDATE_PROXY_ANSWER_SECONDS=15
+# How long the one that runs may finish what it is doing. It lets nobody in meanwhile, and a screen, or whoever has the
+# Dashboard open, holds a connection for hours: without this, each change of the proxy would take Docker's ten seconds.
+readonly UPDATE_PROXY_STOP_SECONDS=1
 update_proxy_directory() { printf '%s/upgrade-proxy' "$state_directory"; }
 update_proxy_kept() { [[ -s "$(update_proxy_directory)/proxy.yaml" ]]; }
 update_proxy_old() { update_proxy_kept && [[ -e "$(update_proxy_directory)/old" ]]; }
@@ -28931,11 +28934,12 @@ update_replace_proxy() {
 update_new_proxy() {
   local log="$state_directory/logs/proxy.log" said="" until services=()
   mapfile -t services < <(printf '%s\n' "$@" | grep -vx tunnel)
-  compose up --detach --no-deps --wait --wait-timeout "$UPDATE_PROXY_SECONDS" "${services[@]}" >"$log" 2>&1 || {
+  compose up --detach --no-deps --timeout "$UPDATE_PROXY_STOP_SECONDS" --wait --wait-timeout "$UPDATE_PROXY_SECONDS" \
+    "${services[@]}" >"$log" 2>&1 || {
     tail -n 20 -- "$log" >&2
     return 1
   }
-  [[ " $* " != *" tunnel "* ]] || act_connector
+  [[ " $* " != *" tunnel "* ]] || act_connector --timeout "$UPDATE_PROXY_STOP_SECONDS"
   until=$((SECONDS + UPDATE_PROXY_ANSWER_SECONDS))
   while :; do
     said="$(update_proxy_says running)"
@@ -28957,8 +28961,8 @@ update_old_proxy() {
   done < <(update_proxy_files "$directory/proxy.yaml")
   mapfile -t services < <(docker compose --project-name "$project" --file "$directory/proxy.yaml" config --services 2>/dev/null)
   ((${#services[@]} > 0)) || return 1
-  docker compose --project-name "$project" --file "$directory/proxy.yaml" up --detach --no-deps --wait \
-    --wait-timeout "$UPDATE_PROXY_SECONDS" "${services[@]}" >"$log" 2>&1 || {
+  docker compose --project-name "$project" --file "$directory/proxy.yaml" up --detach --no-deps \
+    --timeout "$UPDATE_PROXY_STOP_SECONDS" --wait --wait-timeout "$UPDATE_PROXY_SECONDS" "${services[@]}" >"$log" 2>&1 || {
     tail -n 20 -- "$log" >&2
     return 1
   }

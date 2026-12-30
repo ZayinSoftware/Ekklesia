@@ -2584,6 +2584,10 @@ out or have a screen paired again. It needs nothing from you.
 - In `<STATE_ROOT>/<instance>/waiting`, root's, is what it shows. When a page can't be shown the change goes on
   without one, and the log says so.
 - Neither a restore nor a move shows one.
+- **Screens.** One that is on goes on with what its module has stored there: with Signage, its slides, but no change
+  to them. One that is switched on meanwhile says that it is connecting to the server, and shows what it is set to
+  show within seconds of the server's return. Only a screen that never opened its page before sees the waiting page.
+  Each one stays paired, and one that was removed stays removed.
 - With `PROXY_LISTEN`, an update that changes the routes closes the listener for proxies on other machines while it
   is made, as an install run does. Whoever comes in that way gets their own proxy's error until it opens again.
 
@@ -2597,9 +2601,11 @@ They run on during a trial and show the waiting page.
   out, and with the certificates' store read-only. What the readiness check says through both must be the same. If it
   isn't, the update is undone. With DNS-01, the proxy that is built on this host is built before anything stops.
 - **After the decision,** once everybody is answered again, the new release's services take the place of the ones
-  before. **If they don't become healthy, or don't answer as those did, the ones before are put back,** with the files
-  they read, and stay: people come first. The update stays finished. `status`, Doctor (`platform.update`) and the
-  installation report say that the proxy is still the one from before the update.
+  before. That takes a second or two, in which nobody comes in: the one before gets one second to finish, since a
+  screen or an open Dashboard holds its connection for hours. **If they don't become healthy, or don't answer as
+  those did, the ones before are put back,** with the files they read, and stay: people come first. The update stays
+  finished. `status`, Doctor (`platform.update`) and the installation report say that the proxy is still the one from
+  before the update.
 - The next update replaces it, and so does an install run: `ekklesia-install install`. What is needed to put it back
   is in `<STATE_ROOT>/<instance>/upgrade-proxy` until then; `logs/proxy.log` says why the new one was refused.
 

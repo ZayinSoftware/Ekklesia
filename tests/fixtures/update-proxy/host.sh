@@ -23,7 +23,7 @@ compose() {
   esac
 }
 compose_up() { shift; call "UP $*"; ! fails services; }
-act_connector() { call "CONNECTOR"; }
+act_connector() { call "CONNECTOR $*"; }
 docker() {
   case "$1 $2" in
   "inspect --format") if [[ "$3" == *State* ]]; then echo exited; else printf 'sha256:%s\n' "$4"; fi ;;

@@ -13,13 +13,13 @@ const card =
 const home: Answer = () => Response.json({ logo: null, name: null });
 
 /** The page with `client.ts` running in it, and what answers it from then on. */
-async function open(state: WaitingState) {
+async function open(state: WaitingState, pathname = "/") {
   const page = waitingPage({ look: { hasLogo: false, name: null }, now: began, script: "", state });
   document.head.innerHTML = '<meta content="light dark" name="color-scheme" />';
   document.body.innerHTML = /<body>(.*)<\/body>/su.exec(page)?.[1] ?? "";
   const answers = { api: away, now: card(state) };
   const reload = vi.fn();
-  vi.stubGlobal("location", { ...window.location, reload });
+  vi.stubGlobal("location", { ...window.location, pathname, reload });
   const asked = vi.fn(async (address: string) =>
     address.startsWith("/api/") ? answers.api() : answers.now(),
   );
@@ -100,6 +100,17 @@ describe("the waiting page, open in a browser", () => {
     expect(page.reload).toHaveBeenCalledTimes(1);
     await vi.advanceTimersByTimeAsync(60_000);
     expect(page.reload).toHaveBeenCalledTimes(2);
+  });
+
+  it("goes on at once on a screen, however the update ended: nobody there presses a button", async () => {
+    for (const state of [updating, { name: "undoing", stage: "checking" }] as const) {
+      const page = await open(state, "/display/setup");
+      page.answers.now = away;
+      page.answers.api = home;
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(page.reload).toHaveBeenCalledTimes(1);
+      vi.clearAllTimers();
+    }
   });
 
   it("guesses nothing about an update whose end it didn't see", async () => {

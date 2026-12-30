@@ -16,8 +16,10 @@ const ANSWER_MS = 8_000;
 /** What was seen longer ago than this says nothing about how it ended. */
 const SEEN_MS = 15_000;
 const DONE_MS = 1_500;
-/** A screen on a wall has nobody to press the button. */
+/** For whoever looks again later. */
 const UNDONE_MS = 60_000;
+/** A screen on a wall that had no page of its own stored: nobody there waits to read how it ended. */
+const ON_A_SCREEN = window.location.pathname.startsWith("/display/");
 
 function applyAppearance(): void {
   try {
@@ -70,6 +72,10 @@ function again(): void {
 /** The server itself answers. */
 function back(): void {
   ended = true;
+  if (ON_A_SCREEN) {
+    again();
+    return;
+  }
   const last = main?.querySelector<HTMLElement>("[data-waiting]")?.dataset.waiting;
   const fresh = Date.now() - seenAt < SEEN_MS;
   const ending =
