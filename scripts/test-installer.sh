@@ -5509,7 +5509,7 @@ expect_told "a look" done "$none_told"
 expect_output "another signer" "module example 0.1.3's release was refused: its release authorization did not verify (AUTHORIZATION_REFUSED"
 expect_output "a package not covered" "module example 0.1.2's release was refused: its release authorization did not verify (AUTHORIZATION_MISMATCH"
 expect_output "a package the image refuses" "module example 0.1.1's package was refused by the image's checks; it is not offered."
-hrun grep -q '"modules":\[\]}$' "${m_requests}/told/modules.json" || fail "a release that was refused is offered."
+hrun grep -q '"modules":\[\],"left":\[\]}$' "${m_requests}/told/modules.json" || fail "a release that was refused is offered."
 output_has_text "$api" docker ps --quiet --no-trunc || fail "a look stopped the API."
 pass "a look asks about every module of the catalog, offers no release whose authorization or package is refused, and stops nothing; what the API writes that is no request is removed, and it cannot write what it is told"
 
