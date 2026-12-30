@@ -69,7 +69,7 @@ describe("the page in the API's place (ADR 0152 §9)", () => {
     expect(code, output).toBe(0);
     const [own = "", place = ""] = await made.lines("created");
     expect(own).toContain(
-      `--network ekklesia-main_ingress --network-alias ${NAME} --ip ${ADDRESS} `,
+      `--network ekklesia-main_ingress --network-alias api --network-alias ${NAME} --ip ${ADDRESS} `,
     );
     expect(place).toContain("--network container:api-1 ");
     for (const created of [own, place]) {
@@ -98,6 +98,20 @@ describe("the page in the API's place (ADR 0152 §9)", () => {
     expect(installer.match(/- api\.\$\{project\}$/gmu)).toHaveLength(aliases.length);
     const { output } = await run(await Installation.create(), "api_address; echo; ingress_address");
     expect(output.trim().split("\n")).toEqual([ADDRESS, "10.249.230.254"]);
+  });
+
+  it("has every name that a proxy asks for the API by", async () => {
+    const installer = await readFile(path.join(repositoryRoot, "deploy/ekklesia-install"), "utf8");
+    // caddyfile_sites <example> <the API's name>: the routes of each proxy, ours and the operator's.
+    const asked = [
+      ...installer.matchAll(/^ *caddyfile_sites "[^"]+(?:"\)")?" "?([^" ]+)"? /gmu),
+    ].map(([, name = ""]) => name.replace("${project}", "ekklesia-main"));
+    expect(asked.length).toBeGreaterThan(4);
+    const made = await Installation.create();
+    await run(made, "api_runs; waiting_page_prepare updating backup 120");
+    const [own = ""] = await made.lines("created");
+    const names = [...own.matchAll(/--network-alias (\S+)/gu)].map(([, name]) => name);
+    expect([...new Set(asked)].sort()).toEqual([...names].sort());
   });
 
   it("isn't there for an installation that nothing reaches from outside", async () => {

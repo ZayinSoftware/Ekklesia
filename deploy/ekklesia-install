@@ -29040,8 +29040,11 @@ waiting_page_make() {
     --mount "type=bind,source=$(waiting_directory)/page,target=${WAITING_TARGET},readonly" "$@" \
     "$(waiting_about image)" node apps/api/dist/waiting-page.js 2>/dev/null
 }
+# The API's two names: Compose's, which the installation's own proxies ask for, and the one for a proxy of the
+# operator's.
 waiting_page_make_own() {
-  waiting_page_make own --network "$(ingress_network)" --network-alias "api.${project}" --ip "$(api_address)"
+  waiting_page_make own --network "$(ingress_network)" --network-alias api --network-alias "api.${project}" \
+    --ip "$(api_address)"
 }
 
 # waiting_page_remove [place]: its containers, gone.
