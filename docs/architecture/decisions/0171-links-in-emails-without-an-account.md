@@ -13,7 +13,7 @@
 
   | Decision | What changes |
   | --- | --- |
-  | [0161](0161-when-the-dashboard-may-have-a-public-address.md) §1, §6, §7 | A second public name, for pages without a sign-in. It has conditions of its own, stands behind the same gate and permit, and has entries of its own on the list of what answers without a sign-in (§9) |
+  | [0161](0161-when-the-dashboard-may-have-a-public-address.md) §1, §3, §6, §7 | A second public name, for pages without a sign-in. It has conditions of its own, stands behind the same gate with an entry of its own in the record and the permit, and has entries on the list of what answers without a sign-in (§9) |
   | [0156](0156-modules-say-what-they-know-about-people.md) §2, §5, §8 | A module can declare that something is reached by a link. Core gives it out without a permission of the reader's. `personal` information only, and the review shows it (§2) |
   | [0155](0155-every-opening-is-recorded-and-people-can-see-it.md) §5 | A new "who": somebody with the link that was sent to a certain person (§8) |
 
@@ -181,18 +181,25 @@ The link, the code, the page, the settings and the history are Core's. A module 
 - **One name for all public pages.** Public events (0.2.17) need the same. Whichever is built first brings it, and the other uses it. The keyholders'
   page has its own (0162).
 - **One level below the church's domain,** as 0161 §2 has it for Cloudflare.
-- **It is on 0161's list of names,** with the same gate and the same permit, which closes it within two seconds and opens it again when all checks
-  pass. After a restore or a move it comes back closed.
+- **It has an entry of its own in 0161's record and permit.** So it can be open while the Dashboard's address is closed, and the other way around. The
+  same gate ends every connection within two seconds. It opens again by itself when its own checks pass, unless the church closed or removed it. After
+  a restore or a move only the owner opens it (0161 §6).
 
 | Condition of 0161 §3 | For this name |
 | --- | --- |
 | No open finding that applies, each visitor's real address, the reviewed list of routes with limits, encrypted disks, a backup off the server, Doctor's checks | All of them |
 | No module with people's information before the installation is ready (0160 §2) | Yes. This page is about people |
-| The owner's two-step sign-in, and one Account only | **Not needed.** Nobody can sign in there |
+| The owner's two-step sign-in, and one Account only | **Not needed.** Nobody can sign in there. So this name doesn't count where 0161 §3 refuses a second Account "while a public address is set up" |
+| No module route answers without a sign-in (0161 §7) | Yes, also for a church that has only this name |
 
 - 0160's rule for the Dashboard stays as it is: a public one with the owner's Account alone, or staff Accounts and a private one. **This name isn't
-  the Dashboard,** as long as it really answers nothing else. So that is checked twice: the gate refuses every other path at this name, and so does
-  the API, which knows by which name a request came.
+  the Dashboard,** as long as it really answers nothing else. So that is checked twice: Ekklesia's own proxy behind the gate refuses every other path
+  at this name, and so does the API, which knows by which name a request came. The gate can't do it, because it passes the encrypted connection on and
+  never reads it (0109 §8). It tells the names apart by the one that a connection asks for before it is encrypted, and leads each to an entrance of
+  its own.
+- **One exception: the waiting page** (0152) answers here too while something is updated, if the name was open. When that is done, it loads the same
+  address again, with the part after the `#`, which it neither sends nor keeps. It never names the Dashboard or leads there. If the name was closed,
+  nobody gets an answer.
 - **No cookie is made for the whole domain, and the Dashboard refuses requests that come from this name.** A browser counts the two as the same site.
 - **On 0161 §7's list there are entries of Core's:** open the page, look, ask for a code, give the code, ask, answer, a new link. Each has limits for
   one link, for one visitor's network, and for all together.
@@ -273,8 +280,11 @@ If the first fails, the design comes back to the maintainer. The secret doesn't 
 
 - A program that opens the link with scripts on, and one that also taps the first button: no answer is recorded, and nobody else's name was given.
 - A forwarded email shows that person's own part and nothing else. The code goes to the first mailbox.
-- **Every other path at this name is refused,** by the gate alone and by the API alone, also with a Dashboard cookie and with a paired screen's
-  credential. The Dashboard refuses a request that a page at this name makes.
+- **Every other path at this name is refused,** by the proxy alone and by the API alone, also with a Dashboard cookie and with a paired screen's
+  credential. The Dashboard refuses a request that a page at this name makes. One of the two names is closed, by a check and by the owner: the other
+  one stays as it is.
+- A link is opened while an update runs: the waiting page comes, and then the volunteer's page, without another tap in the email. The secret is in no
+  request to the waiting page.
 - No log of the server, the proxy or the tunnel holds a secret or a code. The whole database, searched for both, holds only hashes.
 - The process is ended at each step of sending: no email has left whose link is dead, and no link works whose email certainly didn't leave.
 - Each way of §4 to end a link, also while the page is open: the next tap shows nothing. All ended ones and an invented one answer the same, in words,
