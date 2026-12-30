@@ -144,7 +144,7 @@ People can be **built** with invented people as soon as step 1 is released. All 
 | 2.1 0157: requests, export and erase for each module, what a removed module left, erasing without its code | 0157, slices 48a-1 to 48a-6 |
 | 2.2 Periods, holds, Account deletion (tasks 43, 47, 48), with 0155 §10's rules: no change reaches back, a month ends as a whole, and the verifier can tell "ended" from "missing". **No entry ends before that and task 47's holds** | Already planned |
 | 2.3 **The history's copy off the server, and what a restore does with it** (0155 §11), with a key for each group and a confirmed time. *It was step 3.5, after the person's page. The maintainer moved it before the first real person* | 1.3. With Stage 2.5b, on 0102's tools |
-| 2.4 Repeating erasures after a restore, from the history's own entries (0157 §9) | 48a-7. Together with 2.3 |
+| 2.4 Repeating erasures after a restore, from the history's own entries, and holding back what a gap leaves uncertain (0157 §9) | 48a-7. Together with 2.3 |
 | 2.5 The end of the owner's bypass (task 27), and reading the audit with hidden parts (task 44) | Already planned |
 | 2.6 Nobody gives themselves access to people's information alone (0154 §5): the comparison before and after a change, somebody independent who agrees, the 72 announced hours while there never was a keyholder, and setup's exceptions that can't be had again | 0154. Keyholders come with tasks 21a and 26b, emergency access and appointments with 38 and 39 |
 | 2.7 People: sealed households and names, Core's search, tasks, lists through `disclose`, export, erase, merges. Its approved design changes first | 1, 2.1 |

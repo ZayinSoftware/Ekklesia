@@ -1,6 +1,6 @@
 # 0157: A person asks once, and every module answers
 
-- Status: Proposed. [Eight choices](#for-the-maintainer) in it are the maintainer's. Nothing is built.
+- Status: Proposed. [Nine choices](#for-the-maintainer) in it are the maintainer's. Nothing is built.
 - Date: 2026-12-30.
 - Carries out [0154](0154-privacy-is-a-property-of-the-platform.md) §8 and §11, and what
   [0155](0155-every-opening-is-recorded-and-people-can-see-it.md) and [0156](0156-modules-say-what-they-know-about-people.md) leave to it.
@@ -376,17 +376,29 @@ A table can't be used while it is written anew. A million rows took one second, 
   erasure that was waiting goes on waiting, and its 30 days don't begin again.
 - **A gap loses no erasure that was final.** Each one was in every place off the server before (§5), so a place that counts knows them all.
 - **What else could have been taken back in a gap doesn't count until it is verified or confirmed anew** (0154 §11, 0155 §11 no. 3). When a server
-  dies, nobody can show that nothing came in after the history's last sign of life. So before the door opens:
-  - **whatever rests on somebody's yes is closed, for everybody:** the optional tasks (§3), consents, a guardian's agreements (0169), and each public
-    page or file that names people (0174). Messages that waited, prepared copies and exports, and links from before are gone;
-  - **it comes back for one person at a time,** by the rule for giving it: their own yes after signing in again, through a link where 0171 has one, or
-    at the church, and for a young person their guardian's. Nobody says it for a group, and silence isn't a yes;
-  - **or it is verified:** the old server's disk, or a place that couldn't be reached before, shows what came in, or that nothing did. Then all of it
-    stands again as it was, with what was taken back;
-  - **what a church can't work without goes on,** for whoever the copy shows may do it. A request that was lost has to be made again. Whoever made it
-    has never read that it would survive this (§5), and everybody's own page, the office's list and one message to whoever may get one (0150) say: "We
-    had to restore Ekklesia. If you asked us for something after 3 March, 14:03, please ask again."
-- **A planned stop has no gap.** A move, an update and going back end with an entry in every place, after which nothing more comes in.
+  dies, nobody can show that nothing came in after the history's last sign of life. So the door opens with all of this closed, **also for work that
+  the church needs:**
+
+  | | What may have come in | Until it is settled | How it comes back |
+  | --- | --- | --- | --- |
+  | **Who may open something about people,** or give that to others | A permission or role that was taken away, an Account made inactive | It rests for every Account, as after a changed sign-in (0162 §3c) | Each by name, once, from the list as the copy last had it, by whoever may give it (0154 §5, 0162 §3a) and is shown to by a place that counts. Keyholders and administrators are, because the end of either counts only once it is in every place (0162 §2, §10). They begin, and nobody confirms themselves |
+  | **About whom** | Somebody asked to be held back entirely, or to be erased | **Everybody counts as held back, `all`** (§5), for every task | One person at a time, by their own answer to one question: "Did you ask us for anything after 3 March, 14:03?" |
+  | **What rests on somebody's yes:** the optional tasks (§3), consents, a guardian's agreements (0169), public pages and files that name people (0174) | It was withdrawn | Closed. Messages that waited, prepared copies and exports, and links from before are gone | One person at a time, by the rule for giving it |
+
+  - **An opening needs both:** somebody who was confirmed, and a person who has answered. The copy alone shows neither. Core holds this back by
+    itself, and the modules aren't called for it.
+  - **They answer** after signing in again, through a link that shows nothing but the question, or at the church to somebody who handles requests, who
+    records that they said it themselves. For a young person their guardian answers, at the church or with the agreement that they give again (0169
+    §5). Nobody answers for a group, and silence isn't an answer. Whoever may get a message (0150) gets one from Core that asks, and no other until
+    they have answered. A request that was lost is made again with the answer.
+  - **Besides that one message the exceptions of §5 hold, and no others.** So whoever handles requests, once confirmed, sees by name who hasn't
+    answered yet, and nothing else about them. What stays under a ground is opened for that ground.
+  - **Or it is verified:** the disk that the old server ran on last has the history to its end. It shows what came in, or that nothing did, and then
+    all of it stands as it was, with what was taken back. A place that couldn't be read before only makes the gap shorter.
+  - **What has nothing to do with people goes on at once,** from the backup.
+  - **There is no exception for what is urgent.** It would weaken what 0154 §11 and 0155 §11 promise. Whether there should be one is the maintainer's
+    to decide (no. 9 below), and it would be a decision of its own.
+- **A planned stop has no gap.** A move, an update and going back begin with an entry in every place, after which nothing more comes in.
 - **Without a place that counts, or with a backup older than what the history still holds, nobody can tell who was erased.** People's information stays
   closed until such a place can be read, or a newer backup is restored, and then the order above runs first. Nobody can accept the risk for the others,
   and without such a place nobody counts as a keyholder either (0162 §10). What opens nothing goes on meanwhile: asking for an erasure or a restriction,
@@ -422,8 +434,9 @@ What the text above proposes, and what it means the other way round. Only no. 5 
 | **4. Who sees the answer, and who confirms the asker** | Whoever handles the request doesn't see it. For somebody without an Account two people confirm that it is them (§2, §4) | Handling requests would open everything about everybody, by one person's word |
 | **5. When a module is removed** | Keeping its information is the default, and Ekklesia goes on answering for it. Two keyholders agree to deleting it (§7) | Deleting is the default, or one person decides |
 | **6. How long a request is kept** | Three years after it was done. After an erasure without the name (§1) | Shorter. Then nobody can show that it was answered |
-| **7. After a restore without the history's copy,** or of a backup older than the history reaches back | People's information stays closed, because nobody can tell who was erased (§9). 0162 §10 closes it too, for a reason of its own. **If only the last minutes are missing,** it opens, and whatever rests on somebody's yes waits for a new one | It opens with a warning that erased people may be back, or that somebody may have said no |
+| **7. After a restore without the history's copy,** or of a backup older than the history reaches back | People's information stays closed, because nobody can tell who was erased (§9). 0162 §10 closes it too, for a reason of its own. | It opens with a warning that erased people may be back |
 | **8. No list of erased people** | An import can bring an erased person back, and Ekklesia can't notice (§9) | A list of those who wanted to be on none |
+| **9. After losing a server, when only the last minutes are missing** | Nobody opens anything about people until they were confirmed by name, and nothing about a person opens until that person has answered, also for necessary work (§9). It is what 0154 §11 and 0155 §11 ask for | Once the staff are confirmed, necessary work goes on for everybody whom the copy doesn't show as held back. Whoever said no in the last minutes is seen by staff until they ask again. **That would change 0154 §11 and 0155 §11 no. 3,** in a decision of its own |
 
 ## Order
 
@@ -474,10 +487,17 @@ Through the API, PostgreSQL with its roles, and real module packages. People are
 - The server dies while a table is written anew: every erasure stays *pending*, and Doctor says why. A table larger than what is kept for the copy is
   written anew, and the server dies before the new starting point is whole: the page shows the true gap, and no moment inside it can be chosen for a
   restore.
-- **A restriction and a withdrawal in the last minute:** they come in, their entries reach no place, and the server is lost. After the restore, before
-  anybody has said yes again: nobody is in the directory, no message that waited leaves, no prepared file can be fetched, no public page names
-  anybody, and no agreement counts. One person confirms, and only they are back. Then the old disk is read: everybody else is back too, and the two
-  aren't. The same restore with nothing lost is just as strict, because nobody can show it.
+- **The last minute:** one person asks to be held back entirely, one to be erased, and one withdraws a yes. A planner loses their role, a member of
+  staff a permission, and an Account is made inactive. No entry of these reaches a place, and the server is lost. After the restore:
+  - nobody is in the directory, no message that waited leaves, no prepared file can be fetched, no public page names anybody, and no agreement counts;
+  - **the work that has to be done on Sunday:** the planner who lost their role opens nothing, and neither do the other two or anybody else who wasn't
+    confirmed, a job included. An administrator can't confirm themselves, and somebody whose right to give only the backup shows can't confirm
+    anybody;
+  - a second planner is confirmed. Everyone who hasn't answered is missing for them from every page, list, search, number, export and job, the one who
+    asked to be held back among them. One person answers, and only they are back. Their optional things wait for their own yes;
+  - then the old disk is read: everybody else is back, and the six things that were taken back stay so.
+
+  The same restore with nothing lost is just as strict, because nobody can show it.
 - While no place can be reached, no page says that a request would survive the loss of the server.
 - **A disk from the drawer:** a backup from before the oldest month that the history still holds, and one where a single month is missing. Nothing
   about people opens, and the page says why.
@@ -497,7 +517,9 @@ what is in the answer. **Where the entry is made:** in Core, at every step. **Wh
 - A small church with one person in the office needs a second one for each request of somebody without an Account. That is a talk, and no work at the
   computer but one yes.
 - Until 48a is released, no church can answer a request with Ekklesia. That is why it comes before real information.
-- After losing a server, a church asks everybody once more for what is optional. A planned move or update doesn't need it.
+- **After losing a server without warning, the work with people comes back person by person:** first the staff, by name, then everybody it is about,
+  by their own answer. For some that takes weeks, and until then the office can't look them up. What has nothing to do with people goes on at once. A
+  planned move or update needs none of it.
 - An erased person can't be told from one who never was. The church can't look up later whom it erased, only when and how many.
 - For 30 days, and in the backups for some weeks longer, information about somebody who asked to be erased still exists. The page says so from the
   first day on.
