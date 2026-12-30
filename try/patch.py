@@ -30,3 +30,12 @@ put("scripts/test-setup-servers.sh", [
     ('    upgrading first --confirm main >>"$log" 2>&1 &\n', '    patiently "$log" upgrading first --confirm main &\n'),
     ('  upgrading first --confirm main >>"$log" 2>&1 ||', '  patiently "$log" upgrading first --confirm main ||'),
 ])
+
+# 0.2.14 can't be brought back after a move without the consent to an early version, which its saved answers
+# leave out. Given here as its next version gives it, so that all that comes after is tried too.
+put("scripts/test-setup-servers.sh", [(
+    '  lab_person phone cancel --link "$old"\n',
+    """  lab_run first "printf 'PRERELEASE=yes\\\\n' >>/etc/ekklesia/main/answers" </dev/null
+  lab_person phone cancel --link "$old"
+""",
+)])
