@@ -1,32 +1,32 @@
-"""The phone opens the page that GitHub Pages serves, and one more run: only setting a server up."""
-import re, sys
-p = "surfaces/setup/scripts/person.mjs"
-s = open(p).read()
-a = '    await route.fulfill({ path: path.join(options.pages, path.normalize(`/${file}`)) });\n'
-assert s.count(a) == 1
-s = s.replace(a, '''    const answer = await route.fetch();
+"""The published release and the published page in the acceptance runs, instead of what stands in for them."""
+def put(path, changes):
+    text = open(path).read()
+    for old, new in changes:
+        assert text.count(old) == 1, (path, old[:60], text.count(old))
+        text = text.replace(old, new)
+    open(path, "w").write(text)
+
+put("surfaces/setup/scripts/person.mjs", [(
+    '    await route.fulfill({ path: path.join(options.pages, path.normalize(`/${file}`)) });\n',
+    '''    const answer = await route.fetch();
     say("from the internet:", answer.status(), answer.headers().server, file);
     if (answer.status() !== 200 || answer.headers().server !== "GitHub.com") throw new Error("not GitHub Pages");
     await route.fulfill({ response: answer });
-''')
-open(p, "w").write(s)
-p = "scripts/test-setup-servers.sh"
-s = open(p).read()
-a = 'replace | move | upgrade) scenario="$1" ;;'
-assert s.count(a) == 1
-s = s.replace(a, 'replace | move | upgrade | first_look) scenario="$1" ;;')
-b = 'case "${1:-}" in\n'
-assert s.count(b) == 1
-s = s.replace(b, '''first_look() {
-  lab_reads[hope.local]=yes
-  lab_server first
-  lab_setup first
-  lab_person phone install --link "$lab_link" --code "$lab_shown_code" --name hope --storage church-nas \\
-    --kit /kits/kit.pdf --certificate /devices/phone/hope.crt || lab_fail "the phone couldn't finish."
-  in_charge first hope.local
-  closed first
-  lab_person phone sign-in --name hope.local --certificate /devices/phone/hope.crt
-}
+''')])
 
-''' + b)
-open(p, "w").write(s)
+script = open("scripts/test-setup-servers.sh").read()
+begin = script.index("to_the_candidate() {\n")
+end = script.index("\n}\n", begin) + 3
+script = script[:begin] + '''to_the_candidate() {
+  lab_run "$1" "umask 077; printf '%s\\\\n' PRERELEASE=yes >/root/upgrade.env
+    test -z \\"\\$(git -C /root/ekklesia-${published} status --porcelain)\\"" </dev/null || lab_fail "release ${published} was changed."
+}
+''' + script[end:]
+open("scripts/test-setup-servers.sh", "w").write(script)
+
+# What asks GitHub is asked again while it answers no more strangers from this address.
+put("scripts/test-setup-servers.sh", [
+    ('upgrading first --plan >"$log" 2>&1 ||', ': >"$log"; patiently "$log" upgrading first --plan ||'),
+    ('    upgrading first --confirm main >>"$log" 2>&1 &\n', '    patiently "$log" upgrading first --confirm main &\n'),
+    ('  upgrading first --confirm main >>"$log" 2>&1 ||', '  patiently "$log" upgrading first --confirm main ||'),
+])

@@ -1,20 +1,48 @@
-name: The real line, from GitHub's main and the published page
-# Only on this branch, which never merges: what the maintainer does by hand before a release, on virtual servers.
+name: The published release, set up and upgraded to
+# Only on this branch, which never merges. The line as the README will have it, the newest release and its page from
+# GitHub itself, and an upgrade to it from the release before the browser setup: on virtual servers, with nothing stood in for.
 on:
   push:
     branches: [claude/project-thread-0x91xb-try-real]
 
 permissions: {}
 
+env:
+  REAL_RELEASE: 0.2.14
+
 jobs:
+  there:
+    name: the release and its page are published
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    permissions:
+      contents: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: The page of the release is on GitHub Pages
+        run: |
+          curl --fail --silent --show-error --head "https://zayinsoftware.github.io/Ekklesia/${REAL_RELEASE}/" | tr -d '\r'
+          curl --fail --silent --show-error --head "https://zayinsoftware.github.io/Ekklesia/" | tr -d '\r'
+
+      # To GitHub as a stranger, with no token.
+      - name: The line finds, verifies and opens the newest release
+        run: |
+          sudo bash scripts/test-setup-release.sh | tee said
+          grep -qxF "PASS: release ${REAL_RELEASE} was found, verified, and opened its setup." said
+
   servers:
-    name: the real line (${{ matrix.run }})
+    name: the published release (${{ matrix.run }})
     strategy:
       fail-fast: false
       matrix:
         run:
           - replace
           - move
+          - upgrade
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     permissions:
@@ -67,12 +95,12 @@ jobs:
           pnpm install --frozen-lockfile --filter "@ekklesia/setup..."
           pnpm --filter "@ekklesia/setup..." run build
 
-      - name: Nothing of this checkout reaches a server or stands in for the page
+      - name: Nothing stands in for the release or for the page
         run: python3 try/patch.py
 
       # As root on this disposable runner, for the virtual machines and their network.
       - name: Set up, lose, move and bring back a church's server (${{ matrix.run }})
-        run: sudo --preserve-env=LAB_LOCAL,GITHUB_RUN_ID,GITHUB_RUN_ATTEMPT,EKKLESIA_CI_JOB_KEY bash scripts/test-setup-servers.sh ${{ matrix.run }}
+        run: sudo --preserve-env=LAB_LOCAL,REAL_RELEASE,GITHUB_RUN_ID,GITHUB_RUN_ATTEMPT,EKKLESIA_CI_JOB_KEY bash scripts/test-setup-servers.sh ${{ matrix.run }}
 
       - name: Keep the screenshots and the servers' records
         if: always()
