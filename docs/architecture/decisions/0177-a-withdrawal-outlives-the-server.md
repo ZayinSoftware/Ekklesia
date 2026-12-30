@@ -13,7 +13,7 @@
   | [0155](0155-every-opening-is-recorded-and-people-can-see-it.md) §11, *How it works* | Withdrawals don't wait for the next minute's copy. They leave the server at once, and whoever makes one is told where it is kept (§3) |
   | 0155 §11, *Several places* | Wherever a backup is kept, a place is kept too. A counter inside the server helps to show the end, and never counts as a place (§2) |
   | 0155 §11, *When copying fails* | One case closes earlier than 72 hours: somebody withdraws something while no place answers (§4) |
-  | 0155 §11, *After a restore* no. 3 | "What the copy can't show waits" **stays as it is.** New is a way to show that nothing is missing, and that what waits is one single thing and not a whole person (§5) |
+  | 0155 §11, *After a restore* no. 3 | "What the copy can't show waits" **stays as it is.** New is a way to show the end, so that nothing is left that the copy can't show, but for one single withdrawal at most whose maker knows of it (§5). And what waits is one thing and not a whole person |
   | [0167](0167-changes-reach-the-backup-within-seconds.md) §11 | "Repeat what was taken back" runs after every way back, the ordinary one too (§5). The old server's database is a source, if it can be read (§6) |
 
 - 0154 §11 stays word for word, its last sentence above all: "Where that can't be established, the installation says so and doesn't pretend."
@@ -158,9 +158,10 @@ disk, that can only go up. It is needed only while no place answers.
 **What has left can't be called back:** an email that was sent, a printed list, what somebody saw or saved, an event that a phone has already fetched.
 The page says that, with what it was if Ekklesia knows it.
 
-- **Where nobody may learn what was answered,** such as on a guardian's page ([0169](https://github.com/ZayinSoftware/Ekklesia/pull/452) §5), every
-  answer gets a line, also one that takes nothing back. The words, the wait and §4 are then the same for all of them. Otherwise whoever reads that
-  mailbox could tell a no from a yes.
+- **Where nobody may learn what was answered,** such as on a guardian's page ([0169](https://github.com/ZayinSoftware/Ekklesia/pull/452) §12), **every
+  answer leaves the same line with the same effect,** a yes too: "this was answered again, so nothing from before counts any more". It has a reference
+  and a number, can only close, and brings no yes back. The words, the wait and §4 are the same as well. A second kind of line, for an answer that
+  takes nothing back, could be told apart later, and whoever reads that mailbox could tell a no from a yes.
 - **What *gives* authority still counts nowhere** until every place has it (0162 §10). What is only halfway there when somebody takes something back is
   stopped. The order for ends of authority is 0162's own (§5 of its companion): in effect first, then the places. It is the same as here.
 - **An ordinary restart loses nothing.** Core first sends the lines that are in the database and in no place.
@@ -219,7 +220,7 @@ could have taken it back since, it waits, and *that thing* waits, not the person
 | **Authority over the church** | Rests for each administrator | Two keyholders, once for all of them (0162 §10) |
 | **A permission, a role, the right to give one,** for each Account | Rests. The Account's other things go on | It is **given again,** by name, by somebody who may give it and was confirmed before, to somebody whom one other person has recognised. That is a new yes and nobody's memory. The list as of 18:40 is shown, one tick each, no "all" |
 | **How somebody signs in,** for each Account | An old password, passkey, app or recovery code opens nothing about people, not even one's own | A code to a contact of 90 days. For staff also somebody who recognises them. Then they set it up anew, and everything from before ends. Without such a contact, or if it is shared or was reported: two people (0157 §2) |
-| **A guardian, and who may collect a child,** for each child and each guardian | The child's record stays open for whoever may work with it. The guardian is shown as "not confirmed since Saturday", sees nothing, and nobody counts as allowed to collect | **Both:** the guardian's own answer through a contact that was theirs before, and the office by name. Neither alone |
+| **A guardian, and who may collect a child,** for each child and each guardian | The child's record stays open for whoever may work with it. The guardian is shown as "not confirmed since Saturday", sees nothing, and nobody counts as allowed to collect | **Both:** the guardian's own answer through a contact that was theirs before, and the office by name, which talks to them first. Neither alone. What is missing can also be that they had named somebody who shouldn't learn when the child is there, and an answer from the mailbox alone must not undo that |
 | **A consent, a public name, a subscription, an agreement,** each by itself | Off | The person's own yes to that very thing, by link and code or on their own page. For a child, the guardian's, once confirmed |
 | **`sensitive` information about a person** | Closed | That person's own answer to "Did you ask us for anything after 18:40?" Safeguarding follows its own design |
 | **Ordinary information about a person** | What confirmed staff may see before the person has answered is [the choice that is left](#for-the-maintainer) | |
@@ -313,14 +314,14 @@ With only the chip, the page says that two things are missing, and it is column 
 | | **C. Stale.** The storage in the building broke in autumn, and the outer one has refused its password since Wednesday | **D. A fire.** The building's is gone, the outer one is sure until 18:40. Or a broken disk, and neither chip nor drive | **E. All of it is lost,** only an old backup is left |
 | --- | --- | --- | --- |
 | **Level** | Uncertain, since Wednesday. The pages had been closed since the first withdrawal after that, and everybody knew | In part, from 18:40 | None. Stays closed |
-| **Sunday's roster** | Its dates and gaps. Names come back with each answer | Ben sees it with its names once he has been recognised and his permission was given again. In emails and on paper it says "Covered" for whoever chose where their name appears, until they tap yes again | Without names |
+| **Sunday's roster** | Its dates and gaps. Names come back with each answer | Ben sees it with its names once he has been recognised and his permission was given again. In emails and on paper it says "Covered" for everybody who serves, until they have tapped yes, once for all of their own settings. Nobody gets a new date before that | Without names |
 | **The directory** | Closed. Fills person by person | Off for members, who each say yes again. The staff's list as [chosen](#for-the-maintainer) | Closed |
 | **Children, and who their guardians are** | Closed. Printed lists | The children's records are open to their confirmed staff. Each guardian counts again after their answer and the office's yes. Until then printed lists | Closed. Printed lists |
 | **What staff may do** | Each given again by name | Six people, six short talks and a list with ticks. The administrators first, by two keyholders | Nothing about people |
 | **Signs, screens and media** | Go on | Go on | Go on |
 | **Anna's request** | Lost with the server. She had read "kept nowhere else, please ask again". She is held back like everybody, and is asked | Her line is in the outer one: it waits, and she is on no page. It isn't final before she has answered, however long that takes | Lost. Nothing about her can be opened |
 | **The stolen password** | Would work again. So it opens nothing about people, and Ben sets a new one | Doesn't work. No old one opens anything about people | Opens nothing about people |
-| **What the church has to do about it** | Ask everybody. The warnings since Wednesday said so | **On Saturday evening or before the service:** two keyholders, six staff. **By message, from home:** whoever had said yes to something, and the guardians. **Nobody has to come,** but those without a contact of their own | Begin again (0162 §6a), or find a place after all |
+| **What the church has to do about it** | Ask everybody. The warnings since Wednesday said so | **On Saturday evening or before the service:** two keyholders, six staff. **By message, from home:** everybody who serves, whoever had said yes to something else, and the guardians. **Nobody has to come,** but those without a contact of their own | Begin again (0162 §6a), or find a place after all |
 
 C and E aren't bad luck with a server. In C both storages had been out for days, with a warning on every page. In E every copy of the history was
 lost, for example because all of them were in one building.
