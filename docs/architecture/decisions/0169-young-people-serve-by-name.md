@@ -7,7 +7,8 @@
     the whole safeguarding design, and without weakening privacy. Being in People, being in a ministry, being on a date, having an Account, getting
     messages, and being named on a roster stay apart;
   - **07:00:** the design is approved: this decision, which of the conditions for real use apply (§11), real use from 0.2.23 on, and ten years for
-    every entry that names people on a roster (§10).
+    every entry that names people on a roster (§10);
+  - **12:53:** many people look the roster up on their church's website and in its app during the month. That has to stay, and may get better (§6).
 - **Amends,** for young people who serve and for nothing else about children, each once the part it belongs to is built:
 
   | Decision | What changes |
@@ -53,7 +54,7 @@ None of them brings another with it.
 | gets a date | Whoever plans that ministry and may plan young volunteers | No Account, and no message to him |
 | has an Account | **Not part of this.** It waits for the safeguarding design | |
 | gets messages | **Nobody can send him any.** His dates go to his guardian, if she wants them (§9) | The roster never learns that she is his guardian |
-| is named on a roster | His guardian, for the email with the page it leads to, and for paper separately (§3) | Never a page that anybody can open, and never a screen. There is no setting for it |
+| is named on a roster | His guardian, for the email with the page it leads to, and for paper separately (§3) | Nothing that is public. A page that anybody can open needs a decision of its own, and another yes (§6). Never a screen |
 
 ### 2. Two places, and only one of them says why
 
@@ -160,12 +161,18 @@ With it **Core refuses:**
 - the mark for somebody's safety after the limit (0155 §11);
 - a way from this value to `true` or to `false`, once something is stored (0156 §8's rule for ids).
 
-**There is no public roster here,** neither a page that anybody can open nor a screen in the hall. For a young person the approved design says
-"never". For everybody else it simply has none, so whether a church needs one before its app is the maintainer's to say, and is asked with this
-decision. Until then whoever serves has the email, its page, and paper. A public roster takes a decision of its own. It has to bring a permission of
-its own for publishing it, one way of showing names that is the same for everybody and says nothing about age, a setting of its own that starts at
-"no" for whoever has a limit, a guardian's yes for exactly that, and what taking it back can still reach. The conditions of §11 come before it as
-well.
+**A public roster is not part of this. It gets a decision of its own, 0174, before the first real use.** Churches put the printed roster on their
+website today, and people rely on it. **They must not lose it when Roster is first used for real** *(the maintainer, 2026-12-30)*: there is a page by
+then, or at least a PDF that is meant for the website and that staff put there as they do now. The PDF meant for paper can't be that one, because a
+guardian who agreed to paper didn't agree to a website. Until 0174 is accepted, Core refuses a public way out like every other one. That decision has
+to bring:
+
+- a permission of its own for making a roster public;
+- one way of showing names that is the same for everybody, and says nothing about age;
+- a setting in §3 for it, which starts at "no" for whoever has a limit, and a guardian's yes for exactly that;
+- what taking a name back can still reach, and what it can't;
+- what is recorded when a roster is made public;
+- and that a printout or PDF for the team says so, so that nobody uploads it by mistake.
 
 `children: true` stays refused as it was. The review before an install or an update shows the value in words: **"Can hold young people who serve, by
 name"**, and an update that adds it is shown as new (0156 §8).
@@ -246,8 +253,9 @@ Gate D of the privacy plan has conditions for "anything about children". For thi
 | Showing an entry can be restricted (0155 §9) | Not needed | Nothing is recorded about somebody who shouldn't learn it (§5) |
 | The way for somebody's safety after the limit (0155 §11) | Not needed | Nobody's safety hangs on opening a roster, and the printed one is still there |
 | Two people named to oversee | Not needed | They decide about the two rows above |
+| **New:** 0174 is accepted, and one of its ways to a public roster is there (§6) | **Added** | Otherwise people lose what they use today, or the PDF for paper ends up on a website |
 
-**The last three fall away only because this leaves those things out.** If it ever takes one in, its condition comes back.
+**The three that aren't needed fall away only because this leaves those things out.** If it ever takes one in, its condition comes back.
 
 All other gates stay whole: activation, the church's own confirmation, and the independent security test. **Roster is used with real people's
 information from 0.2.23 on at the earliest,** later than 0160 §1 has it for People, so that no young person's information goes in before that test.
@@ -324,7 +332,7 @@ The guardian can see, correct and have deleted what they agreed to. 0157 says ho
   It belongs to the safeguarding design's contact restrictions.
 - **Let a parent record the agreement for their own child,** because in a small church the one who plans often is the parent. Rejected: nobody else
   would then have heard what was agreed to.
-- **A public page with the roster,** for whoever has no email. Put off, with what it would need (§6): anybody could then read where a child is, and
-  when.
+- **Leave the public roster out of this whole plan, or decide it here on the side.** Rejected, both: people rely on it, and on a page that anybody can
+  open anybody could read where a child is, and when. It gets a decision of its own before real use (§6).
 - **Send the dates to the young person as well.** Rejected: messages to children wait for their own rules.
 - **Three years for these entries, as for other ordinary information.** Rejected by the maintainer.

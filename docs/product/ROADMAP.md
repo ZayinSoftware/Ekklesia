@@ -1335,7 +1335,7 @@ A volunteer does not need a login account to be scheduled. If a Person has an em
 
 *Decided 2026-12-27:* the first version of the Communications module (§3.3) is developed beside Roster, and its first complete workflow is the monthly schedule email. Roster's release doesn't wait for the email designer, and this stage's exit criteria are unchanged: without Communications, Roster can send a plain message through the platform itself.
 
-*Decided 2026-12-30* ([ADR 0169](../architecture/decisions/0169-young-people-serve-by-name.md)): young people who serve can be on the roster by name once a guardian has agreed, and no roster, email, or page says who is young. This doesn't wait for the safeguarding design, and changes nothing else about children.
+*Decided 2026-12-30* ([ADR 0169](../architecture/decisions/0169-young-people-serve-by-name.md)): young people who serve can be on the roster by name once a guardian has agreed, and no roster, email, or page says who is young. This doesn't wait for the safeguarding design, and changes nothing else about children. A roster on the church's website and in its app gets a decision of its own, and people don't lose the one they have when Roster is first used.
 
 *Decided 2026-12-30* ([ADR 0170](../architecture/decisions/0170-core-draws-the-churchs-emails.md)): the platform draws the church's emails, with one look set in Branding. So Roster's first email looks like the church's and waits for no other module.
 
