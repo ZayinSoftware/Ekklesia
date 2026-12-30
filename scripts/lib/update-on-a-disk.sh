@@ -142,9 +142,10 @@ SQL
   ;;
 update)
   # Already shut down: a start of PostgreSQL changes its files, and what goes back is what was digested.
-  module_close_door
   printf 'way=trial\nfrom=0.2.15\nto=0.2.16\nfrom-revision=%s\nto-revision=%s\nto-manifest-sha256=%064d\nstarted=now\nstep=restore-point\nrun=20261230T020000Z-0a1b2c3d\n' \
     "$OLD_COMMIT" "$NEW_COMMIT" 0 | write_file "$(upgrade_journal_file)" 600 root:root
+  # As the installer does: the door closes only once the journal says why, or a cut in between would leave it closed.
+  module_close_door
   say_stage begun
   update_copy_make
   say_stage kept
