@@ -2212,7 +2212,7 @@ These need Docker and build images locally; nothing is pushed or published.
   It prints the services' memory peaks under their limits.
 - `sudo bash scripts/test-upgrade-host.sh` (CI `installer-part (upgrade)`, a leg of the
   `installer-part` job, so the required check `installer` covers it) proves the upgrade (ADR 0102
-  §5, slices S9-2 and S9-2b) on a real host: real systemd, a real SMB 3 backup share, and two real
+  §5, slices S9-2 and S9-2b) on a real host: real systemd, a real SMB 3 backup share, and real
   releases of the commit under test on a disposable GitHub under GitHub's names (the installer reaches
   it through a hosts file in a mount namespace of its own, never the host's), the newer one carrying
   one real Core migration. It installs the older release with backups and recovery keys, plans the
@@ -2220,8 +2220,13 @@ These need Docker and build images locally; nothing is pushed or published.
   before the hand-over, in the image switch, before provisioning, after the migration, after the
   history line, and just before the end) and runs it again each time with the command `status`
   names, until it ends: the newer release runs with its migration applied, Doctor passes, and the
-  upgrade leaves nothing behind. It runs as root and changes the machine's systemd units, mounts and
-  Docker, so it runs only on a disposable machine.
+  upgrade leaves nothing behind. Then two more releases, which say that an update to them can be undone
+  (ADR 0152): one is tried at the terminal and killed just before the decision, then asked for through the
+  Dashboard's API as the owner, got ready, planned, cancelled and made; the other doesn't start, is undone by
+  itself, and is killed in the middle of that. Each time the host's own units bring the right release back.
+  For these the test's GitHub is in the host's own `/etc/hosts` until the script ends, since systemd's
+  services run in no namespace of the test's. It runs as root and changes the machine's systemd units, mounts
+  and Docker, so it runs only on a disposable machine.
 - `sudo bash scripts/test-update-power-cuts.sh [<cuts>]` (CI `installer-part (upgrade)`, before the
   script above) pulls the plug on the part of a platform update that touches the database (ADR 0152 §7).
   It runs the installer's own functions with a real PostgreSQL on a disk of its own, ext4 and XFS, for an

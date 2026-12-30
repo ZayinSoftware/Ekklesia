@@ -447,11 +447,12 @@ async function authorizedRelease(
 
 /**
  * The cases the release tests install or refuse, each a version whose commit states it. `refs` says
- * what GitHub's Git holds for it: `both` its tag and release branch at its commit; `local` neither;
+ * what GitHub's Git holds for it: `both` its tag and release branch at its commit; `local` neither; `branch` only
+ * the branch, until the test publishes the release and pushes its tag;
  * `tag-elsewhere` and `branch-elsewhere` one of them at the base commit instead.
  */
 interface Case {
-  readonly refs?: "both" | "local" | "tag-elsewhere" | "branch-elsewhere";
+  readonly refs?: "both" | "local" | "branch" | "tag-elsewhere" | "branch-elsewhere";
   readonly prerelease?: boolean;
   /** No release at all. */
   readonly unreleased?: boolean;
@@ -534,8 +535,8 @@ const updatedFrom = (...from: string[]): Variation => ({
 const UPGRADE_CASES: Readonly<Record<string, Case>> = {
   "0.9.30": {},
   "0.9.31": { parent: "migration" },
-  "0.9.32": { parent: "services", variation: updatedFrom("0.9.30", "0.9.31") },
-  "0.9.33": { parent: "broken", variation: updatedFrom("0.9.32") },
+  "0.9.32": { parent: "services", refs: "branch", variation: updatedFrom("0.9.30", "0.9.31") },
+  "0.9.33": { parent: "broken", refs: "branch", variation: updatedFrom("0.9.32") },
 };
 /** Both are pre-releases, as every release before 1.0 is. */
 const candidateCases = (): Readonly<Record<string, Case>> => ({
@@ -669,7 +670,8 @@ async function addServices(parent: string): Promise<string> {
       `    image: \${EKKLESIA_IMAGE:?EKKLESIA_IMAGE is required}`,
       "    restart: unless-stopped",
       "    healthcheck:",
-      "      disable: true",
+      '      test: ["CMD", "true"]',
+      "      interval: 5s",
       "    labels:",
       ...labels.map((label) => `      org.ekklesia.${label}`),
       `    command: ["node", "-e", "setInterval(() => {}, 1000); process.on('SIGTERM', () => process.exit(0))"]`,
@@ -750,14 +752,12 @@ for (const [version, kind] of Object.entries(CASES)) {
   await git(releaseCheckout, "tag", "-a", `v${version}`, "-m", `Release ${version}`, commit);
   const refs = kind.refs ?? "both";
   if (refs === "local") continue;
-  refspecs.push(
-    refs === "tag-elsewhere"
-      ? `${base}:refs/tags/v${version}`
-      : `refs/tags/v${version}:refs/tags/v${version}`,
-    refs === "branch-elsewhere"
-      ? `${base}:refs/heads/release/v${version}`
-      : `${commit}:refs/heads/release/v${version}`,
-  );
+  if (refs !== "branch") {
+    refspecs.push(
+      `${refs === "tag-elsewhere" ? base : `refs/tags/v${version}`}:refs/tags/v${version}`,
+    );
+  }
+  refspecs.push(`${refs === "branch-elsewhere" ? base : commit}:refs/heads/release/v${version}`);
 }
 await git(releaseCheckout, "push", "-q", pushUrl(CORE), ...refspecs);
 
@@ -794,7 +794,7 @@ function partialTrain(whole: Composition): Variation {
   };
 }
 for (const [version, kind] of Object.entries(CASES)) {
-  if (kind.unreleased === true || (kind.refs ?? "both") !== "both") continue;
+  if (kind.unreleased === true || !["both", "branch"].includes(kind.refs ?? "both")) continue;
   const whole = train(version);
   // A partial train leaves out the first package and its tarball.
   const kept = (_: unknown, index: number) => kind.train !== "partial" || index !== 0;

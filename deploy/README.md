@@ -2561,6 +2561,9 @@ goes to, so it holds no list of services. A service's labels in `deploy/compose.
   copied: the lowest order first, each given that many seconds. The API and the audit worker have stopped by
   then.
 
+Every service that keeps running has a health check of its own: a start waits until each is healthy, and with some
+versions of Docker Compose one without fails it.
+
 ##### An upgrade that stopped
 
 This is about an attended upgrade: one that undoes itself goes on by itself, as said above. An upgrade that

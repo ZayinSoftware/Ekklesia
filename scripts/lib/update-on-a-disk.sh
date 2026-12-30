@@ -70,6 +70,7 @@ readonly OLD_COMMIT=1111111111111111111111111111111111111111 NEW_COMMIT=22222222
 installer_revision() { printf '%s' "$OLD_COMMIT"; }
 claims_expected() { return 1; }
 write_record() { :; }
+write_backup_report() { :; }
 image_id() { printf '%s' "$1"; }
 # shellcheck disable=SC2034 # read by update_undo
 resume_interrupted() { resume_failed=0; }
