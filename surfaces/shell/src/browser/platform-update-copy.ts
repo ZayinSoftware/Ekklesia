@@ -219,7 +219,12 @@ export function updateCard(
       case "stuck":
         return STUCK;
       case "undoing":
-        return { icon: "busy", ...text, title: "Putting the old version back" };
+        // Its first step is called what the whole of it is.
+        return {
+          icon: "busy",
+          ...(stage === "putting-back" ? {} : text),
+          title: "Putting the old version back",
+        };
       case "updating":
         return { icon: "busy", ...text, title: to === null ? "Updating" : `Updating to ${to}` };
       default:
