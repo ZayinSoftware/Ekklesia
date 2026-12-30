@@ -155,6 +155,7 @@ async function applyCoreMigrations(url: string): Promise<void> {
       "core:0027_password_reset_stored_hashed",
       "core:0028_encryption_keys",
       "core:0029_installation_time_zone",
+      "core:0030_module_transaction_functions",
     ]);
     await applyModuleMigrations({
       aggregate,

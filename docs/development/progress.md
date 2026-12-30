@@ -1066,6 +1066,13 @@ the change to its end, also over the seconds the API is away. Whoever could use 
 is back, and a permission that waited for a decision waits on ([Modules from the
 Dashboard](../../deploy/README.md#modules-from-the-dashboard)).
 
+**A database user for each module** ([ADR 0153](../architecture/decisions/0153-a-database-user-for-each-module.md))
+has its first part: what Core does inside a module's own transaction (giving and taking back access
+because of a relationship, and reading an Account's state in an event handler) is one database function
+each, so that connection needs no right on Core's tables for it. Forms that take the module from the
+login itself, those for acknowledging events included, are there for the next part. Modules still share
+one database role until then.
+
 ## Stage 2: accounts, access, and data protection
 
 Stage 2 (accounts, roles, administration without a permanent owner, protected content, enrollment,

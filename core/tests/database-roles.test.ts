@@ -279,6 +279,11 @@ describe("the privilege manifest and its reconciliation", () => {
       "ekklesia_core_event_replay_failure(integer, bigint, text, bigint, text, timestamp with time zone)",
       "ekklesia_core_event_resume(integer, bigint, timestamp with time zone)",
       "ekklesia_core_event_stream_reconcile_failure(integer, bigint, text, text, timestamp with time zone)",
+      // Core's part of a module's transaction, by the module's id (ADR 0153 §4): the runtime role's
+      // while modules share it.
+      "ekklesia_core_module_account_status_as(text, text[])",
+      "ekklesia_core_module_grant_create_as(text, text, text, text, text, integer)",
+      "ekklesia_core_module_grant_revoke_as(text, text, text, integer)",
       // P2: the audit's one append function, which the sealer role also calls (P4).
       "ekklesia_core_security_audit_append(jsonb)",
     ]);
@@ -288,6 +293,16 @@ describe("the privilege manifest and its reconciliation", () => {
       "ekklesia_core_security_audit_record_checkpoint(bigint, bigint, bytea, timestamp with time zone, text, bytea)",
       "ekklesia_core_security_audit_rebaseline(bigint)",
     ]);
+    // The same for a module's own login, which takes the module from the session. No role may call them
+    // until those logins exist (ADR 0153 §10).
+    const moduleLogins = new Set([
+      "ekklesia_core_module_account_status(text[])",
+      "ekklesia_core_module_event_acknowledge(integer, bigint, text, bigint)",
+      "ekklesia_core_module_event_reconcile_fence(integer, bigint, integer, text, boolean)",
+      "ekklesia_core_module_event_replay_acknowledge(integer, bigint, text, bigint)",
+      "ekklesia_core_module_grant_create(text, text, text, text, integer)",
+      "ekklesia_core_module_grant_revoke(text, text, integer)",
+    ]);
     for (const [signature, entry] of Object.entries(CORE_FUNCTION_MANIFEST)) {
       // ADR 0085 §2: the capture functions are definers, and never executable by the runtime role:
       // the user table's, and the account-status table's (migration 0019, ADR 0088 §5).
@@ -296,6 +311,7 @@ describe("the privilege manifest and its reconciliation", () => {
           signature === "ekklesia_core_event_capture_account_status()" ||
           signature === "ekklesia_core_account_refuse_deactivated_session()" ||
           transitions.has(signature) ||
+          moduleLogins.has(signature) ||
           sealerOnly.has(signature),
       );
       if (entry.securityDefiner) {
@@ -308,8 +324,8 @@ describe("the privilege manifest and its reconciliation", () => {
       if (/_(capture_[a-z]+|refuse[a-z_]*|guard_insert)\(\)$/u.test(signature)) {
         expect(entry.runtimeExecute, signature).toBe(false);
       }
-      if (signature.startsWith("ekklesia_core_event_")) {
-        // Only the transitions; never the capture function or a helper the transitions call.
+      if (/^ekklesia_core_(?:event|module)_/u.test(signature)) {
+        // Only the listed ones; never the capture function, or a helper they call.
         expect(entry.runtimeExecute, signature).toBe(transitions.has(signature));
       }
     }

@@ -305,3 +305,13 @@ set", and each module keeps using what it uses today.
 the UI context, both optional members. Once the church's time zone is set, it wins over a `timezone`
 setting of a module's own. No manifest or ABI version changes. See "The church's time zone" in the module
 development guide.
+
+## Groundwork for a database user for each module (ADR 0153)
+
+**For operators.** Migration `core:0030_module_transaction_functions` is applied by `pnpm
+migrations:apply`, as every migration is. It adds one small table and fourteen database functions, and
+changes no row. What Ekklesia writes when a module gives or takes back access goes through those
+functions now, with the same rules and the same records. Nothing to do. Modules still share one
+database user in this release.
+
+No API, permission, or module contract changes.

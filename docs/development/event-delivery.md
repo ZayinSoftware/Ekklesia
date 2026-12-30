@@ -20,7 +20,9 @@ A module receives these only if its manifest (version 10) declares `account.even
 
 The status lookup answers `active`, `deactivated`, or `absent` for at most 100 identifiers per call,
 with one answer for each, in order (`deactivated` from task 15: an Account with a row in
-`ekklesia_core_account_status`, ADR 0088 §2). It is not a directory: it never lists Accounts.
+`ekklesia_core_account_status`, ADR 0088 §2). It is not a directory: it never lists Accounts. In a
+handler's transaction the answer comes from a database function (below), because that connection is the
+module's.
 
 **Nothing a module receives carries a consumer, a generation, a claim, a cursor, or a snapshot**
 (ADR 0085 §1). The reader and the delivery transitions are Core-internal and unexported.
@@ -308,6 +310,19 @@ ownership is enforced between modules. Track M1 (per-module database roles) remo
 #206 tracks it until then. Against malicious in-process module code (T3) nothing here protects, and
 only track M2 changes that. These limits are tested, not assumed away
 (`event-delivery-transitions.integration.ts`).
+
+### For a module's own login (migration 0030, ADR 0153 §4)
+
+The steps that commit with the module's own work each have a form that takes the module from the login
+that opened the session, never from an argument, and answers `E1N01` for another module's consumer:
+- `ekklesia_core_module_event_acknowledge` and `ekklesia_core_module_event_replay_acknowledge`;
+- `ekklesia_core_module_event_reconcile_fence`;
+- `ekklesia_core_module_account_status`, the status lookup, only for a module that has a consumer.
+
+They change nothing themselves: migration 0014's functions behind them still decide. Until modules have
+logins of their own (ADR 0153 §10), no role may execute them, the dispatcher uses migration 0014's
+functions, and the limit above stands. The status lookup already goes through
+`ekklesia_core_module_account_status_as`, which takes the module's id.
 
 ## Operator commands
 
