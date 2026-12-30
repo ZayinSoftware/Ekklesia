@@ -483,7 +483,7 @@ security fixes from the maintainer's private register.
 | **0.2.19** | 26b, passkeys (rest of 26d) | Messages from modules, and whom people can answer (ADRs 0148, 0150); one look for the church's emails (ADR 0170); the church's name and logos for modules (#377); rooms and Devices (ADR 0138); ADR 0157 | **Roster** is built, with invented people only |
 | **0.2.20** | 26c, 27a (**R2a**), 37, 38 | Stage 2.5b's recovery kit, key-set backup, inventory, drill, and the history's copy with its warnings; links in emails without an Account (ADR 0171) | — |
 | **0.2.21** | 27b (**R2b**), 39, 40, 44 | Stage 2.5b's activation command, and separate readiness (ADR 0164) | A rehearsal of everything, with invented people |
-| **0.2.22** | 45, 48, 48a, 55, 57, first part of 56b | — | **The earliest use by staff with real people's information,** in People. Roster waits for 0.2.23 |
+| **0.2.22** | 45, 48, 48a, 55, 57, first part of 56b | A printout as an open PDF, with task 55 (ADR 0172) | **The earliest use by staff with real people's information,** in People. Roster waits for 0.2.23 |
 | **0.2.23** | 31–33, 41, 42, first part of 35 | Fixes from the independent security test | **The release to plan with.** Volunteers sign in. **Roster** can be used with real people's information, young people who serve included (ADR 0169) |
 | **0.2.24** | 34, rest of 35, 36 | — | Members sign up |
 | **0.2.25** | 54, rest of 56b | Uploads over 32 MiB (ADR 0139); the Fleet Agent and Site Node, if ready | Photos and attachments |
@@ -2055,7 +2055,11 @@ People module. Task 49 is done (ADR 0083). Each still ships dormant. *Updated 20
 #### 55. Protected exports
 
 - **Objective:** ADR 0081 slice 8.
-- **Needs:** tasks 40, 44, and 51.
+- **Added 2026-12-30** ([ADR 0172](../architecture/decisions/0172-a-printout-can-be-saved-as-an-open-pdf.md)): a printout
+  with ordinary information, such as the month's roster, can be saved as a PDF without a passphrase. Core makes it from
+  the module's description of the pages, with an entry for everybody on it first, and keeps no copy. How a PDF is made
+  without a browser on the server is tried first, with names in many scripts. Every other export stays as 0081 §10 has it.
+- **Needs:** tasks 40, 44, and 51. The printout also needs 53c and 53d.
 - **Ships separately:** yes, dormant.
 
 #### 56. Core personal data

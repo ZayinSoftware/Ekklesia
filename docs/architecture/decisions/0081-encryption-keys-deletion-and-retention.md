@@ -9,6 +9,9 @@
   link that is `sensitive` or `safeguarding` by itself no longer stands readable.
 - Amended by [0169](0169-young-people-serve-by-name.md) (2026-12-30), once it is built: §8: who the guardian of a
   young person who serves is stands sealed, under a key of its own record.
+- Amended by [0172](0172-a-printout-can-be-saved-as-an-open-pdf.md) (2026-12-30), once it is built: §10 and §12: a
+  printout with ordinary information can be saved as a PDF without a passphrase, and isn't kept. Every other export
+  stays as it is.
 - Date: 2026-11-10
 - Tracking: issue #149 (Stage 2, decision A8)
 - Builds on:
