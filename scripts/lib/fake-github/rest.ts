@@ -1220,6 +1220,37 @@ export function handleUpload(state: RestState, request: RestRequest): Reply {
   return json(201, assetJson(state, repository, release, asset));
 }
 
+/**
+ * Answers the two pages of the web host that the setup line looks at: the front page, for GitHub's clock,
+ * and `/{owner}/{repo}/releases/latest`, which leads to the newest full release, or to the list while
+ * there is none.
+ */
+export function handlePage(state: RestState, request: RestRequest): Reply | undefined {
+  const { pathname } = request.url;
+  const match = pathname.match(/^\/([^/]+)\/([^/]+)\/releases\/latest$/);
+  if (pathname !== "/" && match === null) return undefined;
+  if (request.method !== "GET" && request.method !== "HEAD") throw notFound();
+  if (match === null) {
+    return {
+      status: 200,
+      headers: { "content-type": "text/html; charset=utf-8" },
+      body: Buffer.from("<title>GitHub</title>"),
+    };
+  }
+  const repository = readable(
+    state,
+    request.actor,
+    decodeURIComponent(match[1] as string),
+    decodeURIComponent(match[2] as string),
+  );
+  const release = repository.releases.find(({ id }) => id === repository.latestReleaseId);
+  const releases = `${state.origins.web}/${repository.fullName}/releases`;
+  return {
+    status: 302,
+    headers: { location: release === undefined ? releases : `${releases}/tag/${release.tagName}` },
+  };
+}
+
 /** Answers `GET /{owner}/{repo}/releases/download/{tag}/{name}` on the web host: a redirect to the bytes. */
 export function handleDownload(state: RestState, request: RestRequest): Reply | undefined {
   const match = request.url.pathname.match(

@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import {
@@ -961,6 +961,8 @@ describe("what a quiesced backup that was cut off left stopped", () => {
   it.each([
     ["an upgrade", "upgrade", "from=0.2.12\nto=0.2.13\nstep=restore-point\n"],
     ["a fence", "fenced", "state=fenced\nat=2026-12-06T02:31:00Z\n"],
+    ["a move", "move", "state=releasing\nrun=20261206T023000Z-0badc0de\nat=2026-12-06T02:31:00Z\n"],
+    ["a move's cancel", "move", "state=cancelling\nat=2026-12-06T02:31:00Z\n"],
   ])("stays stopped for %s that was cut off", async (_what, file, record) => {
     const { host, id, quiesced } = await stopped();
     await host.write(`state/${file}`, record);
@@ -970,6 +972,65 @@ describe("what a quiesced backup that was cut off left stopped", () => {
     expect((await host.calls()).filter((call) => call.startsWith("compose up"))).toEqual([]);
     expect(await host.told(id)).toMatchObject(failed("BUSY"));
     expect(await host.installed()).toEqual(["signage"]);
+  });
+});
+
+describe("a server brought back that stopped in the middle of a change", () => {
+  /** What `move --back` does before its install run (move_cancelled, tests/installer-move.test.ts). */
+  const BACK = [
+    "resolve_composition() { :; }; refuse_unintended_upgrade() { :; }",
+    'boot_id_file="$WORK/boot"',
+    'module_attempt move_finish_modules; echo "status $attempt_status"',
+  ].join("\n");
+
+  async function stopped(point: string): Promise<{ host: ModuleHost; id: string }> {
+    const host = await ModuleHost.create([SIGNAGE]);
+    const id = await host.ask("remove", "signage");
+    await host.serve(point);
+    await host.write("api", "exited\n");
+    await host.write("boot", "1\n");
+    await host.write("state/move", "state=cancelling\nat=2026-12-26T03:00:00Z\n");
+    for (const service of ["postgres", "object-storage"]) {
+      await host.write(`unhealthy-${service}`, "");
+    }
+    return { host, id };
+  }
+
+  it("undoes it, or finishes it, before anything else starts", async () => {
+    for (const [point, became, installed] of [
+      ["changed", failed("FAILED"), ["signage"]],
+      ["decided", DONE, []],
+    ] as const) {
+      const { host, id } = await stopped(point);
+      const before = (await host.calls()).length;
+      const { output } = await host.run(BACK);
+      expect(output, point).toContain("status 0");
+      expect((await host.calls())[before], point).toBe(
+        "compose up --detach --wait --wait-timeout 300 --no-deps postgres object-storage",
+      );
+      // The API doesn't wait for a look at the claims: this server is in charge.
+      expect(await host.read("state/start/boot"), point).toBe("1\n");
+      expect(await host.told(id), point).toMatchObject(became);
+      expect(await host.installed(), point).toEqual(installed);
+      expect(await host.read(JOURNAL), point).toBeUndefined();
+      expect(await host.installation.exists(`${REQUESTS}/told/closed`), point).toBe(false);
+    }
+  });
+
+  it("keeps the journal while the database can't start, and does it when run again", async () => {
+    const { host } = await stopped("changed");
+    const journal = await host.read(JOURNAL);
+    await host.write("data-does-not-start", "");
+    const cut = await host.run(
+      `${BACK.replace("module_attempt", "without_lock() { :; }; module_attempt")}`,
+    );
+    expect(cut.output).toContain("the database and object storage did not start.");
+    expect(cut.output).toContain("status 1");
+    expect(await host.read(JOURNAL)).toBe(journal);
+    expect(await host.read("api")).toBe("exited\n");
+    await rm(host.path("data-does-not-start"));
+    expect((await host.run(BACK)).output).toContain("status 0");
+    await host.settled();
   });
 });
 
@@ -1060,6 +1121,66 @@ describe("an install run after modules were changed in the Dashboard", () => {
   });
 });
 
+describe("which server is in charge (ADR 0136)", () => {
+  /** The claims read so, for an installation that has them; `opens` is the wait after which they were. */
+  const claims = (verdict: string, opens = 0) =>
+    [
+      'printf "1\n" >"$WORK/boot-id"; boot_id_file="$WORK/boot-id"; waits=0',
+      "claims_expected() { :; }",
+      `claims_check() { claims_verdict=${verdict}; claim=([state]=in-charge [name]=new-server [at]=2026-12-26T00:00:00Z); }`,
+      'eval "host_$(declare -f sleep)"',
+      'sleep() { waits=$((waits + 1)); echo "waited $1" >>"$WORK/calls"; ((waits != OPENS)) || claims_gate_open; host_sleep "$1"; }',
+      opens === 0 ? "claims_gate_open; OPENS=0" : `OPENS=${opens}`,
+      "command_maintenance_modules",
+    ].join("\n");
+
+  it("is asked before anything is started or changed, and another one leaves all as it is", async () => {
+    const host = await ModuleHost.create([SIGNAGE]);
+    const first = await host.ask("remove", "signage");
+    await host.serve("changed");
+    const journal = await host.read(JOURNAL);
+    await host.write("state/quiesced", "run=20261206T023000Z-0badc0de\nstopped=api audit\n");
+    const id = await host.ask("remove", "signage");
+    const before = await host.calls();
+    const elsewhere = await host.run(claims("elsewhere"));
+    expect(elsewhere.code, elsewhere.output).toBe(0);
+    expect(elsewhere.output).toContain("server new-server has been in charge of instance main");
+    expect(await host.told(id)).toMatchObject(failed("BUSY"));
+    expect(await host.read(JOURNAL)).toBe(journal);
+    expect(await host.read("state/quiesced")).toBeDefined();
+    expect((await host.calls()).slice(before.length)).toEqual([]);
+    // In charge itself, it finishes what was interrupted.
+    const here = await host.run(claims("here"));
+    expect(here.code, here.output).toBe(0);
+    expect(await host.told(first)).toMatchObject({ verb: "remove" });
+    await host.settled();
+  });
+
+  it("is waited for when the host has just started, five minutes at most", async () => {
+    const host = await ModuleHost.create([SIGNAGE]);
+    const waits = async (script: string) => {
+      const before = (await host.calls()).length;
+      const result = await host.run(script);
+      expect(result.code, result.output).toBe(0);
+      const calls = (await host.calls()).slice(before);
+      const first = calls.findIndex((call) => call !== "waited 2" && call !== "slept 2");
+      return calls
+        .slice(0, first === -1 ? calls.length : first)
+        .filter((call) => call === "waited 2").length;
+    };
+    await host.ask("remove", "signage");
+    expect(await waits(claims("here", 3))).toBe(3);
+    expect(await host.installed()).toEqual([]);
+    expect(await waits(claims("here"))).toBe(0);
+    await host.write("state/start/boot", "0\n");
+    expect(await waits(claims("unread", 1000))).toBe(150);
+    // One that has stopped here has nothing to wait for.
+    await host.write("state/start/boot", "0\n");
+    await host.write("state/fenced", "state=stopped\nat=2026-12-06T02:31:00Z\n");
+    expect(await waits(claims("elsewhere", 1000))).toBe(0);
+  });
+});
+
 describe("what answers the Dashboard: a path unit, a timer and their service", () => {
   const BASE = `ekklesia-main-${INSTALLATION.slice(0, 8)}-modules`;
   const UNITS = ["service", "path", "timer"].map((suffix) => `${BASE}.${suffix}`);
@@ -1088,9 +1209,20 @@ describe("what answers the Dashboard: a path unit, a timer and their service", (
     "act_module_requests && verify_module_requests && echo VERIFIED",
   ].join("\n");
 
+  /** The guided setup's pair, on a release under the roots that setup looks in. */
+  const SETUP = `ekklesia-main-${INSTALLATION.slice(0, 8)}-setup`;
+  const RELEASE =
+    'setup_installations="$etc_root" setup_states="$state_root" composition_kind=release';
+
   async function withSystemd(): Promise<Installation> {
     const installation = await Installation.create();
-    for (const directory of ["systemd", `${REQUESTS}/asked`, `${REQUESTS}/told`]) {
+    for (const directory of [
+      "systemd",
+      `${REQUESTS}/asked`,
+      `${REQUESTS}/told`,
+      "state/setup/asked",
+      "state/setup/told",
+    ]) {
       await mkdir(path.join(installation.work, directory), { recursive: true });
     }
     await writeFile(path.join(installation.work, "bin", "systemctl"), SYSTEMCTL);
@@ -1160,15 +1292,122 @@ describe("what answers the Dashboard: a path unit, a timer and their service", (
   });
 
   it("never replace a unit someone else wrote", async () => {
-    for (const unit of UNITS) {
+    for (const unit of [...UNITS, `${SETUP}.service`, `${SETUP}.path`]) {
       const installation = await withSystemd();
       await writeFile(path.join(installation.work, "systemd", unit), "[Unit]\n");
-      const { code, output } = await installation.run(STEP);
+      const { code, output } = await installation.run(`${RELEASE}\n${STEP}`);
       expect(code, unit).toBe(1);
       expect(output, unit).toContain("that this installation did not write");
       expect(await installation.read(`systemd/${unit}`), unit).toBe("[Unit]\n");
       expect(await installation.exists(`${REQUESTS}/told/ready`), unit).toBe(false);
     }
+  });
+
+  it("open the guided setup for an owner too, whether it was used to install or not", async () => {
+    const installation = await withSystemd();
+    // As it is after an upgrade at a terminal: setup was never here.
+    const { code, output } = await installation.run(`${RELEASE}\n${STEP}`);
+    expect(code, output).toBe(0);
+    expect(output).toContain("VERIFIED");
+    const work = installation.work;
+    expect(await installation.read(`systemd/${SETUP}.path`)).toContain(
+      `[Path]\nDirectoryNotEmpty=${work}/state/setup/asked\nUnit=${SETUP}.service\n`,
+    );
+    // The installed revision's own copy, which every install and upgrade writes again.
+    const setup = `${work}/etc/module-requests/runner/deploy/ekklesia-setup`;
+    expect(await installation.read(`systemd/${SETUP}.service`)).toContain(
+      `ExecStart=${setup} dashboard main\n`,
+    );
+    expect(await readFile(setup, "utf8")).toBe(
+      await readFile(path.join(repositoryRoot, "deploy", "ekklesia-setup"), "utf8"),
+    );
+    expect(await installation.exists(`enabled-${SETUP}.path`)).toBe(true);
+    expect(await installation.read("state/setup/told/ready")).toBe("ready\n");
+    // One that is changed or gone is made again.
+    const verify = `${RELEASE}\n${STEP.replace("act_module_requests && ", "")}`;
+    for (const gone of [
+      `systemd/${SETUP}.path`,
+      `enabled-${SETUP}.path`,
+      "state/setup/told/ready",
+    ]) {
+      await rm(path.join(work, gone));
+      expect((await installation.run(verify)).output, gone).not.toContain("VERIFIED");
+      expect((await installation.run(`${RELEASE}\n${STEP}`)).output, gone).toContain("VERIFIED");
+    }
+    const removed = await installation.run(
+      'systemd_directory="$WORK/systemd"\nremove_module_units && remove_module_units',
+    );
+    expect(removed.code, removed.output).toBe(0);
+    expect(await readdir(path.join(work, "systemd"))).toEqual([]);
+    expect(await installation.exists(`enabled-${SETUP}.path`)).toBe(false);
+    expect(await installation.exists("state/setup/told/ready")).toBe(false);
+  });
+
+  it("don't offer it where root would run what others could change, or where setup never looks", async () => {
+    const installation = await withSystemd();
+    const checkout = path.join(installation.work, "checkout");
+    await mkdir(path.join(checkout, "deploy"), { recursive: true });
+    await writeFile(path.join(checkout, "deploy", "program"), "");
+    const DEVELOPMENT = [
+      RELEASE.replace("release", "development"),
+      'eval "real_$(declare -f setup_openable)"',
+      'setup_openable() { local checkout="$WORK/checkout"; real_setup_openable; }',
+    ].join("\n");
+    const offers = async (before: string) => {
+      const { code, output } = await installation.run(`${before}\n${STEP}`);
+      expect(code, output).toBe(0);
+      expect(output).toContain("VERIFIED");
+      const units = await readdir(path.join(installation.work, "systemd"));
+      const ready = await installation.exists("state/setup/told/ready");
+      expect(units.includes(`${SETUP}.path`)).toBe(ready);
+      return ready;
+    };
+    expect(await offers(DEVELOPMENT)).toBe(true);
+    // It is taken away again once that is no longer so.
+    await chmod(path.join(checkout, "deploy", "program"), 0o664);
+    expect(await offers(DEVELOPMENT)).toBe(false);
+    await chmod(path.join(checkout, "deploy", "program"), 0o644);
+    expect(await offers(DEVELOPMENT)).toBe(true);
+    // Nothing leads out of it: neither a link, wherever it points now, nor what Git has of it elsewhere.
+    const git = path.join(checkout, ".git");
+    await mkdir(path.join(git, "objects", "info"), { recursive: true });
+    expect(await offers(DEVELOPMENT)).toBe(true);
+    const leads = path.join(checkout, "deploy", "leads");
+    for (const [what, make] of [
+      ["a link to a program of somebody's", () => symlink("/tmp/program", leads)],
+      ["a link to a directory", () => symlink("/usr", leads)],
+      ["a link to what is in it", () => symlink("program", leads)],
+      ["something that is no file", () => execFileAsync("mkfifo", [leads])],
+      [
+        "Git's objects elsewhere",
+        () => writeFile(path.join(git, "objects/info/alternates"), "/tmp\n"),
+      ],
+      ["Git's settings elsewhere", () => writeFile(path.join(git, "commondir"), "/tmp\n")],
+    ] as const) {
+      await make();
+      expect(await offers(DEVELOPMENT), what).toBe(false);
+      for (const file of [
+        leads,
+        path.join(git, "objects/info/alternates"),
+        path.join(git, "commondir"),
+      ])
+        await rm(file, { force: true });
+      expect(await offers(DEVELOPMENT), what).toBe(true);
+    }
+    await rm(git, { recursive: true });
+    await writeFile(git, "gitdir: /tmp\n");
+    expect(await offers(DEVELOPMENT)).toBe(false);
+    await rm(git);
+    // Nor is one offered that can't be looked through to its end, as nothing was found in it by then.
+    for (const cut of ["return 1", 'command find "$@"; return 1', "return 124"]) {
+      const find = `find() { if [[ "$1" == "$WORK/checkout" ]]; then ${cut}; else command find "$@"; fi; }`;
+      expect(await offers(`${DEVELOPMENT}\n${find}`), cut).toBe(false);
+      expect(await offers(DEVELOPMENT)).toBe(true);
+    }
+    await chmod(checkout, 0o775);
+    expect(await offers(DEVELOPMENT)).toBe(false);
+    expect(await offers(RELEASE)).toBe(true);
+    expect(await offers(`${RELEASE}; setup_states=/var/lib/ekklesia`)).toBe(false);
   });
 
   it("don't exist on a host without systemd, where nothing is said to answer", async () => {
@@ -1177,7 +1416,7 @@ describe("what answers the Dashboard: a path unit, a timer and their service", (
       `has_systemd() { return 1; }\n${STEP}\nmodule_requests_description`,
     );
     expect(code, output).toBe(0);
-    expect(output).toContain("this host has no systemd, so modules are not added in the Dashboard");
+    expect(output).toContain("this host has no systemd, so neither modules nor the guided setup");
     expect(await installation.exists(`${REQUESTS}/told/ready`)).toBe(false);
   });
 });
