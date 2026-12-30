@@ -39,9 +39,15 @@ brought back, and nothing used them. Nobody is signed out.
 Expired sessions, and expired password-reset links, were refused but could stay in the database for
 good. They are now deleted when the server starts and every hour after that.
 
-Backups made before the upgrade still hold the full values until they are deleted. If an upgrade is
-rolled back, the earlier release stores the full values again for new sign-ins, and upgrading again does
-not shorten those; each lasts until its session ends. Nothing to do.
+Backups made before the upgrade still hold the full values until they are deleted. The migration replaces
+one of the security audit's functions, `ekklesia_core_security_audit_client_kind`, so Doctor names it
+between the new image and the migration. There is nothing else to do.
+
+**Going back** to the earlier release means restoring the backup made before the upgrade, which the
+installer's `rollback` does. Running the earlier release against the upgraded database is not supported: it
+signs people in, but its audit worker stops sealing, and it stores the full values again. Once this
+release starts again, it seals what waited and shortens those sign-ins too
+([Rolling back](../../deploy/README.md#rolling-back)).
 
 No API, permission, or module contract changes.
 

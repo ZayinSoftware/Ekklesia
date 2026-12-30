@@ -1,10 +1,13 @@
-import { lt } from "drizzle-orm";
+import { lt, sql } from "drizzle-orm";
 import type { IdentityDrizzleDatabase } from "./database.js";
 import { ekklesiaCoreSession, ekklesiaCoreVerification } from "./schema.js";
 
 /**
- * Deletes expired sessions and verification rows (ADR 0081 §1: "a Core sweep deletes expired sessions
- * within a day"). Better Auth refuses an expired row but deletes it only when someone presents it
+ * Keeps stored sign-ins to what ADR 0081 §1 allows: no expired session or verification row, and no
+ * session that says more about the client than its network and browser family.
+ *
+ * It deletes expired sessions and verification rows ("a Core sweep deletes expired sessions within a
+ * day"). Better Auth refuses an expired row but deletes it only when someone presents it
  * again, so a browser that never comes back would leave its row, and what it says about the person,
  * in the database and in every backup for good.
  *
@@ -27,6 +30,22 @@ export async function deleteExpiredIdentityRows(
 ): Promise<void> {
   await db.delete(ekklesiaCoreSession).where(lt(ekklesiaCoreSession.expiresAt, now));
   await db.delete(ekklesiaCoreVerification).where(lt(ekklesiaCoreVerification.expiresAt, now));
+}
+
+/**
+ * Reduces what a stored session says about the client, for the rows an earlier release wrote after
+ * migration 0029 had reduced those it found: its API was still running while the migration was applied,
+ * or was run again against the migrated database. Better Auth extends a session that stays in use, so
+ * such a row could otherwise keep its full address and user agent for as long as it is used. The two
+ * functions are the migration's own, and leave a row this release wrote untouched. No session ends.
+ */
+export async function reduceStoredSessionClients(db: IdentityDrizzleDatabase): Promise<void> {
+  await db.execute(sql`
+    UPDATE ekklesia_core_session
+       SET ip_address = ekklesia_core_security_audit_client_network(ip_address),
+           user_agent = ekklesia_core_security_audit_client_kind(user_agent)
+     WHERE ip_address IS DISTINCT FROM ekklesia_core_security_audit_client_network(ip_address)
+        OR user_agent IS DISTINCT FROM ekklesia_core_security_audit_client_kind(user_agent)`);
 }
 
 export interface IdentityExpirySweepOptions {
@@ -55,16 +74,17 @@ export function startIdentityExpirySweep(options: IdentityExpirySweepOptions): I
   const pass = async (): Promise<void> => {
     try {
       await deleteExpiredIdentityRows(options.db);
+      await reduceStoredSessionClients(options.db);
       if (failing) {
         failing = false;
-        log("Expired sessions and sign-in links are being deleted again.");
+        log("Stored sign-ins are being cleaned up again.");
       }
     } catch {
       // Deliberately without the error, which may carry SQL, a host, or a driver detail.
       if (!failing) {
         failing = true;
         log(
-          "Deleting expired sessions and sign-in links failed and will be tried again. They are still refused.",
+          "Cleaning up stored sign-ins failed and will be tried again. Expired sessions and sign-in links are still refused.",
         );
       }
     }

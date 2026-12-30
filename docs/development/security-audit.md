@@ -1178,6 +1178,21 @@ every audited change, sign-ins included, because restore detection cannot run.
       intact, and its Doctor's privilege checks pass.
     - **It cannot migrate:** `MIGRATION_UNKNOWN_APPLIED`.
     - **Rolling forward** applies nothing new; every check passes and every record is sealed.
+- **Migration `core:0029_session_client_reduced`** (task 56a, ADR 0081 §1) replaces the client-kind
+  function, so that a session's row, which now holds only the network and the kind, describes itself. It
+  records the new digest and reduces the sessions already stored.
+  - **Shown with the earlier release's own code** (`v0.2.14`), against a database migrated through 0029:
+    - **It signs people in,** each sign-in recorded as before, and stores the full address and user
+      agent in the session's row.
+    - **Its protection check fails** on the replaced function and its recorded digest, so **its sealer
+      stops** (`integrity-failed`): records are written, not sealed.
+    - **It cannot migrate:** `MIGRATION_UNKNOWN_APPLIED`, nothing changed.
+    - **Rolling forward** applies nothing new. Every record is sealed, and the API reduces the sessions
+      the earlier release stored (`reduceStoredSessionClients`, `core/src/identity/expiry-sweep.ts`).
+  - **Held by tests:** the earlier contract against this database
+    (`core/tests/security-audit-integrity.integration.ts`), and a session an earlier image stored after
+    the migration (`apps/api/tests/upgrade-0.2.8.integration.ts`). That test also shows the supported way
+    back: a restored earlier database, upgraded again, has every session reduced.
 - **Migration `core:0019_account_status`** (task 15, ADR 0088) is additive: the status table, its
   event capture and `TRUNCATE` refusal, its audit capture, its ending of the Account's sessions, the
   session table's refusal of a deactivated Account, and the four functions' digests. The runtime role reads the status table and

@@ -729,7 +729,9 @@ restores access. A device principal is a separate path and is unaffected.
   such as "Firefox on Linux". They are the two values the security audit records, made by the same
   functions (`core/src/audit/client.ts`). Migration `core:0029_session_client_reduced` reduced the
   sessions already stored, because a session in use is extended and could otherwise have kept its full
-  values indefinitely. Rate limiting is unaffected: it reads the address from the request.
+  values indefinitely. An earlier release's API that still runs while the migration is applied, or runs
+  again afterwards, stores full values once more: the hourly pass below reduces those the same way.
+  Rate limiting is unaffected: it reads the address from the request.
 - **Not after it has expired.** Better Auth refuses an expired session, and an expired verification or
   reset row, but deletes one only when it is presented again. The API deletes all of them when it has
   started and then every hour (`core/src/identity/expiry-sweep.ts`), over its own pool. This ends

@@ -117,9 +117,9 @@ const EXPECTED_CHANGES_SINCE_0_2_8: Readonly<Record<string, string>> = Object.fr
   "constraint ekklesia_core_grant_revoked_actor_type_check":
     "widened to admit the module actor (migration 0023)",
   // Migration 0029 (ADR 0081 §1): a stored session's address and user agent are reduced to the
-  // network and browser family. No code reads either column back, 0.2.8's included, so the previous
-  // image runs unchanged; the sessions it makes hold the full values again until they end. "keeps
-  // every session" below holds every other column to what 0.2.8 wrote.
+  // network and browser family. No code reads either column back, 0.2.8's included. "keeps every
+  // session" below holds every other column to what 0.2.8 wrote, and "stored sign-ins" what happens to
+  // a session an earlier image makes after the migration.
   "rows of ekklesia_core_session":
     "address and user agent reduced to the network and browser family (migration 0029)",
 });
@@ -183,6 +183,11 @@ let digestsBefore: Map<string, string>;
 let digestsAfter: Map<string, string>;
 let sessionsBefore: StoredSession[];
 let sessionsAfter: StoredSession[];
+let sessionsBeforeStart: StoredSession[];
+const earlierImageClient = {
+  address: "203.0.113.77",
+  agent: "Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0",
+} as const;
 let historyBefore: string[];
 let historyAfter: string[];
 let firstApply: Awaited<ReturnType<typeof migrate>>;
@@ -248,6 +253,20 @@ beforeAll(async () => {
      values ('expired-link', $1, $2, (now() at time zone 'utc') - interval '1 minute', now(), now())`,
     [`reset-password:${randomBytes(12).toString("hex")}`, fixture.accounts.expired?.userId],
   );
+  // What an earlier image stores when it still runs, or runs again, after the migration.
+  await rows(
+    adminUrl,
+    `insert into ekklesia_core_session
+       (id, expires_at, token, created_at, updated_at, user_id, ip_address, user_agent)
+     values ('earlier-image-session', (now() at time zone 'utc') + interval '7 days', $1, now(), now(), $2, $3, $4)`,
+    [
+      randomBytes(16).toString("hex"),
+      fixture.accounts.expired?.userId,
+      earlierImageClient.address,
+      earlierImageClient.agent,
+    ],
+  );
+  sessionsBeforeStart = await storedSessions(adminUrl);
   const port = await reservePort();
   origin = `http://127.0.0.1:${port}`;
   api = await startApi(
@@ -721,8 +740,37 @@ describe("people and displays keep working through the API", () => {
   });
 });
 
-describe("expired sessions and links (ADR 0081 §1)", () => {
-  it("are deleted once the API runs, as its own role, and those still valid are not", async () => {
+describe("stored sign-ins, once the API runs as its own role (ADR 0081 §1)", () => {
+  it("say no more than the network and browser family, also one an earlier image stored after the migration", async () => {
+    const stored = (sessions: StoredSession[], id: string) =>
+      sessions.find((session) => session.id === id);
+    const before = stored(sessionsBeforeStart, "earlier-image-session");
+    expect(before).toMatchObject({
+      ip_address: earlierImageClient.address,
+      user_agent: earlierImageClient.agent,
+    });
+    await vi.waitFor(
+      async () => {
+        // Nothing else about it changes: nobody is signed out.
+        expect(stored(await storedSessions(url), "earlier-image-session")).toEqual({
+          ...before,
+          ip_address: "203.0.113.0/24",
+          user_agent: "Firefox on Linux",
+        });
+      },
+      { interval: 50, timeout: 10_000 },
+    );
+    // The sessions the migration had reduced say what they said.
+    const now = new Map((await storedSessions(url)).map((session) => [session.id, session]));
+    for (const session of sessionsAfter.filter(({ id }) => now.has(id))) {
+      expect(now.get(session.id)).toMatchObject({
+        ip_address: session.ip_address,
+        user_agent: session.user_agent,
+      });
+    }
+  });
+
+  it("are deleted when they have expired, links too, and those still valid are not", async () => {
     const ids = async (table: string) =>
       (await rows<{ id: string }>(url, `select id from ${table}`)).map((row) => row.id);
     await vi.waitFor(

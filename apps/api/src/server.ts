@@ -1099,8 +1099,9 @@ export async function startApi(
     subscriptions: moduleRuntime.accountEventSubscriptions,
   });
 
-  // Expired sessions and verification rows are deleted now and then hourly (ADR 0081 §1). No request
-  // depends on it: an expired row is refused whether or not it is still stored.
+  // Now and then hourly, expired sessions and verification rows are deleted, and what an earlier
+  // release stored about a client is reduced (ADR 0081 §1). No request depends on it: an expired row
+  // is refused whether or not it is still stored.
   const identityExpirySweep = startIdentityExpirySweep({ db: databaseHandle.identity });
 
   // Memoizes one shared promise rather than a boolean flag: a boolean only prevents a *second*
