@@ -115,14 +115,29 @@ function DeviceDetails(
     return { kind: "failed", text: "Try again in a moment." };
   };
 
+  /** This device as the server has it now, or nothing when it can't be read. */
+  const readAgain = async (): Promise<HostDeviceSummary | undefined> =>
+    (await props.refresh())?.devices.find(
+      (candidate) => candidate.id === device.id && !candidate.revoked,
+    );
+  const show = (change: Partial<HostDeviceSummary>): void =>
+    props.adopt((current) => withDevice(current, device.id, change));
+
   const name = useSavedChoice<string>({
     refusal: (error, value) =>
       error instanceof HostProtocolError && error.code === "DEVICE_NAME_TAKEN"
         ? { kind: "refused", reason: deviceNameTaken(value, list.devices) }
         : refusal(error),
+    reread: async () => {
+      const found = await readAgain();
+      if (found !== undefined) {
+        show({ name: found.name, needsNewName: found.needsNewName });
+      }
+      return found?.name;
+    },
     save: async (value) => {
       const kept = await renameHostDevice(config, device.id, value);
-      props.adopt((current) => withDevice(current, device.id, { name: kept, needsNewName: false }));
+      show({ name: kept, needsNewName: false });
       return kept;
     },
     stored: device.name,
@@ -131,10 +146,17 @@ function DeviceDetails(
   });
   const room = useSavedChoice<string>({
     refusal,
+    reread: async () => {
+      const found = await readAgain();
+      if (found !== undefined) {
+        show({ roomId: found.roomId });
+      }
+      return found && (found.roomId ?? NONE);
+    },
     save: async (value) => {
       const roomId = value === NONE ? undefined : value;
       await moveHostDevice(config, device.id, roomId);
-      props.adopt((current) => withDevice(current, device.id, { roomId }));
+      show({ roomId });
       return value;
     },
     stored: device.roomId ?? NONE,
@@ -142,14 +164,17 @@ function DeviceDetails(
   });
   const shows = useSavedChoice<string>({
     refusal,
+    reread: async () => {
+      const found = await readAgain();
+      if (found !== undefined) {
+        show({ permissions: found.permissions });
+      }
+      return found && ((modules && currentTarget(found, modules)?.moduleId) ?? NONE);
+    },
     save: async (value) => {
       const module = modules?.find((candidate) => candidate.moduleId === value);
       await setHostDisplayTarget(config, device.id, module?.moduleId);
-      props.adopt((current) =>
-        withDevice(current, device.id, {
-          permissions: module === undefined ? [] : [module.permissionId],
-        }),
-      );
+      show({ permissions: module === undefined ? [] : [module.permissionId] });
       return value;
     },
     stored: (modules && currentTarget(device, modules)?.moduleId) ?? NONE,

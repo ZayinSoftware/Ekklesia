@@ -37,7 +37,7 @@ export interface RoomsDialogProps {
   readonly open: boolean;
   readonly list: HostDeviceList;
   readonly adopt: (change: (list: HostDeviceList) => HostDeviceList) => void;
-  readonly refresh: () => Promise<unknown>;
+  readonly refresh: () => Promise<HostDeviceList | undefined>;
   /** Says a change aloud that is plain to see. */
   readonly onAnnounce: (words: string) => void;
   readonly onDismiss: () => void;
@@ -90,25 +90,33 @@ export function RoomsDialog(props: RoomsDialogProps): ReactElement {
     }
   });
 
-  /** Makes one change, and answers whether it was made. What went wrong is said here, and what the
-   * page shows is then the server's. */
-  const change = async (make: () => Promise<void>, failed: string): Promise<boolean> => {
+  /** Makes one change, and answers whether it was made. After a failure what the page shows is the
+   * server's, which may have made the change all the same: `made` tells from its list. What went wrong
+   * is said here. */
+  const change = async (
+    make: () => Promise<void>,
+    made: (rooms: readonly HostRoom[]) => boolean,
+    failed: string,
+  ): Promise<boolean> => {
     setBusy(true);
     setProblem(undefined);
     try {
       await make();
       return true;
     } catch (error) {
+      const after = await props.refresh();
+      if (after !== undefined && made(after.rooms)) {
+        return true;
+      }
       const stale = error instanceof HostProtocolError && error.code === "ROOMS_CHANGED";
       setProblem(stale ? "The rooms were changed somewhere else. Try again." : failed);
-      await props.refresh();
       return false;
     } finally {
       setBusy(false);
     }
   };
 
-  const move = (roomId: string, to: number): void => {
+  const move = async (roomId: string, to: number): Promise<void> => {
     const from = rooms.findIndex((room) => room.id === roomId);
     const moved = rooms[from];
     if (moved === undefined || to === from || to < 0 || to >= rooms.length) {
@@ -118,26 +126,36 @@ export function RoomsDialog(props: RoomsDialogProps): ReactElement {
     next.splice(to, 0, moved);
     // Shown at once, and read again from the server if it can't be saved.
     adopt((current) => ({ ...current, rooms: next }));
-    void change(async () => {
-      await orderHostRooms(
-        config,
-        next.map((room) => room.id),
-      );
+    const order = next.map((room) => room.id);
+    const kept = await change(
+      () => orderHostRooms(config, order),
+      (after) =>
+        after.length === order.length && after.every((room, index) => room.id === order[index]),
+      "The order couldn't be saved.",
+    );
+    if (kept) {
       onAnnounce(`${moved.name} is now ${to + 1} of ${next.length}.`);
-    }, "The order couldn't be saved.");
+    }
   };
 
   const remove = async (room: HostRoom): Promise<void> => {
-    refocusAdd.current = await change(async () => {
-      await archiveHostRoom(config, room.id);
-      adopt((current) => ({
-        devices: current.devices.map((device) =>
-          device.roomId === room.id ? { ...device, roomId: undefined } : device,
-        ),
-        rooms: current.rooms.filter((candidate) => candidate.id !== room.id),
-      }));
+    const removed = await change(
+      async () => {
+        await archiveHostRoom(config, room.id);
+        adopt((current) => ({
+          devices: current.devices.map((device) =>
+            device.roomId === room.id ? { ...device, roomId: undefined } : device,
+          ),
+          rooms: current.rooms.filter((candidate) => candidate.id !== room.id),
+        }));
+      },
+      (after) => !after.some((candidate) => candidate.id === room.id),
+      `${room.name} couldn't be removed.`,
+    );
+    if (removed) {
       onAnnounce(`${room.name} was removed.`);
-    }, `${room.name} couldn't be removed.`);
+    }
+    refocusAdd.current = removed;
     setRemoving(undefined);
   };
 
@@ -151,7 +169,7 @@ export function RoomsDialog(props: RoomsDialogProps): ReactElement {
     onDrop: (roomId, gap) => {
       const from = rooms.findIndex((room) => room.id === roomId);
       // Once the room has left its own place, every gap after it is one earlier.
-      move(roomId, gap > from ? gap - 1 : gap);
+      void move(roomId, gap > from ? gap - 1 : gap);
     },
     sameTarget: (left, right) => left === right,
   });
@@ -208,6 +226,13 @@ export function RoomsDialog(props: RoomsDialogProps): ReactElement {
                       initial={room.name}
                       label={`New name for ${room.name}`}
                       onCancel={closeEditing}
+                      made={(after, name) =>
+                        after.find((candidate) => candidate.id === room.id)?.name === name
+                      }
+                      onDone={(name) => {
+                        onAnnounce(`${room.name} is now ${name}.`);
+                        closeEditing();
+                      }}
                       onSubmit={async (name) => {
                         const kept = await renameHostRoom(config, room.id, name);
                         adopt((current) => ({
@@ -216,10 +241,9 @@ export function RoomsDialog(props: RoomsDialogProps): ReactElement {
                             candidate.id === room.id ? { ...candidate, name: kept } : candidate,
                           ),
                         }));
-                        onAnnounce(`${room.name} is now ${kept}.`);
-                        closeEditing();
+                        return kept;
                       }}
-                      onStale={props.refresh}
+                      refresh={props.refresh}
                       submitLabel="Save"
                     />
                   ) : (
@@ -228,7 +252,7 @@ export function RoomsDialog(props: RoomsDialogProps): ReactElement {
                       devices={devicesInRoom(list, room.id)}
                       handleProps={handleProps(room.id)}
                       index={index}
-                      onMove={(to) => move(room.id, to)}
+                      onMove={(to) => void move(room.id, to)}
                       onRemove={() => setRemoving(room)}
                       onRename={() => {
                         setProblem(undefined);
@@ -254,13 +278,20 @@ export function RoomsDialog(props: RoomsDialogProps): ReactElement {
             initial=""
             label="New room"
             onCancel={closeEditing}
+            made={(after, name) =>
+              after.some(
+                (candidate) =>
+                  candidate.name === name && !rooms.some((room) => room.id === candidate.id),
+              )
+            }
+            onDone={(name) => onAnnounce(`${name} was added.`)}
             onSubmit={async (name) => {
               const room = await createHostRoom(config, name);
               adopt((current) => ({ ...current, rooms: [...current.rooms, room] }));
-              onAnnounce(`${room.name} was added.`);
+              return room.name;
             }}
-            onStale={props.refresh}
             placeholder={none ? "Sanctuary" : undefined}
+            refresh={props.refresh}
             submitLabel="Add"
           />
         ) : (
@@ -387,10 +418,13 @@ function RoomNameForm(props: {
   readonly initial: string;
   readonly submitLabel: string;
   readonly placeholder?: string | undefined;
-  /** Rejects with the server's refusal. */
-  readonly onSubmit: (name: string) => Promise<void>;
-  /** The room is gone, or the list changed: read it again. */
-  readonly onStale: () => Promise<unknown>;
+  /** Answers with the name as the server keeps it, or rejects with its refusal. */
+  readonly onSubmit: (name: string) => Promise<string>;
+  /** After a failure that says nothing about the change, whether the rooms read again have it. */
+  readonly made: (rooms: readonly HostRoom[], name: string) => boolean;
+  readonly refresh: () => Promise<HostDeviceList | undefined>;
+  /** The name is stored. */
+  readonly onDone: (name: string) => void;
   readonly onCancel: () => void;
 }): ReactElement {
   const errorId = useId();
@@ -415,22 +449,29 @@ function RoomNameForm(props: {
     }
     setBusy(true);
     setError(undefined);
-    try {
-      await props.onSubmit(next);
+    const done = (kept: string): void => {
       setName("");
+      props.onDone(kept);
+    };
+    try {
+      done(await props.onSubmit(next));
     } catch (caught) {
       const code = caught instanceof HostProtocolError ? caught.code : undefined;
-      setError(
-        code === "ROOM_NAME_TAKEN"
-          ? "Another room has this name."
-          : code === "ROOM_LIMIT_REACHED"
-            ? "No more rooms can be added."
-            : code === "ROOMS_CHANGED"
-              ? "That room was removed."
-              : "It couldn't be saved. Try again.",
-      );
-      if (code === "ROOMS_CHANGED") {
-        await props.onStale();
+      if (code === "ROOM_NAME_TAKEN" || code === "ROOM_LIMIT_REACHED") {
+        setError(
+          code === "ROOM_NAME_TAKEN"
+            ? "Another room has this name."
+            : "No more rooms can be added.",
+        );
+        return;
+      }
+      const after = await props.refresh();
+      if (after !== undefined && props.made(after.rooms, next)) {
+        done(next);
+      } else {
+        setError(
+          code === "ROOMS_CHANGED" ? "That room was removed." : "It couldn't be saved. Try again.",
+        );
       }
     } finally {
       setBusy(false);

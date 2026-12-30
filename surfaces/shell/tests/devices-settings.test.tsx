@@ -109,6 +109,8 @@ function server(options: ServerOptions = {}) {
     devices: options.devices ?? [device({ id: FOYER_TV, name: "Foyer TV" })],
     /** Requests, by `METHOD path`, that fail while listed here. */
     failing: new Set<string>(),
+    /** Requests the server carries out while listed here, whose answer never arrives. */
+    unanswered: new Set<string>(),
     rooms: options.rooms ?? [],
   };
   const modules = options.modules === "fails" ? [] : (options.modules ?? [SIGNAGE]);
@@ -119,7 +121,7 @@ function server(options: ServerOptions = {}) {
   const same = (left: string, right: string) => left.toLowerCase() === right.toLowerCase();
   const nameTaken = (name: string, except?: string) =>
     state.devices.some((other) => !other.revoked && other.id !== except && same(other.name, name));
-  const fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+  const answer = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const path = new URL(String(input)).pathname;
     const method = init?.method ?? "GET";
     const body = init?.body === undefined ? undefined : JSON.parse(String(init.body));
@@ -254,6 +256,13 @@ function server(options: ServerOptions = {}) {
       return json({ moduleId: shows ?? null, permissionId: module?.permissionId ?? null });
     }
     return missing();
+  };
+  const fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const response = await answer(input, init);
+    if (state.unanswered.has(`${init?.method ?? "GET"} ${new URL(String(input)).pathname}`)) {
+      throw new TypeError("Failed to fetch");
+    }
+    return response;
   }) as unknown as typeof globalThis.fetch;
   return { fetch, requests, state };
 }
@@ -813,6 +822,127 @@ describe("a device's own page (ADR 0138 §1)", () => {
     expect(platform.state.devices[0]?.roomId).toBe(FOYER);
   });
 
+  describe("when a change is made but its answer never arrives", () => {
+    const ROOM = `PUT /api/v1/devices/${FOYER_TV}/room`;
+    const LIST = "GET /api/v1/devices";
+    const inSanctuary = (): ServerOptions => ({
+      devices: [device({ id: FOYER_TV, name: "Foyer TV", roomId: SANCTUARY })],
+      rooms: ROOMS(),
+    });
+    const rooms = (platform: Platform) =>
+      changes(platform).map(([, body]) => (body as { roomId: string | null }).roomId);
+
+    it("reads what the server has, and says Saved, with Undo to what was there before", async () => {
+      const platform = await renderPage(inSanctuary(), PATH);
+      platform.state.unanswered.add(ROOM);
+      await choose("device-room", "Foyer");
+      expect(rooms(platform)).toEqual([FOYER]);
+      expect(query("device-room-failed")).toBeNull();
+      expect(required("device-room-saved").textContent).toContain("Saved");
+      expect(required("device-room").textContent).toBe("Foyer");
+      platform.state.unanswered.clear();
+      await click("device-room-undo");
+      expect(platform.state.devices[0]?.roomId).toBe(SANCTUARY);
+      expect(required("device-room").textContent).toBe("Sanctuary");
+    });
+
+    it("sends the old choice again, chosen after it failed", async () => {
+      const platform = await renderPage(inSanctuary(), PATH);
+      platform.state.unanswered.add(ROOM).add(LIST);
+      await choose("device-room", "Foyer");
+      expect(required("device-room-failed").textContent).toContain("Try again");
+      expect(platform.state.devices[0]?.roomId).toBe(FOYER);
+      platform.state.unanswered.clear();
+      await choose("device-room", "Sanctuary");
+      expect(rooms(platform)).toEqual([FOYER, SANCTUARY]);
+      expect(platform.state.devices[0]?.roomId).toBe(SANCTUARY);
+      expect(required("device-room").textContent).toBe("Sanctuary");
+      expect(query("device-room-failed")).toBeNull();
+      // Known again: the same choice is not sent twice.
+      await choose("device-room", "Sanctuary");
+      expect(rooms(platform)).toHaveLength(2);
+    });
+
+    it("sends the old choice again, chosen while the lost change was on its way", async () => {
+      const platform = server(inSanctuary());
+      let release: () => void = () => undefined;
+      const held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      let first = true;
+      const fetch: typeof globalThis.fetch = async (input, init) => {
+        const response = await platform.fetch(input, init);
+        if (init?.method === "PUT" && first) {
+          first = false;
+          await held;
+          throw new TypeError("Failed to fetch");
+        }
+        return response;
+      };
+      await act(async () => {
+        root.render(
+          <Page history={createMemoryHostHistory(PATH)} platform={{ ...platform, fetch }} />,
+        );
+        await settle();
+      });
+      await choose("device-room", "Foyer");
+      await choose("device-room", "Sanctuary");
+      expect(rooms(platform)).toEqual([FOYER]);
+      expect(platform.state.devices[0]?.roomId).toBe(FOYER);
+      await act(async () => {
+        release();
+        await settle();
+      });
+      expect(rooms(platform)).toEqual([FOYER, SANCTUARY]);
+      expect(platform.state.devices[0]?.roomId).toBe(SANCTUARY);
+      expect(required("device-room").textContent).toBe("Sanctuary");
+    });
+
+    it("sends the choice again on Retry, and Undo still leads to what was there before", async () => {
+      const platform = await renderPage(inSanctuary(), PATH);
+      platform.state.unanswered.add(ROOM).add(LIST);
+      await choose("device-room", "Foyer");
+      platform.state.unanswered.clear();
+      await click("device-room-retry");
+      expect(rooms(platform)).toEqual([FOYER, FOYER]);
+      expect(required("device-room-saved").textContent).toContain("Saved");
+      // Undone, and that answer lost as well.
+      platform.state.unanswered.add(ROOM).add(LIST);
+      await click("device-room-undo");
+      expect(platform.state.devices[0]?.roomId).toBe(SANCTUARY);
+      expect(required("device-room-failed").textContent).toContain("Try again");
+      platform.state.unanswered.clear();
+      await choose("device-room", "Foyer");
+      expect(platform.state.devices[0]?.roomId).toBe(FOYER);
+    });
+
+    it("does the same for the name and for what a screen shows", async () => {
+      const platform = await renderPage({ modules: [SIGNAGE, BULLETIN] }, PATH);
+      const NAME = `PUT /api/v1/devices/${FOYER_TV}/name`;
+      const SHOWS = `PUT /api/v1/devices/${FOYER_TV}/display`;
+      platform.state.unanswered.add(NAME).add(SHOWS);
+      await type("device-name", "Lobby TV");
+      await submit("device-name");
+      expect(required("device-name-saved").textContent).toContain("Saved");
+      expect(container.querySelector("h1")?.textContent).toBe("Lobby TV");
+      await choose("device-shows", "Signage");
+      expect(required("device-shows-saved").textContent).toContain("Saved");
+
+      platform.state.unanswered.add(LIST);
+      await type("device-name", "Hall TV");
+      await submit("device-name");
+      await choose("device-shows", "Bulletin");
+      platform.state.unanswered.clear();
+      await type("device-name", "Lobby TV");
+      await submit("device-name");
+      await choose("device-shows", "Signage");
+      expect(platform.state.devices[0]).toMatchObject({
+        name: "Lobby TV",
+        permissions: ["signage.display"],
+      });
+    });
+  });
+
   it("keeps what is being typed when the list can't be read for a moment", async () => {
     const platform = server();
     const history = createMemoryHostHistory(PATH);
@@ -1021,6 +1151,50 @@ describe("rooms (ADR 0138 §2)", () => {
     await click(`room-${YOUTH}-up`);
     expect(order()).toEqual(["Foyer", "Youth room"]);
     expect(required("rooms-problem").textContent).toContain("changed somewhere else");
+  });
+
+  it("goes by the rooms there are when a change's answer never arrives", async () => {
+    const platform = await renderPage({ rooms: ROOMS() });
+    const { unanswered } = platform.state;
+    unanswered
+      .add("POST /api/v1/rooms")
+      .add("PUT /api/v1/rooms/order")
+      .add(`PUT /api/v1/rooms/${FOYER}/name`)
+      .add(`POST /api/v1/rooms/${YOUTH}/archive`);
+    await click("open-rooms");
+    await click("room-add");
+    await type("room-name", "Kitchen");
+    await submit("room-name");
+    expect(query("room-name-error")).toBeNull();
+    expect((required("room-name") as HTMLInputElement).value).toBe("");
+    await key("room-name", "Escape");
+    await click(`room-${FOYER}-actions`);
+    await click(`room-${FOYER}-rename`);
+    await type("room-name", "Lobby");
+    await submit("room-name");
+    expect(query("room-name")).toBeNull();
+    await click(`room-${FOYER}-actions`);
+    await click(`room-${FOYER}-up`);
+    expect(required("devices-announcement").textContent).toBe("Lobby is now 1 of 4.");
+    await click(`room-${YOUTH}-actions`);
+    await click(`room-${YOUTH}-remove`);
+    await click(confirmButton("room-remove-dialog"));
+    expect(required("devices-announcement").textContent).toBe("Youth room was removed.");
+    expect(query("rooms-problem")).toBeNull();
+    expect(order()).toEqual(["Lobby", "Sanctuary", "Kitchen"]);
+    expect(platform.state.rooms.map((room) => room.name)).toEqual(order());
+  });
+
+  it("keeps a room's typed name when it can't be saved", async () => {
+    const platform = await renderPage({ rooms: ROOMS() });
+    platform.state.failing.add(`PUT /api/v1/rooms/${FOYER}/name`);
+    await click("open-rooms");
+    await click(`room-${FOYER}-actions`);
+    await click(`room-${FOYER}-rename`);
+    await type("room-name", "Lobby");
+    await submit("room-name");
+    expect(required("room-name-error").textContent).toBe("It couldn't be saved. Try again.");
+    expect((required("room-name") as HTMLInputElement).value).toBe("Lobby");
   });
 
   it("says what removing a room does to its devices first, and leaves them in none", async () => {

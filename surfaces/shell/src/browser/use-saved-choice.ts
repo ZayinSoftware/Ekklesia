@@ -5,7 +5,7 @@ import type { AutosaveStatus } from "./autosave-field.js";
 export type ChoiceRefusal =
   /** The value itself can't be used, said beside the control; choosing it again won't help. */
   | { readonly kind: "refused"; readonly reason: string }
-  /** The change didn't happen; the choice stays, with Retry. */
+  /** Not known to have happened; the choice stays, with Retry. */
   | { readonly kind: "failed"; readonly text: string }
   /** The choice no longer exists: what is stored is shown again, with the reason beside it. */
   | { readonly kind: "gone"; readonly reason: string };
@@ -24,7 +24,11 @@ export interface SavedChoice<Value> {
  * choice sent after it, and Saved only once the server has stored it, with Undo. A device has no
  * revisions, so the last change to arrive is the one kept, whoever made it.
  *
- * `save` shows the change itself (`SharedDevices.adopt`) before it resolves.
+ * **A request that failed may still have been stored,** its answer lost on the way back. So the choice
+ * is read back, and is Saved if the server has it. Until the server has answered again, what was stored
+ * before is not known to be there still: the newest choice is always sent, the old value included.
+ *
+ * `save` and `reread` show what they find themselves (`SharedDevices.adopt`) before they resolve.
  */
 export function useSavedChoice<Value extends string>(options: {
   readonly stored: Value;
@@ -32,6 +36,8 @@ export function useSavedChoice<Value extends string>(options: {
   readonly undoable: boolean;
   /** Stores a value, and answers with it as the server keeps it. */
   readonly save: (value: Value) => Promise<Value>;
+  /** Reads what the server has now, or nothing when it can't be read. */
+  readonly reread: () => Promise<Value | undefined>;
   readonly refusal: (error: unknown, value: Value) => ChoiceRefusal;
 }): SavedChoice<Value> {
   const [pick, setPick] = useState<Value | undefined>(undefined);
@@ -40,6 +46,8 @@ export function useSavedChoice<Value extends string>(options: {
   const [saved, setSaved] = useState<Value | undefined>(undefined);
   const wanted = useRef<Value | undefined>(undefined);
   const sending = useRef(false);
+  /** Whether a change failed without the server saying it refused it, and none has succeeded since. */
+  const unsure = useRef(false);
   const alive = useRef(true);
   const latest = useRef(options);
   latest.current = options;
@@ -67,7 +75,7 @@ export function useSavedChoice<Value extends string>(options: {
       }
     };
     try {
-      while (wanted.current !== undefined && wanted.current !== stored) {
+      while (wanted.current !== undefined && (unsure.current || wanted.current !== stored)) {
         const value = wanted.current;
         if (alive.current) {
           setStatus({ kind: "saving" });
@@ -75,12 +83,22 @@ export function useSavedChoice<Value extends string>(options: {
         try {
           kept = await latest.current.save(value);
           stored = value;
+          unsure.current = false;
         } catch (error) {
+          const refusal = latest.current.refusal(error, value);
+          if (refusal.kind === "failed") {
+            unsure.current = true;
+            if (wanted.current === value && (await latest.current.reread()) === value) {
+              kept = value;
+              stored = value;
+              unsure.current = false;
+              continue;
+            }
+          }
           // A newer choice made meanwhile is still sent; only the newest one's refusal stops here.
           if (wanted.current !== value) {
             continue;
           }
-          const refusal = latest.current.refusal(error, value);
           if (refusal.kind === "failed") {
             const copy = { text: refusal.text, title: "Failed to save" };
             settle({ copy, kind: "failed" }, true);
