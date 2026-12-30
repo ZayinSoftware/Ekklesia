@@ -33,6 +33,8 @@ export interface DisplayUiFrameProps {
   readonly config: EkklesiaHostConfig;
   readonly descriptor: HostModuleUiDescriptor;
   readonly principal: ModuleUiPrincipal;
+  /** The church's time zone (ADR 0142). A different one mounts the module again. */
+  readonly timeZone?: string | null | undefined;
   /** Test/composition seam only. Production uses the generic loader's native dynamic import. */
   readonly importModule?: ModuleUiImporter;
   /** Host-internal signal that a module request was refused, so the host can find out whether this
@@ -97,7 +99,15 @@ const frameStyles = {
 function DisplayUiAttempt(props: DisplayUiAttemptProps): ReactElement {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [status, setStatus] = useState<FrameStatus>("loading");
-  const { config, descriptor, importModule, onAuthorizationResponse, onRetry, principal } = props;
+  const {
+    config,
+    descriptor,
+    importModule,
+    onAuthorizationResponse,
+    onRetry,
+    principal,
+    timeZone,
+  } = props;
   // Read through a ref so a new callback identity can never remount a running display.
   const authorizationRef = useRef(onAuthorizationResponse);
   authorizationRef.current = onAuthorizationResponse;
@@ -174,6 +184,7 @@ function DisplayUiAttempt(props: DisplayUiAttemptProps): ReactElement {
               }
             },
             principal,
+            timeZone,
             ...(importModule ? { importModule } : {}),
           }),
           ...(importModule ? { importModule } : {}),
@@ -205,7 +216,7 @@ function DisplayUiAttempt(props: DisplayUiAttemptProps): ReactElement {
         container.replaceChildren();
       }
     };
-  }, [config, descriptor, importModule, principal]);
+  }, [config, descriptor, importModule, principal, timeZone]);
 
   return (
     <section aria-live="polite" data-testid="display-frame" style={frameStyles.frame}>
