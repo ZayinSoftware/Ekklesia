@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # The part of an update that touches the database and the settings, on one disk, for
-# scripts/test-update-power-cuts.sh: deploy/ekklesia-install's own functions, with a real PostgreSQL. All
-# that is stood in for is what lies around them: Compose is one container, and Docker's volumes are
-# directories of the disk under test.
+# scripts/test-update-power-cuts.sh: deploy/ekklesia-install's own functions, with a real PostgreSQL, and its
+# own way of going on after a cut. All that is stood in for is what lies around them: Compose is one
+# container, Docker's volumes are directories of the disk under test, and the install run that ends an undo
+# opens the door and does nothing else.
 #
 #   update-on-a-disk.sh <disk> prepare <name>          an installation, stopped
 #   update-on-a-disk.sh <disk> update <name> undo|keep an update that is undone, or that stays
@@ -20,7 +21,7 @@ marks="${MARKS:-}" log="${LOG:-}" careless="${CARELESS:-}"
 source "$(dirname -- "${BASH_SOURCE[0]}")/../../deploy/ekklesia-install"
 
 exec {operator_input}</dev/null
-instance="$name" project="cuts-$name" install_id=00000000-0000-4000-8000-000000000152
+instance="$name" project="cuts-$name" image_tag="cuts-$name" install_id=00000000-0000-4000-8000-000000000152
 etc_directory="$disk/etc" state_directory="$disk/state"
 postgres_container="${project}-postgres"
 
@@ -63,6 +64,25 @@ if [[ "$careless" == 1 ]]; then
   sync() { :; }
 fi
 
+# What an update on trial needs of the installation around it.
+readonly OLD_COMMIT=1111111111111111111111111111111111111111 NEW_COMMIT=2222222222222222222222222222222222222222
+installer_revision() { printf '%s' "$OLD_COMMIT"; }
+claims_expected() { return 1; }
+write_record() { :; }
+image_id() { printf '%s' "$1"; }
+# shellcheck disable=SC2034 # read by update_undo
+resume_interrupted() { resume_failed=0; }
+update_installed_answers() { :; }
+update_install_run() { update_went_back; }
+# The new release's installer, once the update stays: the journal goes last.
+upgrade_hand_off() {
+  [[ "$(recorded_upgrade step)" == finishing && ! -e "$(module_door_file)" ]] || die "handed over behind a closed door."
+  rm -f -- "$(upgrade_journal_file)"
+  sync -- "$state_directory"
+  exit 0
+}
+undone_so_far() { grep -c '^undone ' "$state_directory/history" 2>/dev/null || true; }
+
 say_stage() { [[ -z "$marks" ]] || printf '%s %s\n' "$(stat -c %s -- "$log")" "$1" >>"$marks"; }
 
 postgres_start() {
@@ -100,7 +120,7 @@ settings() { # settings <release>: configuration and records as that release wri
 case "$verb" in
 prepare)
   mkdir -p -- "$disk/volumes/postgres-data" "$etc_directory/env" "$state_directory/steps" "$state_directory/modules/example" \
-    "$state_directory/logs"
+    "$state_directory/logs" "$(module_told_directory)" "$(module_asked_directory)"
   settings old
   : >"$state_directory/steps/only-old"
   head -c 3000000 /dev/urandom >"$state_directory/modules/example/bundle.js"
@@ -119,7 +139,9 @@ SQL
   ;;
 update)
   # Already shut down: a start of PostgreSQL changes its files, and what goes back is what was digested.
-  printf 'from=old\nto=new\nstep=restore-point\n' | write_file "$(upgrade_journal_file)" 600 root:root
+  module_close_door
+  printf 'way=trial\nfrom=0.2.15\nto=0.2.16\nfrom-revision=%s\nto-revision=%s\nto-manifest-sha256=%064d\nstarted=now\nstep=restore-point\nrun=20261230T020000Z-0a1b2c3d\n' \
+    "$OLD_COMMIT" "$NEW_COMMIT" 0 | write_file "$(upgrade_journal_file)" 600 root:root
   say_stage begun
   update_copy_make
   say_stage kept
@@ -136,37 +158,33 @@ SQL
   if [[ "$way" == keep ]]; then
     upgrade_journal_set step decided
     say_stage decided
-    update_copy_drop
-    say_stage dropped
+    update_keep
+    say_stage answering
     sql -c "INSERT INTO entered VALUES (42)"
     say_stage entered
     sql -c "INSERT INTO records (words) SELECT 'after' || n FROM generate_series(1, 5000) n"
     postgres_end
+    (upgrade_hand_off)
   else
-    update_go_back
-    say_stage restored
-    update_copy_drop
+    module_attempt update_undo
+    ((attempt_status == 0)) || die "the update could not be undone."
   fi
-  rm -f -- "$(upgrade_journal_file)"
-  sync -- "$state_directory"
   say_stage ended
   ;;
 resume)
+  # Told by what is left, which is all that the installer goes by.
   found=old
-  case "$(recorded_upgrade step)" in
-  "") found=untouched ;;
-  restore-point) ;;
-  decided)
-    found=new
-    update_copy_drop
-    ;;
-  *)
-    update_go_back
-    update_copy_drop
-    ;;
-  esac
-  rm -f -- "$(upgrade_journal_file)"
-  sync -- "$state_directory"
+  if [[ -z "$(recorded_upgrade step)" ]]; then
+    found=untouched
+  else
+    ! update_decided || found=new
+    upgrade_journal_check
+    # Its status is 1 for one that was undone, as it should be.
+    module_attempt update_resume >&2
+    [[ ! -e "$(upgrade_journal_file)" ]] || die "the update is still under way."
+  fi
+  [[ ! -e "$(module_door_file)" ]] || die "nobody is answered."
+  [[ "$(undone_so_far)" -le 1 ]] || die "the history says more than once that it was undone."
   # What the copy is kept in is gone, whichever way it went.
   [[ "$(find "$disk/volumes" -mindepth 1 -maxdepth 1)" == "$disk/volumes/postgres-data" &&
     ! -e "$(update_copy_directory)" ]] || die "a copy is left over."
@@ -174,6 +192,8 @@ resume)
   ;;
 digest)
   docker volume ls >/dev/null
+  # What an undo adds, and nothing else: that there was one.
+  rm -f -- "$state_directory/history"
   in_place_volume_digest "${project}_postgres-data"
   update_settings_digest "$etc_directory" "$state_directory"
   ;;

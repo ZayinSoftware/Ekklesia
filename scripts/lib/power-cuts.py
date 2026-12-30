@@ -184,7 +184,7 @@ def cut(directory, driver, cuts, seed):
                     problem = "what was entered after the decision is missing"
             elif run("bash", driver, mount, "digest", name) != before:
                 problem = "the database's files, or the settings, are not those from before the update"
-            elif position > where.get("dropped", len(log) + 1):
+            elif decided:
                 problem = "it went back after the decision"
             elif number % 4 == 0 and run("bash", driver, mount, "contents", name) != contents:
                 problem = "what the database holds is not what it held before the update"

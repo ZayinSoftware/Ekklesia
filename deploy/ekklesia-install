@@ -286,13 +286,20 @@ without_lock() {
 
 # --- Fault injection (tests only) ----------------------------------------------------------------
 
-# Kills the installer, and the subshell it is reached from when that is not the installer itself (a
-# write fed through a pipe), so nothing after the point runs.
+# Kills the installer, and the subshells it is reached from when that is not the installer itself (a
+# write fed through a pipe, a step that may fail), so nothing after the point runs.
 fault_point() {
-  local step="$1" point="$2"
+  local step="$1" point="$2" name value shell="$BASHPID" shells=()
   if [[ -n "${EKKLESIA_INSTALL_FAULT:-}" && "$EKKLESIA_INSTALL_FAULT" == "${step}:${point}" ]]; then
     printf 'ekklesia-install: fault injected at %s:%s\n' "$step" "$point" >&2
-    kill -KILL "$$" "$BASHPID"
+    # Every shell of this run, from it down to this subshell, which can kill nothing once it is gone itself:
+    # one that was left would go on by itself.
+    while ((shell != $$ && shell > 1)); do
+      shells=("$shell" "${shells[@]}")
+      while read -r name value _; do [[ "$name" != PPid: ]] || break; done <"/proc/${shell}/status"
+      shell="$value"
+    done
+    kill -KILL "$$" "${shells[@]}"
   fi
 }
 
@@ -9610,6 +9617,7 @@ record_content() {
 # restored; such a step is verified and recorded exactly as the install run's own act's would be.
 run_step() {
   local step="$1" description="$2" act="${3:-act_${1//-/_}}" inputs recorded total="${step_total:-${#STEPS[@]}}"
+  ((!update_trying)) || update_still_wanted
   current_step="$step"
   step_number=$((step_number + 1))
   inputs="$("inputs_${step//-/_}")"
@@ -9620,9 +9628,10 @@ run_step() {
     return 0
   fi
   say "==> [${step_number}/${total}] ${step}: ${description}"
-  # An upgrade's journal marks the first step that can write to PostgreSQL before it runs: from there,
-  # a rollback restores the restore point (ADR 0102 §5).
-  if ((upgrading)) && [[ " ${UPGRADE_DATABASE_STEPS[*]} " == *" ${step} "* && "$(recorded_upgrade step)" != database ]]; then
+  # The journal of an upgrade without a trial marks the first step that can write to PostgreSQL before it
+  # runs: from there, a rollback restores the restore point (ADR 0102 §5).
+  if ((upgrading)) && ! update_by_trial &&
+    [[ " ${UPGRADE_DATABASE_STEPS[*]} " == *" ${step} "* && "$(recorded_upgrade step)" != database ]]; then
     upgrade_journal_set step database
   fi
   fault_point "$step" before
@@ -9635,6 +9644,10 @@ run_step() {
   "verify_${step//-/_}" || die "${step}: the result could not be verified (see above)."
   # Docker's work is on the disk too before it is recorded as done.
   sync
+  # What an update on trial has started isn't every service yet: the services step is done once it stays.
+  if ((update_trying)) && [[ "$step" == services ]]; then
+    return 0
+  fi
   mark_step "$step" "$inputs"
   write_record
 }
@@ -10003,8 +10016,9 @@ remove_run_files() {
   # (status 0 here, or above 128) that can't be said.
   if ((docker_at_work && status > 0 && status <= 128)); then docker_work_done "$(docker_work_file)"; fi
   # An upgrade's target installer that stopped says what goes on with it, whatever stopped it.
-  if ((upgrading && status != 0)); then upgrade_stopped_note; fi
+  if ((upgrading && !update_trying && status != 0)); then upgrade_stopped_note; fi
   if ((rolling_back && status != 0)) && rollback_begun; then rollback_stopped_note; fi
+  if ((rolling_back && status != 0)) && update_by_trial; then update_stuck; fi
 }
 
 # The Node image deploy/Dockerfile pins by digest (its first stage's); status 1 unless it names one.
@@ -10236,6 +10250,11 @@ release_history() {
 
 verify_composition() {
   local files_version
+  # An update's own release was verified before anything stopped, and its journal says as which.
+  if ((upgrading)) && update_by_trial; then
+    update_composition
+    return 0
+  fi
   files_version="$(checkout_version)" || die "the checkout's package.json states no version."
   if [[ "$composition_kind" == development ]]; then
     [[ "$files_version" == *-development ]] ||
@@ -10288,6 +10307,7 @@ verify_release_on_github() {
   if [[ "$release_prerelease" == true && "${answers[PRERELEASE]}" != yes ]]; then
     die "release ${tag} is a prerelease, as its signed release manifest says: installing it needs PRERELEASE=yes; nothing was made."
   fi
+  release_update="$(grep '^update' <<<"$verified")" || true
   release_manifest_sha256="$(field_of "$verified" manifest-sha256)"
   [[ "$release_manifest_sha256" =~ ^[0-9a-f]{64}$ ]] || die "release ${tag}'s manifest digest is missing; nothing was made."
   release_base="$(field_of "$verified" base)"
@@ -10726,6 +10746,8 @@ verify_target=0
 verify_into=""
 verify_incoming=""
 release_verified=""
+# What the release verified states about being updated to (ADR 0152 §14), as release_check's lines.
+release_update=""
 trust_directory=""
 release_base=""
 checked=""
@@ -13023,6 +13045,7 @@ act_migrations() {
   compose run --rm --no-deps -T migrations node core/dist/cli/apply-migrations.js \
     >"$state_directory/logs/migrations.log" 2>&1 || {
     tail -n 20 -- "$state_directory/logs/migrations.log" >&2
+    ((!update_trying)) || update_because MIGRATIONS
     die "the migrations could not be applied."
   }
 }
@@ -13085,6 +13108,10 @@ verify_superuser_password() {
 inputs_services() { { inputs_compose; inputs_image; } | digest_of; }
 
 act_services() {
+  if ((update_trying)); then
+    update_start_services
+    return 0
+  fi
   if [[ "${answers[PROXY]}" == tunnel ]]; then
     act_tunnel_services
     return 0
@@ -13093,7 +13120,11 @@ act_services() {
 }
 
 verify_services() {
-  healthy api audit postgres object-storage &&
+  if ((update_trying)); then
+    update_services_ready
+    return
+  fi
+  update_stopped_runs && healthy api audit postgres object-storage &&
     { [[ "${answers[PROXY]}" != other && "${answers[PROXY]}" != caddy ]] || healthy routing; } &&
     { ! managed_dns || dns_token_running; } &&
     { ! announced || healthy announce; } &&
@@ -19588,6 +19619,13 @@ quiesce_writers() {
   fi
   release_anchors_lock
   quiesced_anchors="$anchors_uploaded"
+  # The old version has sealed for the last time, and what it sealed is off this host: from here until an
+  # update is decided or undone, nothing answers and nothing seals (ADR 0152 §5 step 2).
+  if [[ "$backup_kind" == upgrade ]] && update_by_trial; then
+    update_stop_others
+    module_close_door
+    fault_point update closed
+  fi
 }
 
 # checkpoint_file_check <file> [<public key file>]: a copy of the checkpoint file, read with Core's own
@@ -19682,6 +19720,10 @@ quiesced_audit_covered() {
 start_quiesced_writers() {
   local file stopped restarting service
   file="$(quiesced_file)"
+  # An update whose restore point did not come about: nothing is on trial, so they answer again.
+  if update_by_trial && [[ "$(recorded_upgrade step)" == restore-point && -e "$(module_door_file)" ]]; then
+    module_open_door
+  fi
   stopped=" $(marker_get "$file" stopped) "
   restarting=" $(marker_get "$file" restarting) "
   for service in audit api; do
@@ -24849,6 +24891,10 @@ doctor_refusal_note=""
 
 act_doctor() {
   local waited=0 output status=0 gate="$DOCTOR_GATE"
+  if ((update_trying)); then
+    update_doctor
+    return 0
+  fi
   # An upgrade ends only with the audit's and the event log's protections as the new release has them.
   ((!upgrading)) || gate+=",audit.capture,events.log"
   # The worker writes its first checkpoint shortly after it starts; Doctor's audit checks read it.
@@ -25161,84 +25207,88 @@ install_run() {
   fi
   ((!upgrading)) || upgrade_switch
   step_number=0
-  local step storage_summary
+  local step
   first_install=0
   [[ -n "$(step_recorded_inputs doctor 2>/dev/null || true)" ]] || first_install=1
-  for step in "${STEPS[@]}"; do
-    case "$step" in
-    directories)
-      run_step "$step" "creating ${etc_directory} and ${state_directory}"
-      write_first_use
-      claim_hostnames
-      keep_release_verification
-      ;;
-    image) run_step "$step" "the development image" ;;
-    modules) run_step "$step" "first modules ($((${#module_pins[@]})) pinned), verified by the image's own verifier" ;;
-    tls) run_step "$step" "the installation-private CA and server certificates (init-tls.sh)" ;;
-    secrets) run_step "$step" "credentials and env files (gen-secrets.sh), generated once" ;;
-    audit-key) run_step "$step" "the audit signing key (create-audit-key.sh)" ;;
-    compose) run_step "$step" "Compose files, settings, resource limits and labels" ;;
-    data-services) run_step "$step" "starting postgres and object storage" ;;
-    cluster-isolation) run_step "$step" "connections limited to the installation's database (isolate-cluster.sh)" ;;
-    provision) run_step "$step" "the owner, runtime, sealer and backup roles (provision-database.sh)" ;;
-    migrations) run_step "$step" "planning, confirming and applying migrations" ;;
-    superuser-password) run_step "$step" "removing the superuser's network password (remove-superuser-password.sh)" ;;
-    services) run_step "$step" "starting every service" ;;
-    ingress) run_step "$step" "$(ingress_description)" ;;
-    backup-destination)
-      if [[ "${answers[BACKUP_SHARE]}" == later ]]; then
-        run_step "$step" "none yet (BACKUP_SHARE=later)"
-      else
-        run_step "$step" "mounting ${answers[BACKUP_SHARE]} over SMB 3 with encryption required"
-      fi
-      ;;
-    backup-service) run_step "$step" "$([[ "${answers[BACKUP_SHARE]}" == later ]] && echo "none yet (BACKUP_SHARE=later)" || echo "the backup service: append-only, private repositories, TLS from its own CA")" ;;
-    backup-repositories)
-      if [[ "${answers[BACKUP_SHARE]}" == later ]]; then
-        run_step "$step" "none yet (BACKUP_SHARE=later)"
-      elif [[ -n "$(backup_takeover_run)" ]]; then
-        run_step "$step" "run $(backup_takeover_run)'s data and anchors repositories, taken over: this host's unattended keys added with R and R′"
-      elif compromise_takeover && [[ -z "$(recorded_repository computer)" ]]; then
-        run_step "$step" "NEW data and anchors repositories under ${answers[BACKUP_COMPUTER]}, with their unattended keys: never run $(recorded_restore run)'s, under $(recorded_restore computer), which the compromised host could open"
-      else
-        run_step "$step" "the data and anchors repositories, with their unattended keys"
-      fi
-      ;;
-    backup-job) run_step "$step" "$([[ "${answers[BACKUP_SHARE]}" == later ]] && echo "none yet (BACKUP_SHARE=later)" || echo "the backup job: object storage's read-only backup identity, and restic for the job")" ;;
-    backup-schedule) run_step "$step" "$([[ "${answers[BACKUP_SHARE]}" == later ]] && echo "none yet (BACKUP_SHARE=later)" || echo "the nightly backup's timer, at ${answers[BACKUP_TIME]} this host's local time")" ;;
-    module-requests) run_step "$step" "$(module_requests_description)" ;;
-    doctor)
-      # Not a step: reported, never required, and never recorded as done.
-      current_step=""
-      say "==> storage encryption: inspecting the storage under each location (reported, never required)"
-      inspect_and_report_storage_encryption
-      write_record
-      storage_summary="$(rendered_value summary "$(storage_encryption_rendered || true)" || true)"
-      say "    Storage encryption: ${storage_summary//-/ }, as inspected at $(head -n 1 -- "$(storage_inspection_file)" | cut -d ' ' -f 2). Doctor shows each location."
-      run_step "$step" "Doctor"
-      ;;
-    owner)
-      if compromise_owner_due; then
-        run_step "$step" "the owner's new password, set at the terminal (reset-owner-password.js --reason compromise), once Doctor's required checks have passed and before anything is published"
-      else
-        run_step "$step" "the initial owner (create-initial-owner.js), once Doctor's required checks have passed"
-      fi
-      ;;
-    backup-recovery) run_step "$step" "$([[ "${answers[BACKUP_SHARE]}" == later ]] && echo "none yet (BACKUP_SHARE=later)" || echo "the recovery kit and the keys repository, at a terminal")" ;;
-    tunnel) run_step "$step" "$(tunnel_step_description)" ;;
-    publish)
-      refuse_compromise_unwhole "Nothing is published"
-      if ((owner_pending)); then
-        skip_step "$step" "not yet: nothing is published before the initial owner exists"
-      elif [[ -n "$tunnel_closed" ]]; then
-        skip_step "$step" "nothing: the tunnel is closed here (ekklesia-install tunnel-provision reopens it)"
-      else
-        run_step "$step" "$(publish_step_description)"
-      fi
-      ;;
-    esac
-  done
+  for step in "${STEPS[@]}"; do install_step "$step"; done
   current_step=""
+}
+
+# install_step <step>: one of an install run's steps, as it says what it does.
+install_step() {
+  local step="$1" storage_summary
+  case "$step" in
+  directories)
+    run_step "$step" "creating ${etc_directory} and ${state_directory}"
+    write_first_use
+    claim_hostnames
+    keep_release_verification
+    ;;
+  image) run_step "$step" "the development image" ;;
+  modules) run_step "$step" "first modules ($((${#module_pins[@]})) pinned), verified by the image's own verifier" ;;
+  tls) run_step "$step" "the installation-private CA and server certificates (init-tls.sh)" ;;
+  secrets) run_step "$step" "credentials and env files (gen-secrets.sh), generated once" ;;
+  audit-key) run_step "$step" "the audit signing key (create-audit-key.sh)" ;;
+  compose) run_step "$step" "Compose files, settings, resource limits and labels" ;;
+  data-services) run_step "$step" "starting postgres and object storage" ;;
+  cluster-isolation) run_step "$step" "connections limited to the installation's database (isolate-cluster.sh)" ;;
+  provision) run_step "$step" "the owner, runtime, sealer and backup roles (provision-database.sh)" ;;
+  migrations) run_step "$step" "planning, confirming and applying migrations" ;;
+  superuser-password) run_step "$step" "removing the superuser's network password (remove-superuser-password.sh)" ;;
+  services) run_step "$step" "starting every service" ;;
+  ingress) run_step "$step" "$(ingress_description)" ;;
+  backup-destination)
+    if [[ "${answers[BACKUP_SHARE]}" == later ]]; then
+      run_step "$step" "none yet (BACKUP_SHARE=later)"
+    else
+      run_step "$step" "mounting ${answers[BACKUP_SHARE]} over SMB 3 with encryption required"
+    fi
+    ;;
+  backup-service) run_step "$step" "$([[ "${answers[BACKUP_SHARE]}" == later ]] && echo "none yet (BACKUP_SHARE=later)" || echo "the backup service: append-only, private repositories, TLS from its own CA")" ;;
+  backup-repositories)
+    if [[ "${answers[BACKUP_SHARE]}" == later ]]; then
+      run_step "$step" "none yet (BACKUP_SHARE=later)"
+    elif [[ -n "$(backup_takeover_run)" ]]; then
+      run_step "$step" "run $(backup_takeover_run)'s data and anchors repositories, taken over: this host's unattended keys added with R and R′"
+    elif compromise_takeover && [[ -z "$(recorded_repository computer)" ]]; then
+      run_step "$step" "NEW data and anchors repositories under ${answers[BACKUP_COMPUTER]}, with their unattended keys: never run $(recorded_restore run)'s, under $(recorded_restore computer), which the compromised host could open"
+    else
+      run_step "$step" "the data and anchors repositories, with their unattended keys"
+    fi
+    ;;
+  backup-job) run_step "$step" "$([[ "${answers[BACKUP_SHARE]}" == later ]] && echo "none yet (BACKUP_SHARE=later)" || echo "the backup job: object storage's read-only backup identity, and restic for the job")" ;;
+  backup-schedule) run_step "$step" "$([[ "${answers[BACKUP_SHARE]}" == later ]] && echo "none yet (BACKUP_SHARE=later)" || echo "the nightly backup's timer, at ${answers[BACKUP_TIME]} this host's local time")" ;;
+  module-requests) run_step "$step" "$(module_requests_description)" ;;
+  doctor)
+    # Not a step: reported, never required, and never recorded as done.
+    current_step=""
+    say "==> storage encryption: inspecting the storage under each location (reported, never required)"
+    inspect_and_report_storage_encryption
+    write_record
+    storage_summary="$(rendered_value summary "$(storage_encryption_rendered || true)" || true)"
+    say "    Storage encryption: ${storage_summary//-/ }, as inspected at $(head -n 1 -- "$(storage_inspection_file)" | cut -d ' ' -f 2). Doctor shows each location."
+    run_step "$step" "Doctor"
+    ;;
+  owner)
+    if compromise_owner_due; then
+      run_step "$step" "the owner's new password, set at the terminal (reset-owner-password.js --reason compromise), once Doctor's required checks have passed and before anything is published"
+    else
+      run_step "$step" "the initial owner (create-initial-owner.js), once Doctor's required checks have passed"
+    fi
+    ;;
+  backup-recovery) run_step "$step" "$([[ "${answers[BACKUP_SHARE]}" == later ]] && echo "none yet (BACKUP_SHARE=later)" || echo "the recovery kit and the keys repository, at a terminal")" ;;
+  tunnel) run_step "$step" "$(tunnel_step_description)" ;;
+  publish)
+    refuse_compromise_unwhole "Nothing is published"
+    if ((owner_pending)); then
+      skip_step "$step" "not yet: nothing is published before the initial owner exists"
+    elif [[ -n "$tunnel_closed" ]]; then
+      skip_step "$step" "nothing: the tunnel is closed here (ekklesia-install tunnel-provision reopens it)"
+    else
+      run_step "$step" "$(publish_step_description)"
+    fi
+    ;;
+  esac
 }
 
 # install_finish: what an install run does once its steps are done, and what it says.
@@ -26943,6 +26993,12 @@ upgrade_checks() {
     upgrade_checked+=("The backup service runs, and both backup repositories open with this host's keys, as the ones this installation recorded.")
   fi
   upgrade_backup_room
+  [[ "$update_way" == trial ]] || return 0
+  if blocked="$(update_copy_room)"; then
+    upgrade_checked+=("This host has room for a copy of the database and the configuration, to put them back from if the upgrade doesn't work.")
+  else
+    upgrade_check_blocked+=("${blocked^}. Then plan again.")
+  fi
 }
 
 # size_words <KiB>: a size in plain words, in GiB to a tenth from 1 GiB on, in MiB below that.
@@ -27013,6 +27069,18 @@ upgrade_plan_report() {
   say "  1. It checks release ${release_version}'s tag out into ${state_directory}/releases/${release_version},"
   say "     and checks every installed module and the database's migration plan again, with the image"
   say "     this plan built beside the one running. Everything keeps running."
+  if [[ "$update_way" == trial ]]; then
+    say "  2. It stops the Dashboard and its API, takes a restore point (a backup of everything,"
+    say "     checked), and copies the database and the configuration on this host. From here until"
+    say "     step 3 ends, the Dashboard is unavailable, and displays show their offline state."
+    say "  3. It starts release ${release_version}, applies its database migrations (which you confirm with"
+    say "     the upgrade), and checks the installation, before it answers anybody."
+    say "If anything fails until then, or this host restarts, release ${installed_version} is put back exactly as"
+    say "it was, by itself. Once release ${release_version} answers, the upgrade stays, and the installation's"
+    say "installer is the one checked out in step 1."
+    upgrade_plan_end
+    return 0
+  fi
   say "  2. It stops the Dashboard and its API, and takes a restore point: a backup of everything,"
   say "     checked. From here until step 3 ends, the Dashboard is unavailable, and displays show"
   say "     their offline state."
@@ -27024,6 +27092,11 @@ upgrade_plan_report() {
   say "the database, a rollback only starts release ${installed_version} again. After that, it restores"
   say "the restore point, losing every change made since it was taken: you choose it, at a terminal,"
   say "and it never happens by itself."
+  upgrade_plan_end
+}
+
+# upgrade_plan_end: whether the upgrade is ready, and what runs it.
+upgrade_plan_end() {
   say ""
   if ((${#upgrade_blocked[@]} + ${#upgrade_check_blocked[@]} > 0)); then
     say "Not ready to upgrade: do what is marked ✗ above first, then plan again."
@@ -27047,7 +27120,7 @@ upgrade_command_words() {
 command_upgrade() {
   local installed_kind how version
   require_root
-  take_lock
+  update_take_lock
   set_installation_id "$(installation_id)"
   [[ -n "$install_id" ]] && owned_directory "$etc_directory" ||
     die "no installation named ${instance} under ${etc_root}; there is nothing to upgrade."
@@ -27062,6 +27135,10 @@ command_upgrade() {
   [[ "$installed_kind" == release ]] ||
     die "instance ${instance} is a development installation: upgrading one, to a newer commit of its repository, comes with a later slice of ADR 0102 §5. Nothing was changed."
   composition_kind=release
+  if ((update_trying)); then
+    update_trial_run
+    return 0
+  fi
   # An upgrade under way goes on, wherever it stopped; only one whose restore point was interrupted
   # starts over, here, with its plan.
   if upgrade_under_way; then
@@ -27118,6 +27195,7 @@ command_upgrade() {
     die "release ${release_version}'s files state no version; nothing was changed."
   [[ "$version" == "$release_version" ]] ||
     die "release ${release_version}'s files state version ${version}; nothing was changed."
+  update_choose_way "$release_work/target"
   # Steps 2 and 3: the target's image beside the running one, and the checks with it.
   upgrade_image
   upgrade_checks
@@ -27202,6 +27280,9 @@ refuse_upgrading_instance() {
   refuse_changing_modules
   ((!rolling_back)) || return 0
   upgrade_under_way || return 0
+  if update_by_trial; then
+    die "instance ${instance} is being updated, and nothing else starts or changes it until that ends: this command was refused, and nothing was changed. It is $(upgrade_status_words)."
+  fi
   if rollback_begun; then
     die "instance ${instance}'s upgrade from release $(recorded_upgrade from) to release $(recorded_upgrade to) is being rolled back, and nothing else starts or changes it until the rollback ends: this command was refused, and nothing was changed. Run the rollback again to finish it: $(rollback_next_command)."
   fi
@@ -27216,6 +27297,23 @@ upgrade_status_words() {
   if rollback_begun; then
     printf 'being rolled back to release %s (%s), from restore point run %s, since %s. To finish it: %s' \
       "$(recorded_upgrade from)" "$(rollback_way_words)" "$(recorded_upgrade run)" "$(recorded_upgrade rollback)" "$(rollback_next_command)"
+    return 0
+  fi
+  if update_by_trial; then
+    if [[ -n "$(recorded_upgrade undone)" ]]; then
+      printf 'release %s is being put back%s' "$(recorded_upgrade from)" \
+        "$([[ -z "$(recorded_upgrade stuck)" ]] || printf ', which has not worked yet: nothing was deleted')"
+    else
+      case "$(recorded_upgrade step)" in
+      restore-point) printf 'its restore point is being taken, and the Dashboard and its API may be stopped; nothing is changed yet' ;;
+      copying) printf 'the database is being copied on this host; nothing is changed yet' ;;
+      trial) printf 'release %s is being tried, and answers nobody yet' "$to" ;;
+      decided) printf 'release %s stays, and answers in a moment' "$to" ;;
+      finishing) printf 'release %s runs, and what follows the update is not finished yet' "$to" ;;
+      *) printf 'its journal (%s) is damaged' "$(upgrade_journal_file)" ;;
+      esac
+    fi
+    printf '. This host goes on with it by itself when it starts and every hour, or at once with: %s' "$(upgrade_next_command)"
     return 0
   fi
   case "$(recorded_upgrade step)" in
@@ -27292,7 +27390,12 @@ upgrade_keep_target() {
 # upgrade_begin: the upgrade, once confirmed, from its journal to the hand-over (ADR 0102 §5 steps 4
 # and 5).
 upgrade_begin() {
-  local reason next
+  local reason next failed=""
+  if [[ "$update_way" == trial ]]; then
+    update_images "$release_work/target"
+    failed="$(module_doctor)" ||
+      die "Doctor could not say how the installation is now, so the upgrade does not begin; nothing was changed."
+  fi
   {
     printf 'from=%s\nfrom-revision=%s\nfrom-manifest-sha256=%s\nfrom-installed-as-prerelease=%s\n' \
       "$installed_version" "$installed_revision" "$(recorded_composition manifest-sha256)" \
@@ -27300,9 +27403,11 @@ upgrade_begin() {
     printf 'to=%s\nto-revision=%s\nto-prerelease=%s\nmigrations=%s\n' "$release_version" "$source_revision" \
       "${release_prerelease:-false}" "$upgrade_migrations"
     printf 'started=%s\nstep=restore-point\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    [[ "$update_way" != trial ]] || printf 'way=trial\nto-manifest-sha256=%s\nfailed=%s\n' "$release_manifest_sha256" "$failed"
   } | write_file "$(upgrade_journal_file)" 600 root:root
   [[ -z "$upgrade_answers_file" ]] || write_file "$(upgrade_answers_copy)" 600 root:root <"$upgrade_answers_file"
   upgrade_keep_target
+  [[ "$update_way" != trial ]] || update_run
   say ""
   say "==> Upgrading instance ${instance} to release ${release_version}: the restore point. The Dashboard and its API stop now."
   backup_now upgrade
@@ -27323,13 +27428,23 @@ upgrade_begin() {
 
 # upgrade_journal_check: the journal names where its upgrade stands, and a rollback's way if one began.
 upgrade_journal_check() {
-  local step from_revision to_revision
+  local step from_revision to_revision steps="restore-point|install|database"
   step="$(recorded_upgrade step)"
   from_revision="$(recorded_upgrade from-revision)" to_revision="$(recorded_upgrade to-revision)"
-  [[ "$step" =~ ^(restore-point|install|database)$ && "$from_revision" =~ ^[0-9a-f]{40}$ &&
+  if update_by_trial; then
+    # Undone, it may be at any step with no restore point yet.
+    steps="restore-point|copying|trial|undoing|restored|decided|finishing"
+    [[ ! "$step" =~ ^(copying|trial|undoing|decided)$ || "$(recorded_upgrade copy)" =~ ^[0-9a-f]{8}$ ]] || step=damaged
+    [[ ! "$step" =~ ^(trial|undoing)$ ||
+      ("$(recorded_upgrade copy-database)" =~ ^[0-9a-f]{64}$ && "$(recorded_upgrade copy-settings)" == sha256:* &&
+        -n "$(recorded_upgrade copy-cluster)") ]] || step=damaged
+    [[ "$(recorded_upgrade to-manifest-sha256)" =~ ^[0-9a-f]{64}$ ]] || step=damaged
+  fi
+  [[ "$step" =~ ^(${steps})$ && "$from_revision" =~ ^[0-9a-f]{40}$ &&
     "$to_revision" =~ ^[0-9a-f]{40}$ && "$from_revision" != "$to_revision" ]] &&
     valid_answer RELEASE "$(recorded_upgrade from)" >/dev/null && valid_answer RELEASE "$(recorded_upgrade to)" >/dev/null &&
-    [[ "$step" == restore-point || "$(recorded_upgrade run)" =~ $RESTORE_RUN_PATTERN ]] &&
+    [[ "$step" == restore-point || "$(recorded_upgrade run)" =~ $RESTORE_RUN_PATTERN ||
+      ("$step" == restored && -z "$(recorded_upgrade run)") ]] &&
     [[ -n "$(recorded_upgrade started)" ]] &&
     { ! rollback_begun || [[ "$(recorded_upgrade rollback-way)" =~ ^(restart|in-place)$ ]]; } ||
     die "instance ${instance}'s upgrade journal ($(upgrade_journal_file)) is damaged, so where its upgrade stands is not known; nothing was changed."
@@ -27347,6 +27462,7 @@ upgrade_resume() {
   from_revision="$(recorded_upgrade from-revision)" to_revision="$(recorded_upgrade to-revision)"
   [[ -z "$upgrade_to" || "$upgrade_to" == "$to" ]] ||
     die "instance ${instance} is being upgraded to release ${to}: --to may name only that release. Nothing was changed."
+  ! update_by_trial || update_resume
   source_revision="$(installer_revision)" || exit 1
   if [[ "$source_revision" == "$to_revision" ]]; then
     [[ "$step" != restore-point ]] ||
@@ -27426,6 +27542,10 @@ upgrade_hand_off() {
 # the upgrade's answers file when it was given one. This run's files are removed, and the instance's
 # lock let go, first: the target's installer takes it again.
 upgrade_exec() {
+  if update_by_trial; then
+    say "==> Release $(recorded_upgrade to) stays. Its installer does the rest: ${1}/deploy/ekklesia-install"
+    update_exec "${1}/deploy/ekklesia-install"
+  fi
   local -a options=(--instance "$instance")
   [[ ! -f "$(upgrade_answers_copy)" ]] || options+=(--answers "$(upgrade_answers_copy)")
   ((!claims_old_off)) || options+=(--old-server-off)
@@ -27462,6 +27582,11 @@ upgrade_target_run() {
 
 # upgrade_stopped_note: after a refusal or a failure of the target's install run.
 upgrade_stopped_note() {
+  if update_by_trial; then
+    printf 'ekklesia-install: release %s runs, but what follows the update of instance %s is not finished. This host tries again by itself every hour. Once what is said above is put right, it can be done at once: %s\n' \
+      "$(recorded_upgrade to)" "$instance" "$(upgrade_next_command)" >&2
+    return 0
+  fi
   printf 'ekklesia-install: the upgrade of instance %s to release %s has not ended (ekklesia-install status says where it stands). Once what is said above is put right, run it again to go on: %s\n' \
     "$instance" "$(recorded_upgrade to)" "$(upgrade_next_command)" >&2
   ! rollback_possible ||
@@ -27497,7 +27622,7 @@ image_id() { docker image inspect --format '{{.Id}}' "$1" 2>/dev/null; }
 # removed. What it needs is checked before anything is changed, and each part is done only if it is
 # not yet, so a run that goes on finishes a switch that was interrupted.
 upgrade_switch() {
-  local from from_revision to_tag current switched=0
+  local from from_revision to_tag current older switched=0
   from="$(recorded_upgrade from)" from_revision="$(recorded_upgrade from-revision)"
   to_tag="$(upgrade_image_tag)"
   if [[ "$(recorded_composition revision)" != "$source_revision" ]]; then
@@ -27512,16 +27637,19 @@ upgrade_switch() {
       die "the image ${image_tag} is neither release ${from}'s nor release ${release_version}'s; nothing more was changed. ekklesia-install status says where the upgrade stands."
     fi
     if ((!switched)); then
+      # The one an update kept before this, until the next (upgrade_finish).
+      older="$(image_id "$(previous_image_tag)")" || older=""
       docker tag "$image_tag" "$(previous_image_tag)" >/dev/null &&
         image_is "$(previous_image_tag)" "$from" "$from_revision" ||
         die "release ${from}'s image could not be kept as $(previous_image_tag); nothing more was changed."
+      [[ -z "$older" || "$older" == "$(image_id "$(previous_image_tag)")" ]] || docker image rm "$older" >/dev/null 2>&1 || true
       fault_point upgrade-switch previous
       docker tag "$to_tag" "$image_tag" >/dev/null ||
         die "release ${release_version}'s image could not be tagged as ${image_tag}; nothing more was changed."
       fault_point upgrade-switch tagged
     fi
     composition_content | write_file "$(composition_file)" 600 root:root
-    say "    Release ${release_version}'s image is now ${image_tag}; release ${from}'s is kept as $(previous_image_tag) until the upgrade ends."
+    say "    Release ${release_version}'s image is now ${image_tag}; release ${from}'s is kept as $(previous_image_tag)$(update_by_trial || printf ' until the upgrade ends')."
   fi
   current="$(image_id "$to_tag")" || return 0
   # The tag alone: the same image is the installation's own.
@@ -27536,6 +27664,7 @@ upgrade_migrations_confirmed() {
   local now confirmed
   now="$(printf '%s\n' "$1" | upgrade_migrations_of)"
   confirmed="$(recorded_upgrade migrations)"
+  [[ "$now" == "$confirmed" ]] || ((!update_trying)) || update_because MIGRATIONS
   [[ "$now" == "$confirmed" ]] ||
     die "the migrations release ${release_version} would apply now are not the ones shown when the upgrade was confirmed (${confirmed%% *} then, ${now%% *} now), so none was applied, and the upgrade stops here. ekklesia-install status says where it stands."
 }
@@ -27556,11 +27685,12 @@ upgrade_finish() {
   fi
   write_saved_answers
   write_record
-  if docker image inspect "$(previous_image_tag)" >/dev/null 2>&1; then
+  # After an update on trial the image before it stays until the next one (ADR 0152 §5 step 9).
+  if ! update_by_trial && docker image inspect "$(previous_image_tag)" >/dev/null 2>&1; then
     docker image rm "$(previous_image_tag)" >/dev/null 2>&1 ||
       note "release ${from}'s image could not be removed; once nothing uses it, remove it with: docker image rm $(previous_image_tag)"
   fi
-  rm -f -- "$(quiesced_file)" "$(upgrade_answers_copy)"
+  rm -f -- "$(quiesced_file)" "$(upgrade_answers_copy)" "$(update_trial_lock_file)"
   for kept in "$state_directory/releases/"* "$state_directory/releases/".*.incoming; do
     [[ -e "$kept" && "$kept" != "$(kept_release_directory "$to")" ]] || continue
     rm -rf -- "$kept"
@@ -27596,7 +27726,7 @@ upgrade_finish() {
 # this server and answered; and the working places, logs and journals of the installer itself, the running
 # one's checkout among them. Everything else there goes back, also what this release has no name for.
 # tests/installer-update-copy.test.ts holds every name the installer uses there to one or the other.
-readonly -a UPDATE_STAYS=(upgrade upgrade.answers upgrade-copy releases logs quiesced backup-status
+readonly -a UPDATE_STAYS=(upgrade upgrade.answers upgrade-copy upgrade-trial.lock releases logs quiesced backup-status
   backup-staging backup-check backup-prune backup-keys anchors-staging anchors.lock build-context build-dns
   module-staging module-packages module-offers module-requests setup claims claims-server claims-waiting
   claims.lock start maintenance managed-proxy)
@@ -27696,6 +27826,9 @@ update_copy_make() {
   upgrade_journal_set copy "$(openssl rand -hex 4)" step copying
   fault_point update-copy named
   volume="$(update_copy_volume)"
+  install -d -m 700 -o root -g root -- "$directory" "$directory/state"
+  update_session_take "$directory/session"
+  update_began
   compose stop --timeout "$UPDATE_POSTGRES_STOP_SECONDS" postgres >/dev/null 2>&1 || true
   [[ "$(writer_state postgres)" == stopped ]] || die "PostgreSQL could not be stopped, so its data was not copied."
   update_volume_free "$live" || die "PostgreSQL's container could not be removed, so its data was not copied."
@@ -27707,7 +27840,6 @@ update_copy_make() {
     die "the volume ${volume}, for the copy of the database, could not be made."
   in_place_volume_copy "$live" "$volume" || die "the database's volume could not be copied whole."
   fault_point update-copy database
-  install -d -m 700 -o root -g root -- "$directory" "$directory/state"
   list="$(update_settings_of "$state_directory")" && [[ -n "$list" ]] && mapfile -t names <<<"$list" ||
     die "what ${state_directory} holds could not be listed, so it was not copied."
   cp -a -- "$etc_directory" "$directory/etc" && (cd -- "$state_directory" && cp -a -- "${names[@]}" "$directory/state/") &&
@@ -27716,9 +27848,25 @@ update_copy_make() {
   settings="$(update_settings_digest "$etc_directory" "$state_directory")" &&
     [[ "$settings" == "$(update_settings_digest "$directory/etc" "$directory/state")" ]] ||
     die "the copy of the installation's configuration and records is not what it was copied from."
+  # Synced with the journal's line, which only counts with it.
+  update_note_containers "$(update_containers_file)" && sync -- "$(update_containers_file)" "$directory" ||
+    die "which containers of the installation run could not be written down."
   fault_point update-copy copied
   upgrade_journal_set copy-database "$volume_copied" copy-cluster "$cluster" copy-settings "$settings" step trial
   fault_point update-copy good
+}
+
+# update_session_take <file>: the cookie of somebody who is signed in, as their browser holds it, for the new
+# release to know them by (update_session_kept); empty when nobody is. It is a way in, as the database it was
+# made from is, so it lies and goes with that one's copy, and is never said.
+update_session_take() {
+  local cookie
+  cookie="$(compose run --rm --no-deps -T migrate node core/dist/cli/kept-session.js take 2>/dev/null)" &&
+    [[ -z "$cookie" || "$cookie" =~ ^[A-Za-z0-9._-]+=[A-Za-z0-9._%-]+$ ]] || {
+    update_because FAILED
+    die "whether somebody is signed in could not be read, so nothing was copied."
+  }
+  printf '%s' "$cookie" | write_file "$1" 600 root:root || die "${1} could not be written, so nothing was copied."
 }
 
 # update_copy_put_back: the database's volume, and the configuration and records, exactly as they were
@@ -27822,6 +27970,782 @@ update_copy_drop() {
   sync -- "$state_directory"
 }
 
+# --- An update on trial: tried, then kept or undone (ADR 0152 §1, §4 to §8) ---------------------------
+# An upgrade to a release that says it can be undone from here (update_choose_way) is an update on trial;
+# its journal says so (`way=trial`). To any other release the upgrade goes as it always did, attended.
+#
+# **Who does what.** The installed release's installer stays in charge until the decision. It stops
+# everything, closes the door, makes both ways back, and then runs the new release's installer as its
+# child, with a time limit (update_try). That one only tries: it runs the steps of an install run that can
+# be taken back (UPDATE_TRIAL_STEPS), says by its exit status whether the new version is well, and decides
+# nothing. The installed release's installer then decides, by one line of the journal, or undoes.
+#
+# **The journal's steps:**
+#   restore-point   stopping, and the off-host restore point. Nothing is changed
+#   copying         the copy on this host is being made. Nothing is changed
+#   trial           the copy is good, and the new release is being tried
+#   undoing         the copy is being put back
+#   restored        everything is as it was; the installed release's own install run checks and starts it
+#   decided         the update stays: the copy goes, then the door opens
+#   finishing       it answers; the new release's own install run does what reaches outside this host
+# Until `decided`, whatever stops a run (a failure, a kill, a power cut) ends with the installed release;
+# from there on, with the new one. Each run reads the journal and does what is left, as often as it takes
+# (update_resume): `upgrade` at a terminal, and this host by itself, when it starts and every hour
+# (maintenance modules).
+#
+# **What a service says for itself.** No list of services is here, since the installed release's installer
+# may bring in one it has never heard of. In a release's Compose file:
+#   org.ekklesia.update-start: trial       starts while the release is on trial. One that doesn't say so
+#                                          isn't started before the decision
+#   org.ekklesia.update-stop: "1 60"       stops, and its container goes, before PostgreSQL is copied: first
+#                                          the lowest number, each waited for as many seconds. `api` and
+#                                          `audit` have stopped by then: the restore point stops them
+# And an undo removes every container of the installation that did not run when the copy was made.
+
+# An install run's steps that an update may run while it is on trial, because the copy or the installed
+# release's own install run takes them back...
+readonly -a UPDATE_TRIAL_STEPS=(directories image modules tls secrets audit-key compose data-services
+  cluster-isolation provision migrations superuser-password services doctor)
+# ... and those that wait for the decision: they reach outside the installation's own containers and files,
+# or need nobody to have decided yet. tests/installer-update-trial.test.ts holds every step to one of the two.
+readonly -a UPDATE_LATER_STEPS=(ingress tunnel backup-destination backup-service backup-repositories
+  backup-job backup-schedule module-requests owner backup-recovery publish)
+readonly UPDATE_START_LABEL=org.ekklesia.update-start
+readonly UPDATE_STOP_LABEL=org.ekklesia.update-stop
+
+# How long the new release is tried, and then waited for once it is told to end.
+readonly UPDATE_TRIAL_SECONDS=3600
+readonly UPDATE_KILL_SECONDS=30
+readonly UPDATE_END_SECONDS=120
+# How long the new release's services have to become ready behind the door.
+readonly UPDATE_START_SECONDS=300
+
+# 1 in the new release's installer while it tries; the process that waits for it.
+update_trying=0
+update_parent=""
+update_way=attended
+
+update_by_trial() { [[ "$(recorded_upgrade way)" == trial ]]; }
+update_decided() { [[ "$(recorded_upgrade step)" =~ ^(decided|finishing)$ ]]; }
+# What a trial leaves running holds this lock, whatever became of the installer that began it.
+update_trial_lock_file() { printf '%s/upgrade-trial.lock' "$state_directory"; }
+update_containers_file() { printf '%s/containers' "$(update_copy_directory)"; }
+
+# --- Which way an update goes ---
+
+# compose_image <Compose file> <service>: the image it names for that service.
+compose_image() {
+  SERVICE="$2" awk '
+    /^[^ #]/ { services = ($0 == "services:"); ours = 0 }
+    services && /^  [^ #]/ { ours = ($0 == "  " ENVIRON["SERVICE"] ":") }
+    ours && /^    image: / { print $2; exit }' "$1"
+}
+
+# update_choose_way <the release's checkout>: `trial`, when the release verified says that this version can
+# update to it and go back (ADR 0152 §14), or `attended`, with why in update_way_words.
+update_way_words=""
+update_choose_way() {
+  local name here there
+  update_way=attended update_way_words=""
+  if [[ "$(field_of "$release_update" update)" != stated ]]; then
+    update_way_words="it doesn't say what an update to it needs"
+  elif grep -q '^update-attended=' <<<"$release_update"; then
+    update_way_words="$(sed -n 's/^update-attended=//p' <<<"$release_update" | paste -sd ' ' -)"
+  elif ! grep -qxF "update-from=${installed_version}" <<<"$release_update"; then
+    update_way_words="it wasn't tried as an update from release ${installed_version}"
+  elif [[ ! -f "$(saved_answers_file)" ]]; then
+    update_way_words="the answers this installation was made with aren't kept here"
+  else
+    for name in postgres object-storage; do
+      here="$(compose_image "$checkout/deploy/compose.yaml" "$name")"
+      there="$(compose_image "$1/deploy/compose.yaml" "$name")"
+      [[ -n "$here" && -n "$there" ]] ||
+        die "which ${name} release ${installed_version} and release ${release_version} use could not be read; nothing was changed."
+      [[ "$here" == "$there" ]] || grep -qxF "update-opens=${name}" <<<"$release_update" ||
+        update_way_words="it brings another ${name}, and doesn't say that the one before opens what that one writes"
+      [[ "$name" != postgres || "${here%%[.@]*}" == "${there%%[.@]*}" ]] ||
+        update_way_words="it brings a new major version of PostgreSQL"
+    done
+  fi
+  [[ -n "$update_way_words" ]] || update_way=trial
+}
+
+# update_images <the release's checkout>: every image it names by digest, on this host's disk before anything
+# stops: a trial then waits for no registry.
+update_images() {
+  local image
+  while IFS= read -r image; do
+    docker_on_disk "$image" ||
+      die "the image ${image}, which release ${release_version} needs, could not be downloaded; nothing was changed."
+  done < <(sed -nE 's/^( *image:|FROM) +([^ ]+@sha256:[0-9a-f]{64})( .*)?$/\2/p' \
+    "$1"/deploy/compose*.yaml "$1/deploy/Dockerfile" | sort -u)
+}
+
+# --- The installed release's part ---
+
+# update_run: an update on trial, from its journal to its end, whichever it is. Never returns.
+update_run() {
+  local installer="${self_directory}/ekklesia-install"
+  update_stand_by
+  say ""
+  say "==> Updating instance ${instance} to release ${release_version}. The Dashboard and its API stop now."
+  module_attempt update_ways_back
+  if ((attempt_status == 0 && !update_stopping)); then
+    update_try
+    ((update_tried != 0 || update_stopping)) || module_attempt update_decide
+  fi
+  if update_decided; then
+    update_go_on
+  fi
+  ((!update_stopping)) || update_because STOPPED
+  update_because FAILED
+  # A run of its own undoes it, the same as after a power cut: there is one way back, not two.
+  trap '' INT
+  update_exec "$installer"
+}
+
+# update_exec <installer>: that installer goes on with the update, in this one's place, and with its lock: no
+# other run comes in between.
+update_exec() {
+  local -a options=(--instance "$instance" --holding "$lock_fd")
+  mapfile -t -O "${#options[@]}" options < <(upgrade_answers_options)
+  ((!claims_old_off)) || options+=(--old-server-off)
+  remove_run_files
+  release_work=""
+  exec <&"$operator_input" {operator_input}<&-
+  exec bash "$1" upgrade "${options[@]}"
+}
+
+# update_stand_by: from here the run doesn't depend on the terminal it was started at. One that is closed ends
+# nothing, and what is said is kept in the log, too. Asked to stop (Ctrl-C), the update is undone.
+update_stopping=0
+update_stand_by() {
+  local log="$state_directory/logs/update.log"
+  : >"$log"
+  exec > >(update_say "$log") 2>&1
+  trap '' HUP
+  trap 'update_stopping=1' INT TERM
+}
+update_say() {
+  local line
+  trap '' HUP INT TERM PIPE
+  [[ -z "$lock_fd" ]] || exec {lock_fd}>&-
+  while IFS= read -r line; do
+    printf '%s\n' "$line" >>"$1"
+    printf '%s\n' "$line" 2>/dev/null || true
+  done
+}
+
+# update_because <word>: why the update is undone, for its journal and history: the first word said stays.
+#   BACKUP       the restore point could not be made       COPY         the copy could not be made
+#   MIGRATIONS   the approved migrations did not apply     NOT_STARTED  the new version did not start
+#   NOT_WELL     it started, and Doctor finds what it did not before, or signed-in people were signed out
+#   TIME         it took too long                          STOPPED      somebody stopped it
+#   INTERRUPTED  the server restarted, or the run ended    FAILED       anything else
+update_because() {
+  [[ -n "$(recorded_upgrade reason)" ]] || upgrade_journal_set reason "$1"
+}
+# update_unwell <word> <why>: ends the new release's try.
+update_unwell() {
+  update_because "$1"
+  die "$2"
+}
+
+# update_ways_back: both ways back (ADR 0152 §5 step 3): the off-host restore point, with every writer
+# stopped and the door closed, and then the copy on this host.
+update_ways_back() {
+  backup_now upgrade
+  if ((backup_failed)); then
+    update_because BACKUP
+    die "the restore point could not be taken."
+  fi
+  upgrade_journal_set run "$(marker_get "$(backup_status_file)" run)"
+  fault_point update backed-up
+  say "==> Copying the database and the configuration on this host, to put them back from if release $(recorded_upgrade to) doesn't work here."
+  module_attempt update_copy_make
+  if ((attempt_status != 0)); then
+    update_because COPY
+    return 1
+  fi
+}
+
+# update_stop_others: every service that says it stops before the copy (UPDATE_STOP_LABEL), in its order, and
+# its container removed: Docker would start a stopped one again after a restart of the host.
+update_stop_others() {
+  local list order seconds service id stopped=()
+  list="$(docker ps --no-trunc --filter "label=${COMPOSE_PROJECT_LABEL}=${project}" --filter "label=${UPDATE_STOP_LABEL}" \
+    --format "{{.Label \"${UPDATE_STOP_LABEL}\"}} {{.Label \"com.docker.compose.service\"}} {{.ID}}")" ||
+    die "Docker could not list what else stops for an update; nothing was backed up."
+  [[ -n "$list" ]] || return 0
+  # Known before the first one stops: an undo starts each of them again.
+  mapfile -t stopped < <(sort -n <<<"$list" | awk '{ print $3 }')
+  upgrade_journal_set stopped "${stopped[*]}"
+  while read -r order seconds service id; do
+    [[ "$order $seconds" =~ ^[0-9]{1,3}\ [0-9]{1,4}$ && -n "$id" ]] ||
+      die "service ${service:-?} doesn't say in ${UPDATE_STOP_LABEL} when it stops and how long that may take; nothing was backed up."
+    docker stop --timeout "$seconds" "$id" >/dev/null 2>&1 || true
+    docker rm --force "$id" >/dev/null 2>&1 || true
+    [[ -z "$(docker ps --all --quiet --no-trunc --filter "id=$id")" ]] ||
+      die "service ${service} could not be stopped; nothing was backed up."
+  done < <(sort -n <<<"$list")
+}
+
+# update_stopped_runs: while an update is undone, what update_stop_others stopped runs again.
+update_stopped_runs() {
+  local service
+  update_by_trial && ! update_decided || return 0
+  for service in $(recorded_upgrade stopped); do update_service_ready "$service" || return 1; done
+}
+
+# update_try: the new release's installer, run as this one's child to try its release, with a time limit.
+# update_tried is 0 only when it said that everything is well.
+update_tried=1
+update_try() {
+  local kept pid trial_lock waited status=0
+  local -a options=(--instance "$instance" --holding "$lock_fd" --trial "$$")
+  update_tried=1
+  kept="$(kept_release_directory "$(recorded_upgrade to)")"
+  if ! kept_release_intact "$kept" "$(recorded_upgrade to-revision)"; then
+    note "release $(recorded_upgrade to)'s checkout (${kept}) is gone or changed, so it was not tried."
+    return 0
+  fi
+  mapfile -t -O "${#options[@]}" options < <(upgrade_answers_options)
+  say "==> Trying release $(recorded_upgrade to), before anybody is answered."
+  # Every process of the trial inherits this lock, and so says how long there still is one.
+  exec {trial_lock}>>"$(update_trial_lock_file)"
+  if ! flock -n "$trial_lock"; then
+    exec {trial_lock}>&-
+    note "an earlier trial still runs, so release $(recorded_upgrade to) was not tried."
+    return 0
+  fi
+  set +e
+  timeout --kill-after="$UPDATE_KILL_SECONDS" "$UPDATE_TRIAL_SECONDS" bash "$kept/deploy/ekklesia-install" upgrade \
+    "${options[@]}" </dev/null {operator_input}<&- &
+  pid=$!
+  exec {trial_lock}>&-
+  waited="$SECONDS"
+  # Told to stop, it tells its child. What it is told while it waits ends the wait, not the child.
+  trap 'update_stopping=1; kill -TERM "$pid" 2>/dev/null' INT TERM
+  while :; do
+    wait "$pid"
+    status=$?
+    kill -0 "$pid" 2>/dev/null || break
+  done
+  trap 'update_stopping=1' INT TERM
+  set -e
+  if ((status != 0 && SECONDS - waited >= UPDATE_TRIAL_SECONDS)); then
+    update_because TIME
+    note "release $(recorded_upgrade to) wasn't ready within $((UPDATE_TRIAL_SECONDS / 60)) minutes."
+  fi
+  if ! update_trial_over; then
+    note "something the trial began still runs."
+    return 0
+  fi
+  update_tried="$status"
+}
+
+# update_trial_over: no process that a trial began runs any more. Waits for that a while.
+update_trial_over() {
+  local trial_lock waited=0 over=0
+  exec {trial_lock}>>"$(update_trial_lock_file)"
+  until flock -n "$trial_lock"; do
+    ((waited < UPDATE_END_SECONDS)) || {
+      over=1
+      break
+    }
+    without_lock sleep 1 {trial_lock}>&-
+    waited=$((waited + 1))
+  done
+  exec {trial_lock}>&-
+  return "$over"
+}
+
+# update_decide: the one line that says the update stays (ADR 0152 §5 step 7). What was checked is what stays:
+# not an API that has ended since, or started again.
+update_decide() {
+  local checked list service
+  checked="$(recorded_upgrade checked)"
+  [[ -n "$checked" && "$(module_waiting)" == "$checked" ]] ||
+    update_unwell NOT_STARTED "the new version's API ended after it had been checked."
+  list="$(docker ps --all --filter "label=${COMPOSE_PROJECT_LABEL}=${project}" --filter "label=${UPDATE_START_LABEL}=trial" \
+    --filter "label=com.docker.compose.oneoff=False" --format '{{.Label "com.docker.compose.service"}}')" ||
+    die "Docker could not list what the new version started."
+  for service in $list; do
+    update_service_ready "$service" || update_unwell NOT_STARTED "service ${service} was not ready any more after it had been checked."
+  done
+  fault_point update checked
+  upgrade_journal_set step decided decided "$(now_moment)"
+  fault_point update decided
+}
+
+# update_go_on: a decided update, brought forward: the door opens, and the new release's installer does the
+# rest in this one's place. Never returns.
+update_go_on() {
+  local attempt
+  for attempt in 1 2 3; do
+    ((attempt == 1)) || without_lock sleep 5
+    module_attempt update_keep
+    ((attempt_status != 0)) || break
+  done
+  if ((attempt_status != 0)); then
+    note "release $(recorded_upgrade to) stays, but it doesn't answer yet: what is said above is in the way. This host tries again by itself every hour, or run: $(upgrade_next_command)"
+    exit 1
+  fi
+  upgrade_hand_off
+}
+
+# update_keep: the copy goes, and only then the door opens: there is no moment in which people work and an
+# older database could be put over what they entered (ADR 0152 §5 step 8).
+update_keep() {
+  [[ "$(recorded_upgrade step)" == decided ]] || return 0
+  update_copy_drop
+  fault_point update copy-gone
+  update_ways_out
+  fault_point update ways-out
+  update_ended decided
+  module_open_door
+  fault_point update answering
+  upgrade_journal_set step finishing
+}
+
+# update_began, update_ended <decided|went-back>: the lines of the journal that say when the update began to change
+# the database, and how that ended (a module change has the same two, module_began and module_ended). Between
+# them lies what no copy of the database may stop at. Each is written while PostgreSQL runs: the first after the
+# restore point was dumped and right before PostgreSQL stops for the copy, the second as the last thing before
+# the door opens. No door opens while a change that began has no end.
+update_began() { upgrade_journal_set began "$(now_moment)"; }
+update_ended() { [[ -z "$(recorded_upgrade began)" ]] || upgrade_journal_set ended "$1"; }
+
+# update_ways_out: each container that started without its way out of this host (update_start_services) gets
+# it back, as Compose would have given it.
+update_ways_out() {
+  local entry service network id
+  for entry in $(recorded_upgrade cut); do
+    service="${entry%%/*}" network="${entry#*/}"
+    id="$(update_container "$service")"
+    [[ -n "$id" ]] || die "service ${service} has no container any more."
+    [[ " $(update_networks "$id") " != *" ${network} "* ]] || continue
+    docker network connect --alias "$service" "$network" "$id" >/dev/null ||
+      die "service ${service} could not be connected to the network ${network} again."
+  done
+}
+
+# --- The new release's part ---
+
+# update_trial_run: this installer is the new release's, and the installed one's waits for it: it tries its
+# release, behind the closed door, and changes nothing that the copy doesn't take back.
+update_trial_run() {
+  local key
+  upgrade_journal_check
+  update_by_trial && [[ "$(recorded_upgrade step)" == trial && -e "$(module_door_file)" ]] ||
+    die "no update of instance ${instance} is on trial; nothing was changed."
+  source_revision="$(installer_revision)" || exit 1
+  [[ "$source_revision" == "$(recorded_upgrade to-revision)" ]] ||
+    die "this installer is commit ${source_revision}, and the update on trial goes to commit $(recorded_upgrade to-revision); nothing was changed."
+  upgrading=1
+  trap remove_run_files EXIT
+  upgrade_resume_answers
+  for key in "${!answers[@]}"; do given_answers["$key"]=1; done
+  composition_kind=release
+  answers[COMPOSITION]=release
+  resolve_install_answers
+  update_install_run
+  upgrade_journal_set checked "$module_started_attempt"
+}
+
+# update_take_lock: the instance's lock; or, given by the run of an installer that began this one
+# (--holding), the one it holds: that very lock, and held.
+update_holding=""
+update_take_lock() {
+  if [[ -z "$update_holding" ]]; then
+    ((!update_trying)) ||
+      die "a release is only tried by the installed release's installer, during an update; nothing was changed."
+    take_lock
+    return 0
+  fi
+  [[ "/proc/self/fd/${update_holding}" -ef "$lock_file" ]] && flock -n "$update_holding" ||
+    die "descriptor ${update_holding} isn't instance ${instance}'s lock, held; nothing was changed."
+  lock_fd="$update_holding"
+  note_lock_holder ""
+}
+
+# update_still_wanted: the installer that began the trial still waits for it. Without it nobody decides, and
+# the next run, which waits for this one to end, undoes the update.
+update_still_wanted() {
+  kill -0 "$update_parent" 2>/dev/null || die "the installer that began this trial has ended, so it ends too."
+}
+
+# update_composition: the release this installer is, from the journal instead of GitHub: both were verified
+# before the update began, and neither a trial nor an undo depends on anything outside this host.
+update_composition() {
+  local side=from files_version
+  ((!upgrading)) || side=to
+  files_version="$(checkout_version)" || die "the checkout's package.json states no version."
+  [[ "$source_revision" == "$(recorded_upgrade "${side}-revision")" && "$files_version" == "$(recorded_upgrade "$side")" ]] ||
+    die "this installer is release ${files_version}, commit ${source_revision}, not release $(recorded_upgrade "$side") as the update's journal names it."
+  release_version="$files_version"
+  release_manifest_sha256="$(recorded_upgrade "${side}-manifest-sha256")"
+  if ((upgrading)); then
+    release_prerelease="$(recorded_upgrade to-prerelease)"
+  else
+    release_prerelease="$(recorded_upgrade from-installed-as-prerelease)"
+  fi
+  say "Release ${release_version} (commit ${source_revision}), as verified before this update began."
+}
+
+# update_install_run: an install run of what an update on trial, or its undo, needs of one. It asks nobody
+# outside this host, and touches nothing that UPDATE_LATER_STEPS do.
+update_install_run() {
+  local step
+  preflight
+  resolve_composition
+  resolve_first_use
+  resolve_network_answers
+  resolve_backup_answers
+  add_backup_overlay
+  update_composition
+  resolve_modules
+  refuse_foreign_directories
+  refuse_foreign_resources
+  take_hostnames_lock
+  if ((upgrading)); then
+    upgrade_composition_check
+    upgrade_switch
+  else
+    rollback_switch_back
+  fi
+  step_number=0
+  step_total="${#UPDATE_TRIAL_STEPS[@]}"
+  for step in "${UPDATE_TRIAL_STEPS[@]}"; do
+    [[ "$step" != services ]] || ((upgrading)) || update_went_back
+    install_step "$step"
+  done
+  current_step=""
+}
+
+# update_container <service>: its own container, whatever state it is in; not a one-off's.
+update_container() {
+  docker ps --all --quiet --no-trunc --filter "label=${COMPOSE_PROJECT_LABEL}=${project}" \
+    --filter "label=com.docker.compose.service=$1" --filter "label=com.docker.compose.oneoff=False" | head -n 1
+}
+# update_networks <container>: the names of the networks it is on, on one line.
+update_networks() { docker inspect --format '{{range $name, $network := .NetworkSettings.Networks}}{{$name}} {{end}}' "$1"; }
+
+# update_trial_services: the services that say they start while their release is on trial (UPDATE_START_LABEL),
+# from Compose's own rendering of its files.
+update_trial_services() {
+  compose config 2>/dev/null | LABEL="$UPDATE_START_LABEL" awk '
+    /^[^ ]/ { services = ($0 == "services:"); service = "" }
+    services && /^  [^ ]/ { service = $1; sub(/:$/, "", service); labels = 0 }
+    service != "" && /^    [^ ]/ { labels = ($0 == "    labels:") }
+    labels && $1 == ENVIRON["LABEL"] ":" && $2 == "trial" { print service }'
+}
+
+# update_start_services: the services that start in a trial, behind the closed door, on the installation's
+# internal networks alone: what leads out of this host is taken from a container before it first starts, and
+# given back once the update is decided (update_ways_out). Compose would make a container whose networks are
+# not as its file says anew, so it isn't asked again until then.
+update_start_services() {
+  local list service id network cut="" waited=0 restarts log="$state_directory/logs/services.log"
+  local -a services=() out=()
+  local -A first=()
+  list="$(update_trial_services)" && [[ -n "$list" ]] ||
+    die "which services start while release ${release_version} is on trial could not be read from its Compose files."
+  mapfile -t services <<<"$list"
+  images_on_disk compose "${services[@]}"
+  rm -f -- "$(module_started_file)"
+  compose up --no-start --no-deps "${services[@]}" >"$log" 2>&1 || {
+    tail -n 20 -- "$log" >&2
+    die "the services' containers could not be made."
+  }
+  for service in "${services[@]}"; do
+    id="$(update_container "$service")"
+    [[ -n "$id" ]] || die "service ${service} has no container."
+    [[ "$(docker inspect --format '{{.State.Status}}' "$id")" != running ]] || continue
+    for network in $(update_networks "$id"); do
+      [[ "$(docker network inspect --format '{{.Internal}}' "$network")" == true ]] || out+=("${service}/${network}")
+    done
+  done
+  # Written down before the first one is taken away.
+  for network in "${out[@]}"; do cut+="${cut:+ }${network}"; done
+  upgrade_journal_set cut "$cut"
+  for network in "${out[@]}"; do
+    docker network disconnect "${network#*/}" "$(update_container "${network%%/*}")" >/dev/null ||
+      die "service ${network%%/*} could not be kept from the network ${network#*/}."
+  done
+  for service in "${services[@]}"; do
+    docker start "$(update_container "$service")" >/dev/null || update_unwell NOT_STARTED "service ${service} did not start."
+  done
+  for service in "${services[@]}"; do
+    until update_service_ready "$service"; do
+      restarts="$(docker inspect --format '{{.RestartCount}}' "$(update_container "$service")" 2>/dev/null)" || restarts=0
+      [[ -n "${first[$service]-}" ]] || first["$service"]="$restarts"
+      if ((waited >= UPDATE_START_SECONDS || restarts - first["$service"] >= 2)); then
+        compose logs --no-log-prefix --tail 20 "$service" >&2 2>/dev/null || true
+        update_unwell NOT_STARTED "service ${service} did not become ready."
+      fi
+      without_lock sleep 1
+      waited=$((waited + 1))
+    done
+  done
+}
+
+# update_service_ready <service>: it runs, and its health check passes when it has one. The API answers no
+# health check behind a closed door: there it says by itself that every module has started.
+update_service_ready() {
+  local state
+  if [[ "$1" == api && -e "$(module_door_file)" ]]; then
+    module_api_up
+    return
+  fi
+  state="$(docker inspect --format '{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{else}}healthy{{end}}' \
+    "$(update_container "$1")" 2>/dev/null)" && [[ "$state" == "running healthy" ]]
+}
+
+update_services_ready() {
+  local list service
+  list="$(update_trial_services)" && [[ -n "$list" ]] || return 1
+  for service in $list; do update_service_ready "$service" || return 1; done
+}
+
+# update_doctor: Doctor finds nothing with the new release that it did not find before. The audit worker holds no
+# claim while it waits (ADR 0152 §6), which Doctor reports; its own health check says that it could begin.
+# Doctor itself runs without a way out of this host.
+update_doctor() {
+  local overlay
+  update_services_ready || update_unwell NOT_STARTED "a service is not ready any more."
+  ensure_release_work
+  overlay="$release_work/trial.yaml"
+  printf 'services:\n  migrate:\n    networks:\n      egress: !reset null\n' >"$overlay"
+  compose_args+=(--file "$overlay")
+  doctor_agrees "$(recorded_upgrade failed) audit.worker" ||
+    update_unwell NOT_WELL "release ${release_version} is not well here."
+  update_session_kept
+  unset 'compose_args[-1]' 'compose_args[-1]'
+}
+
+# update_session_kept: somebody who was signed in before the update still is, with the new release.
+update_session_kept() {
+  local cookie status=0
+  cookie="$(update_copy_directory)/session"
+  [[ -s "$cookie" ]] || return 0
+  compose run --rm --no-deps -T migrate node core/dist/cli/kept-session.js verify \
+    <"$cookie" >/dev/null 2>"$state_directory/logs/kept-session.log" || status=$?
+  ((status != 3)) || update_unwell NOT_WELL "with release ${release_version}, everybody would have to sign in again."
+  ((status == 0)) || {
+    tail -n 5 -- "$state_directory/logs/kept-session.log" >&2
+    update_unwell NOT_WELL "whether people stay signed in with release ${release_version} could not be checked."
+  }
+}
+
+# --- Undoing (ADR 0152 §8) ---
+
+# update_undo: the installed release, exactly as it was before the update, by what the journal says of the copy.
+# It can be cut off and begun again at any point, and until it is done nothing of the copy is deleted.
+update_undo() {
+  local step
+  rolling_back=1
+  trap remove_run_files EXIT
+  trap '' INT HUP
+  update_because INTERRUPTED
+  [[ -n "$(recorded_upgrade undone)" ]] || upgrade_journal_set undone "$(now_moment)"
+  say "==> The update of instance ${instance} to release $(recorded_upgrade to) stops here: $(update_reason_words "$(recorded_upgrade reason)"). Putting release $(recorded_upgrade from) back."
+  update_trial_over || die "something that the trial of release $(recorded_upgrade to) began still runs."
+  step="$(recorded_upgrade step)"
+  case "$step" in
+  restore-point)
+    resume_interrupted
+    ((resume_failed == 0)) || die "what the interrupted restore point stopped did not start again."
+    ;;
+  copying) update_go_back ;;
+  trial | undoing)
+    update_remove_trial
+    update_go_back
+    ;;
+  esac
+  [[ ! -f "$(update_containers_file)" ]] || update_restart_kept
+  [[ "$(recorded_upgrade step)" == restored ]] || upgrade_journal_set step restored
+  fault_point update restored
+  # Put back for good, so what it was put back from goes, before anybody is answered.
+  update_copy_drop
+  fault_point update undo-copy-gone
+  if claims_expected; then
+    refuse_claimed_elsewhere "Release $(recorded_upgrade from) was not started here."
+  fi
+  # Nothing of the database was changed, so nobody waits for the rest.
+  [[ -n "$(recorded_upgrade began)" ]] || update_went_back
+  update_installed_answers
+  update_install_run
+  update_undone
+}
+
+# update_went_back: people are answered again, by the installed release: once PostgreSQL runs on what was put back.
+update_went_back() {
+  update_ended went-back
+  module_open_door
+  fault_point update undo-answering
+}
+
+# update_note_containers <file>: which containers of the installation run, and since when: as the copy is good,
+# before the new release has started any.
+update_note_containers() {
+  local list ids id
+  ids="$(docker ps --quiet --no-trunc --filter "label=${COMPOSE_PROJECT_LABEL}=${project}")" || return 1
+  list=""
+  for id in $ids; do
+    list+="$(docker inspect --format '{{.Id}} {{.State.StartedAt}}' "$id")"$'\n' || return 1
+  done
+  printf '%s' "$list" >"$1"
+}
+
+# update_remove_trial: every container of the installation that did not run when the copy was made, known to
+# this release or not: the new release's services, and whatever one-off of it is left.
+update_remove_trial() {
+  local file ids id left attempt
+  file="$(update_containers_file)"
+  [[ -f "$file" ]] || die "what ran before the update isn't written down any more (${file}), so nothing was put back."
+  for attempt in 1 2 3; do
+    left=""
+    ids="$(docker ps --all --quiet --no-trunc --filter "label=${COMPOSE_PROJECT_LABEL}=${project}")" ||
+      die "Docker could not list the installation's containers."
+    for id in $ids; do
+      grep -q "^${id} " "$file" || left+=" ${id}"
+    done
+    [[ -n "$left" ]] || return 0
+    # shellcheck disable=SC2086 # one argument per container
+    docker rm --force $left >/dev/null 2>&1 || true
+  done
+  [[ -z "$left" ]] || die "what the trial of release $(recorded_upgrade to) started could not be removed."
+}
+
+# update_restart_kept: a container that ran all along was never touched. One that has started again since, with
+# the host, may have read what the trial wrote: it starts once more, on what was put back.
+update_restart_kept() {
+  local id started now
+  while read -r id started; do
+    now="$(docker inspect --format '{{.State.StartedAt}}' "$id" 2>/dev/null)" || continue
+    [[ "$now" == "$started" ]] || docker restart "$id" >/dev/null ||
+      die "container ${id:0:12} could not be started again."
+  done <"$(update_containers_file)"
+}
+
+# update_installed_answers: what the installed release was last installed with, whatever this run was given.
+update_installed_answers() {
+  local key
+  for key in "${!answers[@]}"; do
+    case "$key" in INSTANCE | ETC_ROOT | STATE_ROOT) ;; *) unset 'answers[$key]' ;; esac
+  done
+  rollback_answers_file="" rollback_answers_done=0
+  rollback_answers
+}
+
+# update_stuck: putting the installed release back has not worked yet. Nothing is deleted, and it is tried again
+# (ADR 0152 §8, "recovery required").
+update_stuck() {
+  [[ -n "$(recorded_upgrade stuck)" ]] || upgrade_journal_set stuck "$(now_moment)" || true
+  printf 'ekklesia-install: release %s could not be put back yet. Nothing was deleted: the copy, the restore point and the journal stay, and this host tries again by itself when it starts and every hour. Once what is said above is put right, it can be done at once: %s\n' \
+    "$(recorded_upgrade from)" "$(rollback_next_command)" >&2
+}
+
+# update_undone: the undo's end, once the installed release's own install run has checked everything: only now
+# does the history say that it came back.
+update_undone() {
+  local history="$state_directory/history" from to run reason kept content=""
+  from="$(recorded_upgrade from)" to="$(recorded_upgrade to)" run="$(recorded_upgrade run)"
+  reason="$(recorded_upgrade reason)"
+  if ! history_records undone; then
+    [[ ! -f "$history" ]] || content="$(cat -- "$history")"$'\n'
+    printf '%sundone %s %s %s %s %s\n' "$content" "$(recorded_upgrade undone)" "$from" "$to" "${run:--}" "$reason" |
+      write_file "$history" 600 root:root
+  fi
+  fault_point update undone-recorded
+  write_record
+  if [[ "$(image_id "$(previous_image_tag)")" == "$(image_id "$image_tag")" ]]; then
+    docker image rm "$(previous_image_tag)" >/dev/null 2>&1 || true
+  fi
+  rm -f -- "$(quiesced_file)" "$(upgrade_answers_copy)" "$(update_trial_lock_file)"
+  for kept in "$(kept_release_directory "$to")" "${state_directory}/releases/.${to}.incoming"; do
+    [[ ! -e "$kept" && ! -L "$kept" ]] || rm -rf -- "$kept"
+  done
+  fault_point update undone
+  rm -f -- "$(upgrade_journal_file)"
+  sync -- "$state_directory"
+  say ""
+  say "Instance ${instance} runs release ${from} again, with everything that was saved. The update to release ${to} was undone: $(update_reason_words "$reason")."
+  say "What was said meanwhile is in ${state_directory}/logs/update.log."
+}
+
+update_reason_words() {
+  case "$1" in
+  BACKUP) printf 'the backup before it could not be made' ;;
+  COPY) printf 'the database could not be copied on this host' ;;
+  MIGRATIONS) printf 'the database could not be changed for the new version' ;;
+  NOT_STARTED) printf 'the new version did not start' ;;
+  NOT_WELL) printf 'the new version started, but something in it was not right' ;;
+  TIME) printf 'the new version took too long' ;;
+  STOPPED) printf 'it was stopped' ;;
+  INTERRUPTED) printf 'it was interrupted' ;;
+  *) printf 'a step of it failed' ;;
+  esac
+}
+
+# update_roll_back: `rollback`, while an update is on trial and was cut off: at once what this host does by itself.
+update_roll_back() {
+  say ""
+  say "Putting instance ${instance} back to release $(recorded_upgrade from), exactly as it was before its update to release $(recorded_upgrade to). Nothing that was saved is lost."
+  [[ -n "$(recorded_upgrade undone)" ]] || confirm_instance "Undoing instance ${instance}'s update"
+  update_because STOPPED
+  update_undo
+}
+
+# --- Going on ---
+
+# update_resume: whatever run finds an update on trial under way does what its journal says is left. Never
+# returns.
+update_resume() {
+  local step from to from_revision to_revision
+  step="$(recorded_upgrade step)"
+  from="$(recorded_upgrade from)" to="$(recorded_upgrade to)"
+  from_revision="$(recorded_upgrade from-revision)" to_revision="$(recorded_upgrade to-revision)"
+  source_revision="$(installer_revision)" || exit 1
+  if [[ "$source_revision" == "$to_revision" ]] && update_decided; then
+    update_keep
+    upgrade_target_run
+    exit 0
+  fi
+  [[ "$source_revision" == "$from_revision" ]] ||
+    die "this installer is commit ${source_revision}, and the update of instance ${instance} from release ${from} to release ${to} is release ${from}'s installer's to go on with (commit ${from_revision}). Run: $(upgrade_next_command). Nothing was changed."
+  ! update_decided || update_go_on
+  update_undo
+  exit 1
+}
+
+# update_go_on_by_itself: this host, as it starts and every hour, goes on with an update that was cut off. The
+# installed release's own installer does it, from its checkout: this may be the copy its units run.
+update_go_on_by_itself() {
+  local installer status=0
+  local -a options=()
+  installer="$(marker_get "$(installed_with_file)" installer)"
+  [[ -n "$installer" && -f "$installer" ]] ||
+    die "the update of instance ${instance} from release $(recorded_upgrade from) to release $(recorded_upgrade to) was cut off, and release $(recorded_upgrade from)'s installer, which goes on with it, isn't where it was (${installer:-it is not recorded}). Nothing was changed."
+  note "an update was cut off: $(upgrade_status_words)"
+  mapfile -t options < <(upgrade_answers_options saved)
+  bash "$installer" upgrade --instance "$instance" --holding "$lock_fd" "${options[@]}" || status=$?
+  # Undone as it should be is as good an end as any.
+  upgrade_under_way || status=0
+  return "$status"
+}
+
+# upgrade_answers_options [saved]: which answers file another run of an installer is given for this instance, as its
+# option, one word a line: the upgrade's, or the saved ones where only those say which roots it has.
+upgrade_answers_options() {
+  if [[ "${1-}" != saved && -f "$(upgrade_answers_copy)" ]]; then
+    printf '%s\n' --answers "$(upgrade_answers_copy)"
+  elif [[ "$etc_root" != /etc/ekklesia || "$state_root" != /var/lib/ekklesia ]]; then
+    printf '%s\n' --answers "$(saved_answers_file)"
+  fi
+}
+
 # --- Rolling an upgrade back (ADR 0102 §5, slice S9-3) ---------------------------------------------
 # `ekklesia-install rollback [--instance NAME] [--answers FILE] [--confirm NAME]` undoes an upgrade that
 # has not ended, while its journal says it is under way and the instance's history does not record it
@@ -27859,15 +28783,15 @@ rollback_in_place_under_way() {
 history_records() {
   local run at=""
   run="$(recorded_upgrade run)"
-  [[ "$1" != rollback ]] || at="$(recorded_upgrade rollback)"
+  [[ "$1" != rollback && "$1" != undone ]] || at="$(recorded_upgrade "$1")"
   KIND="$1" AT="$at" FROM="$(recorded_upgrade from)" TO="$(recorded_upgrade to)" RUN="${run:--}" \
-    awk '$1 == ENVIRON["KIND"] && (ENVIRON["KIND"] != "rollback" || $2 == ENVIRON["AT"]) &&
+    awk '$1 == ENVIRON["KIND"] && (ENVIRON["AT"] == "" || $2 == ENVIRON["AT"]) &&
         $3 == ENVIRON["FROM"] && $4 == ENVIRON["TO"] && $5 == ENVIRON["RUN"] { found = 1 }
       END { exit !found }' "$state_directory/history" 2>/dev/null
 }
 
 # rollback_possible: an upgrade under way that its history does not record as done yet.
-rollback_possible() { upgrade_under_way && ! history_records upgrade; }
+rollback_possible() { upgrade_under_way && ! update_decided && ! history_records upgrade; }
 
 # rollback_next_command: the command that rolls back the upgrade under way: the installed release's
 # installer, as its last install run recorded it (the upgrade's target records itself only once the
@@ -28047,11 +28971,17 @@ command_rollback() {
   upgrade_under_way ||
     die "instance ${instance} has no upgrade under way, so there is nothing to roll back. An upgrade that has ended is not rolled back, and an in-place restore does not undo it: that restores only a run made by the release the installation runs now. Nothing was changed."
   upgrade_journal_check
+  ! update_decided ||
+    die "release $(recorded_upgrade to) works on instance ${instance}, and stays: an update is only undone until then. Run the upgrade again to finish it: $(upgrade_next_command). Nothing was changed."
   ! history_records upgrade ||
     die "instance ${instance}'s upgrade to release $(recorded_upgrade to) is recorded as done, and only its last steps are left: it is no longer rolled back. Run the upgrade again to finish it: $(upgrade_next_command). Nothing was changed."
   source_revision="$(installer_revision)" || exit 1
   [[ "$source_revision" == "$(recorded_upgrade from-revision)" ]] ||
     die "this installer is commit ${source_revision}, and instance ${instance} is being upgraded from release $(recorded_upgrade from) (commit $(recorded_upgrade from-revision)): only that release's installer rolls it back. Run: $(rollback_next_command). Nothing was changed."
+  if update_by_trial; then
+    update_roll_back
+    return 0
+  fi
   if rollback_begun; then
     way="$(recorded_upgrade rollback-way)"
   elif [[ "$(recorded_upgrade step)" == database ]]; then
@@ -29198,11 +30128,11 @@ module_start_api() {
   return 1
 }
 
-# module_doctor_agrees: Doctor fails nothing now that it did not fail before the change. Asked twice, a
-# little apart, before it says no.
-module_doctor_agrees() {
-  local before attempt failed check new=""
-  before=" $(recorded_module_change failed) "
+# doctor_agrees <checks failed before>: Doctor fails nothing now that it did not fail before the change.
+# Asked three times, a little apart, before it says no.
+module_doctor_agrees() { doctor_agrees "$(recorded_module_change failed)"; }
+doctor_agrees() {
+  local before=" $1 " attempt failed check new=""
   for attempt in 1 2 3; do
     ((attempt == 1)) || without_lock sleep 5
     failed="$(module_doctor)" || continue
@@ -29288,6 +30218,7 @@ module_go_on() {
     module_stop_api
     fault_point module-change stopped
     [[ "$module_verb" == restart ]] || tell_module_request working changing
+    [[ "$module_verb" == restart ]] || module_began
     module_keep_tables
     fault_point module-change kept
     if [[ "$module_verb" != restart ]]; then
@@ -29319,6 +30250,7 @@ module_go_on() {
   rm -rf -- "$(module_change_directory)"
   sync -- "$state_directory"
   fault_point module-change final
+  module_ended decided
   module_open_door
   fault_point module-change answering
   case "$module_verb" in
@@ -29328,6 +30260,11 @@ module_go_on() {
   fault_point module-change recorded
   module_close
 }
+
+# module_began, module_ended <decided|went-back>: when the change began to change the database, and how that ended
+# (update_began says what they are for).
+module_began() { [[ -n "$(recorded_module_change began)" ]] || module_change_set began "$(now_moment)"; }
+module_ended() { [[ -z "$(recorded_module_change began)" ]] || module_change_set ended "$1"; }
 
 # module_settle_access: who may use the module from now on (ADR 0143 §8), before anybody is answered. A
 # removal keeps what is to come back with the module. An installation gives back exactly what its offer
@@ -29374,6 +30311,7 @@ module_undo() {
   rm -rf -- "$(module_change_directory)"
   sync -- "$state_directory"
   fault_point module-change put-back
+  module_ended went-back
   module_open_door
   if module_start_api; then
     say "The change was undone: module ${module_name} is as it was, and the API is healthy."
@@ -29520,6 +30458,12 @@ command_maintenance_modules() {
   set_installation_id "$(installation_id)"
   [[ -n "$install_id" ]] && owned_directory "$etc_directory" && owned_directory "$state_directory" ||
     die "no installation named ${instance} under ${etc_root}."
+  # Before anything else: what is installed is not settled until it has ended.
+  if update_by_trial; then
+    refuse_module_requests
+    update_go_on_by_itself
+    return
+  fi
   module_request_directories_ready ||
     die "instance ${instance}'s directories for the Dashboard's requests are not as this installer makes them: run its install again."
   if [[ -f "$checkout/.tree" && "$(marker_get "$(module_units_revision_file)" revision)" != "$(recorded_composition revision)" ]]; then
@@ -29926,6 +30870,12 @@ main() {
       [[ "$command" == move ]] && ((move_cancel == 0)) || usage
       move_cancel=1
       [[ "$option" == --cancel ]] || move_back=1
+      ;;
+    # Between two runs of an installer only (update_exec, update_try): the lock's descriptor, and who waits.
+    --holding | --trial)
+      [[ "$command" == upgrade && $# -ge 2 && "$2" =~ ^[0-9]{1,9}$ ]] || usage
+      if [[ "$option" == --holding ]]; then update_holding="$2"; else update_trying=1 update_parent="$2"; fi
+      shift
       ;;
     --to)
       [[ "$command" == upgrade && $# -ge 2 && -n "$2" ]] || usage

@@ -35,7 +35,7 @@ const SETUP = [
   'mkdir -p "$state_directory/logs"',
   'install() { local a=(); while (($#)); do case "$1" in -o | -g) shift 2 ;; *) a+=("$1"); shift ;; esac; done; command install "${a[@]}"; }',
   'call() { printf "%s\\n" "$*" >>"$WORK/calls"; }',
-  'compose() { call "COMPOSE $*"; }',
+  'compose() { call "COMPOSE $*$([[ -z "$(recorded_upgrade began)" ]] || echo " (began)")"; }',
   "writer_state() { echo stopped; }",
   'volume_exists() { [[ -f "$WORK/volume-$1" ]]; }',
   'docker() { case "$1 ${2-}" in',
@@ -202,7 +202,9 @@ describe("making the copy", () => {
     const copy = journal.find((line) => line.startsWith("copy="))?.slice("copy=".length);
     expect(copy).toMatch(/^[0-9a-f]{8}$/u);
     expect(await made.lines("calls")).toEqual([
-      "COMPOSE stop --timeout 300 postgres",
+      "COMPOSE run --rm --no-deps -T migrate node core/dist/cli/kept-session.js take",
+      // The mark is made while PostgreSQL still runs, and last before it stops.
+      "COMPOSE stop --timeout 300 postgres (began)",
       `CREATE ${LIVE}-before-${copy}`,
       `COPY ${LIVE} ${LIVE}-before-${copy} (step=copying)`,
     ]);

@@ -98,9 +98,19 @@ x-ekklesia-app: &ekklesia-app
     egress: {}
 
 services:
+  # What a service says about an update of the platform, which its installer reads from these labels and
+  # from nowhere else (ADR 0152 §6):
+  #   org.ekklesia.update-start: trial    it starts while the release is on trial, behind the closed door,
+  #                                       where it must not change anything outside this installation. One
+  #                                       that doesn't say so starts only once the update stays;
+  #   org.ekklesia.update-stop: "1 60"    it is stopped, and its container removed, before PostgreSQL is
+  #                                       copied: in this order, and after at most this many seconds. `api`
+  #                                       and `audit` have stopped by then.
   api:
     <<: *ekklesia-app
     restart: unless-stopped
+    labels:
+      org.ekklesia.update-start: trial
     environment:
       NODE_EXTRA_CA_CERTS: /run/ekklesia/tls/ca.crt
       EKKLESIA_MODULES_DIR: /var/lib/ekklesia/modules
@@ -165,6 +175,8 @@ services:
     <<: *ekklesia-hardening
     image: ${EKKLESIA_IMAGE:?EKKLESIA_IMAGE is required, for example registry.example.org/ekklesia:0.1.0}
     restart: unless-stopped
+    labels:
+      org.ekklesia.update-start: trial
     # The image's HEALTHCHECK probes the API, which does not run here. This one is the worker's
     # readiness: alive, and both sealing and checkpoints finished a pass recently without stopping
     # (core/src/audit/worker-status.ts). A worker whose sealing stopped on a changed protection, or
@@ -255,6 +267,8 @@ services:
   postgres:
     image: postgres:18.4-alpine3.24@sha256:9a8afca54e7861fd90fab5fdf4c42477a6b1cb7d293595148e674e0a3181de15
     restart: unless-stopped
+    labels:
+      org.ekklesia.update-start: trial
     security_opt:
       - no-new-privileges:true
     env_file:
@@ -303,6 +317,8 @@ services:
     # restart its master checked raft quorum every millisecond, about 6% of a core, until stopped.
     image: chrislusf/seaweedfs:4.53@sha256:ccad23e18639c8b98cee17e7100b95830a06077b56d8e5b006d6dcf8ec5e94a0
     restart: unless-stopped
+    labels:
+      org.ekklesia.update-start: trial
     security_opt:
       - no-new-privileges:true
     env_file:

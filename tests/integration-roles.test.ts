@@ -61,6 +61,7 @@ const suites: Readonly<Record<string, Classification>> = {
   "core/tests/account-status.integration.ts": runtime,
   "core/tests/account-recovery.integration.ts": runtime,
   "core/tests/owner-password-reset.integration.ts": runtime,
+  "core/tests/kept-session.integration.ts": runtime,
   "core/tests/account-directory.integration.ts": runtime,
   "core/tests/account-audit-identifiers.integration.ts": runtime,
   "core/tests/account-identifier-alignment.integration.ts": runtime,

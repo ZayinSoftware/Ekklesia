@@ -827,6 +827,37 @@ describe("a change that fails, or is cut off", () => {
     }
   });
 
+  // ADR 0152 §8: what lies between the two lines is no state of the database that anything may stop at.
+  it("writes when it began to change the database, and how that ended before anybody is answered", async () => {
+    const MARKS = [
+      "eval \"$(declare -f module_keep_tables | sed '1s/module_keep_tables/kept_tables/')\"",
+      'module_keep_tables() { echo "KEEPS began=$(recorded_module_change began | cut -c1-2)"; kept_tables; }',
+      "eval \"$(declare -f module_open_door | sed '1s/module_open_door/opened_door/')\"",
+      'module_open_door() { echo "OPENS ended=$(recorded_module_change ended)"; opened_door; }',
+      "command_maintenance_modules",
+    ].join("\n");
+    const marks = (output: string) =>
+      output.split("\n").filter((line) => /^(?:KEEPS|OPENS)/u.test(line));
+    for (const [flags, ended, became] of [
+      [[], "decided", DONE],
+      [["does-not-start"], "went-back", failed("NOT_STARTED")],
+    ] as const) {
+      const host = await ModuleHost.create([SIGNAGE]);
+      await host.release({ ...CALENDAR, flags });
+      await host.ask("look");
+      await host.serve();
+      const request = await host.ask("install", "calendar", await host.offer("calendar"));
+      const { code, output } = await host.run(MARKS);
+      expect(code, output).toBe(0);
+      expect(await host.told(request)).toMatchObject(became);
+      expect(marks(output)).toEqual(["KEEPS began=20", `OPENS ended=${ended}`]);
+    }
+    // One that changes nothing in the database has neither.
+    const host = await ModuleHost.create([SIGNAGE]);
+    await host.ask("restart", "signage");
+    expect(marks((await host.run(MARKS)).output)).toEqual(["KEEPS began=", "OPENS ended="]);
+  });
+
   it("keeps a decided change's journal while its record can't be written, and finishes it later", async () => {
     const host = await ModuleHost.create([SIGNAGE]);
     await host.release(CALENDAR);

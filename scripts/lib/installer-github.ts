@@ -11,9 +11,11 @@
 //     --tls-key <file> --tls-cert <file> --ca <file> --network <Docker network>
 //     --release-checkout <clone> --verifier <gh archive> --out <file>
 //
-// `--cases upgrade` (scripts/test-upgrade-host.sh; ADR 0102 §5, slice S9-2b) makes only two releases
-// of Ekklesia, and no module: an older one at the fixture base, and a newer one whose parent is a
-// commit on main that adds one Core migration, so an upgrade between them applies a real migration.
+// `--cases upgrade` (scripts/test-upgrade-host.sh; ADR 0102 §5, slice S9-2b; ADR 0152) makes only
+// releases of Ekklesia, and no module: an older one at the fixture base, and a newer one whose parent is
+// a commit on main that adds one Core migration, so an upgrade between them applies a real migration. It
+// also makes two that say they can be updated to and undone, as drafts until the test publishes them:
+// one that brings another migration and services no installer knows, and one that doesn't start.
 //
 // `--cases candidate` (scripts/test-setup-servers.sh, `upgrade`) makes the release that is published now,
 // at its own commit, and the one that would follow it, of the commit under test. It makes no module's.
@@ -456,7 +458,7 @@ interface Case {
   /** One that is really published: its commit, tag and parent are its own. */
   readonly published?: boolean;
   /** The release commit's parent: the base (default), a commit off main, or main's own child. */
-  readonly parent?: "base" | "unreviewed" | "side" | "migration";
+  readonly parent?: "base" | "unreviewed" | "side" | "migration" | "services" | "broken";
   /** Ekklesia's whole public train (default), or all of it but its first package, signed as such. */
   readonly train?: "whole" | "partial";
   readonly variation?: Variation;
@@ -517,13 +519,23 @@ const RELEASE_CASES: Readonly<Record<string, Case>> = {
   "0.9.25": { train: "partial" },
 };
 
+/** What a release's manifest says about an update to it (ADR 0152 §14), from each version it was tried from. */
+const updatedFrom = (...from: string[]): Variation => ({
+  draft: true,
+  manifest: (manifest) =>
+    json({ ...manifest, update: { attended: [], from, previousImagesOpen: [] } }),
+});
 /**
- * The upgrade's two releases (`--cases upgrade`): the older at the fixture base, the newer at main's
- * commit that adds a migration. Both full releases, so neither needs PRERELEASE.
+ * The upgrade's releases (`--cases upgrade`): the older at the fixture base, the newer at main's commit
+ * that adds a migration, and two that can be tried and undone (updatedFrom): at main's commit that adds
+ * another migration and two made-up services, and at the one whose API ends as it starts. All full
+ * releases, so none needs PRERELEASE.
  */
 const UPGRADE_CASES: Readonly<Record<string, Case>> = {
   "0.9.30": {},
   "0.9.31": { parent: "migration" },
+  "0.9.32": { parent: "services", variation: updatedFrom("0.9.30", "0.9.31") },
+  "0.9.33": { parent: "broken", variation: updatedFrom("0.9.32") },
 };
 /** Both are pre-releases, as every release before 1.0 is. */
 const candidateCases = (): Readonly<Record<string, Case>> => ({
@@ -569,13 +581,17 @@ await git(releaseCheckout, "commit", "-q", "-m", "A change beside main");
 const side = await git(releaseCheckout, "rev-parse", "HEAD");
 
 /**
- * Upgrade cases only: main's child of the base that adds one Core migration, as a real one is shipped
- * (its SQL, both journals, and the newest tag the runner's checks describe). Additive: one index on
- * an existing table, which changes no privilege, function, trigger or record.
+ * Upgrade cases only: a child of a commit that adds one Core migration, as a real one is shipped (its
+ * SQL, both journals, and the newest tag the runner's checks describe). Additive: one index on an
+ * existing table, `ekklesia_core_verification_<name>_idx`, which changes no privilege, function, trigger
+ * or record.
  */
-const INDEX = "ekklesia_core_verification_upgrade_proof_idx";
-async function addMigration(): Promise<{ commit: string; tag: string }> {
-  await git(releaseCheckout, "checkout", "-q", base);
+async function addMigration(
+  parent: string,
+  name: string,
+): Promise<{ commit: string; tag: string }> {
+  const index = `ekklesia_core_verification_${name}_idx`;
+  await git(releaseCheckout, "checkout", "-q", parent);
   const meta = path.join(releaseCheckout, "core", "drizzle", "meta");
   const journal = JSON.parse(await readFile(path.join(meta, "_journal.json"), "utf8")) as {
     entries: { idx: number; version: string; when: number; tag: string; breakpoints: boolean }[];
@@ -583,7 +599,7 @@ async function addMigration(): Promise<{ commit: string; tag: string }> {
   const last = journal.entries.at(-1);
   if (last === undefined) throw new Error("Core has no migration to follow");
   const idx = last.idx + 1;
-  const tag = `${String(idx).padStart(4, "0")}_upgrade_proof`;
+  const tag = `${String(idx).padStart(4, "0")}_${name}`;
   journal.entries.push({
     breakpoints: true,
     idx,
@@ -601,12 +617,12 @@ async function addMigration(): Promise<{ commit: string; tag: string }> {
   };
   const verification = snapshot.tables["public.ekklesia_core_verification"];
   if (verification === undefined) throw new Error(`${previous} has no verification table`);
-  verification.indexes[INDEX] = {
+  verification.indexes[index] = {
     columns: [{ asc: true, expression: "expires_at", isExpression: false, nulls: "last" }],
     concurrently: false,
     isUnique: false,
     method: "btree",
-    name: INDEX,
+    name: index,
     with: {},
   };
   snapshot.prevId = snapshot.id;
@@ -622,7 +638,7 @@ async function addMigration(): Promise<{ commit: string; tag: string }> {
   await writeFile(path.join(meta, "_ekklesia.json"), `${JSON.stringify(policy, null, 2)}\n`);
   await writeFile(
     path.join(releaseCheckout, "core", "drizzle", `${tag}.sql`),
-    `-- The installer's upgrade test (TEST-ONLY): one additive index.\nCREATE INDEX "${INDEX}" ON "ekklesia_core_verification" USING btree ("expires_at");`,
+    `-- The installer's upgrade test (TEST-ONLY): one additive index.\nCREATE INDEX "${index}" ON "ekklesia_core_verification" USING btree ("expires_at");`,
   );
   const source = path.join(releaseCheckout, "core", "src", "migrations", "core-source.ts");
   const text = await readFile(source, "utf8");
@@ -637,8 +653,78 @@ async function addMigration(): Promise<{ commit: string; tag: string }> {
   await git(releaseCheckout, "commit", "-q", "-m", `A Core migration, ${tag}`);
   return { commit: await git(releaseCheckout, "rev-parse", "HEAD"), tag };
 }
-const migration = MODE === "upgrade" ? await addMigration() : undefined;
-const main = migration?.commit ?? base;
+/**
+ * Upgrade cases only: a child of a commit that changes the Compose file, as a release brings a service
+ * that the installed release's installer has never heard of. `tried` says that it starts while the
+ * release is on trial, and could reach out of this host; `later` says nothing of its start. Both stop
+ * before the copy of the next update.
+ */
+async function addServices(parent: string): Promise<string> {
+  await git(releaseCheckout, "checkout", "-q", parent);
+  const file = path.join(releaseCheckout, "deploy", "compose.yaml");
+  const service = (name: string, labels: readonly string[]) =>
+    [
+      `  ${name}:`,
+      "    <<: *ekklesia-hardening",
+      `    image: \${EKKLESIA_IMAGE:?EKKLESIA_IMAGE is required}`,
+      "    restart: unless-stopped",
+      "    healthcheck:",
+      "      disable: true",
+      "    labels:",
+      ...labels.map((label) => `      org.ekklesia.${label}`),
+      `    command: ["node", "-e", "setInterval(() => {}, 1000); process.on('SIGTERM', () => process.exit(0))"]`,
+      "    networks:",
+      "      data: {}",
+      "      egress: {}",
+      "",
+      "",
+    ].join("\n");
+  const text = await readFile(file, "utf8");
+  const [before, after, ...more] = text.split(/^(?=networks:$)/mu);
+  if (before === undefined || after === undefined || more.length > 0)
+    throw new Error("compose.yaml: its networks are not found once");
+  const services =
+    service("tried", ["update-start: trial", 'update-stop: "2 10"']) +
+    service("later", ['update-stop: "1 10"']);
+  await writeFile(file, `${before}${services}${after}`);
+  await git(releaseCheckout, "commit", "-q", "-a", "-m", "Two made-up services");
+  return git(releaseCheckout, "rev-parse", "HEAD");
+}
+
+/** Upgrade cases only: a child of a commit whose API ends as it starts. */
+async function breakTheApi(parent: string): Promise<string> {
+  await git(releaseCheckout, "checkout", "-q", parent);
+  const file = path.join(releaseCheckout, "deploy", "compose.yaml");
+  const text = await readFile(file, "utf8");
+  const api = "  api:\n    <<: *ekklesia-app\n";
+  if (text.split(api).length !== 2) throw new Error("compose.yaml: the API is not found once");
+  await writeFile(
+    file,
+    text.replace(api, `${api}    command: ["node", "-e", "process.exit(1)"]\n`),
+  );
+  await git(releaseCheckout, "commit", "-q", "-a", "-m", "An API that ends as it starts");
+  return git(releaseCheckout, "rev-parse", "HEAD");
+}
+
+const upgrades =
+  MODE === "upgrade"
+    ? await (async () => {
+        const migration = await addMigration(base, "upgrade_proof");
+        const second = await addMigration(migration.commit, "trial_proof");
+        const services = await addServices(second.commit);
+        return { broken: await breakTheApi(services), migration, second, services };
+      })()
+    : undefined;
+const migration = upgrades?.migration;
+const main = upgrades?.broken ?? base;
+const parents: Readonly<Record<string, string>> = {
+  base,
+  broken: main,
+  migration: migration?.commit ?? base,
+  services: upgrades?.services ?? base,
+  side,
+  unreviewed,
+};
 
 const refspecs = [`${main}:refs/heads/main`, `${side}:refs/heads/side`];
 const publishedBases: Record<string, string> = {};
@@ -655,7 +741,7 @@ for (const [version, kind] of Object.entries(CASES)) {
     );
     continue;
   }
-  const parent = { base, migration: main, side, unreviewed }[kind.parent ?? "base"];
+  const parent = parents[kind.parent ?? "base"] as string;
   await git(releaseCheckout, "checkout", "-q", parent);
   await run(process.execPath, ["scripts/release-version.ts", version], releaseCheckout);
   await git(releaseCheckout, "commit", "-q", "-a", "-m", `Release ${version}`);
@@ -724,7 +810,7 @@ for (const [version, kind] of Object.entries(CASES)) {
   const composition: Composition = {
     base:
       publishedBases[version] ??
-      (kind.parent === "side" ? side : kind.parent === "migration" ? main : base),
+      (kind.parent === "unreviewed" ? base : (parents[kind.parent ?? "base"] as string)),
     // 0.9.6's manifest names another commit than its tag, branch and checkout do.
     commit: version === "0.9.6" ? base : commit,
     packages: packages.filter(kept),
@@ -855,7 +941,7 @@ await publishRelease(VERIFIER.repository, `v${VERIFIER.version}`, verifierCommit
 const out = option("out");
 await writeFile(
   `${out}.incoming`,
-  `${JSON.stringify({ base, commits, main, migration: migration?.tag ?? null, moduleCommits, releases, side, token: writer.token, unreviewed }, null, 2)}\n`,
+  `${JSON.stringify({ base, commits, main, migration: migration?.tag ?? null, moduleCommits, secondMigration: upgrades?.second.tag ?? null, releases, side, token: writer.token, unreviewed }, null, 2)}\n`,
 );
 await rename(`${out}.incoming`, out);
 process.stdout.write("ready\n");

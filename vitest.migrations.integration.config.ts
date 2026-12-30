@@ -24,6 +24,7 @@ export default defineConfig({
       "core/tests/account-status.integration.ts",
       "core/tests/account-recovery.integration.ts",
       "core/tests/owner-password-reset.integration.ts",
+      "core/tests/kept-session.integration.ts",
       "core/tests/account-directory.integration.ts",
       "core/tests/account-audit-identifiers.integration.ts",
       "core/tests/account-identifier-diagnosis.integration.ts",

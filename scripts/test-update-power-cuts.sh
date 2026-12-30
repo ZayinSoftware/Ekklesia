@@ -57,13 +57,16 @@ format() { # format <ext4|xfs> <image>
 # power_cuts <file system> <undo|keep> <cuts> [careless]: one update on a disk of its own, then the cuts.
 # Leaves how many came out damaged in `damaged`.
 power_cuts() {
-  local system="$1" way="$2" count="$3" run name server output
+  local system="$1" way="$2" count="$3" run name server output options
   name="$(tr '[:upper:]' '[:lower:]' <<<"$short")-${system}-${way}${4:+-careless}"
   run="$work/$name"
   names+=("$name")
   mkdir -p -- "$run/disk" "$run/served"
+  # The disk and its copies are one XFS, and one that is only just being unmounted counts as mounted.
+  options=loop
+  [[ "$system" != xfs ]] || options+=,nouuid
   format "$system" "$run/live.img"
-  mount -o loop "$run/live.img" "$run/disk"
+  mount -o "$options" "$run/live.img" "$run/disk"
   bash "$driver" "$run/disk" prepare "$name"
   bash "$driver" "$run/disk" digest "$name" >"$run/before.digest"
   # Read from a copy: PostgreSQL writes as it starts, and the disk begins as it was digested.
@@ -71,7 +74,7 @@ power_cuts() {
   umount "$run/disk"
   cp --sparse=always -- "$run/live.img" "$run/start.img"
   cp --sparse=always -- "$run/live.img" "$run/contents.img"
-  mount -o loop "$run/contents.img" "$run/disk"
+  mount -o "$options" "$run/contents.img" "$run/disk"
   bash "$driver" "$run/disk" contents "$name" >"$run/before.contents"
   bash "$driver" "$run/disk" clear "$name"
   umount "$run/disk"
@@ -84,7 +87,7 @@ power_cuts() {
     kill -0 "$server" 2>/dev/null || fail "the disk could not be served."
     sleep 0.1
   done
-  mount -o loop "$run/served/disk.img" "$run/disk"
+  mount -o "$options" "$run/served/disk.img" "$run/disk"
   CARELESS="${4:+1}" LOG="$run/writes.log" MARKS="$run/marks" bash "$driver" "$run/disk" update "$name" "$way"
   bash "$driver" "$run/disk" clear "$name"
   umount "$run/disk"
