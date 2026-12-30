@@ -3927,6 +3927,16 @@ describe("the one line", () => {
   const DOCKER_PACKAGES =
     "docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin";
   const NEWEST = "https://github.com/ZayinSoftware/Ekklesia/releases/tag/v0.2.12";
+  const LISTS = "update /var/lib/apt/lists/lock";
+  const DOWNLOADS = "/var/cache/apt/archives/lock";
+  /** The downloads are somebody else's until near the end, and then the packages are. */
+  const ONE_LOCK_AFTER_ANOTHER = `install ${DOWNLOADS} 584\ninstall /var/lib/dpkg/lock-frontend 11\ninstall ${DOWNLOADS} 0\n`;
+  /** What apt was told to wait at most, try by try. */
+  const LEFT = ["600", "600", "11"];
+  const waits = async () => (await read("waits")).trim().split("\n");
+  /** Time that passes only while apt is tried, and between two tries. */
+  const clock = () =>
+    `unset SECONDS; SECONDS=0; sleep() { SECONDS=$((SECONDS + $1 + $(cat "${work}/took"))); }`;
   /** A server with everything but Docker, on which GitHub answers and apt adds what it is asked for. */
   const SERVER = `
 PATH="$WORK/bin:$PATH"
@@ -3960,11 +3970,14 @@ curl() {
       path.join(work, "bin", "apt-get"),
       `#!/bin/bash
 printf 'apt %s\\n' "\${*:3}" >>"${work}/did"
+echo "\${2#DPkg::Lock::Timeout=}" >>"${work}/waits"
 [[ ! -f "${work}/no-apt" ]] || { echo "E: no network" >&2; exit 100; }
-# As a new server's own updates have it, for as many tries as the file has lines.
-[[ -s "${work}/updating" ]] || exit 0
+# What a new server's own updates have, line by line: whom that stops, the lock, and how long the try took.
+{ read -r command lock took <"${work}/updating"; } 2>/dev/null
+[[ "\${command-}" == "$3" ]] || exit 0
 sed -i 1d "${work}/updating"
-echo "E: Could not get lock /var/lib/apt/lists/lock. It is held by process 864 (apt-get)" >&2
+echo "$took" >"${work}/took"
+echo "E: Could not get lock \${lock}. It is held by process 864 (apt-get)" >&2
 exit 100
 `,
       { mode: 0o755 },
@@ -4088,7 +4101,7 @@ exit 100
   });
 
   it("waits while a new server updates itself", async () => {
-    await writeFile(path.join(work, "updating"), "1\n2\n");
+    await writeFile(path.join(work, "updating"), `${LISTS} 0\n${LISTS} 0\n`);
     const { err, out } = await start();
     expect(err).toBe("");
     expect(out).toContain("Checking this server ... it is updating itself ... ready.\n");
@@ -4100,12 +4113,22 @@ exit 100
       "apt update",
       `apt install --yes --no-remove ${DOCKER_PACKAGES}`,
     ]);
-    // Not for ever.
-    await writeFile(path.join(work, "updating"), "1\n".repeat(9));
-    const late = await run(`${SERVER}\nsleep() { SECONDS=$((SECONDS + 300)); }\ncommand_start`);
-    expect(late.code).toBe(1);
-    expect(late.err).toMatch(/Docker could not be installed\. .*-start\.log says why/);
-    expect((await did()).slice(6)).toEqual(["apt update", "apt update", "apt update"]);
+  });
+
+  it("waits 10 minutes for that and no longer, however many locks there are", async () => {
+    await writeFile(path.join(work, "updating"), ONE_LOCK_AFTER_ANOTHER);
+    const { code, err } = await run(`${SERVER}\n${clock()}\ncommand_start`);
+    expect(code).toBe(1);
+    expect(err).toMatch(/Docker could not be installed\. .*-start\.log says why/);
+    const install = `apt install --yes --no-remove ${DOCKER_PACKAGES}`;
+    expect(await did()).toEqual(["apt update", install, install]);
+    expect(await waits()).toEqual(LEFT);
+    const [log = ""] = await readdir(path.join(work, "home", "logs"));
+    expect((await read(`home/logs/${log}`)).match(/^E: Could not get lock /gmu)).toHaveLength(2);
+    // One that is free again in time is taken.
+    await writeFile(path.join(work, "updating"), `install ${DOWNLOADS} 584\n`);
+    expect((await run(`${SERVER}\n${clock()}\ncommand_start`)).out).toContain("ready.\n");
+    expect((await waits()).slice(3)).toEqual(["600", "600", "11"]);
   });
 
   it.each([
@@ -4278,7 +4301,7 @@ exit 100
     ] as const) {
       await writeFile(path.join(work, "bin", name), `#!/bin/bash\n${does}\n`, { mode: 0o755 });
     }
-    const paste = () =>
+    const paste = (before = "") =>
       new Promise<{ code: number; err: string; out: string }>((resolve) => {
         const child = execFile(
           "/bin/bash",
@@ -4286,9 +4309,9 @@ exit 100
           { env: { PATH: `${path.join(work, "bin")}:${process.env.PATH}` } },
           (error, out, err) => resolve({ code: error ? 1 : 0, err, out }),
         );
-        child.stdin?.end(line);
+        child.stdin?.end(`${before}\n${line}`);
       });
-    await writeFile(path.join(work, "updating"), "1\n2\n");
+    await writeFile(path.join(work, "updating"), `${LISTS} 0\n${LISTS} 0\n`);
     expect(await paste()).toEqual({
       code: 0,
       err: "",
@@ -4302,6 +4325,16 @@ exit 100
       "apt update",
       "apt install --yes --no-remove git",
     ]);
+    // 10 minutes for the install, and no longer. The last thing that apt said is said.
+    await rm(path.join(work, "waits"));
+    await writeFile(path.join(work, "updating"), ONE_LOCK_AFTER_ANOTHER);
+    expect(await paste(clock())).toEqual({
+      code: 1,
+      err: "E: Could not get lock /var/lib/dpkg/lock-frontend. It is held by process 864 (apt-get)\nWhat this server is missing could not be installed: git.\n",
+      out: "This server is updating itself. Setup goes on after that.\n",
+    });
+    expect(await waits()).toEqual(LEFT);
+    await rm(path.join(work, "did"));
     // What waiting doesn't help with is said at once.
     await writeFile(path.join(work, "no-apt"), "");
     expect(await paste()).toEqual({
@@ -4309,7 +4342,7 @@ exit 100
       err: "E: no network\nWhat this server is missing could not be installed: git.\n",
       out: "",
     });
-    expect(await did()).toHaveLength(7);
+    expect(await did()).toEqual(["apt update"]);
   });
 });
 

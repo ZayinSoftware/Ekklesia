@@ -2743,17 +2743,21 @@ setup_apt_install() { setup_apt_get update && setup_apt_get install --yes --no-r
 
 # setup_apt_get <argument> ...: the system's own updates may be at work, on a new server soon after its
 # first start. Apt's own timeout waits for only one of its locks, so for the others it is tried again.
+# Both together take no longer than SETUP_UPDATES_SECONDS: each try gets what is left.
 setup_apt_get() {
-  local said end=$((SECONDS + SETUP_UPDATES_SECONDS)) waits=""
-  until said="$(LC_ALL=C DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 \
-    apt-get --option DPkg::Lock::Timeout="$SETUP_UPDATES_SECONDS" "$@" 2>&1 </dev/null)"; do
+  local said left end=$((SECONDS + SETUP_UPDATES_SECONDS)) failed waits=""
+  while left=$((end - SECONDS)) && ((left > 0)); do
+    failed=""
+    said="$(LC_ALL=C DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 \
+      apt-get --option DPkg::Lock::Timeout="$left" "$@" 2>&1 </dev/null)" || failed=yes
     printf '%s\n' "$said" >>"$setup_log"
-    [[ $'\n'"$said" == *$'\n'"E: Could not get lock"* ]] && ((SECONDS < end)) || return 1
+    [[ -n "$failed" ]] || return 0
+    [[ $'\n'"$said" == *$'\n'"E: Could not get lock"* ]] || return 1
     [[ -n "$waits" ]] || setup_doing "it is updating itself"
     waits=yes
-    sleep 5
+    sleep "$((end - SECONDS < 5 ? 1 : 5))"
   done
-  printf '%s\n' "$said" >>"$setup_log"
+  return 1
 }
 
 # A clock that is far off makes certificates and codes fail later, and nothing would say that it was it.

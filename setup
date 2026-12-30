@@ -10,19 +10,20 @@
 set -euo pipefail
 
 # setup_apt <argument> ...: a new server updates itself soon after its first start. Apt's own timeout waits
-# for only one of its locks, so for the others it is tried again, as `deploy/ekklesia-setup` does.
+# for only one of its locks, so for the others it is tried again, as `deploy/ekklesia-setup` does. Both
+# together take 10 minutes at most: each try gets what is left.
 setup_apt() {
-  local said end=$((SECONDS + 600)) waits=""
-  until said="$(LC_ALL=C DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 \
-    apt-get --option DPkg::Lock::Timeout=600 "$@" 2>&1 >/dev/null </dev/null)"; do
-    if [[ $'\n'"$said" != *$'\n'"E: Could not get lock"* ]] || ((SECONDS >= end)); then
-      printf '%s\n' "$said" >&2
-      return 1
-    fi
+  local said left end=$((SECONDS + 600)) waits=""
+  while left=$((end - SECONDS)) && ((left > 0)); do
+    ! said="$(LC_ALL=C DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 \
+      apt-get --option DPkg::Lock::Timeout="$left" "$@" 2>&1 >/dev/null </dev/null)" || return 0
+    [[ $'\n'"$said" == *$'\n'"E: Could not get lock"* ]] || break
     [[ -n "$waits" ]] || echo "This server is updating itself. Setup goes on after that."
     waits=yes
-    sleep 5
+    sleep "$((end - SECONDS < 5 ? 1 : 5))"
   done
+  printf '%s\n' "$said" >&2
+  return 1
 }
 
 setup() {
