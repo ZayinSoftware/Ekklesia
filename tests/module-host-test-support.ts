@@ -40,6 +40,7 @@ interface Findings {
     };
     readonly module?: { readonly id: string; readonly version: string };
   }[];
+  readonly left: readonly { readonly id: string; readonly version: string }[];
 }
 
 /** With what differs from run to run as the fixtures have it. */
@@ -54,6 +55,8 @@ export interface FakeModule {
   readonly version?: string;
   readonly target?: string;
   readonly suits?: "no";
+  /** The images that don't run it: another release of the platform's. */
+  readonly refusedBy?: readonly string[];
   readonly requires?: readonly string[];
   readonly migrations?: readonly string[];
   /** How it misbehaves (host.sh). */
@@ -101,6 +104,7 @@ async function moduleDirectory(directory: string, module: FakeModule): Promise<s
   );
   for (const [file, lines] of [
     ["suits", module.suits === undefined ? undefined : [module.suits]],
+    ["refused-by", module.refusedBy],
     ["requires", module.requires],
     ["migrations", module.migrations],
   ] as const) {

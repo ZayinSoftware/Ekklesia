@@ -655,6 +655,7 @@ use, with
   module-requests/told/       what was found and done, root's to write, the API's to read
   module-offers/              each module's newest release that suits, checked, root, 700
   module-access/              the access that comes back with a module that was removed, root, 700
+  modules-left/               what an update left behind until the module has its own, root, 700
   module-change.journal       only while a module is being installed, updated or removed: its journal,
   module-change/              root, 600, and what it needs to finish or to put everything back
   history                     each install and upgrade, and when, root, 600

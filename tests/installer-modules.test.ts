@@ -865,7 +865,7 @@ describe("a change that fails, or is cut off", () => {
     await host.serve();
     const request = await host.ask("install", "calendar", await host.offer("calendar"));
     const stuck = await host.run(
-      "write_modules_without() { return 1; }\ncommand_maintenance_modules",
+      "write_modules_changed() { return 1; }\ncommand_maintenance_modules",
     );
     expect(stuck.code, stuck.output).toBe(1);
     expect(stuck.output).toContain("stays, but could not be finished yet");
