@@ -99,9 +99,12 @@ same program. No second system is added.
    - ***In effect here*** comes at once, always;
    - ***Safe for a restore*** comes when **every** recorder that is set up has the line. Until then the page says which has it: "Kept in the building
      since 14:03. Not in the other place yet." The person is told when it becomes true, if there is a way to reach them.
-4. **A line without its withdrawal** is left when the server dies in between. After a restore it counts as done, for exactly this person and this one
+4. **Where nobody may learn what was answered,** such as on a guardian's page
+   ([0169](https://github.com/ZayinSoftware/Ekklesia/pull/452) §5), a line is written for every answer, also for one that takes nothing back. The words,
+   the wait and §4 are then the same for all of them. Otherwise whoever reads that mailbox could tell a no from a yes.
+5. **A line without its withdrawal** is left when the server dies in between. After a restore it counts as done, for exactly this person and this one
    thing. Only a cancelled erasure is the other way round: it goes on waiting, and the person is asked.
-5. **An ordinary restart loses nothing** and needs none of this. Core closes a line that was left open.
+6. **An ordinary restart loses nothing** and needs none of this. Core closes a line that was left open.
 
 What *gives* authority still counts nowhere until every place has it (0162 §10). Whoever controls the server could write false lines. They could only
 take something away with it.
@@ -114,7 +117,8 @@ take something away with it.
   - A withdrawal takes effect at once. **From the first one on, nothing about people is opened,** for anybody, until a recorder answers and has it.
     The page doesn't say what it was, nor from whom. Whoever withdrew reads: "In effect here. Kept nowhere else yet. If this server is lost before we
     tell you otherwise, please ask again."
-  - Signs, screens, media, the calendar and all else without people's information go on.
+  - Signs, screens, media, the calendar and all else without people's information go on. So does a page that is public already, if its own entry is
+    kept somewhere and nobody on it took anything back ([0174](https://github.com/ZayinSoftware/Ekklesia/pull/454) §5): it opens nothing new.
 - **Why close.** Nobody but the server knows of this withdrawal, and nobody could ask for it afterwards. The closed pages are what everybody can
   remember. And it is soon over: the storage is switched on again, or a phone gives the server internet for a minute.
 - **Nobody can skip it.** There is no setting, permission or command for it, and no confirmation that accepts the risk for others.
@@ -154,7 +158,7 @@ What came after that is the **open time**, often a minute. Whatever was taken ba
 | --- | --- |
 | Keyholders and administrators | By 0162 §10 |
 | **Staff,** for themselves or for others | An administrator who counts goes through the list of who may do what, and confirms each by name. Each of them has signed in and was recognised by one other person (0162 §3c). Then each says **for themselves** what they took back for anybody in the open time, or that it was nothing |
-| **Whoever has no Account** | Nothing. Only staff could have entered it for them, and those have answered. If they had a link by which they could take one thing back, such as a subscription or a guardian's agreement, just that one thing stays off until they say yes again |
+| **Whoever has no Account** | Nothing. Only staff could have entered it for them, and those have answered. If they had a link by which they could take one thing back, such as a subscription, where their name appears, or a guardian's agreement, just that one thing stays off until they say yes again. A new link for it goes to them |
 | **Whoever has an Account** | They answer one question, from home: "Did you take anything back after 18:40?" It takes their sign-in **and** a code to a contact that has been theirs for 90 days, or somebody who recognises them (0157 §2). Until then they are held back, each on their own. All others are back |
 
 - **Only what gives too much is affected:** what the restored state allows and somebody could have ended in the open time.
@@ -210,7 +214,7 @@ one that is restarted without the server can't begin (Signage ADR 0006). Childre
 | | **A. The storage outside is there** (and one in the building) | **B. It is unavailable:** no internet since 17:10. The one in the building is there | **C. It is stale:** the one in the building broke in autumn, and the outer one has refused its password since Wednesday | **D. A fire:** the building's is gone, the outer one is sure until 18:40 | **E. All of it is lost,** only an old backup is left |
 | --- | --- | --- | --- | --- | --- |
 | **Level** | 1, by itself | 1, after two keyholders have said "no" once | 3, since Wednesday. The pages had been closed since the first withdrawal after that, and everybody knew | 2, with an open time from 18:40 | None. Stays closed |
-| **Sunday's roster** | There, Ben can change it | The same | Its dates and gaps are there. Names come back with each answer | Names of the 42 after six short answers, but for a young volunteer's (below). The other 28 with their own | Without names |
+| **Sunday's roster** | There, Ben can change it | The same | Its dates and gaps are there. Names come back with each answer | Whoever plans sees the names of the 42 after six short answers, but for a young volunteer's (below). The other 28 with their own. In emails and on paper it says "Covered" for whoever had a link to choose where their name appears, until they tap yes again | Without names |
 | **The directory** | There, without Anna | The same | Closed. Fills person by person | The 42 are back on Sunday morning. The 28 as they answer | Closed |
 | **Children, and who their guardians are** | As they were, less what was taken back. What Check-In needs is its own design's, and until then no such module runs | The same | Closed. The office confirms each guardian first. Printed lists | Back with the staff's answers. What a guardian could take back by a link or their Account, such as a young volunteer's name on the roster, waits for the guardian | Closed. Printed lists |
 | **What staff may do** | As it was | The same | Each confirmed by name | Six confirmations and six answers | Nothing about people |
