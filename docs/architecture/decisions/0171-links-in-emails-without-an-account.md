@@ -187,11 +187,12 @@ day.
 ### 8. What the history says
 
 - **"Opened with the link sent to Karen Lund",** never "Karen Lund opened". Nobody can know who held the phone. It adds: "This can also have been a
-  program that checks emails." It says which email it was and who sent it, and never the address.
+  program that checks emails." It says which mailing it was about, such as January's schedule, and who sent it. It never names the address or the
+  delivery, and so not what else was in that email (0150 §4).
 - **The recipient stands among those who acted** (0155 §5), with the newest known name. Otherwise erasing Karen would also remove whose link opened
   other people's dates.
-- **Recorded:** made, opened, code asked for, code refused, answered, taken back, how the answer ended, ended. Unknown links are counted together, not
-  one by one, or a stranger could fill the store.
+- **Recorded:** made (in the step that saves the hash, after the entry "Sent to" of 0150 §4), opened, code asked for, code refused, answered, taken
+  back, how the answer ended, ended. Unknown links are counted together, not one by one, or a stranger could fill the store.
 - **A link that opens a young person's part** would tell, by its entry, who the guardian is. So Core marks that entry with People's `sensitive` kind
   for the agreement, and administrators who read the audit see it redacted (0080 §9). It is a mark: nothing of that kind was shown, and the person's
   own history says so. The entries of the others may name the guardian: that says only that this person gets the roster.
@@ -242,7 +243,8 @@ Both are still proposed. Their revision of 2026-12-30 has what this needs, and t
   ended when the person is deleted, the address changes, or an agreement ends. So they are gone from the page at once, also for an answer, where Core
   reads only that mark. Core still knows no person.
 - **The hash is saved with "submission begins"** (0148 §6).
-- **No link is rewritten** (0148 §4). A route whose provider can't leave links alone carries none. For a plain mail server the owner confirms it once.
+- **No link is rewritten** (0148 §4). A service that counts clicks would get every secret before the volunteer does. So church mail, with a link or
+  without one, leaves only through a service that was shown to leave it alone, and a plain mail server is tried with a test email first.
 
 This decision adds:
 
@@ -261,7 +263,7 @@ This decision adds:
 
   In a small church the times still hint at it, as 0156 §3 says.
 - **The email with the code** is Core's own. It is checked as 0150 checks a contact check: no consent is needed for a message that somebody has just
-  asked for.
+  asked for. It leaves at once or not at all, with its own entry saved before (0150 §4), and while openings are stopped there is none.
 
 ### 11. Settings
 
@@ -277,7 +279,7 @@ Account.
 | --- | --- |
 | Opening the page, and names after the code | Nothing is shown. "Your dates can't be shown right now", with the church's contact |
 | **Answering on a page that is open already** | **Goes on,** if the answer's own entry can be saved with it. It gives nothing out, and the check before it opens nothing (§10) |
-| The emails to those who plan, and the confirmation to the volunteer | They give something out, so they wait. The page says that the church may see it late, and asks the volunteer to call too |
+| The code, the emails to those who plan, and the confirmation to the volunteer | They give something out, so no code is sent, and the others wait like all church mail (0150 §4). The page says that the church may see it late, and asks the volunteer to call too |
 | The answer's entry can't be saved either | Nothing is saved (§7) |
 
 ### 13. What this can't promise
@@ -295,7 +297,7 @@ Before anything is built on it:
 
 1. Emails with such links to Microsoft's and Google's mail with their scanners on: does the part after the `#` arrive in place, and what do they open
    and tap?
-2. Whether SendGrid's switch on one email wins over the setting on the account, which rewrites every link.
+2. Whether SendGrid's switch on one email wins over the setting on the account, which rewrites every link. 0148 §4 asks for it before any church mail.
 3. The phone's own browsers inside mail apps: does the page work there, and does the device remember the code?
 
 If the first fails, the design comes back to the maintainer. The secret doesn't move into the part that servers see without that.

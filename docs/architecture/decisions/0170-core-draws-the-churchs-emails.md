@@ -55,6 +55,8 @@ A small, closed set with a version number:
 | Divider | Nothing | A line |
 | Empty | What to say when there is nothing | The same |
 
+- **With the blocks the module says whose information they hold, and which kinds** (0155 §1). The entry for a preview rests on that, and so does the
+  one that is saved before an email leaves (0150 §4).
 - **No block has a color, a size, a typeface, or HTML.** Text is text: Core escapes it by where it stands.
 - **Whatever Core doesn't know is refused,** at the preview and again at the handover, with a message that names the place. Nothing is left out in
   silence.
@@ -151,10 +153,11 @@ build on it wait for that:
 | | Where |
 | --- | --- |
 | The contact, how it is confirmed, and that replies go to it | 0148 §3 |
-| Pictures inside a message as a capability of the provider. Opens and clicks are not tracked | 0148 §4 |
+| Pictures inside a message as a capability of the provider. Opens and clicks are not tracked, and church mail leaves only through a service that was shown to leave it alone | 0148 §4 |
 | Blocks. The look's id at the handover. A mailing that is closed when it is complete | 0148 §5 |
 | Several parts in one email. Each keeps its own delivery, its own last check and its own result, and joining changes none of them | 0148 §6 |
 | People tells Core, never the module, who shares an address and whom to greet | 0150 §3 |
+| Whose information each email holds is recorded before it leaves | 0150 §4 |
 
 This decision adds to them how long an earlier look can still be drawn (§6), how large an email may be (§7), and how a module marks what is the same
 for everybody (§2).

@@ -215,6 +215,8 @@ People records in which ministries somebody may serve. It must not depend on Ros
   would tell staff who a guardian is.
 - **Before each email leaves, Roster is asked whether its approval still holds** (0148 §5). If an agreement ended in between, none that holds the name
   leaves. The text isn't changed at that point: staff send again, and then the name is missing.
+- **What an email holds is recorded before it leaves, and the address it goes to in an entry of its own** (0150 §4). So no entry says that Theo's
+  dates went to Naomi.
 - **What the guardian can answer** through the link in that email, 0171 says.
 
 0150 §7 says "nothing about a child". It gets one exception: the name, ministry, duty and time of a young person who serves, for the audience the
