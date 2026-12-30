@@ -1921,8 +1921,8 @@ Each ships separately. Their database changes are additive, and rollback is supp
 
 - **43 and 47 are released together.** Entries end by whole months, a hold keeps an entry, and an entry that
   ended can be told from one that is missing. *(2026-12-30, once ADR 0157 is accepted:)* what ends is the names. The entry
-  stays, in a form with two parts, and no church sets a period (its §12). The rest of the audit gets that form in
-  a slice of its own, before the first real person's information.
+  stays, in a form with two parts, and no church sets a period (its §12). Every entry gets that form at once, in a
+  slice of its own (**43a**) before 53c, because each form that was ever used has to be verifiable for good.
 - **44** also gives a person the entries about them, handed out by the church before there is a page for it.
 - **45** also tells people when copying the history is interrupted, at the times ADR 0155 §11 sets. *Your
   account → Privacy* comes after it.
@@ -2043,7 +2043,7 @@ People module. Task 49 is done (ADR 0083). Each still ships dormant. *Updated 20
   | --- | --- |
   | **53a** | The declaration in the manifest: kinds of information, tasks and purposes, and what a module gives out (ADR 0156) |
   | **53b** | The work inside Core. Nothing a module can call |
-  | **53c** | References to people, and the entry for every opening, saved before anything is given out |
+  | **53c** | References to people, and the entry for every opening, saved before anything is given out. Once ADR 0157 is accepted, 43a comes before it |
   | **53d** | The calls for modules, and the test kit that fails a module which breaks the rules |
   | **53e** | Core's own search over encrypted fields, with each hit recorded |
 

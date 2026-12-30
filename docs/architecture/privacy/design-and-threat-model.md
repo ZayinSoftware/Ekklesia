@@ -190,7 +190,7 @@ Core asks People "which person is this Account?" ─► Your account → Privacy
 
 What is claimed about each step, from "refused" to "delivered", is in 0155 §3. How long is in 0155 §10, and what ends then in 0157 §12.
 "Nobody can erase what happened" and "no name is kept for ever" are both true: what happened stays, the names end by a rule for all, and the proof that
-nothing was changed doesn't need them.
+nothing was changed doesn't need them. For safeguarding information the second is only true once its period is decided (0155 §10).
 
 ## 6. What modules declare
 

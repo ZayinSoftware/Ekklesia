@@ -605,7 +605,7 @@ whole entry end by a schedule (0155 §10, 0080 §8). No person could have remove
 | | What is in it | How long |
 | --- | --- | --- |
 | **What happened** | What was done, when, by which module, of which kind and class, how it ended, about how many people, which period the entry has, and one digest over the other part | For good |
-| **Who** | Who acted, in which role, from which session and network. Whom it was about. Every Account, person or other id that leads to somebody, every free text such as a reason, and a random value of its own | Until its period ends, then all of it at once |
+| **Who** | Who acted, in which role, from which session and network. Whom it was about. Every Account, person or other id that leads to somebody, every free text such as a reason, the number that all entries of one request share, the pointer to the entry this one followed from, and a random value of its own | Until its period ends, then all of it at once |
 
 **The three conditions, and how each is met:**
 
@@ -613,8 +613,11 @@ whole entry end by a schedule (0155 §10, 0080 §8). No person could have remove
    - The periods are the platform's and are the same for every church: those of 0155 §10 and 0162, and for the rest of the audit the ones that 0080 §8
      names as its defaults. **None is changed here.** What goes is a church's way to set them (0080 §8). A period belongs to the entry from the day it
      was written, and no later change reaches back.
+   - **Where no period is decided yet, the names stay:** for safeguarding information (0155 §10) and for the audit's `protected` class (0080 §8). They
+     end only once the maintainer has decided one, and until then a church is told that these don't end.
    - Names end by groups: everything of one month under one rule, for everybody (0155 §10; a day where the period is under a year). One function of
      Core's does it, on its schedule. It takes no entry, no person, no module and no date, and there is no button, command or permission for it.
+   - A period is over by the confirmed time of 0155 §11 and never by the server's clock alone. Whoever sets that clock ten years ahead ends no name.
    - **The one thing that takes a name away earlier is that person's own erasure** (§5). It ends the way from the entries about them to them. It touches
      no entry, and what they did themselves as staff keeps their name until its period ends.
 2. **A legal hold stops it.** What it covers keeps its names until the hold is released, and then they end with the next run. Nothing ends before the
@@ -628,6 +631,11 @@ whole entry end by a schedule (0155 §10, 0080 §8). No person could have remove
    - The random value goes with the names. Otherwise each member could be tried against the digest until one fits. **After that nobody can show who it
      was,** not the church, not an authority, and not the one who did it.
 
+**Gone means gone from the disk too.** *Who* stands in tables of its own, one part for each group, and that part is emptied as a whole. Set to nothing
+in the entry's own row, or deleted from one common table, the names would stay in PostgreSQL's files until the whole table was written anew. What a
+hold covers is carried over first. PostgreSQL keeps samples of values for its planner, and these outlast even that, so none are taken of these
+columns. The change log and the backups have the names for as long as those are kept (§8).
+
 **What this changes besides:**
 
 - **0155 §10 cleared the links** of ended entries, because the entry was gone. Now the entry stays, and so do its links.
@@ -635,11 +643,17 @@ whole entry end by a schedule (0155 §10, 0080 §8). No person could have remove
   one that stays. It counts as erased when no backup holds the key any more (§8).
 - **The audit that runs today** has the ids of Accounts inside what is chained. Nobody can take them out and still verify it. So those entries keep
   the id, which leads to a name only for as long as the Account exists (0080 §8). **From the release that brings this form on, every entry has it,**
-  sign-ins and changes too, and that comes before real people's information. Only installations that try Ekklesia now have old ones, and their page
-  says so.
+  sign-ins and changes too. It comes in one step, before the first entry about an opening is ever written: one function writes every entry, and each
+  form that was ever used has to be verifiable for good. Only installations that try Ekklesia now have old ones, and their page says so.
+- **Each action says which of its fields lead to somebody.** The id of a role doesn't, the id of what one person was given does. A test fails for an
+  action that doesn't say it.
 - **An entry without names is no person's any more.** It is on nobody's page. Whoever may read the audit can still see it.
 - **It isn't called anonymous.** "On a Tuesday in March something in pastoral care was opened, about one person" can still tell somebody something, if
-  they remember who was in the office that day. It names nobody, and nothing in Ekklesia leads from it to anybody.
+  they remember who was in the office that day.
+- **Its neighbour can still tell who it was, for some years.** Somebody opens a household and a pastoral note in one go. That makes two entries, one
+  for 3 years and one for 10, a moment apart. After 3 years the first has no names, but the second still has, and the time and the order of both stay.
+  So nothing in Ekklesia leads from an entry to anybody only once the longest period around it is over as well. This can't be avoided without making a
+  period longer or shorter. The page about the history says it.
 - **It grows for good,** by an estimated half a kilobyte for each entry: some 200 MB a year for a church with a thousand entries a day. Failed sign-ins
   are bounded as they are today (0080 §5).
 
@@ -667,8 +681,9 @@ On 2026-12-30, at 20:54 UTC about the first version, and at 21:37 UTC about the 
 - **One member of staff and a code** can take the place of two (§2).
 - **60 days** as the longest extension, once (§1).
 - **The rules for lists** (§10), which become a condition for People's import.
-- **What follows from the decision on the history** (§12): a church can't set any period any more, also not a longer one, and the audit that runs
-  today gets the new form before real people's information.
+- **What follows from the decision on the history** (§12): a church can't set any period any more, also not a longer one. The audit that runs today
+  gets the new form first, before any opening is recorded. Where no period is decided, names stay. And for some years the entry next to one without
+  names can still tell who it was.
 - 0177's [four choices](0177-a-withdrawal-outlives-the-server.md#for-the-maintainer).
 
 ## Order
@@ -682,7 +697,8 @@ On 2026-12-30, at 20:54 UTC about the first version, and at 21:37 UTC about the 
 | 48a-5 | Removing with the question, switching off what a module left in the database, and answering for one that is gone | 0162, 0153 |
 | 48a-6 | Writing tables anew at night, and *erased* | 0167 |
 | 48a-7 | Repeating after a restore | Stage 2.5b with the history's copy, and 0177 |
-| 43 | The history's form with two parts (§12): for openings with 53c, for the rest of the audit in a slice of its own, then the function that ends names | 47, 53c |
+| 43a | The history's form with two parts (§12), for every entry at once. Nothing ends yet | Before 53c, which then writes its entries in it |
+| 43 | The function that ends names, with the months' statements and what verifies them | 43a, 47, 53c |
 | 48a-8 | *Your account → Privacy*: asking there | 44, 45, Accounts linked to people |
 
 **All but the last come before the first real person's information** (0154 §16). Each is a pull request or more. The rules for lists (§10) are
@@ -772,6 +788,9 @@ Through the API, PostgreSQL with its roles, and real module packages. People are
   The chain, the checkpoints and an export from before still verify it. One entry loses its names earlier, one under a hold loses them, names are
   exchanged, or put in afterwards: each is found. Every member is tried against the digest: none fits. No call, command, setting or permission ends
   the names of one entry, one person or one month early, for an administrator or for two keyholders.
+- The server's clock is set ten years ahead: no name ends. One request writes an entry for 3 years and one for 10: after 3 years nothing in the first
+  points to the second. The names that ended are searched for in every file of the database, its statistics included: none is there, and what a hold
+  covers still is. Meanwhile somebody opens something, and it is recorded.
 - Somebody without the code asks after their erasure. The answer is that nothing can be found, and it is the same for somebody who was never there.
 
 ## Privacy
@@ -842,5 +861,9 @@ sign in. A login with the module's rights. One person's id in 4,000 of the rows.
   ended early, ended under a hold, exchanged, or put in afterwards; an event or a number altered, an entry taken out, and the whole chain made anew.
   Without the random value none of 420 guesses could be checked, and with it the right one was found. An entry in today's form doesn't verify any more
   once the Account's id is taken out.
+- **Where *who* can stand** (§12), on the same image, by the thread that builds the entries. Set to nothing in the entry's row, or deleted from one
+  common table: the names were still in the files, after `VACUUM` too. Writing such a table anew, 570 MB for ten years of a thousand entries a day, took
+  3.1 s in which nothing can be recorded. With a part for each group, emptied inside the function: gone at once, and while that was held open for four
+  seconds an entry was recorded in 96 ms. The planner's samples still had names afterwards, until they were switched off for these columns.
 - **Not tried yet:** the closed file's format on Windows, macOS, iOS and Android without installing anything. The first part of 48a-3 does that before
   it chooses.

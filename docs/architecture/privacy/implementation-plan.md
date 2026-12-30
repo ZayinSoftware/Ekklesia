@@ -76,7 +76,7 @@ and 53 is built in five slices. The others get a part of this.
 | **25** Recovery | Gives nobody access to people's information. A restored installation is never new | 2.6 |
 | **27** The cutover | The owner no longer passes every check | 2.5 |
 | **38**, **39** Emergency access, appointments | 0154 §5 in place of the rules for a single administrator. Refused if the entry can't be saved | 2.6 |
-| **43** Audit retention, **47** legal holds | An entry in two parts, and the names in it end (0157 §12). A month ends as a whole, its statement, a verifier that tells "ended" from "missing", holds over several months. **Released together** | 2.2 |
+| **43** Audit retention, **47** legal holds | The names in an entry end (0157 §12). Its form in two parts comes first, for every entry at once, before 53c. A month ends as a whole, its statement, a verifier that tells "ended" from "missing", holds over several months. **Released together** | 2.2 |
 | **44** Reading and redaction | Hidden parts, and a person's own entries, at first given out by the church | 2.5, 2.8 |
 | **45** Alerts and Security activity | Who is told when copying is interrupted. Then *Your account → Privacy* | 2.3, 3.1 |
 | **48** Account deletion | Whoever acted stays known until the entry ends | 2.2 |
