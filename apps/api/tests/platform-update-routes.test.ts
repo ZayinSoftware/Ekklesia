@@ -18,6 +18,13 @@ import {
   type PlatformUpdate,
   type PlatformUpdateRequests,
 } from "@ekklesia/core/platform-update";
+import {
+  askToCancelUpdate,
+  askToLookForUpdate,
+  askToUpdatePlatform,
+  readPlatformUpdate,
+  readPlatformUpdateRequest,
+} from "@ekklesia/shell";
 import { Hono } from "hono";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createPeopleAtWork, type PeopleAtWork } from "../src/people-at-work.js";
@@ -144,11 +151,65 @@ function harness(
     return { body: JSON.parse(text), headers: response.headers, status: response.status, text };
   };
   return {
+    /** The Dashboard's own requests, as a signed-in owner's browser sends them. */
+    dashboard: {
+      apiBaseUrl: ORIGIN,
+      fetch: (async (input: string | URL | Request, init?: RequestInit) => {
+        const headers = new Headers(init?.headers);
+        headers.set("cookie", "session=owner");
+        headers.set("origin", ORIGIN);
+        return app.request(String(input), { ...init, headers });
+      }) as typeof fetch,
+    },
     get: (route = "", who = "owner") => send("GET", route, who),
     post: (route: string, body?: unknown, who = "owner", headers = {}) =>
       send("POST", route, who, body, headers),
   };
 }
+
+describe("the Dashboard's own requests (`@ekklesia/shell`)", () => {
+  it("read everything that a server can tell", async () => {
+    const { dashboard, get } = harness({
+      report: async () =>
+        parseInstallationReport({
+          format: "ekklesia-installation-report",
+          updates: JSON.parse((await lines("updates.jsonl")).at(-1) ?? ""),
+          version: 1,
+        }),
+    });
+    for (const line of new Set(await lines("states.jsonl"))) {
+      await tell("update.json", JSON.parse(line));
+      expect(await readPlatformUpdate(dashboard)).toEqual((await get()).body);
+    }
+  });
+
+  it("ask for each thing there is, and read where it stands", async () => {
+    const { dashboard } = harness();
+    const offer = await digest();
+    for (const [ask, file] of [
+      [
+        () => askToUpdatePlatform(dashboard, offer, { at: null, notice: true }),
+        `platform-now.${offer}.notice`,
+      ],
+      [
+        () => askToUpdatePlatform(dashboard, offer, { at: new Date(TONIGHT) }),
+        `platform-at.${offer}.20261231T090000Z`,
+      ],
+      [() => askToLookForUpdate(dashboard), "platform-look"],
+    ] as const) {
+      const id = await ask();
+      expect(await asked()).toEqual([`${id}.${file}`]);
+      expect(await readPlatformUpdateRequest(dashboard, id)).toEqual({
+        reason: null,
+        state: "waiting",
+      });
+      await rm(path.join(directory, "asked", `${id}.${file}`));
+    }
+    await tell("update.json", { ...(await told("ready")), plan: planned });
+    const id = await askToCancelUpdate(dashboard, PLAN);
+    expect(await asked()).toEqual([`${id}.platform-cancel.${PLAN}`]);
+  });
+});
 
 const digest = async () => (await told("ready")).offer?.digest ?? "";
 const now = async (notice = true) => ({ at: null, digest: await digest(), notice });
@@ -320,6 +381,8 @@ describe("asking", () => {
     [true, "notice"],
     [false, "at-once"],
   ])("updates now, with notice: %s", async (notice, word) => {
+    // The owner's own Dashboard is no reason to wait.
+    people.seen("u_owner");
     const { body, status } = await harness().post("/plan", await now(notice));
     expect(status).toBe(202);
     expect(await asked()).toEqual([`${body.id}.platform-now.${await digest()}.${word}`]);
@@ -336,6 +399,12 @@ describe("asking", () => {
     ]);
     // It was recorded and asked in one, under its id. How it ends is heard of by whichever API there is then.
     expect(asking).toHaveBeenCalledExactlyOnceWith(body.id, expect.any(Function));
+  });
+
+  it("gives whoever came meanwhile their two minutes, though the owner was told that nobody is there", async () => {
+    people.seen("u_member");
+    const { body } = await harness().post("/plan", await now(false));
+    expect(await asked()).toEqual([`${body.id}.platform-now.${await digest()}.notice`]);
   });
 
   it("updates at exactly the moment that was chosen", async () => {

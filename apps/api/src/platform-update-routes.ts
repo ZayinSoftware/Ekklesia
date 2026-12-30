@@ -322,7 +322,12 @@ export function createPlatformUpdateRoutes(options: CreatePlatformUpdateRoutesOp
       return plan.at === null
         ? {
             metadata: { ...approved, change: "now" },
-            request: { digest, notice: plan.notice, verb: "platform-now" },
+            // Someone may have come since the owner was told that nobody else is there.
+            request: {
+              digest,
+              notice: plan.notice || options.people.others(viewer(c)) > 0,
+              verb: "platform-now",
+            },
           }
         : {
             metadata: { ...approved, at: plan.at.toISOString(), change: "at" },

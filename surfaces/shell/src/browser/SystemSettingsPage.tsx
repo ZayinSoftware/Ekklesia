@@ -15,6 +15,14 @@ import {
   type InstallationSystem,
   readInstallationSystem,
 } from "../installation-protocol.js";
+import {
+  PlatformUpdateCard,
+  PlatformUpdateDialog,
+  PlatformUpdateFoot,
+  PlatformUpdateUnread,
+} from "./PlatformUpdate.js";
+import { updatedLine } from "./platform-update-copy.js";
+import { type PlatformUpdateTiming, usePlatformUpdate } from "./platform-update-state.js";
 import { SetupDialog } from "./SetupDialog.js";
 import { ShellIcon, type ShellIconName } from "./shell-icons.js";
 import {
@@ -144,33 +152,67 @@ function ModulesCard(props: { readonly system: InstallationSystem }): ReactEleme
   );
 }
 
+const systemClock = (): Date => new Date();
+const nothing = async (): Promise<void> => undefined;
+const reloadPage = (): void => window.location.reload();
+
 /**
  * `/settings/system` (ADR 0130): what this installation runs, and whether its backups and
- * certificates are fine, as the installer last recorded them. The church's time zone is the one thing
- * this page changes (ADR 0142, `TimeZoneCard`): what an owner does with the server itself is done in its
- * guided setup, which this can open (ADR 0135 §8). Permission review's card stays on top when something
- * waits (design §3.15).
+ * certificates are fine, as the installer last recorded them. An owner sets the church's time zone here
+ * (ADR 0142, `TimeZoneCard`) and updates the platform (ADR 0152, `PlatformUpdate.tsx`): what else is done
+ * with the server itself is done in its guided setup, which this can open (ADR 0135 §8). Permission review's
+ * card stays on top when something waits (design §3.15).
  */
+
 export function SystemSettingsPage(props: {
   readonly back: PageHeaderBack;
   readonly config: EkklesiaHostConfig;
   /** Shown above the facts: Permission review's card. */
   readonly children?: ReactNode;
-  /** Told the church's time zone whenever this page reads or saves it. */
+  /** The church's time zone as the shell last knew it: `undefined` when it couldn't be read. */
+  readonly timeZone?: string | null | undefined;
+  /** Told the church's time zone whenever this page reads or saves it. Must be a stable reference. */
   readonly onTimeZone?: ((timeZone: string | null) => void) | undefined;
+  /** An update was planned, taken back or found: the navigation says how many there are. Stable, too. */
+  readonly onUpdatesChanged?: (() => Promise<void>) | undefined;
+  /** Opens Installed, where a module's own update is. */
+  readonly onOpenModules?: (() => void) | undefined;
+  /** Changes when the server was away and is back. */
+  readonly revision?: number;
   /** For tests: the clock "last backup" is measured against. */
   readonly now?: () => Date;
+  /** For tests. */
+  readonly toWaitingPage?: () => void;
+  readonly timing?: PlatformUpdateTiming;
 }): ReactElement {
-  const { config } = props;
+  const { config, onTimeZone, revision = 0 } = props;
   const [state, setState] = useState<SystemState>({ kind: "loading" });
   const [attempt, setAttempt] = useState(0);
+  /** How often the time zone was chosen elsewhere on this page: its card then reads it again. */
+  const [zoneChosen, setZoneChosen] = useState(0);
+  const clock = props.now ?? systemClock;
+  const update = usePlatformUpdate({
+    config,
+    now: clock,
+    onChanged: props.onUpdatesChanged ?? nothing,
+    onTimeZone: useCallback(
+      (timeZone: string) => {
+        onTimeZone?.(timeZone);
+        setZoneChosen((times) => times + 1);
+      },
+      [onTimeZone],
+    ),
+    revision,
+    timing: props.timing,
+    toWaitingPage: props.toWaitingPage ?? reloadPage,
+  });
   const retry = useCallback(() => {
     setState({ kind: "loading" });
     setAttempt((value) => value + 1);
   }, []);
 
   useEffect(() => {
-    void attempt;
+    void [attempt, revision];
     const controller = new AbortController();
     readInstallationSystem(config, controller.signal).then(
       (value) => {
@@ -178,17 +220,24 @@ export function SystemSettingsPage(props: {
       },
       (error: unknown) => {
         if (controller.signal.aborted) return;
-        setState(
-          error instanceof HostInstallationError && error.failure.status === 403
-            ? { kind: "denied" }
-            : { kind: "failed" },
+        // What is already shown stays.
+        setState((shown) =>
+          shown.kind === "ready"
+            ? shown
+            : error instanceof HostInstallationError && error.failure.status === 403
+              ? { kind: "denied" }
+              : { kind: "failed" },
         );
       },
     );
     return () => controller.abort();
-  }, [config, attempt]);
+  }, [config, attempt, revision]);
 
-  const now = props.now?.() ?? new Date();
+  const now = clock();
+  const view = update.state.kind === "ready" ? update.state.view : undefined;
+  const shown =
+    view === undefined ? undefined : { controls: update, now, timeZone: props.timeZone, view };
+  const updated = view === undefined ? undefined : updatedLine(view, now);
   return (
     <div
       data-testid="settings-section-system"
@@ -218,11 +267,21 @@ export function SystemSettingsPage(props: {
       ) : undefined}
       {state.kind === "ready" ? (
         <>
+          {shown === undefined ? undefined : (
+            <PlatformUpdateCard
+              {...shown}
+              config={config}
+              onOpenModules={props.onOpenModules ?? (() => undefined)}
+            />
+          )}
           <div className="ek-shell-overview ek-shell-overview--compact">
             <FactCard
               fact={
                 state.value.channel === "release"
-                  ? { value: state.value.version }
+                  ? {
+                      value: state.value.version,
+                      ...(updated === undefined ? {} : { detail: updated }),
+                    }
                   : {
                       badge: { label: "Development build", tone: "info" },
                       detail: state.value.version,
@@ -232,7 +291,12 @@ export function SystemSettingsPage(props: {
               testId="system-version"
               title="Version"
             />
-            <TimeZoneCard config={config} now={props.now} onTimeZone={props.onTimeZone} />
+            <TimeZoneCard
+              config={config}
+              key={zoneChosen}
+              now={props.now}
+              onTimeZone={props.onTimeZone}
+            />
             <FactCard
               fact={backupsFact(state.value.backups, now)}
               icon="systemBackups"
@@ -248,8 +312,13 @@ export function SystemSettingsPage(props: {
             {state.value.setup ? <ServerCard config={config} system={state.value} /> : undefined}
           </div>
           <ModulesCard system={state.value} />
+          {shown === undefined ? undefined : <PlatformUpdateFoot {...shown} />}
+          {update.state.kind === "failed" ? (
+            <PlatformUpdateUnread onRetry={update.reload} />
+          ) : undefined}
         </>
       ) : undefined}
+      {shown === undefined ? undefined : <PlatformUpdateDialog {...shown} />}
     </div>
   );
 }

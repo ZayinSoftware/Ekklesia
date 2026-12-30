@@ -37,7 +37,7 @@ import { ShellIcon, type ShellIconName } from "./shell-icons.js";
  * title is read and focus starts in it.
  */
 
-function Details(props: {
+export function Details(props: {
   readonly rows: readonly (readonly [label: string, value: string])[];
   readonly testId: string;
 }): ReactElement {
@@ -59,7 +59,7 @@ function Details(props: {
   );
 }
 
-function Note(props: {
+export function Note(props: {
   readonly children: ReactNode;
   readonly icon: ShellIconName;
   readonly testId?: string;
@@ -101,7 +101,9 @@ function Access(props: {
 }
 
 /** Its release's own page, which says what changed. */
-function WhatsNew(props: { readonly update: ModuleUpdate }): ReactElement {
+export function WhatsNew(props: {
+  readonly update: Pick<ModuleUpdate, "repository" | "version">;
+}): ReactElement {
   const { repository, version } = props.update;
   return (
     <a

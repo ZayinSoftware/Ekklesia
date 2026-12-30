@@ -60,7 +60,7 @@ function TimeZoneRow(props: {
 
 /** Finding a time zone: a search field over every place, with this device's first until something is
  * typed. Pressing one chooses it and closes. */
-function TimeZoneDialog(props: {
+export function TimeZoneDialog(props: {
   readonly value: string | null;
   readonly now: Date;
   readonly onChoose: (id: string) => void;

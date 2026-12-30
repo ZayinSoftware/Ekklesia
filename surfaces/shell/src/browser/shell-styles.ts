@@ -2941,6 +2941,137 @@ html:has(.ek-shell-mobile-bar) {
   margin: 0;
 }
 
+/* The newer version of the platform there is (ADR 0152): one card across Settings → System. */
+.ek-shell-update {
+  align-items: center;
+  background: ${designToken("background.surface")};
+  border: ${designToken("border.width")} solid ${designToken("border.base")};
+  border-radius: ${designToken("radius.lg")};
+  box-shadow: ${designToken("shadow.sm")};
+  box-sizing: border-box;
+  display: flex;
+  gap: ${designToken("spacing.lg")};
+  max-width: 60rem;
+  padding: ${designToken("spacing.lg")};
+}
+
+.ek-shell-update__copy {
+  flex: 1;
+  min-width: 0;
+}
+
+.ek-shell-update h2 {
+  font-size: ${designToken("typography.size-lg")};
+  font-weight: ${designToken("typography.weight-bold")};
+  line-height: ${designToken("typography.line-height-tight")};
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.ek-shell-update p {
+  color: ${designToken("text.secondary")};
+  margin: ${designToken("spacing.2xs")} 0 0;
+}
+
+.ek-shell-update p:empty {
+  margin: 0;
+}
+
+.ek-shell-update[data-attention] .ek-shell-module-tile {
+  background: ${designToken("status.warning-background")};
+  color: ${designToken("text.warning")};
+}
+
+/* On a phone the button goes beneath, as wide as the card. */
+.ek-shell-root[data-layout="compact"] .ek-shell-update {
+  flex-wrap: wrap;
+}
+
+.ek-shell-root[data-layout="compact"] .ek-shell-update__copy {
+  flex-basis: calc(100% - ${designToken("control.height-lg")} - ${designToken("spacing.lg")});
+}
+
+.ek-shell-root[data-layout="compact"] .ek-shell-update > .ek-button {
+  height: ${designToken("control.height-lg")};
+  width: 100%;
+}
+
+.ek-shell-update-zone {
+  display: grid;
+  gap: ${designToken("spacing.xs")};
+}
+
+.ek-shell-update-zone > span {
+  font-weight: ${designToken("typography.weight-medium")};
+}
+
+.ek-shell-update-zone__pick {
+  align-items: center;
+  background: ${designToken("background.surface")};
+  border: ${designToken("border.width")} solid ${designToken("border.control")};
+  border-radius: ${designToken("radius.md")};
+  box-sizing: border-box;
+  color: ${designToken("text.primary")};
+  cursor: pointer;
+  display: flex;
+  font: inherit;
+  justify-content: space-between;
+  min-height: ${designToken("control.height-lg")};
+  padding: 0 ${designToken("spacing.md")};
+  text-align: start;
+  width: 100%;
+}
+
+.ek-shell-update-zone__pick svg {
+  transform: rotate(90deg);
+}
+
+.ek-shell-update-history {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.ek-shell-update-history li {
+  align-items: center;
+  display: grid;
+  gap: ${designToken("spacing.md")};
+  grid-template-columns: 4rem minmax(0, 1fr) auto;
+  padding-block: ${designToken("spacing.md")};
+}
+
+.ek-shell-update-history li + li {
+  border-top: ${designToken("border.width")} solid ${designToken("border.divider")};
+}
+
+.ek-shell-update-history strong {
+  font-weight: ${designToken("typography.weight-bold")};
+}
+
+.ek-shell-update-history small {
+  color: ${designToken("text.secondary")};
+  display: block;
+  font-size: ${designToken("typography.size-sm")};
+}
+
+.ek-shell-update-foot {
+  align-items: center;
+  color: ${designToken("text.secondary")};
+  display: flex;
+  flex-wrap: wrap;
+  font-size: ${designToken("typography.size-sm")};
+  gap: ${designToken("spacing.xs")} ${designToken("spacing.sm")};
+  max-width: 60rem;
+}
+
+.ek-shell-update-foot p {
+  margin: 0;
+}
+
+.ek-shell-update-foot__history {
+  margin-inline-start: auto;
+}
+
 /* The server is starting again: a strip at the foot of the window, over the page and under any
    window that is open. */
 .ek-shell-away {
@@ -3090,6 +3221,28 @@ html:has(.ek-shell-mobile-bar) {
 .ek-shell-pill-choice:has(.ek-shell-pill-choice__input:focus-visible) {
   outline: ${designToken("state.focus-visible-width")} solid ${designToken("accent.focus")};
   outline-offset: ${designToken("state.focus-visible-offset")};
+}
+
+/* Two of them as one control, in a window. */
+.ek-shell-pill-choices--segments .ek-shell-pill-choices__options {
+  background: ${designToken("background.inset")};
+  border: ${designToken("border.width")} solid ${designToken("border.base")};
+  border-radius: ${designToken("radius.lg")};
+  gap: 0;
+  padding: ${designToken("spacing.2xs")};
+}
+
+.ek-shell-pill-choices--segments .ek-shell-pill-choice {
+  background: transparent;
+  border: 1.5px solid transparent;
+  border-radius: ${designToken("radius.md")};
+  color: ${designToken("text.secondary")};
+}
+
+.ek-shell-pill-choices--segments .ek-shell-pill-choice[data-checked="true"] {
+  background: ${designToken("state.selected-background")};
+  border-color: ${designToken("accent.strong")};
+  color: ${designToken("accent.strong")};
 }
 
 .ek-shell-choice-group:disabled .ek-shell-pill-choice {

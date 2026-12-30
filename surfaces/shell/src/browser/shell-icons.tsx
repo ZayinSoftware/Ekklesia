@@ -30,6 +30,7 @@ import {
   Menu,
   MonitorPlay,
   MonitorSmartphone,
+  Moon,
   Palette,
   PanelLeftClose,
   PanelLeftOpen,
@@ -43,6 +44,7 @@ import {
   SunMoon,
   Tag,
   Trash2,
+  TriangleAlert,
   Undo2,
   Upload,
   UserPlus,
@@ -78,6 +80,8 @@ export const SHELL_ICONS = Object.freeze({
   appearance: SunMoon,
   /** Something is wrong, or missing, beside the words that say what. */
   attention: CircleAlert,
+  /** An update that is planned for the night. */
+  atNight: Moon,
   /** The Dashboard is away for a moment. */
   briefly: Clock,
   /** The server is doing it now. Turns, unless motion is reduced. */
@@ -142,6 +146,10 @@ export const SHELL_ICONS = Object.freeze({
   systemTimeZone: Clock,
   systemVersion: Tag,
   signOut: LogOut,
+  /** There is a newer version of the platform (ADR 0152). */
+  update: ArrowUp,
+  /** Something didn't go as it should. */
+  warning: TriangleAlert,
   /** Your access, in the account area (ADR 0097 design §3.13). */
   yourAccess: KeyRound,
 } satisfies Record<string, LucideIcon>);

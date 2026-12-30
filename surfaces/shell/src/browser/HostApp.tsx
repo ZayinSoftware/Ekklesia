@@ -290,6 +290,8 @@ function SettingsPageView(props: {
   readonly identity: SharedIdentity;
   /** Told the church's time zone whenever Settings → System reads or saves it (ADR 0142). */
   readonly onTimeZone: (timeZone: string | null) => void;
+  /** The church's time zone as it was last read. */
+  readonly timeZone: string | null | undefined;
   readonly returnTo: SettingsReturn;
   readonly access: (settings: DashboardSettings) => AccessEnvironment;
   readonly settings: DashboardSettings | undefined;
@@ -455,7 +457,11 @@ function SettingsPageView(props: {
         <SystemSettingsPage
           back={settingsBack(history, returnTo)}
           config={config}
+          onOpenModules={() => history.push(dashboardPath({ kind: "discover", view: "installed" }))}
           onTimeZone={props.onTimeZone}
+          onUpdatesChanged={props.onModulesChanged}
+          revision={props.serverReturns}
+          timeZone={props.timeZone}
         >
           {props.settings !== undefined && showsSystemReviewCard(props.settings) ? (
             <SystemReviewCard
@@ -1318,6 +1324,7 @@ export function HostApp(props: HostAppProps): ReactElement {
               identity={sharedIdentity}
               onRetry={retryBootstrap}
               onTimeZone={recordTimeZone}
+              timeZone={bootstrap.timeZone}
               page={settingsPage}
               returnTo={{
                 moduleName: (moduleId) =>
