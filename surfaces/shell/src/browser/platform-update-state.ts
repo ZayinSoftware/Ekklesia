@@ -152,7 +152,7 @@ export function usePlatformUpdate(options: {
   const isAway = useRef(false);
   const following = useRef(false);
   const busy = useRef(false);
-  const reads = useRef({ begun: 0, ended: 0 });
+  const reads = useRef({ begun: 0, denied: 0, ended: 0 });
 
   const startOver = useCallback(
     (since: Date): void =>
@@ -190,10 +190,15 @@ export function usePlatformUpdate(options: {
         reads.current.ended = Math.max(mine, reads.current.ended);
         return newest;
       };
+      /** Asked before the server said no: it doesn't tell whether this is still the person's to see. */
+      const wasDenied = (): boolean => mine <= reads.current.denied;
       try {
         const view = await readPlatformUpdate(config, reading);
         if (reading.aborted) {
           return undefined;
+        }
+        if (wasDenied()) {
+          return "denied";
         }
         if (!isNewest()) {
           return view;
@@ -208,9 +213,12 @@ export function usePlatformUpdate(options: {
       } catch (error) {
         const { status } = failureOf(error);
         const denied = status === 401 || status === 403;
+        if (!denied && wasDenied()) {
+          return "denied";
+        }
         if (!reading.aborted) {
           if (denied) {
-            isNewest();
+            reads.current.denied = reads.current.begun;
             // Not this person's to see any more, nor to ask for: nothing of it stays on the page.
             leave(false);
             setMeanwhile(undefined);
@@ -384,6 +392,7 @@ export function usePlatformUpdate(options: {
     const update = (digest: string, time: UpdateTime): Promise<void> =>
       once(async () => {
         const running = signal();
+        const { denied } = reads.current;
         let failed: string | undefined;
         if (time.kind === "tonight") {
           const pressed = now();
@@ -395,6 +404,10 @@ export function usePlatformUpdate(options: {
           }
           if (time.isNew) {
             failed = await zoneSet(time.timeZone);
+          }
+          if (denied !== reads.current.denied) {
+            // Meanwhile the server said that this isn't theirs to ask for any more.
+            return;
           }
         }
         if (failed === undefined && !running.aborted) {

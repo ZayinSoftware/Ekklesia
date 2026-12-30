@@ -24,7 +24,19 @@ export interface MissedChange {
   readonly settled: (saved: boolean) => void;
 }
 
+/**
+ * What becomes of a pick that had to wait for the one before it, when nobody presses anything:
+ * - `goes-on`: whoever picked it is still signed in, and the server hasn't been away since.
+ * - `other`: someone else is signed in by now, or nobody. It goes with whoever picked it.
+ * - `waits`: neither is certain, so only the person sends it.
+ */
+export type Standing = "goes-on" | "other" | "waits";
+
 export interface ServerReturn {
+  /** Taken when something is picked. Asked again right before it would be sent by itself. */
+  readonly picked: () => () => Promise<Standing>;
+  /** `request` was never sent, and the page that would say so is gone. */
+  readonly unsent: (request: string) => void;
   /** Nothing, unless `request` (`PUT /api/v1/…`) was among what the server didn't answer when it went away. */
   readonly missed: (request: string) => MissedChange | undefined;
 }
@@ -69,6 +81,18 @@ export function createServerReturn(presence: ServerPresence, viewerId: string): 
     }
   };
   return {
+    picked: () => {
+      const absences = presence.absences();
+      return async () => {
+        const who = await someoneElse();
+        return who === "other"
+          ? "other"
+          : who === undefined && presence.absences() === absences
+            ? "goes-on"
+            : "waits";
+      };
+    },
+    unsent: presence.changes.unanswered,
     missed: (request) => {
       const change = isHere() ? undefined : presence.changes.claim(request);
       return change === undefined

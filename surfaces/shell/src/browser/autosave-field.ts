@@ -7,7 +7,7 @@ import {
   failureOf,
   type IdentityAction,
 } from "./identity-settings.js";
-import { ServerReturnContext } from "./server-return.js";
+import { ServerReturnContext, type Standing } from "./server-return.js";
 
 /**
  * One church setting that saves as soon as the owner picks it, with no Save button (DESIGN §2.8 and
@@ -19,6 +19,10 @@ import { ServerReturnContext } from "./server-return.js";
  *   the options with the arrow keys sends at most two requests, not one for every option passed.
  * - **Leaving keeps the pick.** A save already under way finishes, and sends the newest pick after it,
  *   even once the page is gone; every answer still reaches the shell through `adopt`.
+ * - **Only for whoever picked it.** Before a pick that waited goes out by itself, and before a page that is gone takes
+ *   an answer over, the server is asked who is signed in. When that is someone else, neither happens. When the server
+ *   was away since, or doesn't say, the pick stays with Retry; of a page that is gone, the foot of the one the owner is
+ *   on says that a change may not be saved.
  * - **The state shows beside the choice:** Saving, then Saved with Undo, which puts back what was
  *   stored before. A Saved is shown only while the settings are still at the revision it made.
  * - **A refusal keeps the pick on screen** with Retry, as DESIGN §7.6 asks: the server said nothing
@@ -93,6 +97,8 @@ export function useAutosavedField<Value, View = InstallationSettings>(
   const [status, setStatus] = useState<AutosaveStatus<Value>>({ kind: "idle" });
   // The newest pick not yet stored; a save under way sends it next.
   const wanted = useRef<Value | undefined>(undefined);
+  /** Whether that one may still go out by itself. */
+  const standing = useRef<() => Promise<Standing>>(undefined);
   const sending = useRef(false);
   /** Aborted once the page is gone. */
   const life = useRef<AbortController>(undefined);
@@ -119,6 +125,23 @@ export function useAutosavedField<Value, View = InstallationSettings>(
         setStatus(next);
       }
     };
+    /** Whatever was picked goes with whoever picked it. */
+    const drop = (): void => {
+      wanted.current = undefined;
+      if (!left.aborted) {
+        setPick(undefined);
+      }
+      showing({ kind: "idle" });
+    };
+    /** Only the owner sends it from here. */
+    const wait = (copy: FailureCopy): void => {
+      showing({ copy, kind: "failed" });
+      if (left.aborted) {
+        wanted.current = undefined;
+        returns?.unsent(current.request);
+      }
+    };
+    const stands = async (): Promise<Standing> => (await standing.current?.()) ?? "goes-on";
     let { revision, value: stored } = current.field(start);
     const before = stored;
     // Saves the server made in this run: none, and there is nothing to call Saved.
@@ -130,11 +153,19 @@ export function useAutosavedField<Value, View = InstallationSettings>(
         try {
           const next = await current.save(revision, value);
           made += 1;
+          const goes = wanted.current !== value || left.aborted ? await stands() : "goes-on";
+          if (goes === "other") {
+            drop();
+            return;
+          }
           current.adopt(next);
           ({ revision, value: stored } = current.field(next));
           // Saved, even if the server keeps it spelled another way: never sent again.
           if (wanted.current === value) {
             wanted.current = undefined;
+          } else if (goes === "waits" && wanted.current !== stored) {
+            wait(NOT_SAVED);
+            return;
           }
         } catch (caught) {
           const answer = failureOf(caught);
@@ -148,12 +179,7 @@ export function useAutosavedField<Value, View = InstallationSettings>(
             const kept = theirs?.value === value;
             missed.settled(kept);
             if (found.kind === "left" || found.kind === "other") {
-              // Whatever was picked goes with whoever picked it.
-              wanted.current = undefined;
-              if (!left.aborted) {
-                setPick(undefined);
-              }
-              showing({ kind: "idle" });
+              drop();
               return;
             }
             if (found.kind === "read") {
@@ -187,7 +213,12 @@ export function useAutosavedField<Value, View = InstallationSettings>(
           // still sent, at the same revision, even once the page is gone; only the newest pick's
           // own refusal stops here, with Retry.
           if (wanted.current !== value) {
-            continue;
+            const goes = await stands();
+            if (goes === "goes-on") {
+              continue;
+            }
+            (goes === "other" ? drop : () => wait(NOT_SAVED))();
+            return;
           }
           const reason = current.refusal?.(answer);
           showing(
@@ -212,6 +243,7 @@ export function useAutosavedField<Value, View = InstallationSettings>(
 
   const choose = (value: Value): void => {
     wanted.current = value;
+    standing.current = serverReturn?.picked();
     setPick(value);
     if (!sending.current) {
       void flush();

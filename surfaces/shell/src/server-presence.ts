@@ -34,6 +34,8 @@ export interface ServerPresence {
   readonly state: () => ServerPresenceState;
   /** Whether it is away for an update, which takes minutes and not seconds. */
   readonly updating: () => boolean;
+  /** How often it has gone away since this page was opened. */
+  readonly absences: () => number;
   /** What the server said about going away: in so many seconds, for about so many. `null`: it doesn't. */
   readonly expect: (away: ExpectedAway | null) => void;
   /** Whom this page is open for, or nobody. */
@@ -89,6 +91,7 @@ export function createServerPresence(
   /** The update everyone was told of: when it begins, by this browser's clock, and how long it takes. */
   let expected: { readonly at: number; readonly seconds: number | null } | undefined;
   let updating = false;
+  let absences = 0;
   let viewer: string | undefined;
   /** Whether it is still `viewer` who is signed in: not known again since the server went away. */
   let known = true;
@@ -174,12 +177,14 @@ export function createServerPresence(
     }
     if (state === "here") {
       updating ||= isDue();
+      absences += 1;
       become("away");
       void waitUntilBack();
     }
   };
   const isDue = (): boolean => expected !== undefined && Date.now() >= expected.at - DUE_EARLY_MS;
   return {
+    absences: () => absences,
     config: {
       ...config,
       fetch: async (input, init) => {
