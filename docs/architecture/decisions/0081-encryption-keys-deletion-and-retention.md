@@ -10,6 +10,9 @@
 - Amended by [0156](0156-modules-say-what-they-know-about-people.md) (2026-12-28), once it is built: §1, §3, §5, §6 and §8: a
   field names its kind of information, which has the class and the permission, a record class says whom its records and files are about, and a
   link that is `sensitive` or `safeguarding` by itself no longer stands readable.
+- Amended by [0167](0167-changes-reach-the-backup-within-seconds.md) (2026-12-30), once it is built: §9, a
+  copy of the database's files counts as free of a destroyed key only when the key tables were written anew before it; when the
+  ledger inside a restored database counts; and a legal hold keeps a backup only if it names it.
 - Date: 2026-11-10
 - Tracking: issue #149 (Stage 2, decision A8)
 - Builds on:

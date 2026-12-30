@@ -6,6 +6,9 @@
 - Amended by [0152](0152-the-platform-is-updated-from-the-dashboard.md) (2026-12-28), once it is
   built: §5, the new audit worker waits while a platform update isn't decided yet; and §7, a failed
   platform update is undone by the server from a local copy of the whole database.
+- Amended by [0167](0167-changes-reach-the-backup-within-seconds.md) (2026-12-30), once it is built: §1, one
+  more login, for the service that copies changes to the backup storage, with `REPLICATION` and nothing else; and the runtime role
+  may maintain exactly the two key tables.
 - Date: 2026-11-13
 - Amended by [0153](0153-a-database-user-for-each-module.md) (2026-12-28): §3's per-module login roles, with an
   owner role for each module's tables (§1 and §2 there), and §4's migrations as that role. Modules remain
