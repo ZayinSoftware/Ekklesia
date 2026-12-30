@@ -26,3 +26,16 @@ This entry stays, shortened, until each check below is recorded on #50.
 - **Backups have not been tried on a real NAS.** The share must support SMB 3 with encryption, and the
   installer refuses one that doesn't.
 - **Recovering after a break-in** has only been tested automatically.
+
+## The groundwork for encrypting private records (ADR 0081, Stage 2 plan task 50)
+
+**For operators. Migration `core:0028_encryption_keys` is applied by `pnpm migrations:apply`**, as every
+migration is. It adds two empty tables. **Nothing is encrypted yet, and there is nothing to do:** this is
+the part that later releases build on, and no installation can turn it on in this one. Don't create an
+encryption key or set `EKKLESIA_ENCRYPTION_KEY_DIR`: outside development, the command refuses.
+
+Doctor has three new checks, for the root key, the stored keys, and the recovery kit, which pass because
+there are none. When Doctor can't reach the database, it now reports encryption as not checked. The API
+logs one more line when it starts: "Encryption is not activated, and nothing is encrypted".
+
+No HTTP API, permission, or module contract changes.

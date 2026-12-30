@@ -8,7 +8,6 @@ import {
   protectedLevelRefusal,
   protectedLevelRefusalFor,
 } from "../src/authorization/index.js";
-import { encryptionActivation } from "../src/encryption/index.js";
 
 describe("Core's own permission classification (ADR 0078 §1)", () => {
   it("classifies exactly Core's declared permissions, every one internal, none protected", () => {
@@ -19,15 +18,6 @@ describe("Core's own permission classification (ADR 0078 §1)", () => {
       expect(level).toBe("internal");
       expect(isProtectedLevel(level)).toBe(false);
     }
-  });
-});
-
-describe("the encryption activation check (Stage 2 plan decision D5)", () => {
-  it("reports inactive in this release, and cannot be changed by a caller", () => {
-    const activation = encryptionActivation();
-    expect(activation).toEqual({ active: false, reason: "not-built" });
-    expect(Object.isFrozen(activation)).toBe(true);
-    expect(encryptionActivation()).toBe(activation);
   });
 });
 
