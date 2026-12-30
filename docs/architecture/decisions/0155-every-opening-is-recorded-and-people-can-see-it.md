@@ -3,6 +3,8 @@
 - Status: Accepted on the maintainer's approval of the pull request that accepts it, after two rounds of independent review of
   its text (#413) and a third of what that pull request adds. Not built.
 - Date: 2026-12-28. Fourth version.
+- §10 amended by [0169](0169-young-people-serve-by-name.md) (2026-12-30), once it is built: entries that name people
+  on a roster stay for 10 years, for everybody.
 - Records the maintainer's directions of 2026-12-28 (UTC):
   - **00:54:** access to sensitive information is recorded every time it is used;
   - **01:40**, the privacy brief: every person can see how their protected information was opened, no entry

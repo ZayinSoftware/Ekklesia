@@ -3,6 +3,9 @@
 - Status: Accepted on the maintainer's approval of the pull request that adds it. Not built. The maintainer asked for it first on
   2026-12-28 (21:40 UTC), before any release gives modules calls for protected information.
 - Date: 2026-12-28.
+- §2, §3, §4 and §8 amended by [0169](0169-young-people-serve-by-name.md) (2026-12-30), once it is built: `children`
+  can also say `"serving"`, for young people who serve. Core then refuses every way out that has no setting of its
+  own, and its search leaves out whoever isn't to be found.
 - Carries out [0154](0154-privacy-is-a-property-of-the-platform.md) §3 and §14, and what
   [0155](0155-every-opening-is-recorded-and-people-can-see-it.md) §1, §3, §6 and §11 leave to a module's declaration.
 - **Amends,** each once the part it belongs to is built:

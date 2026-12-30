@@ -483,8 +483,8 @@ security fixes from the maintainer's private register.
 | **0.2.19** | 26b, passkeys (rest of 26d) | Messages from modules (ADRs 0148, 0150); rooms and Devices (ADR 0138); ADR 0157 | **Roster** is built, with invented people only |
 | **0.2.20** | 26c, 27a (**R2a**), 37, 38 | Stage 2.5b's recovery kit, key-set backup, inventory, drill, and the history's copy with its warnings | — |
 | **0.2.21** | 27b (**R2b**), 39, 40, 44 | Stage 2.5b's activation command, and separate readiness (ADR 0164) | A rehearsal of everything, with invented people |
-| **0.2.22** | 45, 48, 48a, 55, 57, first part of 56b | — | **The earliest use by staff with real people's information** |
-| **0.2.23** | 31–33, 41, 42, first part of 35 | Fixes from the independent security test | **The release to plan with.** Volunteers sign in |
+| **0.2.22** | 45, 48, 48a, 55, 57, first part of 56b | — | **The earliest use by staff with real people's information,** in People. Roster waits for 0.2.23 |
+| **0.2.23** | 31–33, 41, 42, first part of 35 | Fixes from the independent security test | **The release to plan with.** Volunteers sign in. **Roster** can be used with real people's information, young people who serve included (ADR 0169) |
 | **0.2.24** | 34, rest of 35, 36 | — | Members sign up |
 | **0.2.25** | 54, rest of 56b | Uploads over 32 MiB (ADR 0139); the Fleet Agent and Site Node, if ready | Photos and attachments |
 | **0.3.0** | 58, 59 | An independent security review of the whole platform. Nothing new | — |
@@ -523,7 +523,9 @@ security fixes from the maintainer's private register.
 
 - **What stays refused in production, whatever the numbers say:** invitations and public registration until
   activation (D5); a module's `sensitive` and `safeguarding` permissions until activation, and until
-  their use is audited and shown (41, 42); encrypted files until 54. Each has a test that calls the server directly.
+  their use is audited and shown (41, 42); everything about children until the safeguarding design (#202), except young
+  people who serve ([ADR 0169](../architecture/decisions/0169-young-people-serve-by-name.md)); encrypted files until 54.
+  Each has a test that calls the server directly.
 - **Production and 0.3.0** don't wait for each other.
 
 ## 4. Tasks

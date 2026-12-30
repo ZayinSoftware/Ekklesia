@@ -7,6 +7,8 @@
 - Amended by [0156](0156-modules-say-what-they-know-about-people.md) (2026-12-28), once it is built: §1, §3, §5, §6 and §8: a
   field names its kind of information, which has the class and the permission, a record class says whom its records and files are about, and a
   link that is `sensitive` or `safeguarding` by itself no longer stands readable.
+- Amended by [0169](0169-young-people-serve-by-name.md) (2026-12-30), once it is built: §8: who the guardian of a
+  young person who serves is stands sealed, under a key of its own record.
 - Date: 2026-11-10
 - Tracking: issue #149 (Stage 2, decision A8)
 - Builds on:

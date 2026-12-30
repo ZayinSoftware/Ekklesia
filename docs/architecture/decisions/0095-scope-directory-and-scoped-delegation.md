@@ -27,6 +27,8 @@
     compatibility, and operators assess scoped authorization and the module inventory first.
 - §3's restoration refined by: [0096](0096-relationship-grants-in-the-module-transaction.md) §7: no relationship grant of a Core management permission
   counts, since none can be approved, so `relationshipOnly` is always 0.
+- §1 amended by [0169](0169-young-people-serve-by-name.md) (2026-12-30), once it is built: a module's directory can
+  also list the places in which people serve.
 - Implements [0076](0076-roles-grants-and-effective-authorization.md) slice 5, part b (Stage 2
   implementation plan, task 18b), with what slice 4 left to task 18: §6's scope coverage and the
   delegable scoped management permissions, §8's scope labels, and §4's scoped direct grants over HTTP.
