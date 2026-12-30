@@ -38,13 +38,16 @@ export interface PlatformUpdateRequests {
   /** What this server tells; `undefined` where it tells nothing: a deployment without the installer or
    * without systemd, or a development build. Nothing can be asked there. */
   state(): Promise<PlatformUpdate | undefined>;
-  /** Asks, under an id of {@link newPlatformUpdateRequestId}'s. */
+  /** Asks, under an id of {@link newPlatformUpdateRequestId}'s. Answers, too, when that failed and the server has
+   * the request all the same. */
   ask(id: string, request: PlatformUpdateRequest): Promise<void>;
   /** Whether the server has yet to take something that was asked, but for a look. */
   waiting(): Promise<boolean>;
   /** Answers that the security audit has how this one ended (`PlatformUpdate.ended`). Again, too: the server
    * keeps it until it has read this. */
   recorded(plan: string): Promise<void>;
+  /** Whether the server has this request, or has taken it: for a week it tells what became of each. */
+  knows(id: string): Promise<boolean>;
   /** Where one request stands; `undefined` for one this server doesn't know. */
   told(id: string): Promise<PlatformUpdateRequestStatus | undefined>;
 }
@@ -98,10 +101,22 @@ export function createPlatformUpdateRequests(
   const leave = (name: string) =>
     writeFile(path.join(root ?? "", "asked", name), "", { flag: "wx", mode: 0o600 });
 
+  // In this order: the server tells of a request before it takes it from `asked`.
+  const knows = async (id: string): Promise<boolean> =>
+    (await names("asked")).some((name) => name.startsWith(`${id}.`) && ASKED.test(name)) ||
+    (await names("told")).includes(id);
+
   return Object.freeze({
     async ask(id: string, request: PlatformUpdateRequest) {
-      await leave(requestName(id, request));
+      try {
+        await leave(requestName(id, request));
+      } catch (error) {
+        if (!(await knows(id).catch(() => false))) {
+          throw error;
+        }
+      }
     },
+    knows,
     async waiting() {
       return (await names("asked")).some((name) => {
         const verb = ASKED.exec(name)?.[2];

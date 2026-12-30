@@ -239,6 +239,24 @@ describe("asking the server", () => {
     }
   });
 
+  it("has asked when the server has it, whatever was said of writing it", async () => {
+    const request = { digest: DIGEST, notice: false, verb: "platform-now" } as const;
+    expect(await requests.knows(PLAN)).toBe(false);
+    // It was written, and an error came back.
+    await requests.ask(PLAN, request);
+    await expect(requests.ask(PLAN, request)).resolves.toBeUndefined();
+    expect(await readdir(path.join(directory, "asked"))).toEqual([
+      `${PLAN}.platform-now.${DIGEST}.at-once`,
+    ]);
+    expect(await requests.knows(PLAN)).toBe(true);
+    // Taken: told of, whatever that says.
+    await rm(path.join(directory, "asked", `${PLAN}.platform-now.${DIGEST}.at-once`));
+    await tell(PLAN, "something newer than this release");
+    expect(await requests.knows(PLAN)).toBe(true);
+    await rm(path.join(directory, "asked"), { recursive: true });
+    await expect(requests.ask("b".repeat(32), request)).rejects.toThrow();
+  });
+
   it("isn't a request about a module", async () => {
     const modules = createModuleRequests(directory);
     const [asked, told] = [newPlatformUpdateRequestId(), newPlatformUpdateRequestId()];
@@ -288,13 +306,23 @@ describe("recording how an update ended", () => {
     const key = input.idempotencyKey ?? "";
     if (!audit.has(key)) audit.set(key, input);
   });
+  /** Whose request the audit has, too. */
+  const requested = new Set<string>();
+  const open = vi.fn(async (): Promise<readonly string[]> => {
+    if (away({ action: "platform.update.look", actor: { kind: "system" } })) {
+      throw new Error("the database is away");
+    }
+    return [...requested].filter((id) => !audit.has(`platform.update.result:${id}`));
+  });
   const looked = vi.fn();
   const running = new Set<{ stop(): Promise<void> }>();
   const start = () => {
     const results = createPlatformUpdateResults({
       again: 5,
+      open,
       record,
       requests: {
+        knows: requests.knows,
         recorded: requests.recorded,
         state: () => {
           looked();
@@ -314,7 +342,9 @@ describe("recording how an update ended", () => {
 
   beforeEach(async () => {
     audit.clear();
+    requested.clear();
     away = () => false;
+    open.mockClear();
     record.mockClear();
     looked.mockClear();
     await says({});
@@ -367,6 +397,7 @@ describe("recording how an update ended", () => {
     await rm(path.join(directory, "told", "ready"));
     await start().stop();
     await createPlatformUpdateResults({
+      open,
       record,
       requests: createPlatformUpdateRequests(undefined),
     }).follow();
@@ -433,6 +464,120 @@ describe("recording how an update ended", () => {
     ]);
   });
 
+  describe("that is in the audit, and of which the server has nothing", () => {
+    const NOT_ASKED = { outcome: "refused", reasonCode: "not-asked" };
+    const ask = () => requests.ask(PLAN, { digest: DIGEST, notice: false, verb: "platform-now" });
+
+    it("is given up as never asked by the next API, once: the one before ended in between", async () => {
+      requested.add(PLAN);
+      await says({ last: ended() });
+      const first = start();
+      await vi.waitFor(() => expect(audit.size).toBe(1));
+      expect([...audit.values()]).toEqual([expect.objectContaining(NOT_ASKED)]);
+      await first.stop();
+      start();
+      await meanwhile();
+      expect(record).toHaveBeenCalledOnce();
+      // Nothing was asked for it, then or now.
+      expect(await asked()).toEqual([]);
+    });
+
+    it("is given up at once when asking failed, and nothing is when the audit hasn't got it", async () => {
+      const results = start();
+      await vi.waitFor(() => expect(open).toHaveBeenCalledOnce());
+      await meanwhile();
+      await expect(
+        results.asking(PLAN, async () => {
+          requested.add(PLAN);
+          throw new Error("the disk is full");
+        }),
+      ).rejects.toThrow("the disk is full");
+      await vi.waitFor(() => expect(ends()).toEqual([[PLAN, "not-asked"]]));
+      await expect(
+        results.asking(OTHER, async () => {
+          throw new Error("the database is away");
+        }),
+      ).rejects.toThrow("the database is away");
+      await meanwhile();
+      expect(audit.size).toBe(1);
+    });
+
+    it("isn't given up while it is being asked, nor when it was in spite of an error", async () => {
+      const results = start();
+      let go: () => void = () => undefined;
+      const going = results.asking(PLAN, async () => {
+        requested.add(PLAN);
+        await new Promise<void>((resolve) => {
+          go = resolve;
+        });
+        await ask();
+        throw new Error("the answer was lost");
+      });
+      for (let look = 0; look < 5; look += 1) {
+        results.follow();
+        await meanwhile();
+      }
+      expect(record).not.toHaveBeenCalled();
+      go();
+      await expect(going).rejects.toThrow("the answer was lost");
+      await meanwhile();
+      expect(record).not.toHaveBeenCalled();
+      // The server takes it, plans it, and it ends as any other.
+      await tell(PLAN, "done");
+      await says({ plan: planned("2026-12-30T09:00:00Z") });
+      await take(NOW);
+      await meanwhile();
+      expect(record).not.toHaveBeenCalled();
+      await says({ ended: [end()] });
+      await vi.waitFor(async () => expect(await asked()).toEqual([RECORDED]));
+      await says({});
+      await take(RECORDED);
+      await meanwhile();
+      expect(ends()).toEqual([[PLAN, undefined]]);
+      expect(record).toHaveBeenCalledOnce();
+    });
+
+    it.each<[string, () => Promise<void>]>([
+      ["it tells nothing", () => rm(path.join(directory, "told", "ready"))],
+      ["it has yet to take something", ask],
+      [
+        "an update is under way",
+        () => says({ running: { since: AT, step: "finishing", version: "0.2.16" } }),
+      ],
+      ["it has the end of another", () => says({ ended: [{ ...OFF, id: "c".repeat(32) }] })],
+      ["it is planned", () => says({ plan: planned("2026-12-30T09:00:00Z") })],
+    ])("isn't given up while %s", async (_, given) => {
+      requested.add(PLAN);
+      away = ({ metadata }) => metadata?.planId === "c".repeat(32);
+      await given();
+      start();
+      await vi.waitFor(() => expect(looked.mock.calls.length).toBeGreaterThan(3));
+      expect(audit.size).toBe(0);
+    });
+
+    it("has an end that isn't known any more, when a restore brought an earlier audit back", async () => {
+      requested.add(PLAN);
+      await tell(PLAN, "done");
+      start();
+      await vi.waitFor(() => expect(audit.size).toBe(1));
+      expect([...audit.values()]).toEqual([
+        expect.objectContaining({ outcome: "failed", reasonCode: "unknown" }),
+      ]);
+    });
+
+    it("is found once the audit can be read, and isn't lost when it can't be written", async () => {
+      requested.add(PLAN);
+      away = () => true;
+      start();
+      await vi.waitFor(() => expect(open.mock.calls.length).toBeGreaterThan(2));
+      away = ({ metadata }) => metadata?.planId === PLAN;
+      await vi.waitFor(() => expect(record.mock.calls.length).toBeGreaterThan(2));
+      expect(audit.size).toBe(0);
+      away = () => false;
+      await vi.waitFor(() => expect(ends()).toEqual([[PLAN, "not-asked"]]));
+    });
+  });
+
   it("has every one of more than the server tells at once", async () => {
     let left = Array.from({ length: 150 }, (_, index) =>
       end({
@@ -492,8 +637,14 @@ describe("recording how an update ended", () => {
     try {
       const state = vi.fn(async () => ({ ...NOTHING, plan: planned(AT) }));
       const results = createPlatformUpdateResults({
+        open: async () => [],
         record,
-        requests: { recorded: vi.fn(), state, waiting: async () => false },
+        requests: {
+          knows: async () => false,
+          recorded: vi.fn(),
+          state,
+          waiting: async () => false,
+        },
       });
       results.follow();
       await vi.advanceTimersByTimeAsync(10 * 60 * 60 * 1000);

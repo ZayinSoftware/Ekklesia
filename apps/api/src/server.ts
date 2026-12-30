@@ -83,6 +83,7 @@ import {
 import {
   createPlatformUpdateRequests,
   createPlatformUpdateResults,
+  readOpenPlatformUpdates,
 } from "@ekklesia/core/platform-update";
 import { createSetupOpener } from "@ekklesia/core/setup";
 import {
@@ -839,6 +840,11 @@ export async function startApi(
   // The same of the platform itself (ADR 0152): an update stops the API that was asked for it, always.
   const platformUpdateRequests = createPlatformUpdateRequests(options.moduleRequestsDirectory);
   const platformUpdateResults = createPlatformUpdateResults({
+    // Without a server to ask, none was asked for.
+    open: async () =>
+      options.moduleRequestsDirectory === undefined
+        ? []
+        : readOpenPlatformUpdates(databaseHandle.identity),
     record: recordAudit,
     requests: platformUpdateRequests,
   });
