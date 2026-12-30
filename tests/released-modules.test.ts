@@ -110,6 +110,7 @@ describe("what the browser has to find of a published module", () => {
       store?: boolean;
       persists?: (note: object) => unknown;
       status?: number;
+      answers?: number;
       opens?: (path: string) => boolean;
       manifest?: PublishedManifest;
     } = {},
@@ -120,7 +121,7 @@ describe("what the browser has to find of a published module", () => {
     await checkReleasedModules({
       ask: async (moduleId, method, _path, body) => {
         expect(moduleId).toBe("notes");
-        if (method === "GET") return { body: { notes: stored }, status: 200 };
+        if (method === "GET") return { body: { notes: stored }, status: change.answers ?? 200 };
         const kept = (change.persists ?? ((note) => ({ id: 1, pinned: false, ...note })))(
           body ?? {},
         );
@@ -186,6 +187,8 @@ describe("what the browser has to find of a published module", () => {
     expect((await run({ persists: () => undefined, stored: [...others] })).failed).toEqual([back]);
     expect((await run({ persists: (note) => ({ ...note, pinned: true }) })).failed).toEqual([back]);
     expect((await run({ store: false, stored: [...others] })).failed).toEqual([back]);
+    // The right words in an answer that says it failed are no proof either.
+    expect((await run({ answers: 500 })).failed).toEqual([back]);
     expect((await run({ status: 500 })).failed).toEqual(["notes: it says it stored it (500)"]);
     // Something that was there already would hide all of this.
     expect((await run({ stored: [{ pinned: false, text: "Kept" }] })).failed).toEqual([

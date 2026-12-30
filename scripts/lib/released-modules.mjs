@@ -18,6 +18,7 @@ const SHA256 = /^[0-9a-f]{64}$/u;
 /** What a runner of ours (linux/amd64, Debian) can run: a package for it, or one for any computer. */
 const PLATFORMS = ["any", "linux-x64-glibc"];
 
+const isGood = (status) => status >= 200 && status < 300;
 const isObject = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
 
 export function parseReleasedModules(text) {
@@ -120,12 +121,14 @@ export async function checkReleasedModules(core) {
     const entry = installed.find((candidate) => candidate.module.id === moduleId);
     check(entry !== undefined, `the Dashboard has the published ${moduleId} ${version}`);
 
-    const kept = async () =>
-      holds((await ask(moduleId, "GET", stores.readFrom)).body, stores.finds);
+    const kept = async () => {
+      const { body, status } = await ask(moduleId, "GET", stores.readFrom);
+      return isGood(status) && holds(body, stores.finds);
+    };
     if (store) {
       check(!(await kept()), `${moduleId}: what is stored next isn't there yet`);
       const { status } = await ask(moduleId, "POST", stores.path, stores.body);
-      check(status >= 200 && status < 300, `${moduleId}: it says it stored it (${status})`);
+      check(isGood(status), `${moduleId}: it says it stored it (${status})`);
     }
     // A good answer to the request is not proof: the module has to give the same thing back.
     check(await kept(), `${moduleId}: it gives back what was stored, as it was stored`);
