@@ -219,6 +219,9 @@ Only who begins it differs. A single record whose period ends isn't this: the mo
   - **before a message leaves** (0148 §5), before a prepared file or an export is fetched, in every job, in Core's search before it counts the hits,
     and on the page behind a link;
   - **what is public** is closed in the same step. A page or file that names the person isn't served any more, and comes back without them.
+- **Two sentences, and the second only when it is true.** "This holds now" comes with that. "It also holds if the server is lost" comes once the entry
+  was read back from a place off the server (0155 §11). Core sends the entries of requests, restrictions and withdrawals there at once, not with the
+  next minute's. If the place can't be reached, the page says that the second isn't so yet, and the person hears when it is.
 - **Then the modules tidy up,** by `restrict`. Until one has confirmed it, its pages may fail where that person would have been. They can't show them.
   The request says which module hasn't, and it is tried again. For a module that is off nothing goes out anyway, and for a removed one only Core
   answers.
@@ -369,11 +372,21 @@ A table can't be used while it is written anew. A million rows took one second, 
 5. When a module starts, its own `erase` and `restrict` run once more before its door opens, for what only it knows.
 6. The restore's entry says how many of each, and Core has counted that none is left.
 
-- **No new yes is needed,** from anybody (0162 §10). The holds that count are the newest ones known, not those of the backup. An erasure that was
-  waiting goes on waiting, and its 30 days don't begin again.
-- **A gap loses no erasure.** Each one was in every place off the server before it was final (§5), so a place that counts knows them all. Only a
-  request, or a restriction, can be missing. Then every person's own page and the office's list say: "Requests between 3 March, 14:03 and 14:05 may be
-  missing. Please ask again."
+- **To repeat them no new yes is needed,** from anybody (0162 §10). The holds that count are the newest ones known, not those of the backup. An
+  erasure that was waiting goes on waiting, and its 30 days don't begin again.
+- **A gap loses no erasure that was final.** Each one was in every place off the server before (§5), so a place that counts knows them all.
+- **What else could have been taken back in a gap doesn't count until it is verified or confirmed anew** (0154 §11, 0155 §11 no. 3). When a server
+  dies, nobody can show that nothing came in after the history's last sign of life. So before the door opens:
+  - **whatever rests on somebody's yes is closed, for everybody:** the optional tasks (§3), consents, a guardian's agreements (0169), and each public
+    page or file that names people (0174). Messages that waited, prepared copies and exports, and links from before are gone;
+  - **it comes back for one person at a time,** by the rule for giving it: their own yes after signing in again, through a link where 0171 has one, or
+    at the church, and for a young person their guardian's. Nobody says it for a group, and silence isn't a yes;
+  - **or it is verified:** the old server's disk, or a place that couldn't be reached before, shows what came in, or that nothing did. Then all of it
+    stands again as it was, with what was taken back;
+  - **what a church can't work without goes on,** for whoever the copy shows may do it. A request that was lost has to be made again. Whoever made it
+    has never read that it would survive this (§5), and everybody's own page, the office's list and one message to whoever may get one (0150) say: "We
+    had to restore Ekklesia. If you asked us for something after 3 March, 14:03, please ask again."
+- **A planned stop has no gap.** A move, an update and going back end with an entry in every place, after which nothing more comes in.
 - **Without a place that counts, or with a backup older than what the history still holds, nobody can tell who was erased.** People's information stays
   closed until such a place can be read, or a newer backup is restored, and then the order above runs first. Nobody can accept the risk for the others,
   and without such a place nobody counts as a keyholder either (0162 §10). What opens nothing goes on meanwhile: asking for an erasure or a restriction,
@@ -409,7 +422,7 @@ What the text above proposes, and what it means the other way round. Only no. 5 
 | **4. Who sees the answer, and who confirms the asker** | Whoever handles the request doesn't see it. For somebody without an Account two people confirm that it is them (§2, §4) | Handling requests would open everything about everybody, by one person's word |
 | **5. When a module is removed** | Keeping its information is the default, and Ekklesia goes on answering for it. Two keyholders agree to deleting it (§7) | Deleting is the default, or one person decides |
 | **6. How long a request is kept** | Three years after it was done. After an erasure without the name (§1) | Shorter. Then nobody can show that it was answered |
-| **7. After a restore without the history's copy,** or of a backup older than the history reaches back | People's information stays closed, because nobody can tell who was erased (§9). 0162 §10 closes it too, for a reason of its own | It opens with a warning that erased people may be back |
+| **7. After a restore without the history's copy,** or of a backup older than the history reaches back | People's information stays closed, because nobody can tell who was erased (§9). 0162 §10 closes it too, for a reason of its own. **If only the last minutes are missing,** it opens, and whatever rests on somebody's yes waits for a new one | It opens with a warning that erased people may be back, or that somebody may have said no |
 | **8. No list of erased people** | An import can bring an erased person back, and Ekklesia can't notice (§9) | A list of those who wanted to be on none |
 
 ## Order
@@ -461,6 +474,11 @@ Through the API, PostgreSQL with its roles, and real module packages. People are
 - The server dies while a table is written anew: every erasure stays *pending*, and Doctor says why. A table larger than what is kept for the copy is
   written anew, and the server dies before the new starting point is whole: the page shows the true gap, and no moment inside it can be chosen for a
   restore.
+- **A restriction and a withdrawal in the last minute:** they come in, their entries reach no place, and the server is lost. After the restore, before
+  anybody has said yes again: nobody is in the directory, no message that waited leaves, no prepared file can be fetched, no public page names
+  anybody, and no agreement counts. One person confirms, and only they are back. Then the old disk is read: everybody else is back too, and the two
+  aren't. The same restore with nothing lost is just as strict, because nobody can show it.
+- While no place can be reached, no page says that a request would survive the loss of the server.
 - **A disk from the drawer:** a backup from before the oldest month that the history still holds, and one where a single month is missing. Nothing
   about people opens, and the page says why.
 - Thirty days pass by a confirmed time and not by the server's clock alone. Bringing back works until the last minute and not after it.
@@ -479,6 +497,7 @@ what is in the answer. **Where the entry is made:** in Core, at every step. **Wh
 - A small church with one person in the office needs a second one for each request of somebody without an Account. That is a talk, and no work at the
   computer but one yes.
 - Until 48a is released, no church can answer a request with Ekklesia. That is why it comes before real information.
+- After losing a server, a church asks everybody once more for what is optional. A planned move or update doesn't need it.
 - An erased person can't be told from one who never was. The church can't look up later whom it erased, only when and how many.
 - For 30 days, and in the backups for some weeks longer, information about somebody who asked to be erased still exists. The page says so from the
   first day on.
