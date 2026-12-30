@@ -12,12 +12,18 @@ import {
   parseInstallationReport,
 } from "@ekklesia/core/diagnostics";
 import type { EkklesiaIdentityRuntime } from "@ekklesia/core/identity";
-import { createPlatformUpdateRequests, type PlatformUpdate } from "@ekklesia/core/platform-update";
+import {
+  createPlatformUpdateRequests,
+  createPlatformUpdateResults,
+  type PlatformUpdate,
+  type PlatformUpdateRequests,
+} from "@ekklesia/core/platform-update";
 import { Hono } from "hono";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createPlatformUpdateRoutes,
   PLATFORM_UPDATE_PATH,
+  type PlatformUpdateOptions,
   type PlatformUpdateResponse,
 } from "../src/platform-update-routes.js";
 
@@ -47,6 +53,7 @@ const runtime: EkklesiaIdentityRuntime = {
 let directory: string;
 let records: SecurityAuditRecordInput[];
 const follow = vi.fn();
+const asking = vi.fn(async (_plan: string, ask: () => Promise<void>) => ask());
 
 const lines = async (name: string) =>
   (await readFile(new URL(name, FIXTURES), "utf8")).trim().split("\n");
@@ -75,6 +82,7 @@ beforeEach(async () => {
   await tell("update.json", await told("ready"));
   records = [];
   follow.mockClear();
+  asking.mockClear();
 });
 afterEach(() => rm(directory, { force: true, recursive: true }));
 
@@ -82,6 +90,8 @@ function harness(
   change: {
     readonly record?: (record: SecurityAuditRecordInput) => Promise<unknown>;
     readonly report?: () => Promise<InstallationReportReading>;
+    readonly requests?: PlatformUpdateRequests;
+    readonly results?: PlatformUpdateOptions["results"];
   } = {},
 ) {
   const app = new Hono();
@@ -100,8 +110,8 @@ function harness(
             buildSecurityAuditEnvelope(record);
             records.push(record);
           }),
-        requests: createPlatformUpdateRequests(directory),
-        results: { follow },
+        requests: change.requests ?? createPlatformUpdateRequests(directory),
+        results: change.results ?? { asking, follow },
       },
       runtime,
       trustedOrigins: new Set([ORIGIN]),
@@ -308,8 +318,8 @@ describe("asking", () => {
         },
       }),
     ]);
-    // How it ends is heard of by whichever API there is then.
-    expect(follow).toHaveBeenCalledOnce();
+    // It was recorded and asked in one, under its id. How it ends is heard of by whichever API there is then.
+    expect(asking).toHaveBeenCalledExactlyOnceWith(body.id, expect.any(Function));
   });
 
   it("updates at exactly the moment that was chosen", async () => {
@@ -414,6 +424,79 @@ describe("asking", () => {
     ]);
     expect(await asked()).toEqual([]);
     expect(follow).not.toHaveBeenCalled();
+  });
+
+  describe("a request that was written down, when the server isn't asked in the end", () => {
+    const real = () => createPlatformUpdateRequests(directory);
+    const ends = () => records.filter(({ action }) => action === "platform.update.result");
+    /** An API's own, over the audit that each one has. */
+    const following = () =>
+      createPlatformUpdateResults({
+        again: 5,
+        open: async () => {
+          const ended = new Set(ends().map(({ metadata }) => metadata?.planId));
+          return records
+            .filter(({ action }) => action === "platform.update.request")
+            .map(({ metadata }) => String(metadata?.planId))
+            .filter((id) => !ended.has(id));
+        },
+        record: async (record) => {
+          buildSecurityAuditEnvelope(record);
+          if (!records.some(({ idempotencyKey: key }) => key && key === record.idempotencyKey)) {
+            records.push(record);
+          }
+        },
+        requests: real(),
+      });
+    const NEVER = (id: unknown) =>
+      expect.objectContaining({
+        metadata: { planId: id },
+        outcome: "refused",
+        reasonCode: "not-asked",
+      });
+
+    it("is said to have failed, and ends as never asked", async () => {
+      const results = following();
+      const failing = { ...real(), ask: () => Promise.reject(new Error(`full: ${SECRET}`)) };
+      const { post } = harness({ requests: failing, results });
+      const { body, status } = await post("/plan", await now());
+      expect([status, body]).toEqual([503, { code: "PLATFORM_UPDATE_REQUEST_FAILED" }]);
+      const asked = records[0]?.metadata?.planId;
+      await vi.waitFor(() => expect(ends()).toEqual([NEVER(asked)]));
+      // The next one goes its way, and that one stays over.
+      const next = await harness({ results }).post("/plan", await tonight());
+      expect(next.status).toBe(202);
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      expect(ends()).toHaveLength(1);
+      await results.stop();
+    });
+
+    it("ends as never asked by the next API, when this one ended in between", async () => {
+      const killed = following();
+      let recorded: () => void = () => undefined;
+      const reached = new Promise<void>((resolve) => {
+        recorded = resolve;
+      });
+      const between = {
+        ...real(),
+        ask: () => {
+          recorded();
+          return new Promise<never>(() => undefined);
+        },
+      };
+      void harness({ requests: between, results: killed }).post("/plan", await tonight());
+      await reached;
+      await killed.stop();
+      expect(records.map(({ action }) => action)).toEqual(["platform.update.request"]);
+      expect(await asked()).toEqual([]);
+      for (let start = 0; start < 2; start += 1) {
+        const results = following();
+        results.follow();
+        await vi.waitFor(() => expect(ends()).toEqual([NEVER(records[0]?.metadata?.planId)]));
+        await results.stop();
+      }
+      expect(await asked()).toEqual([]);
+    });
   });
 
   it("does one thing at a time, whoever asks at the same moment", async () => {

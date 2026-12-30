@@ -33,7 +33,7 @@ import { serviceAuditContext } from "./request-audit-context.js";
  *
  * - All of it is the platform owner's alone, reading included.
  * - A request is recorded in the security audit before it is made. One that can't be recorded isn't. How the
- *   update ended is recorded by `PlatformUpdateResults`.
+ *   update ended is recorded by `PlatformUpdateResults`, also that it was recorded and then never asked.
  * - What is checked here is checked again by the server, whose answer is the request's own status.
  *
  * Only fixed states, versions and moments leave here: no path, log or cause.
@@ -74,7 +74,7 @@ export interface PlatformUpdateRequestView extends Omit<PlatformUpdateRequestSta
 
 export interface PlatformUpdateOptions {
   readonly requests: PlatformUpdateRequests;
-  readonly results: Pick<PlatformUpdateResults, "follow">;
+  readonly results: Pick<PlatformUpdateResults, "asking" | "follow">;
   /** Appends to the security audit. */
   readonly record: (record: SecurityAuditRecordInput) => Promise<unknown>;
   /** Reads the installation report afresh. */
@@ -245,13 +245,20 @@ export function createPlatformUpdateRoutes(options: CreatePlatformUpdateRoutesOp
         actor: { id: accountId, kind: "account" },
         ...securityAuditContextFields(await serviceAuditContext(c, options.runtime, accountId)),
       } as const;
-      await record(
-        found.metadata === undefined
-          ? { ...who, action: "platform.update.look" }
-          : { ...who, action: "platform.update.request", metadata: found.metadata },
-      );
-      await requests.ask(id, found.request);
-      results.follow();
+      const make = async () => {
+        await record(
+          found.metadata === undefined
+            ? { ...who, action: "platform.update.look" }
+            : { ...who, action: "platform.update.request", metadata: found.metadata },
+        );
+        await requests.ask(id, found.request);
+      };
+      if (found.metadata?.planId === id) {
+        await results.asking(id, make);
+      } else {
+        await make();
+        results.follow();
+      }
       return c.json({ id }, 202);
     }).catch(() => c.json({ code: "PLATFORM_UPDATE_REQUEST_FAILED" }, 503));
 
