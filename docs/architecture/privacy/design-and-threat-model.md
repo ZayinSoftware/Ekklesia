@@ -244,15 +244,15 @@ opened ─► recognised ─► every module answers ─► looked over ─► h
 - **After a restore, erasures are repeated from the history itself.** No list of erased people exists anywhere, and no hashes of them. A list that is brought in
   is looked at before anything in it is used.
 
-**When a server is lost** ([ADR 0177](../decisions/0177-a-withdrawal-outlives-the-server.md), proposed). What somebody takes back is written down in the building and
-outside *before* it takes effect. So a restore can work out by itself how much of it can be shown:
+**When a server is lost** ([ADR 0177](../decisions/0177-a-withdrawal-outlives-the-server.md), proposed). What somebody takes back holds at
+once on every way out, leaves the server within seconds, and the person is told where it is kept. If no storage takes it, everything about people closes. A
+restore works out by itself how much can be shown, and **nothing comes back because nothing speaks against it:**
 
 | | |
 | --- | --- |
-| **Proven complete.** The dead server's own disk can be read, or it was a planned stop | Everything goes on by itself |
-| **No sign of a gap.** The ordinary failure without the disk | People's information opens by itself *(the maintainer's choice)*. Every page says since when something can be missing, authority over the church waits for two keyholders, and nothing is final for seven days |
-| **In part.** A fire, a theft | What somebody could have taken back since the last sign comes back only by a yes of whoever may give it |
-| **Uncertain.** The last resort | What is affected stays closed until each person has answered |
+| **Proven complete.** The ordinary failure: the disk breaks or the computer, not both. A counter in the server's security chip or on a USB stick, or the old disk, shows that nothing came after the last sign | Everything goes on by itself. Nobody is asked anything |
+| **In part.** A fire, a theft, or no such proof | What somebody could have taken back since the last sign waits, one thing at a time, until whoever may give it gives it again. The rest goes on |
+| **Uncertain.** A break-in, or the last sign is long ago. The last resort | What is affected stays closed until each person has answered |
 
 | Event | What happens to people's information |
 | --- | --- |

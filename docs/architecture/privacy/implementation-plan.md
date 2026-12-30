@@ -76,14 +76,14 @@ and 53 is built in five slices. The others get a part of this.
 | **25** Recovery | Gives nobody access to people's information. A restored installation is never new | 2.6 |
 | **27** The cutover | The owner no longer passes every check | 2.5 |
 | **38**, **39** Emergency access, appointments | 0154 §5 in place of the rules for a single administrator. Refused if the entry can't be saved | 2.6 |
-| **43** Audit retention, **47** legal holds | The names in an entry end (0157 §12). Its form in two parts comes first, for every entry at once, before 53c. A month ends as a whole, its statement, a verifier that tells "ended" from "missing", holds over several months. **Released together** | 2.2 |
+| **43** Audit retention, **47** legal holds | The names in an entry end, and what happened stays in its month's list (0157 §12). One period for each entry, and what a line keeps, come first, before 53c. A month ends as a whole, its two statements, a verifier that tells "ended" from "missing", holds over several months. **Released together** | 2.2 |
 | **44** Reading and redaction | Hidden parts, and a person's own entries, at first given out by the church | 2.5, 2.8 |
 | **45** Alerts and Security activity | Who is told when copying is interrupted. Then *Your account → Privacy* | 2.3, 3.1 |
 | **48** Account deletion | Whoever acted stays known until the entry ends | 2.2 |
 | **48a** *(new)* Requests, export and erasure across modules | ADR 0157, also for a removed module. With 0177's second and third level after a restore | 2.1, 2.4 |
 | **57** Settings → Data | Requests, holds, outside connections | 3.3 |
 | **58** Stage 2 exit | Somebody has tried to break it | 2.9 |
-| **Stage 2.5b** | The history's copy off the server, the confirmed time, what a restore does with both, the step that repeats what was taken back (ADR 0167 §11), activation's conditions 7 and 8. Withdrawals are written down outside before they take effect, and a restore works out what is missing (ADR 0177, slices 1 to 4, proposed). Repeating erasures (0157 §9) joins that step with 48a | 2.3, gate B |
+| **Stage 2.5b** | The history's copy off the server, the confirmed time, what a restore does with both, the step that repeats what was taken back (ADR 0167 §11), activation's conditions 7 and 8. Withdrawals leave the server at once, and a restore shows whether anything is missing (ADR 0177, proposed: first its trials with real machines, then its slices). Repeating erasures (0157 §9) joins that step with 48a | 2.3, gate B |
 
 **People and Roster are built with invented people** as soon as 53a to 53d are released, and 53e for the search in People. No
 gate below gets easier because of that.
@@ -94,7 +94,7 @@ gate below gets easier because of that.
   under them;
 - so the first copy comes after the root key, the recovery kit and the first data backup, and **before** activation;
 - each place for the copy is set up, tried and watched on its own. One is required, one in the building and one outside are recommended. Proposed in ADR 0177:
-  wherever a backup is kept, a place is kept beside it, and a drive of the server's own can be a recorder too;
+  wherever a backup is kept, a place is kept beside it. A counter in the server, in its security chip or on a USB stick, never counts as one;
 - the restore drill brings back a backup, reads the newer entries from the copy, repeats the erasures they name, takes over the newest directories, in
   this order (0157 §9), and only then lets anything be opened;
 - after a restore, every group gets second keys, and a data backup follows at once (0155 §11).

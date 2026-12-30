@@ -1920,9 +1920,9 @@ Each ships separately. Their database changes are additive, and rollback is supp
 **Added 2026-12-28, with ADR 0155:**
 
 - **43 and 47 are released together.** Entries end by whole months, a hold keeps an entry, and an entry that
-  ended can be told from one that is missing. *(2026-12-30, once ADR 0157 is accepted:)* what ends is the names. The entry
-  stays, in a form with two parts, and no church sets a period (its §12). Every entry gets that form at once, in a
-  slice of its own (**43a**) before 53c, because each form that was ever used has to be verifiable for good.
+  ended can be told from one that is missing. *(2026-12-30, once ADR 0157 is accepted:)* what happened stays, in a
+  sealed list of its month, and the names end. No church sets a period (its §12). Every entry gets one period of its own,
+  and each action says what its line keeps, in a slice of its own (**43a**) before 53c.
 - **44** also gives a person the entries about them, handed out by the church before there is a page for it.
 - **45** also tells people when copying the history is interrupted, at the times ADR 0155 §11 sets. *Your
   account → Privacy* comes after it.
@@ -1986,12 +1986,12 @@ People module. Task 49 is done (ADR 0083). Each still ships dormant. *Updated 20
 - **Slices:** 48a-1 to 48a-8, in [ADR 0157](../architecture/decisions/0157-a-person-asks-once-and-every-module-answers.md). All but the last come before
   the first real person's information.
   Repeating after a restore (48a-7) also needs [ADR 0177](../architecture/decisions/0177-a-withdrawal-outlives-the-server.md),
-  whose first four slices belong to Stage 2.5b: a withdrawal is kept outside the server before it takes effect, and a
-  restore works out by itself whether anything is missing.
+  whose trials with real machines and slices 1, 2, 3 and 5 belong to Stage 2.5b: a withdrawal leaves the server at once, and
+  a restore shows by itself whether anything is missing.
 - **Needs:** tasks 47, 48, 53 and 55, and ADRs 0157 and 0177 accepted.
 - **Tests:** ADR 0157's list. At least: a person made up for the test is exported, corrected and erased in
   two modules, and stays erased after an older backup is restored; a module without export or erasure isn't
-  ready for real people's information. ADR 0177's Saturday evening, in all five columns.
+  ready for real people's information. ADR 0177's Saturday evening, in every column.
 - **Ships separately:** yes.
 
 #### 49. ADR: two-phase key destruction, and the rules before activation

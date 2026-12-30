@@ -1,59 +1,98 @@
-# The form of an entry whose names end
+# How names end and events stay
 
-The exact form behind [ADR 0157 §12](../decisions/0157-a-person-asks-once-and-every-module-answers.md#12-the-history-entries-stay-names-end), for slice 43a.
-**Proposed with that ADR. Nothing of it is built.** It was checked against the 109 actions that Core records in what is written so far, and on
-PostgreSQL 18.4. A field can still move from one side to the other while 43a is built, if the three conditions hold as before. After its release it can't:
-each form that was ever used has to be verifiable for good.
+The exact form behind [ADR 0157 §12](../decisions/0157-a-person-asks-once-and-every-module-answers.md#12-the-history-entries-stay-names-end), for slices
+43a and 43. **Proposed with that ADR. Nothing of it is built.** It builds on the months' statements that
+[0155 §10](../decisions/0155-every-opening-is-recorded-and-people-can-see-it.md) already has, and on the form of an entry as Core writes it today. What an entry's
+line keeps can still change while 43a is built. After the first month was closed it can't: each form that was ever used has to be verifiable for good.
 
 | The maintainer's condition | What keeps it |
 | --- | --- |
-| By itself, under one fixed rule. Nobody can choose an entry | The period is chained when the entry is made. The function that ends names takes no argument |
-| A legal hold stops it | Names under a hold stay where they are. The function reads the register of holds itself |
-| The event can still be verified | The chain covers only *what happened*, with one digest over *who*. Nothing in it ever changes |
+| By itself, under one fixed rule. Nobody can choose an entry | The period is chained when the entry is made. The function that ends entries takes no argument |
+| A legal hold stops it | What a hold covers stays whole. The function reads the register of holds itself |
+| The event can still be verified | Its line is in the month's list, which was sealed while every name was still there |
+| A short period doesn't show through a long one | An entry has one period. The exact time and the order end with it |
+| It can be shown that names ended by the rule, and not early | Two statements, one from when the month closed and one from when it ended. Missing without the second is a finding, on every later day too |
 
-## What happened: chained, for good
+## An entry
 
-`id`, form 2, `source`, `moduleId`, `category`, `action`, `actionVersion`, `outcome`, `reasonCode`, `authority`, `permissionId`, `protectionLevel`,
-`occurredAt`, `retentionClass`, `retentionPeriod`, `idempotencyKey`, and:
+As today ([0080](../decisions/0080-security-audit.md) §2 and §6): one record, whole, hashed and linked. New is only:
 
+- **`retentionPeriod`,** so that the entry itself says when it ends;
+- **`random`,** 122 random bits. Today's entries have the same in their `id`, which goes with them;
+- **one period for each entry.** What is opened in one go and falls under two periods, such as a household and a pastoral note, is written as two entries
+  in one transaction. Each says for itself how many people it is about, and neither says that there is another, but for the number of the request that
+  both carry until they end.
+
+**An entry that names nobody** never ends and stays whole: that a module was updated, a checkpoint, a statement.
+
+## Its line
+
+One function of Core's makes it from the entry, always the same way:
+
+- the **month**, and no day or time;
+- `source`, `moduleId`, `category`, `action`, `actionVersion`, `outcome`, `reasonCode`, `authority`, `permissionId`, `protectionLevel`, `retentionClass`,
+  `retentionPeriod`;
 - **who, as a kind only:** `actor.kind`, so an Account, a device, a module, the system or an operator. `actor.id` only for a module, the system or
   the database, which is a program's name;
 - **what it was done to, as a kind only:** `target.kind`. `target.id` only for a role, a permission, a module, its configuration, the installation and the
   audit;
-- **`metadata`:** numbers, yes or no, fixed words, and names of things in the software, such as versions, checksums, keys, tasks and kinds;
-- **`people`,** how many, and **`kinds`,** all kinds of information together, without who had which;
-- **`who`,** the digest, or nothing if there is nothing on the other side.
+- **`metadata`:** numbers, yes or no, fixed words, and names of things in the software, such as versions and checksums. The action says which fields these
+  are, and a test fails for one without an answer. What a module records itself (no module can yet): every id counts as leading to somebody;
+- **`people`,** how many, and **`kinds`,** which kinds of information.
 
-## Who: beside it, ends as a whole
+**Not in it, and gone with the entry:** the exact time, `id`, `random`, `idempotencyKey`, `correlationId`, `causedBy`, every Account, reference, session,
+network, scope and role of whoever acted, and every free text. One pointer stays: that of `audit.gap.acknowledge`, which says which restore was
+acknowledged, because signing goes on only with it. It leads to an entry that names nobody.
 
-`actor.id` for an Account, a device or an operator, `actor.reference`, `actor.roles`, `actorSessionId`, `operatorLabel`, `operatorSystemUser`,
-`subjectAccountId`, `clientNetwork`, `clientKind`, `scope` (it can be a team's id), `correlationId`, `causedBy`, `target.id` for an Account, a grant, an
-assignment, an invitation, a request, a device or a pairing, every field of `metadata` that the action marks as leading to somebody, each person's
-reference with their kinds, and `random`, 122 random bits.
+## The month's list
 
-- **Which side a field is on isn't the caller's choice.** The database function has the fixed fields and the kinds of target built in. For `metadata` the
-  action says it, and a test fails for an identifier without an answer. The same test looks at how an action makes its `idempotencyKey`, because that
-  stays: it never has an id in it that leads to somebody.
-- **What a module records itself** (no module can yet): every id counts as leading to somebody.
-- **One pointer stays:** the `causedBy` of `audit.gap.acknowledge`. It says which restore was acknowledged, and signing goes on only with it. It leads to
-  an entry about the audit, made by the system, and to nobody.
+**When a month closes,** Core makes the lines of all its entries, for each period apart. It sorts them by their bytes, and equal ones stand once with their
+number. Then it seals the statement of 0155 §10, with for each period: how many entries, and
+`SHA-256(UTF-8("ekklesia.security-audit.month.v1\n" + list))`. The next signed checkpoint covers it. List and statement go to every place.
 
-## The digest
+- The list says nothing about the order, and no line has the number of its entry. That is on purpose.
+- As long as an entry is there, its line can be made again and compared. Afterwards the list is checked against its sum.
+- Sign-ins end after 90 days, by the day (0155 §10). Their lines have the month too, because it has always closed before the first of them ends.
 
-`SHA-256(UTF-8("ekklesia.security-audit.who.v1\n" + list))`. The list is the JSON of `[[field, value], …]`, both always text, ordered by the field's bytes,
-without spaces. A field without a value is left out. There is one pair for each field above, `metadata.<name>` for each one marked, and
-`about.<reference>` with the kinds, ordered and joined by commas, for each person.
+## How a group ends
 
-The database computes it when the entry is written, and the verifier does in TypeScript. **Tried:** all 1,112,063 characters that PostgreSQL can hold are
-written alike on both sides, and 2,000 invented lists gave the same digest.
+A group is one month and one period. This runs by itself, each night, and every step can be repeated if the server dies in between:
+
+1. **Is it due?** Its month's statement is signed and in every place, and the period is over by the confirmed time (0155 §11).
+2. **Is it all there?** The entries that are there and those that ended before make the number of the first statement. **If one is missing, that goes into
+   the second statement and stays a finding for good.** It doesn't become right because the period is over by now.
+3. **What a hold covers** stays in the database as it is. In the places it is written anew, under a new key, and read back from each.
+4. **In one transaction:** the other entries go, their links lose the id, the class and the times, and the second statement is sealed: which group, how many
+   ended, how many stay and for which holds, how many were missing, and by which confirmed time.
+5. **Only when that statement is in every place** is the group's old key destroyed, which is an entry in the ledger of destroyed keys (0083).
+6. **At night the part of the table is written anew** (below). Until then, and until no backup has the old key any more, the names count as *pending* and not
+   as gone (0157 §8).
+
+When a hold is released, the same runs once more for what it covered.
+
+**One key for a group can't do both,** and that is why no. 3 is there: a copy in a place can't be altered. If the key is destroyed, the held entries are
+lost there too. If it is kept, the others can still be read. In no copy do due and held entries share a key after their group has ended.
+
+**After a restore from an older backup** the entries are there again. The statements in the places say which groups had ended, and they end again, before
+anybody can sign in, without asking. The old keys are on the list of destroyed ones.
+
+## What the verifier says
+
+| What it looks at | Must be true | Otherwise |
+| --- | --- | --- |
+| An entry that is there | Its hash fits its link, and its line is in the month's list | **Altered** |
+| A month's list | Its sum and its number are those of the first statement | **Altered** |
+| A group, on any day | Entries that are there, and those that ended by a second statement, make the number of the first | **Missing before its time.** Also when the group's day has passed: only a statement ends anything |
+| A second statement | The checkpoint that covers it is later than the month's end and the period. Each hold in it is in the register. It says "none missing" | **Ended too early,** or **something was gone before** |
+| Cleared links of a month | As many as ended by the statements | **Missing** |
+| A hold | It says how many entries of each group it covers, and they are there | **Missing** |
 
 ## Where it stands
 
-Two tables beside the entry: one row for each entry, and one for each person it is about. **Each has one part for each period:** 90 days, 1, 3, 7 and 10
-years, and *not decided*. No statistics are kept of these columns. The API's login reads them and writes nothing; only the function that appends does.
+The entries and the list of whom each is about are divided into one part for each period: 90 days, 1, 3, 7 and 10 years, and *not decided*. No statistics
+are kept of the columns with ids. The API's login reads them and writes nothing; only the function that appends does.
 
-When names end, the function deletes what is due, and at night that one part is written anew, the way the two tables of keys already go (0167 §10). Until
-that is done they count as *pending*, like an erasure (0157 §8). What is under a hold isn't deleted. **Tried** with 3.65 million entries of ten years, 462 MB:
+**Tried** with 3.65 million invented entries of ten years, for a table that held only the names (462 MB):
 
 | | |
 | --- | --- |
@@ -62,35 +101,30 @@ that is done they count as *pending*, like an erasure (0157 §8). What is under 
 | Meanwhile recording something with another period | 0.09 s |
 | Meanwhile recording something with the same period | It waited 1.7 s. An opening waits 10 s at most |
 
-A church that records ten times as much would wait ten times as long. So before the names end anywhere, it is measured again with that many (task 43).
+With whole entries the parts are larger, so before anything ends it is measured again, also with ten times as many (task 43).
 
-A part for each month would be emptied faster, and would mean some 350 parts for each table.
+## Entries that exist already
 
-## What the verifier says
-
-| The entry's names | Its digest | Result |
-| --- | --- | --- |
-| Are there | Fits | Good |
-| Are there | Doesn't fit, or there is none | **Altered** |
-| Are missing | There is one, its group has ended by the confirmed time, and no hold covers it | *Names ended* |
-| Are missing | There is one, anything else | **Altered** |
-| Are there | Its group has ended, and there is no hold | Normal until the next run, for example after a restore. After that a finding |
-| Are missing | There is none | Names nobody |
-
-The months' statements of [0155 §10](../decisions/0155-every-opening-is-recorded-and-people-can-see-it.md) count the entries that have a digest. So one that
-lost its names before its group ended makes the number wrong at the next check, and at the latest when the group ends.
-
-**Form 1,** which the released versions write, is verified as today. Nobody can end anything in it.
+**Form 1,** which the released versions write, ends the same way, by the periods that 0080 §8 names as its defaults. Its `id` is random and part of what was
+hashed. So once the id is gone from the entry, from its link and from every pointer, nobody can try names against the hash that stays. An export that
+somebody made earlier has whatever was in it then.
 
 ## Core's own rows
 
 Who created a role, gave a permission or approved a device stands in the row of that role, permission or device as well, today without any period. So the
-same run empties those columns when the names of the entry that says the same have ended ([0157
+same run empties those columns when the entry that says the same has ended ([0157
 §12](../decisions/0157-a-person-asks-once-and-every-module-answers.md#12-the-history-entries-stay-names-end)).
 
 ## What is built when
 
-- **43a:** the two tables, the function that appends, form 2, the verifier, the export, the check that the function itself wasn't changed, the rights, all
-  actions, the few places that read names back, tests. Nothing ends yet.
-- **53c** then adds only the actions about openings, the directories and the recorder.
-- **43,** after the register of holds (47): the function that ends names, the months' statements, the confirmed time, and Core's own rows.
+- **43a,** before the first opening is recorded: the two new fields, one period for each entry, what each action's line keeps, the parts, the rights, tests.
+  Nothing ends yet, and no month is closed.
+- **53c** then adds only the actions about openings, the directories and what records them.
+- **43,** after the register of holds (47): the lists, both statements, the function that ends a group, the keys in the places, the verifier, the confirmed
+  time, and Core's own rows.
+
+## What was tried
+
+A [small program](../decisions/0157-a-person-asks-once-and-every-module-answers.md#what-was-tried) with an invented church went through all of it: a group with
+holds on some of its entries, one hold released and then the other, the server killed after each of 90 steps and then going on or being restored from an
+older backup, and nine ways of cheating. ADR 0157 has the results.

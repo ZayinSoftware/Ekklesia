@@ -16,7 +16,7 @@ the server. Nothing here is built.
 | --- | --- |
 | [What exists today](current-state.md) | What is built, what is only decided, what is missing, and what can't be promised |
 | [Design and threat model](design-and-threat-model.md) | Who could do what, what stops them, and how the parts fit. With an outline of ADR 0158, and how it will be tested |
-| [The form of an entry](history-form.md) | Which part of an entry stays for good, and which ends with its names |
+| [How names end and events stay](history-form.md) | What of an entry stays for good, what ends, and how both can be verified |
 | [Plan](implementation-plan.md) | The order, what each step waits for, and [when real information may go in](implementation-plan.md#when-real-information-may-go-in) |
 | [Decisions](maintainer-decisions.md) | What the maintainer decided, what is left, and what changed after each review. **Start here** |
 
