@@ -35,8 +35,9 @@
   The maintainer approved an order that brings People and Roster into use first. Which release carries
   which task is in [the releases up to 0.3.0](#the-releases-up-to-030). No requirement of this plan is
   removed or weakened. The privacy work of ADRs 0154 to 0157 is part of this plan: task 53 has five
-  slices, and task 48a is new. 0156 is accepted. 0157 is proposed: what follows it here applies once
-  it is accepted.
+  slices, and task 48a is new. 0156 is accepted. 0157 is proposed, and so is
+  [0177](../architecture/decisions/0177-a-withdrawal-outlives-the-server.md), which goes with it: what follows
+  them here applies once they are accepted.
 - **Changes reach the backup within seconds, 2026-12-30 ([ADR 0167](../architecture/decisions/0167-changes-reach-the-backup-within-seconds.md)).**
   At the maintainer's direction, four releases get a part of it, beside this plan's tasks. Its own steps and
   tests are in the [continuous backup plan](continuous-backup-plan.md). §5 gets one more requirement: what was
@@ -1982,10 +1983,13 @@ People module. Task 49 is done (ADR 0083). Each still ships dormant. *Updated 20
   privacy plan named it with 0.2.20's work.)*
 - **Slices:** 48a-1 to 48a-8, in [ADR 0157](../architecture/decisions/0157-a-person-asks-once-and-every-module-answers.md). All but the last come before
   the first real person's information.
-- **Needs:** tasks 47, 48, 53 and 55, and ADR 0157 accepted.
+  Repeating after a restore (48a-7) also needs [ADR 0177](../architecture/decisions/0177-a-withdrawal-outlives-the-server.md),
+  whose first four slices belong to Stage 2.5b: a withdrawal is kept outside the server before it takes effect, and a
+  restore works out by itself whether anything is missing.
+- **Needs:** tasks 47, 48, 53 and 55, and ADRs 0157 and 0177 accepted.
 - **Tests:** ADR 0157's list. At least: a person made up for the test is exported, corrected and erased in
   two modules, and stays erased after an older backup is restored; a module without export or erasure isn't
-  ready for real people's information.
+  ready for real people's information. ADR 0177's Saturday evening, in all five columns.
 - **Ships separately:** yes.
 
 #### 49. ADR: two-phase key destruction, and the rules before activation

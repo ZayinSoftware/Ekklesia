@@ -1,6 +1,6 @@
 # Decisions
 
-Where each of the thirteen questions stands after the maintainer's review and answers of 28 December 2026, what changed
+Where each question stands after the maintainer's review and answers of 28 December 2026, what changed
 because of them, and what is left. The ADRs hold the rules. This page only says who decided what.
 
 - [Where each question stands](#where-each-question-stands)
@@ -20,11 +20,14 @@ proposed here. **Later:** settled in the named design. **Open:** needs the maint
 | D1 | What is recorded? | **Resolved** | What is disclosed, not how it is stored. Lists, searches and pickers too, naming everyone in them. No watching of mouse or screen. 0155 §1 | The exact calls: with task 53 |
 | D2 | Who does a person see? | **Resolved** | Name and role of that time. No church-wide switch to roles. A name can be left out for one person's safety. 0155 §5, §8, §9 | Nothing here |
 | D3 | People who have left | **Resolved** | Still known until the entry ends, stored apart and encrypted. 0155 §5 | Nothing here |
-| D4 | How long? | **Resolved** | 3 years, `sensitive` 10. No clearing, no choosing, nothing reaches back. Legal holds come first. 0155 §10 | Safeguarding: no end until its design |
+| D4 | How long? | **Resolved,** and one part asked again (D16) | 3 years, `sensitive` 10. No clearing, no choosing, nothing reaches back. Legal holds come first. 0155 §10 | Safeguarding: no end until its design |
 | D5 | The copy off the server | **Resolved** | Yes, encrypted, where the server can't delete it, and tried **before** real information goes in. After 72 hours in which no place has everything, openings stop. Several places, by what each verifiably has. 0155 §11 | Later: [what may be opened for somebody's safety then](#still-for-the-maintainer) |
 | D6 | Restricting what is shown | **In principle** | An entry is never deleted or hidden by a label. Two people without a part in it, a ground, an end. 0155 §9 | Later: screens and first confirmation, with #202 |
 | D7 | Check-In without a connection | **In principle** | Yes, with the handing over and each opening recorded. 0155 §7 | Nothing opens on a tablet that can't record it, in an emergency either (21:40 UTC). Later: Check-In's design |
-| D8 | A removed module's information | **In principle** | Ask: keep or delete. Kept means still answered for, without the module's code. 0157 §7 | 0157's nine choices |
+| D8 | A removed module's information | **Resolved** | Keep, unless two keyholders agree to delete it. Kept means still answered for, without the module's code. 0157 §7 | Nothing here |
+| D14 | Requests, erasing, and what may stay | **In principle** | Decided on 30 December 2026 with changes, which are in [0157's list](../decisions/0157-a-person-asks-once-and-every-module-answers.md#decided) | 0157's acceptance |
+| D15 | After losing a server | **Open** | The way of the first version, asking everybody, is only for the last resort | [0177's four choices](../decisions/0177-a-withdrawal-outlives-the-server.md#for-the-maintainer) |
+| D16 | Does the history ever end? | **Open** | It can't be deleted by anybody. Whether a schedule may end entries (D4) is asked again | [Three ways, and a recommendation](../decisions/0157-a-person-asks-once-and-every-module-answers.md#open-does-the-history-ever-end) |
 | D9 | Telemetry | **Resolved** | None, not even optional. Connections that are needed are listed and explained. 0154 §9 | The register and its tests: plan 0.4 |
 | D10 | Hosting | **Resolved** for now | None with protected information before 0158. A sealed machine is one part, not the answer. Cloudflare's tunnel stays for a church's own server, explained. 0154 §10, design §11 | Later: 0158, after two trials |
 | D11 | A lawyer | **Resolved** | **Changed on 30 December 2026** ([0166](../decisions/0166-ekklesia-names-no-law-as-its-measure.md)): only before Ekklesia hosts. Each church looks at its own law, and has somebody who knows it look before anything about children or safeguarding | Nothing here |

@@ -237,14 +237,26 @@ opened ─► recognised ─► every module answers ─► looked over ─► h
 - **One request, every module.** Core keeps the request and each module's answer. Modules keep the information.
 - **Handling a request opens nothing.** Whoever takes it in sees how far it is, and not what is in it. The copy is a closed file, and the
   person has the passphrase.
-- **One way to erase a person,** whoever starts it. Core compares with the map of 0156, so "done" isn't only the module's word.
-- **A module that is gone is still answered for,** by the map and without its code.
-- **After a restore, erasures are repeated from the history itself.** No list of erased people exists anywhere.
+- **One way to erase a person,** whoever starts it. Core compares with the map of 0156, so "done" isn't only the module's word. What the person asked for, only
+  they can call off.
+- **A module that is gone is still answered for,** by the map and without its code. What it left in the database is switched off first, because a trigger or a
+  row policy can mislead whoever counts (tried).
+- **After a restore, erasures are repeated from the history itself.** No list of erased people exists anywhere, and no hashes of them. A list that is brought in
+  is looked at before anything in it is used.
+
+**When a server is lost** ([ADR 0177](../decisions/0177-a-withdrawal-outlives-the-server.md), proposed). What somebody takes back is written down in the building and
+outside *before* it takes effect. So a restore can work out by itself which of three it is:
+
+| | |
+| --- | --- |
+| **Complete.** The ordinary failure | Everything goes on by itself |
+| **Trustworthy in part.** A fire, a theft | A few people answer for a short time |
+| **Uncertain.** The last resort | What is affected stays closed until each person has answered |
 
 | Event | What happens to people's information |
 | --- | --- |
 | Ordinary backup | Holds what was there. Expires by the church's rule |
-| Restore on the same or another server | Destroyed keys, erasures, restrictions and withdrawn consents are applied first. Newer entries come back as evidence (0155 §11) |
+| Restore on the same or another server | Destroyed keys, erasures, restrictions and withdrawn consents are applied first. Newer entries come back as evidence (0155 §11). Then it is worked out whether anything can be missing (0177 §5) |
 | Moving to a new server | ADR 0136: one is in charge. The old one still has a copy until it is wiped, and the page says so until somebody confirms it |
 | Removing a module | "Keep its information, or delete it?" (0157 §7) |
 | A lost root key | Encrypted information is gone. Readable information isn't, and has to be deleted |
@@ -518,7 +530,8 @@ people in tests are **invented**; and what no test can show is written down as s
 | What names and times give away is known | An invented church with a recovery group, a small one too. Try to name its members with the dump alone: by equal values nobody, with times and numbers so many. The number is written down, not hidden |
 | A harmless field gives no sensitive link away | A phone number in the recovery group's records: refused as `personal`, never searched, and closed to whoever may not see the group |
 | What waits isn't lost by a restore | With entries waiting: restore, undo an update, set up again. They are saved first, or the gap is recorded |
-| A restore brings nothing back that was taken back | After the backup: end somebody's access, withdraw a readable field, replace a keyholder, erase a person. Restore, with the copy and without it. All of it stays ended, or waits for a new yes |
+| A restore brings nothing back that was taken back | After the backup: end somebody's access, withdraw a readable field, replace a keyholder, erase a person. Restore, with the copy and without it. All of it stays ended, or waits for a new yes. Kill the server at each step in between, and with each recorder out (0177) |
+| A removed module can't fool Core | Leave a trigger, a rule, a row policy, a check and a comparison of its own in its tables. Remove it, then erase and count (0157 §7) |
 | Recording here goes on, or nothing opens | Break the local entry an hour after copying failed and an hour after the limit, also with emergency access and on a station that can't write its journal |
 | The way for somebody's safety stays narrow | An hour after the limit: one card with the permission, without it, two at once, a list, an export. Each one is on the list for review |
 | Nobody gets access to people's information alone | As the only administrator and as one of two, by each way in 0154 §5's table, for each class, before and after the first record. A keyholder agrees and still can't open anything. Nobody answers for a month: still no |
