@@ -30,6 +30,7 @@ import {
   type PostgresPoolOptions,
 } from "@ekklesia/core/database";
 import { createDeviceDrizzleView, type DeviceDrizzleDatabase } from "@ekklesia/core/devices";
+import type { ConnectEncryptionKeys } from "@ekklesia/core/encryption";
 import { createIdentityDrizzleView, type IdentityDrizzleDatabase } from "@ekklesia/core/identity";
 import {
   createInstallationDrizzleView,
@@ -126,6 +127,9 @@ export interface ApiDatabaseHandle {
   /** Where Dashboard mail's transition records are written and read, each on a dedicated client in
    * its own durable transaction (ADR 0107): this handle's pool. */
   readonly mailTransitions: PostgresPoolHandle["pool"];
+  /** Opens the one connection platform encryption's key work runs on, outside the pool, only while
+   * there is key work to do (ADR 0081 §2; `core/src/encryption/key-connection.ts`). */
+  readonly connectEncryptionKeys: ConnectEncryptionKeys;
   /** Closes the one shared pool exactly once, regardless of how many typed views were created
    * over it. Safe to call from both a startup-failure cleanup path and normal shutdown. */
   readonly close: () => Promise<void>;
@@ -157,7 +161,8 @@ export function createApiDatabase(
   options: PostgresPoolOptions = {},
 ): ApiDatabaseHandle {
   const { close, pool } = createValidatedPostgresPool(databaseUrl, options);
-  // A dedicated client, never one from the pool: what a snapshot reader's claim holds.
+  // A dedicated client, never one from the pool: what a snapshot reader's claim holds, and what
+  // platform encryption's key work runs on.
   const connectDedicated = async () => {
     const client = createValidatedPostgresClient(databaseUrl, options);
     try {
@@ -187,6 +192,7 @@ export function createApiDatabase(
       }),
     authorization: createAuthorizationDrizzleView(pool),
     close,
+    connectEncryptionKeys: connectDedicated,
     createSecurityAuditBoundaryRecorder: (recorderOptions = {}) =>
       createSecurityAuditBoundaryRecorder({ ...recorderOptions, pool }),
     devices: createDeviceDrizzleView(pool),
