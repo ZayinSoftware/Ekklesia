@@ -1216,7 +1216,8 @@ export const CORE_SECURITY_AUDIT_ACTIONS = Object.freeze({
   }),
   // Updating the platform itself (ADR 0152 §2). An owner's request is recorded before the server is asked,
   // and names the release that was approved and the plan it made or cancelled; one that can't be recorded
-  // isn't asked. What became of it is recorded once, under the plan's id, by the API that is told (`system`).
+  // isn't asked. What became of it is recorded once, under the plan's id, by the API that is told (`system`):
+  // each one's end stays with the server until it is.
   "platform.update.request": action({
     action: "platform.update.request",
     category: "platform",
@@ -1243,7 +1244,8 @@ export const CORE_SECURITY_AUDIT_ACTIONS = Object.freeze({
     permission: "none",
     metadata: {
       planId: { kind: "identifier" },
-      version: { kind: "identifier" },
+      // Not of one that the server refused: its request has the version.
+      version: { kind: "identifier", optional: true },
     },
   }),
   // Someone had the server look for a newer version, and prepare it. It changes nothing that runs.

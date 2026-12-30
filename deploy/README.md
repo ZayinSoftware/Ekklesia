@@ -2862,6 +2862,9 @@ systemd, has it. Nothing updates by itself.
 | `.platform-at.<SHA-256 of the offer>.<moment>` | Update to exactly that offer at that moment, such as `20261231T090000Z` |
 | `.platform-cancel.<the plan's id>` | Don't |
 
+A fifth name asks for nothing: `<the plan's id>.platform-recorded` is the API's answer that the security audit has
+how that update ended.
+
 **Getting it ready.** Once a day and when an owner asks, `ekklesia-<instance>-<id>-prepare.service` looks at the
 newest releases there are, takes the newest that the installed one can go to by itself, and, at low priority and
 with nothing stopped:
@@ -2880,13 +2883,19 @@ Neither a backup nor a change of the modules waits for the build. What stands in
 begins, an owner can cancel it. Then everything is checked again and the offer is made again: unless it is the
 same, byte for byte, nothing is stopped and it is got ready anew. A backup or a change of modules that is under
 way is waited for. After two hours, or when the host was off for as long, it doesn't begin, and it isn't moved to
-another night: the history says `missed`, and why.
+another night: the history says `missed`, and why. The time is looked at once more right before the update's
+journal is written, because the checks take time too. "Now" that the host only hears of after two hours isn't
+planned at all.
+
+**How each one ended** is kept in `update-offer/ended`, and told, until the API answers that the security audit has
+it: one that was installed, undone, missed, cancelled or refused, also when several end while the API or its
+database is away. With 64 of them nothing more is planned until the audit has some.
 
 **A release whose update was undone** isn't got ready again by itself, only when an owner asks, and at the soonest
 an hour later.
 
-**What is kept** in `<STATE_ROOT>/<instance>/update-offer`, root's: `looked`, `found`, `offer.json`, `plan`, `last`
-and `withdrawn`. An update that is undone doesn't touch it. The Dashboard is told of it in
+**What is kept** in `<STATE_ROOT>/<instance>/update-offer`, root's: `looked`, `found`, `offer.json`, `plan`, `last`,
+`ended`, `missed` (what the history doesn't have yet) and `withdrawn`. An update that is undone doesn't touch it. The Dashboard is told of it in
 `module-requests/told/update.json`, in fixed words, versions, digests and moments. `status` has an `Update:` line,
 and the installation report has the last 20 entries of the history.
 

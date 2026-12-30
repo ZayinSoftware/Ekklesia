@@ -70,6 +70,14 @@ async function answersFile(content: string): Promise<string> {
 }
 
 describe("the installer adds no mechanism of its own (ADR 0102 §3)", () => {
+  it("gives each of its functions a name of its own: a second one would take the first one's place", async () => {
+    const names = [...(await installer()).matchAll(/^([a-z_][a-z0-9_]*)\(\)/gmu)].map(
+      ([, name]) => name,
+    );
+    expect(names.length).toBeGreaterThan(1000);
+    expect(names.filter((name, index) => names.indexOf(name) !== index)).toEqual([]);
+  });
+
   it("runs only the reference deployment's scripts", async () => {
     const used = new Set(
       [...(await installer()).matchAll(/\$scripts_directory\/([a-z-]+\.sh)/gu)].map(

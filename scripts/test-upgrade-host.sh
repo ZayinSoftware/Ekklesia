@@ -670,6 +670,18 @@ trial_index_present() { # the migration that release 0.9.32 brings
   [[ "$(docker exec "$(instance_container postgres)" sh -c 'exec psql --no-psqlrc -Atq --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" -c "$1"' sql \
     "SELECT count(*) FROM pg_indexes WHERE indexname = 'ekklesia_core_verification_trial_proof_idx'")" == 1 ]]
 }
+# audit_ends <line>...: what the security audit says of how each that the Dashboard asked for ended, the first one
+# first: `<plan>|<outcome>|<reason>`, each once. The API writes it, and this host then forgets its own.
+audit_ends() {
+  local until=$((SECONDS + 150)) wanted has=""
+  wanted="$(printf '%s\n' "$@")"
+  until [[ "$has" == "$wanted" && ! -e "$state_directory/update-offer/ended" ]]; do
+    ((SECONDS < until)) || fail "the audit has how these ended: ${has}, not ${wanted}; what this host still keeps: $(cat -- "$state_directory/update-offer/ended" 2>/dev/null)."
+    sleep 2
+    has="$(docker exec "$(instance_container postgres)" sh -c 'exec psql --no-psqlrc -Atq --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" -c "$1"' sql \
+      "SELECT metadata->>'planId', outcome, reason_code FROM ekklesia_core_security_audit WHERE action = 'platform.update.result' ORDER BY occurred_at")" || has=""
+  done
+}
 # without_container <id>: it is gone, or is within half a minute.
 without_container() {
   local waited
@@ -750,10 +762,12 @@ owner_does plan "{\"digest\":\"${offer}\",\"at\":\"${tomorrow}\",\"notice\":fals
 [[ "$(update_state .plan.at)" == "$tomorrow" ]] || fail "the Dashboard does not show the plan."
 [[ "$(systemctl show --property=TimersCalendar --value "$update_timer")" == *"${tomorrow:0:10} ${tomorrow:11:8} UTC"* ]] ||
   fail "the timer does not have the planned moment."
-owner_does cancel "{\"id\":\"${request}\"}" "done null"
+cancelled="$request"
+owner_does cancel "{\"id\":\"${cancelled}\"}" "done null"
 [[ "$(update_state .plan)" == null && -z "$(systemctl show --property=TimersCalendar --value "$update_timer")" ]] ||
   fail "the cancelled plan is still there."
 owner_does plan "{\"digest\":\"${offer}\",\"at\":null,\"notice\":false}" "done null"
+made="$request"
 update_waits 900 ".installed == \"${trial}\" and .running == null and .last.result == \"installed\"" "the update to release ${trial}"
 release_runs "$trial" yes
 installed_with="$(sed -n 's/^installer=//p' "$etc_directory/installed-with")"
@@ -787,4 +801,5 @@ update_waits 60 ".installed == \"${trial}\" and .running == null and .last.resul
 run_installer status-undone 0 "$installed_with" status --answers "$saved"
 expect_output "status" "Build:         release ${trial},"
 [[ "$output" != *"Upgrade:"* ]] || fail "status still says an upgrade is under way."
-pass "an update to a release whose API doesn't start is undone by itself; killed with the database's volume empty, and the host started again, release ${trial} is back with everything, the owner still signed in, and the Dashboard says why (${runs} installer runs)"
+audit_ends "${cancelled}|failed|cancelled" "${made}|succeeded|" "${request}|failed|undone-not-started"
+pass "an update to a release whose API doesn't start is undone by itself; killed with the database's volume empty, and the host started again, release ${trial} is back with everything, the owner still signed in, the Dashboard says why, and the audit has how each of the three ended (${runs} installer runs)"

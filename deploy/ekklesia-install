@@ -27492,6 +27492,9 @@ upgrade_begin() {
   [[ -n "$update_planned" ]] || update_missed BUSY
   update_plan_lock
   [[ "$(update_planned_value id)" == "$update_planned" ]] || die "the planned update was cancelled; nothing was changed."
+  # Everything since it was looked at last took its time: building the image again, say.
+  [[ -z "$update_planned" ]] || ! update_plan_late ||
+    update_refuse BUSY "the time of the planned update was over before everything was ready for it, so nothing was stopped or changed."
   {
     printf 'from=%s\nfrom-revision=%s\nfrom-manifest-sha256=%s\nfrom-installed-as-prerelease=%s\n' \
       "$installed_version" "$installed_revision" "$(recorded_composition manifest-sha256)" \
@@ -28947,6 +28950,8 @@ upgrade_answers_options() {
 #   offer.json  the offer, while it is ready
 #   plan        the planned update: its id, version, offer and moment
 #   last        how the last one ended, or why it didn't begin
+#   ended       how each one that was asked for ended, until the security audit has it (update_end)
+#   missed      of those that didn't begin, what the history doesn't have yet (update_history_settle)
 #   withdrawn   the release whose update was undone, and when: nothing prepares it again until an owner asks
 #   looks/      who asked for the look that the next run answers
 #   refused     between a planned update's two runs of an installer: why it didn't begin
@@ -28961,11 +28966,17 @@ upgrade_answers_options() {
 # `<request id>.platform-at.<offer's SHA-256>.<moment>`       update at that moment: 20261231T090000Z
 # `<request id>.platform-cancel.<plan's id>`                  don't
 # The id of a plan is the id of the request that made it.
-readonly PLATFORM_REQUEST_NAME='^[0-9a-f]{32}\.platform-(look|now\.[0-9a-f]{64}\.(notice|at-once)|at\.[0-9a-f]{64}\.[0-9]{8}T[0-9]{6}Z|cancel\.[0-9a-f]{32})$'
+#
+# And one that asks for nothing, the API's answer to what is told: `<plan's id>.platform-recorded`, the security audit has
+# how it ended.
+readonly PLATFORM_REQUEST_NAME='^[0-9a-f]{32}\.platform-(look|now\.[0-9a-f]{64}\.(notice|at-once)|at\.[0-9a-f]{64}\.[0-9]{8}T[0-9]{6}Z|cancel\.[0-9a-f]{32}|recorded)$'
 readonly UPDATE_NOTICE_SECONDS=120
 readonly UPDATE_AHEAD_SECONDS=$((48 * 3600))
 # From its moment on, how long a planned update waits for what is in the way: from 3 to 5 AM.
 readonly UPDATE_LATE_SECONDS=$((2 * 3600))
+# How many that ended can wait for the security audit. The API records each request before it makes it, so there are as many
+# only when something else asks. Nothing more is planned then: no end is ever given up for another.
+readonly UPDATE_ENDED_MOST=64
 # After one was undone, how long until the same release is got ready again, at the soonest.
 readonly UPDATE_AGAIN_SECONDS=3600
 # How many releases a look asks about, from the newest.
@@ -28975,6 +28986,8 @@ readonly UPDATE_REPORTED=20
 
 update_offer_file() { printf '%s/update-offer%s' "$state_directory" "${1:+/$1}"; }
 update_planned_value() { marker_get "$(update_offer_file plan)" "$1"; }
+# update_plan_late: the time of the planned update is over: from then on it doesn't begin (ADR 0152 §11).
+update_plan_late() { (($(date +%s) > $(date -d "$(update_planned_value at)" +%s) + UPDATE_LATE_SECONDS)); }
 
 # update_installed <version|revision>: of the installed release; while another is on trial that is still the one before.
 update_installed() {
@@ -29014,6 +29027,54 @@ update_plan_unlock() {
   update_plan_fd=""
 }
 
+# --- How each one that was asked for ended ---
+# `last` has one, for people to see. The security audit has every one, and only the API writes that: it may be stopped, or
+# unable to write, while more of them end. So each stays in `ended`, and is told, until the API answers that the audit
+# has it (update_end_recorded), whatever is started again in between. Each has one end, the first that is written down:
+# installed, undone, missed, cancelled, or refused, which was never planned.
+
+# update_end_line <plan's id>: `<plan's id> <result> <version> <reason> <moment>`, with `-` for what there is none of.
+update_end_line() { grep -m 1 "^$1 " "$(update_offer_file ended)" 2>/dev/null || true; }
+update_ends_count() { { cat -- "$(update_offer_file ended)" 2>/dev/null || true; } | grep -c . || true; }
+
+# update_end <plan's id> <result> [<version>] [<reason>]: with the plan's lock held. One made at a terminal has no id.
+update_end() {
+  local file kept=""
+  file="$(update_offer_file ended)"
+  [[ -n "$1" && -z "$(update_end_line "$1")" ]] || return 0
+  [[ ! -s "$file" ]] || kept="$(cat -- "$file")"$'\n'
+  printf '%s%s %s %s %s %s\n' "$kept" "$1" "$2" "${3:--}" "${4:--}" "$(now_moment)" | write_file "$file" 600 root:root
+  fault_point update-plan ended
+}
+
+# update_end_recorded <plan's id>: the audit has it. With the plan's lock held.
+update_end_recorded() {
+  local file kept
+  file="$(update_offer_file ended)"
+  [[ -n "$(update_end_line "$1")" ]] || return 0
+  kept="$(grep -v "^$1 " "$file")" || true
+  if [[ -n "$kept" ]]; then printf '%s\n' "$kept" | write_file "$file" 600 root:root; else rm -f -- "$file"; fi
+  update_tell
+}
+
+# update_plan_settle: the plan whose end is written down is over: what a run that was killed over it left is done. With the
+# plan's lock held, and before anything of `ended` goes. What the journal has is for the run that ends it (update_over).
+update_plan_settle() {
+  local id result version reason at line file
+  id="$(update_planned_value id)"
+  [[ -n "$id" && "$(recorded_upgrade plan)" != "$id" ]] || return 0
+  read -r _ result version reason at <<<"$(update_end_line "$id")"
+  [[ -n "$result" ]] || return 0
+  if [[ "$result" == missed ]]; then
+    update_last "$id" "$version" missed "$reason" "$at"
+    line="missed ${at} $(recorded_composition version) ${version} - ${reason}"
+    file="$(update_offer_file missed)"
+    grep -qxF -- "$line" "$file" 2>/dev/null ||
+      { cat -- "$file" 2>/dev/null || true; printf '%s\n' "$line"; } | write_file "$file" 600 root:root
+  fi
+  update_plan_forget
+}
+
 # --- What is told ---
 
 # json_strings <words with commas>: as the inside of a list.
@@ -29043,7 +29104,8 @@ update_step_word() {
 update_tells() { has_systemd && [[ "$(recorded_composition kind)" == release && -d "$(module_told_directory)" ]]; }
 update_told_file() { printf '%s/update.json' "$(module_told_directory)"; }
 update_tell() {
-  local state version entry blocks="" offer=null plan=null running=null last=null file digest
+  local state version entry blocks="" offer=null plan=null running=null last=null ended="" file digest
+  local id result reason at
   if ! update_tells; then
     rm -f -- "$(update_told_file)"
     return 0
@@ -29068,11 +29130,16 @@ update_tell() {
     last="$(printf '{"id":%s,"version":"%s","result":"%s","reason":%s,"at":"%s"}' "$(json_or_null "$(marker_get "$file" id)")" \
       "$(marker_get "$file" version)" "$(marker_get "$file" result)" "$(json_or_null "$(marker_get "$file" reason)")" \
       "$(marker_get "$file" at)")"
+  file="$(update_offer_file ended)"
+  [[ ! -s "$file" ]] || while read -r id result entry reason at; do
+    ended+="$(printf '%s{"id":"%s","version":%s,"result":"%s","reason":%s,"at":"%s"}' "${ended:+,}" "$id" \
+      "$(json_or_null "${entry#-}")" "$result" "$(json_or_null "${reason#-}")" "$at")"
+  done <"$file"
   file="$(update_offer_file looked)"
-  printf '{"format":1,"installed":"%s","lookedAt":%s,"completeAt":%s,"state":"%s","version":%s,"blockedBy":[%s],"offer":%s,"plan":%s,"running":%s,"last":%s}\n' \
+  printf '{"format":1,"installed":"%s","lookedAt":%s,"completeAt":%s,"state":"%s","version":%s,"blockedBy":[%s],"offer":%s,"plan":%s,"running":%s,"last":%s,"ended":[%s]}\n' \
     "$(update_installed version)" "$(json_or_null "$(marker_get "$file" at)")" \
     "$(json_or_null "$(marker_get "$file" complete)")" "${state:-current}" "$(json_or_null "$version")" "$blocks" \
-    "$offer" "$plan" "$running" "$last" | write_file "$(update_told_file)" 640 0:1000
+    "$offer" "$plan" "$running" "$last" "$ended" | write_file "$(update_told_file)" 640 0:1000
 }
 # update_tell_step: while an update is made. Whether that can be told decides nothing about it.
 update_tell_step() { update_tell || note "where the update stands could not be told to the Dashboard."; }
@@ -29121,28 +29188,39 @@ tell_platform_request() {
 update_take_requests() {
   local entry name taken=0
   update_plan_lock
+  update_plan_settle
   while IFS= read -r -d '' entry; do
     name="${entry#* }"
     [[ "$name" =~ $PLATFORM_REQUEST_NAME ]] || continue
-    ((taken >= MODULE_REQUESTS_MOST)) || update_take_request "$name"
-    taken=$((taken + 1))
+    if [[ "$name" == *.platform-recorded ]]; then
+      update_end_recorded "${name%%.*}"
+    else
+      ((taken >= MODULE_REQUESTS_MOST)) || update_take_request "$name" "${entry%%[. ]*}"
+      taken=$((taken + 1))
+    fi
     rm -rf -- "$(module_asked_directory)/${name:?}"
   done < <(find "$(module_asked_directory)" -mindepth 1 -maxdepth 1 -name '*.platform-*' -printf '%T@ %f\0' | sort -z -n)
   update_plan_unlock
 }
 
+# update_take_request <name> <when it was asked, in seconds>
 update_take_request() {
-  local id verb first second reason="" now at
+  local id verb first second reason="" now at ended
   IFS=. read -r id verb first second <<<"$1"
   now="$(date +%s)"
-  if ! update_tells; then
+  read -r _ ended _ reason _ <<<"$(update_end_line "$id")"
+  if [[ -n "$ended" || "$(recorded_upgrade plan)" == "$id" ]]; then
+    # A run was killed over it: it is over, or under way.
+    [[ "$ended" == refused ]] || reason=""
+  elif ! update_tells; then
     reason=FAILED
   elif upgrade_under_way; then
     reason=BUSY
   elif [[ "$verb" == platform-cancel ]]; then
     if [[ "$(update_planned_value id)" == "$first" ]]; then
       say "The update to release $(update_planned_value version), planned for $(update_planned_value at), was cancelled in the Dashboard."
-      update_plan_forget
+      update_end "$first" cancelled "$(update_planned_value version)"
+      update_plan_settle
     else
       reason=NOT_PLANNED
     fi
@@ -29161,15 +29239,24 @@ update_take_request() {
     fi
   elif [[ "$(update_found state)" != ready || "$(update_offer_digest)" != "$first" ]]; then
     reason=OFFER_CHANGED
+  elif (($(update_ends_count) >= UPDATE_ENDED_MOST)); then
+    reason=FAILED
+    note "nothing more is planned until the security audit has how the last ${UPDATE_ENDED_MOST} updates ended that were asked for."
   else
     if [[ "$verb" == platform-now ]]; then
       at="$now"
+      # Now is when it was asked. Nobody waits for it any more when this server only hears of it later.
+      ((now - $2 <= UPDATE_LATE_SECONDS)) || reason=TIME
       [[ "$second" != notice ]] || at=$((now + UPDATE_NOTICE_SECONDS))
     else
       at="$(date -u -d "${second:0:4}-${second:4:2}-${second:6:2} ${second:9:2}:${second:11:2}:${second:13:2} UTC" +%s 2>/dev/null)" || at=0
       ((at >= now && at <= now + UPDATE_AHEAD_SECONDS)) || reason=TIME
     fi
     [[ -n "$reason" ]] || update_plan_make "$id" "$first" "$at" || reason=FAILED
+  fi
+  if [[ -n "$reason" && "$verb" =~ ^platform-(now|at)$ ]] && (($(update_ends_count) < UPDATE_ENDED_MOST)); then
+    update_end "$id" refused "" "$reason"
+    update_tell
   fi
   tell_platform_request "$id" "$verb" "$([[ -n "$reason" ]] && printf 'failed' || printf 'done')" "$reason"
 }
@@ -29211,10 +29298,10 @@ update_plan_forget() {
   update_tell
 }
 
-# update_last <id> <version> <result> [<reason>]: how it ended, for the Dashboard and the audit there.
+# update_last <id> <version> <result> [<reason>] [<moment>]: how it ended, for the Dashboard.
 update_last() {
   install -d -m 700 -o root -g root -- "$(update_offer_file)"
-  printf 'id=%s\nversion=%s\nresult=%s\nreason=%s\nat=%s\n' "$1" "$2" "$3" "${4-}" "$(now_moment)" |
+  printf 'id=%s\nversion=%s\nresult=%s\nreason=%s\nat=%s\n' "$1" "$2" "$3" "${4-}" "${5:-$(now_moment)}" |
     write_file "$(update_offer_file last)" 600 root:root
 }
 
@@ -29224,23 +29311,27 @@ update_missed() {
   local id version
   update_plan_lock
   id="$(update_planned_value id)" version="$(update_planned_value version)"
-  if [[ -n "$id" ]]; then
-    update_last "$id" "$version" missed "$1"
+  if [[ -n "$id" && "$(recorded_upgrade plan)" != "$id" ]]; then
+    update_end "$id" missed "$version" "$1"
     note "the update to release ${version}, planned for $(update_planned_value at), didn't begin (${1}). Nothing was stopped or changed."
-    update_plan_forget
+    update_plan_settle
   fi
   update_plan_unlock
 }
 
-# update_history_settle: with the instance's lock held, an update that didn't begin is in the history too.
+# update_history_settle: with the instance's lock held, the updates that didn't begin are in the history too.
 update_history_settle() {
   local history="$state_directory/history" file line content=""
-  file="$(update_offer_file last)"
-  [[ "$(marker_get "$file" result)" == missed ]] || return 0
-  line="missed $(marker_get "$file" at) $(recorded_composition version) $(marker_get "$file" version) - $(marker_get "$file" reason)"
-  ! grep -qE "^missed $(marker_get "$file" at) " "$history" 2>/dev/null || return 0
-  [[ ! -f "$history" ]] || content="$(cat -- "$history")"$'\n'
-  printf '%s%s\n' "$content" "$line" | write_file "$history" 600 root:root
+  file="$(update_offer_file missed)"
+  [[ -s "$file" ]] || return 0
+  update_plan_lock
+  [[ ! -s "$history" ]] || content="$(cat -- "$history")"$'\n'
+  while IFS= read -r line; do
+    grep -qxF -- "$line" <<<"$content" || content+="${line}"$'\n'
+  done <"$file"
+  printf '%s' "$content" | write_file "$history" 600 root:root
+  rm -f -- "$file"
+  update_plan_unlock
   write_record
   write_backup_report
 }
@@ -29251,6 +29342,7 @@ update_over() {
   local to
   to="$(recorded_upgrade to)"
   update_plan_lock
+  update_end "$(recorded_upgrade plan)" "$1" "$to" "${2-}"
   update_last "$(recorded_upgrade plan)" "$to" "$1" "${2-}"
   rm -f -- "$(update_offer_file plan)" "$(update_offer_file offer.json)" "$(update_offer_file found)" "$(update_offer_file withdrawn)"
   if [[ "$1" == undone ]]; then
@@ -29671,6 +29763,9 @@ command_maintenance_update_planned() {
   local id at installer why waited=0
   local -a options=()
   update_maintenance_begins || return 0
+  update_plan_lock
+  update_plan_settle
+  update_plan_unlock
   id="$(update_planned_value id)"
   [[ -n "$id" ]] || return 0
   at="$(date -d "$(update_planned_value at)" +%s)"
@@ -29684,7 +29779,7 @@ command_maintenance_update_planned() {
       say "The planned update was cancelled."
       return 0
     }
-    if (($(date +%s) > at + UPDATE_LATE_SECONDS)); then
+    if update_plan_late; then
       if ((waited)); then update_missed BUSY; else update_missed OFF; fi
       ! flock -n "$lock_fd" || update_history_settle
       return 0

@@ -2,13 +2,14 @@ import { mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from "
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { SecurityAuditRecordInput } from "../src/audit/index.js";
+import { buildSecurityAuditEnvelope, type SecurityAuditRecordInput } from "../src/audit/index.js";
 import { createModuleRequests } from "../src/modules/index.js";
 import {
   createPlatformUpdateRequests,
   createPlatformUpdateResults,
   newPlatformUpdateRequestId,
   type PlatformUpdate,
+  type PlatformUpdateEnd,
   type PlatformUpdateRequests,
   parsePlatformUpdate,
   parsePlatformUpdateRequestStatus,
@@ -51,6 +52,7 @@ const tell = async (name: string, content: unknown) => {
 const NOTHING: PlatformUpdate = {
   blockedBy: [],
   completeAt: AT,
+  ended: [],
   format: 1,
   installed: "0.2.15",
   last: null,
@@ -84,6 +86,9 @@ describe("what the server tells of updating the platform", () => {
     );
     expect(told.some(({ plan }) => plan !== null)).toBe(true);
     expect(told.some(({ running }) => running !== null)).toBe(true);
+    expect(new Set(told.flatMap((state) => state.ended.map(({ result }) => result)))).toEqual(
+      new Set(["installed", "undone", "missed", "cancelled", "refused"]),
+    );
     for (const line of await fixture("statuses.jsonl")) {
       expect(parsePlatformUpdateRequestStatus(line), line).toEqual(JSON.parse(line));
     }
@@ -108,6 +113,15 @@ describe("what the server tells of updating the platform", () => {
     ["was installed for a reason", { last: ended({ reason: "FAILED" }) }],
     ["was undone for none", { last: ended({ result: "undone" }) }],
     ["was undone for what only a plan has", { last: ended({ reason: "OFF", result: "undone" }) }],
+    ["has an end of nobody's plan", { ended: [{ ...ended(), id: null }] }],
+    ["has an end nobody knows", { ended: [ended({ result: "lost" as "missed" })] }],
+    ["was refused for no reason", { ended: [{ ...ended(), result: "refused", version: null }] }],
+    ["was refused and names a version", { ended: [ended({ result: "refused" as "missed" })] }],
+    [
+      "was cancelled for a reason",
+      { ended: [{ ...ended({ reason: "OFF" }), result: "cancelled" }] },
+    ],
+    ["says nothing of the ends there are", { ended: undefined }],
     ["has a plan whose id is none", { plan: { ...planned(AT), id: "../../etc" } }],
     ["has a plan for no moment", { plan: planned("tonight") }],
     ["is at a step nobody knows", { running: { since: AT, step: "rm -rf /", version: "0.2.16" } }],
@@ -177,6 +191,28 @@ describe("asking the server", () => {
     }
   });
 
+  it("says whether the server has yet to take something, but for a look", async () => {
+    expect(await requests.waiting()).toBe(false);
+    for (const request of ALL) {
+      const id = newPlatformUpdateRequestId();
+      await requests.ask(id, request);
+      expect(await requests.waiting(), request.verb).toBe(request.verb !== "platform-look");
+      for (const name of await readdir(path.join(directory, "asked"))) {
+        await rm(path.join(directory, "asked", name));
+      }
+    }
+  });
+
+  it("answers that an end is recorded with a name of its own, which asks for nothing", async () => {
+    await requests.recorded(PLAN);
+    await requests.recorded(PLAN);
+    // The installer's own test takes this one (tests/installer-platform-update.test.ts).
+    expect(await readdir(path.join(directory, "asked"))).toEqual([`${PLAN}.platform-recorded`]);
+    expect(await requests.waiting()).toBe(false);
+    expect(await requests.told(PLAN)).toBeUndefined();
+    expect(await createModuleRequests(directory).all()).toEqual([]);
+  });
+
   it("takes what the server tells before what was asked, and knows nothing of others", async () => {
     const id = newPlatformUpdateRequestId();
     expect(id).toMatch(/^[0-9a-f]{32}$/u);
@@ -223,29 +259,90 @@ describe("asking the server", () => {
 });
 
 describe("recording how an update ended", () => {
-  const recording = (
-    state: () => Promise<PlatformUpdate | undefined>,
-    record = vi.fn(async (_: SecurityAuditRecordInput): Promise<unknown> => undefined),
-  ) => {
-    const looked = vi.fn(state);
-    return {
-      looked,
-      record,
-      results: createPlatformUpdateResults({ again: 5, record, requests: { state: looked } }),
-    };
-  };
+  const OTHER = "b".repeat(32);
+  const end = (change: Partial<PlatformUpdateEnd> = {}): PlatformUpdateEnd => ({
+    at: AT,
+    id: PLAN,
+    reason: null,
+    result: "installed",
+    version: "0.2.16",
+    ...change,
+  });
+  const BUSY = end({ reason: "BUSY", result: "missed" });
+  const OFF = end({ id: OTHER, reason: "OFF", result: "missed" });
+  const RECORDED = `${PLAN}.platform-recorded`;
+  const NOW = `${PLAN}.platform-now.${DIGEST}.at-once`;
 
-  it.each([
-    [ended(), {}],
+  const says = async (state: Partial<PlatformUpdate>) => {
+    await tell("ready", "ready\n");
+    await tell("update.json", { ...NOTHING, ...state });
+  };
+  const asked = async () => (await readdir(path.join(directory, "asked"))).sort();
+  const take = (name: string) => rm(path.join(directory, "asked", name));
+  /** The audit, which has each once and can be away; and an API that records in it, as each one that starts does. */
+  const audit = new Map<string, SecurityAuditRecordInput>();
+  let away: (input: SecurityAuditRecordInput) => boolean;
+  const record = vi.fn(async (input: SecurityAuditRecordInput): Promise<void> => {
+    buildSecurityAuditEnvelope(input);
+    if (away(input)) throw new Error("the database is away");
+    const key = input.idempotencyKey ?? "";
+    if (!audit.has(key)) audit.set(key, input);
+  });
+  const looked = vi.fn();
+  const running = new Set<{ stop(): Promise<void> }>();
+  const start = () => {
+    const results = createPlatformUpdateResults({
+      again: 5,
+      record,
+      requests: {
+        recorded: requests.recorded,
+        state: () => {
+          looked();
+          return requests.state();
+        },
+        waiting: requests.waiting,
+      },
+    });
+    running.add(results);
+    results.follow();
+    return results;
+  };
+  const ends = () =>
+    [...audit.values()].map(({ metadata, reasonCode }) => [metadata?.planId, reasonCode]);
+  /** Long enough for it to look a few times more, if it did. */
+  const meanwhile = () => new Promise((resolve) => setTimeout(resolve, 40));
+
+  beforeEach(async () => {
+    audit.clear();
+    away = () => false;
+    record.mockClear();
+    looked.mockClear();
+    await says({});
+  });
+  afterEach(async () => {
+    for (const results of running) await results.stop();
+    running.clear();
+  });
+
+  it.each<[PlatformUpdateEnd, Partial<SecurityAuditRecordInput>]>([
+    [end(), {}],
     [
-      ended({ reason: "NOT_STARTED", result: "undone" }),
+      end({ reason: "NOT_STARTED", result: "undone" }),
       { outcome: "failed", reasonCode: "undone-not-started" },
     ],
-    [ended({ reason: "OFF", result: "missed" }), { outcome: "failed", reasonCode: "missed-off" }],
-  ])("writes it down once, under its plan", async (last, how) => {
-    const { looked, record, results } = recording(async () => ({ ...NOTHING, last }));
-    results.follow();
-    await vi.waitFor(() => expect(record).toHaveBeenCalledOnce());
+    [end({ reason: "OFF", result: "missed" }), { outcome: "failed", reasonCode: "missed-off" }],
+    [end({ result: "cancelled" }), { outcome: "failed", reasonCode: "cancelled" }],
+    [
+      end({ reason: "OFFER_CHANGED", result: "refused", version: null }),
+      { metadata: { planId: PLAN }, outcome: "refused", reasonCode: "offer-changed" },
+    ],
+  ])("writes $result down once, under its plan, and answers that it has", async (one, how) => {
+    await says({ ended: [one] });
+    start();
+    await vi.waitFor(async () => expect(await asked()).toEqual([RECORDED]));
+    // Still told, until the server has read the answer: which it does in its own time.
+    await meanwhile();
+    expect(record).toHaveBeenCalledOnce();
     expect(record).toHaveBeenCalledWith({
       action: "platform.update.result",
       actor: { kind: "system" },
@@ -253,55 +350,112 @@ describe("recording how an update ended", () => {
       metadata: { planId: PLAN, version: "0.2.16" },
       ...how,
     });
-    results.follow();
-    await vi.waitFor(() => expect(looked).toHaveBeenCalledTimes(2));
-    await results.stop();
-    expect(record).toHaveBeenCalledOnce();
+    await says({});
+    // One that is still at it may answer once more, which the server takes no notice of.
+    await meanwhile();
+    await take(RECORDED);
+    const before = looked.mock.calls.length;
+    await meanwhile();
+    // Nothing is left to wait for.
+    expect(looked).toHaveBeenCalledTimes(before);
+    expect(await asked()).toEqual([]);
   });
 
   it("writes nothing down that nobody planned here, or of a server that tells nothing", async () => {
-    for (const state of [{ ...NOTHING, last: ended({ id: null }) }, NOTHING, undefined]) {
-      const { looked, record, results } = recording(async () => state);
-      results.follow();
-      await vi.waitFor(() => expect(looked).toHaveBeenCalled());
-      await results.stop();
-      expect(record).not.toHaveBeenCalled();
-      // Nothing is planned: there is nothing to wait for.
-      expect(looked).toHaveBeenCalledOnce();
-    }
-  });
-
-  it("goes on looking for as long as one is planned or under way", async () => {
-    let state: PlatformUpdate = { ...NOTHING, plan: planned(AT) };
-    const { looked, record, results } = recording(async () => state);
-    results.follow();
-    await vi.waitFor(() => expect(looked.mock.calls.length).toBeGreaterThan(2));
+    await says({ last: ended({ id: null }) });
+    await start().stop();
+    await rm(path.join(directory, "told", "ready"));
+    await start().stop();
+    await createPlatformUpdateResults({
+      record,
+      requests: createPlatformUpdateRequests(undefined),
+    }).follow();
+    await meanwhile();
+    expect(looked).toHaveBeenCalledTimes(2);
     expect(record).not.toHaveBeenCalled();
-    state = { ...NOTHING, last: ended({ reason: "BUSY", result: "missed" }) };
-    await vi.waitFor(() => expect(record).toHaveBeenCalledOnce());
-    await results.stop();
+    expect(await asked()).toEqual([]);
   });
 
-  it("tries again when it can't be read or written, and no more once it is stopped", async () => {
-    let refusals = 2;
-    const { looked, record, results } = recording(
-      async () => {
-        if (looked.mock.calls.length === 1) throw new Error("it is away");
-        return { ...NOTHING, last: ended() };
-      },
-      vi.fn(async () => {
-        if (refusals > 0) {
-          refusals -= 1;
-          throw new Error("the database is away");
-        }
-      }),
+  it("goes on looking until the server has taken what was asked, however late, and it has ended", async () => {
+    await requests.ask(PLAN, { digest: DIGEST, notice: false, verb: "platform-now" });
+    start();
+    // Long after the look that follows the request: the server hasn't taken it.
+    await vi.waitFor(() => expect(looked.mock.calls.length).toBeGreaterThan(3));
+    await says({ plan: planned("2026-12-30T09:00:00Z") });
+    await take(NOW);
+    await meanwhile();
+    expect(record).not.toHaveBeenCalled();
+    await says({ ended: [BUSY] });
+    await vi.waitFor(() => expect(ends()).toEqual([[PLAN, "missed-busy"]]));
+  });
+
+  it("finds out what was asked before it was started, taken or not", async () => {
+    await requests.ask(PLAN, { digest: DIGEST, notice: false, verb: "platform-now" });
+    await start().stop();
+    expect(record).not.toHaveBeenCalled();
+    // Another API, which nobody asked anything.
+    start();
+    await vi.waitFor(() => expect(looked.mock.calls.length).toBeGreaterThan(3));
+    await says({ ended: [end({ reason: "TIME", result: "refused", version: null })] });
+    await take(NOW);
+    await vi.waitFor(() => expect(ends()).toEqual([[PLAN, "time"]]));
+  });
+
+  it("waits for no look", async () => {
+    await requests.ask(PLAN, { verb: "platform-look" });
+    start();
+    await meanwhile();
+    expect(looked).toHaveBeenCalledOnce();
+  });
+
+  it("loses neither of two that ended while the audit was away, nor when it is started again meanwhile", async () => {
+    away = () => true;
+    await says({ ended: [BUSY] });
+    const first = start();
+    await vi.waitFor(() => expect(record.mock.calls.length).toBeGreaterThan(1));
+    await says({ ended: [BUSY, OFF], last: ended({ id: OTHER, reason: "OFF", result: "missed" }) });
+    await vi.waitFor(() => expect(record.mock.calls.length).toBeGreaterThan(4));
+    // Nothing is answered that isn't written down.
+    expect(await asked()).toEqual([]);
+    await first.stop();
+    start();
+    // Then only the first can't be written: that keeps the second from nothing.
+    away = ({ metadata }) => metadata?.planId === PLAN;
+    await vi.waitFor(async () => expect(await asked()).toEqual([`${OTHER}.platform-recorded`]));
+    expect(ends()).toEqual([[OTHER, "missed-off"]]);
+    away = () => false;
+    await vi.waitFor(async () =>
+      expect(await asked()).toEqual([RECORDED, `${OTHER}.platform-recorded`]),
     );
-    results.follow();
-    await vi.waitFor(() => expect(record).toHaveBeenCalledTimes(3));
+    expect(ends()).toEqual([
+      [OTHER, "missed-off"],
+      [PLAN, "missed-busy"],
+    ]);
+  });
+
+  it("answers once more after a restart, and has it in the audit once", async () => {
+    await says({ ended: [BUSY] });
+    const first = start();
+    await vi.waitFor(async () => expect(await asked()).toEqual([RECORDED]));
+    await first.stop();
+    start();
+    await vi.waitFor(() => expect(record).toHaveBeenCalledTimes(2));
+    await meanwhile();
+    expect(await asked()).toEqual([RECORDED]);
+    expect(audit.size).toBe(1);
+  });
+
+  it("tries again when it can't be read, and no more once it is stopped", async () => {
+    await says({ ended: [BUSY] });
+    await rename(path.join(directory, "told"), path.join(directory, "gone"));
+    const results = start();
+    await vi.waitFor(() => expect(looked.mock.calls.length).toBeGreaterThan(2));
+    await rename(path.join(directory, "gone"), path.join(directory, "told"));
+    await vi.waitFor(() => expect(audit.size).toBe(1));
     await results.stop();
     const before = looked.mock.calls.length;
     results.follow();
-    await new Promise((resolve) => setTimeout(resolve, 30));
+    await meanwhile();
     expect(looked).toHaveBeenCalledTimes(before);
   });
 
@@ -309,7 +463,10 @@ describe("recording how an update ended", () => {
     vi.useFakeTimers({ now: Date.parse("2026-12-30T21:00:00Z") });
     try {
       const state = vi.fn(async () => ({ ...NOTHING, plan: planned(AT) }));
-      const results = createPlatformUpdateResults({ record: vi.fn(), requests: { state } });
+      const results = createPlatformUpdateResults({
+        record,
+        requests: { recorded: vi.fn(), state, waiting: async () => false },
+      });
       results.follow();
       await vi.advanceTimersByTimeAsync(10 * 60 * 60 * 1000);
       expect(state).toHaveBeenCalledOnce();

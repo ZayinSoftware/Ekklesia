@@ -40,6 +40,11 @@ export interface PlatformUpdateRequests {
   state(): Promise<PlatformUpdate | undefined>;
   /** Asks, under an id of {@link newPlatformUpdateRequestId}'s. */
   ask(id: string, request: PlatformUpdateRequest): Promise<void>;
+  /** Whether the server has yet to take something that was asked, but for a look. */
+  waiting(): Promise<boolean>;
+  /** Answers that the security audit has how this one ended (`PlatformUpdate.ended`). Again, too: the server
+   * keeps it until it has read this. */
+  recorded(plan: string): Promise<void>;
   /** Where one request stands; `undefined` for one this server doesn't know. */
   told(id: string): Promise<PlatformUpdateRequestStatus | undefined>;
 }
@@ -66,6 +71,9 @@ function requestName(id: string, request: PlatformUpdateRequest): string {
   }
 }
 
+/** What the API answers to an end that it was told, beside what it asks: it asks for nothing. */
+const RECORDED = "platform-recorded";
+
 const ASKED = /^([0-9a-f]{32})\.(platform-(?:look|now|at|cancel))(?:\.|$)/u;
 
 /** `directory` is the one that modules are asked about in, too (`createModuleRequests`): what the API asks is
@@ -87,11 +95,24 @@ export function createPlatformUpdateRequests(
     return text === undefined ? undefined : parsePlatformUpdateRequestStatus(text);
   };
 
+  const leave = (name: string) =>
+    writeFile(path.join(root ?? "", "asked", name), "", { flag: "wx", mode: 0o600 });
+
   return Object.freeze({
     async ask(id: string, request: PlatformUpdateRequest) {
-      await writeFile(path.join(root ?? "", "asked", requestName(id, request)), "", {
-        flag: "wx",
-        mode: 0o600,
+      await leave(requestName(id, request));
+    },
+    async waiting() {
+      return (await names("asked")).some((name) => {
+        const verb = ASKED.exec(name)?.[2];
+        return verb !== undefined && verb !== "platform-look";
+      });
+    },
+    async recorded(plan: string) {
+      await leave(`${plan}.${RECORDED}`).catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== "EEXIST") {
+          throw error;
+        }
       });
     },
     async state() {

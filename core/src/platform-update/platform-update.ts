@@ -64,7 +64,7 @@ export const PLATFORM_UPDATE_STATES = Object.freeze([
  * And of a planned update alone:
  *
  * - `CHANGED`: what the owner approved isn't what there is any more, so it is prepared again;
- * - `BUSY`: something else was in the way until its time was over;
+ * - `BUSY`: something else was in the way, or it was still being checked, until its time was over;
  * - `OFF`: the server was off, or not ready, until then.
  */
 export const PLATFORM_UPDATE_REASONS = Object.freeze([
@@ -173,6 +173,35 @@ export interface EndedPlatformUpdate {
   readonly at: string;
 }
 
+/**
+ * How each update that an owner asked for ended, for the security audit:
+ *
+ * - `installed`, `undone`, `missed`: as above;
+ * - `cancelled`: an owner cancelled it before it began;
+ * - `refused`: the server didn't plan it.
+ */
+export const PLATFORM_UPDATE_ENDS = Object.freeze([
+  ...PLATFORM_UPDATE_RESULTS,
+  "cancelled",
+  "refused",
+] as const);
+
+export type PlatformUpdateEndResult = (typeof PLATFORM_UPDATE_ENDS)[number];
+
+export interface PlatformUpdateEnd {
+  /** The plan it was, which is the request that made it. */
+  readonly id: string;
+  /** `null` for one that was refused. */
+  readonly version: string | null;
+  readonly result: PlatformUpdateEndResult;
+  readonly reason:
+    | PlatformUpdateReason
+    | PlatformUpdateUndoneReason
+    | PlatformUpdateRequestReason
+    | null;
+  readonly at: string;
+}
+
 export interface PlatformUpdate {
   readonly format: typeof PLATFORM_UPDATE_FORMAT;
   /** The version that was installed when this was told. */
@@ -190,6 +219,9 @@ export interface PlatformUpdate {
   readonly running: RunningPlatformUpdate | null;
   /** The last one that ended, or didn't begin. */
   readonly last: EndedPlatformUpdate | null;
+  /** Every one that was asked for and has ended, the oldest first, until the server is told that the audit has
+   * it (`PlatformUpdateRequests.recorded`). */
+  readonly ended: readonly PlatformUpdateEnd[];
 }
 
 // --- What is asked ------------------------------------------------------------------------------
@@ -207,7 +239,7 @@ export const PLATFORM_UPDATE_VERBS = Object.freeze([
  * - `OFFER_CHANGED`: the offer isn't the current one any more;
  * - `PLANNED`: an update is planned already;
  * - `NOT_PLANNED`: the plan to be cancelled isn't there, or not any more: it has begun, or is over;
- * - `TIME`: the moment isn't within the next 48 hours;
+ * - `TIME`: the moment isn't within the next 48 hours, or "now" was asked hours ago;
  * - `TOO_SOON`: the last update was undone less than an hour ago;
  * - `BUSY`: an update is under way;
  * - `FAILED`: anything else.
@@ -239,6 +271,16 @@ export interface PlatformUpdateRequestStatus {
 
 /** An image by its digest, or one that was built here by its id. */
 const IMAGE = /^(?:[a-z0-9][A-Za-z0-9._:/-]{0,200}@)?sha256:[0-9a-f]{64}$/u;
+
+const none: Read<null> = (value) => (value === null ? null : unreadable());
+const refusal = oneOf(PLATFORM_UPDATE_REQUEST_REASONS);
+/** Why each that was planned ended as it did. */
+const WHY = {
+  cancelled: none,
+  installed: none,
+  missed: oneOf(PLATFORM_UPDATE_REASONS),
+  undone: oneOf(PLATFORM_UPDATE_UNDONE_REASONS),
+} as const;
 
 const readFormat: Read<typeof PLATFORM_UPDATE_FORMAT> = (value) =>
   value === PLATFORM_UPDATE_FORMAT ? value : unreadable();
@@ -310,15 +352,23 @@ const readRunning: Read<RunningPlatformUpdate> = (value) => {
 const readEnded: Read<EndedPlatformUpdate> = (value) => {
   const given = record(value, ["id", "version", "result", "reason", "at"]);
   const result = oneOf(PLATFORM_UPDATE_RESULTS)(given.result);
-  const reason: Read<EndedPlatformUpdate["reason"]> =
-    result === "installed"
-      ? (none) => (none === null ? null : unreadable())
-      : oneOf(result === "undone" ? PLATFORM_UPDATE_UNDONE_REASONS : PLATFORM_UPDATE_REASONS);
   return {
     id: nullable(requestId)(given.id),
     version: version(given.version),
     result,
-    reason: reason(given.reason),
+    reason: WHY[result](given.reason),
+    at: instant(given.at),
+  };
+};
+
+const readEnd: Read<PlatformUpdateEnd> = (value) => {
+  const given = record(value, ["id", "version", "result", "reason", "at"]);
+  const result = oneOf(PLATFORM_UPDATE_ENDS)(given.result);
+  return {
+    id: requestId(given.id),
+    version: result === "refused" ? none(given.version) : version(given.version),
+    result,
+    reason: result === "refused" ? refusal(given.reason) : WHY[result](given.reason),
     at: instant(given.at),
   };
 };
@@ -339,6 +389,7 @@ export function parsePlatformUpdate(text: string): PlatformUpdate | undefined {
       "plan",
       "running",
       "last",
+      "ended",
     ]);
     const state = oneOf(PLATFORM_UPDATE_STATES)(given.state);
     const found = nullable(version)(given.version);
@@ -367,6 +418,7 @@ export function parsePlatformUpdate(text: string): PlatformUpdate | undefined {
       plan: nullable(readPlan)(given.plan),
       running: nullable(readRunning)(given.running),
       last: nullable(readEnded)(given.last),
+      ended: listOf(readEnd)(given.ended),
     };
   });
 }
@@ -381,7 +433,7 @@ export function parsePlatformUpdateRequestStatus(
       format: readFormat(given.format),
       verb: oneOf(PLATFORM_UPDATE_VERBS)(given.verb),
       state: oneOf(["working", "done", "failed"])(given.state),
-      reason: nullable(oneOf(PLATFORM_UPDATE_REQUEST_REASONS))(given.reason),
+      reason: nullable(refusal)(given.reason),
       at: instant(given.at),
     };
   });

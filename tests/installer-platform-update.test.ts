@@ -1,4 +1,4 @@
-import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { removeScratch, repositoryRoot } from "./backup-test-support.js";
@@ -63,6 +63,12 @@ interface State {
     readonly result: string;
     readonly reason: string | null;
   } | null;
+  readonly ended: readonly {
+    readonly id: string;
+    readonly version: string | null;
+    readonly result: string;
+    readonly reason: string | null;
+  }[];
 }
 
 /** With what differs from run to run as the fixtures have it. */
@@ -136,9 +142,11 @@ class PlatformHost {
 
   /** What is told, which Core's reader is tested with, but for what differs from run to run. */
   async state(): Promise<State> {
-    const text = (await this.modules.read(`${REQUESTS}/told/update.json`)) ?? "";
-    await known("states", text);
-    return JSON.parse(text) as State;
+    await known("states", (await this.modules.read(`${REQUESTS}/told/update.json`)) ?? "");
+    return this.stated();
+  }
+  private async stated(): Promise<State> {
+    return JSON.parse((await this.modules.read(`${REQUESTS}/told/update.json`)) ?? "") as State;
   }
   async told(id: string): Promise<{ verb: string; state: string; reason: string | null }> {
     const text = (await this.modules.read(`${REQUESTS}/told/${id}`)) ?? "";
@@ -150,7 +158,11 @@ class PlatformHost {
   async ask(...words: readonly string[]): Promise<string> {
     this.asked += 1;
     const id = this.asked.toString(16).padStart(32, "a");
-    await this.modules.write(`${REQUESTS}/asked/${[id, ...words].join(".")}`, "");
+    const name = `${REQUESTS}/asked/${[id, ...words].join(".")}`;
+    await this.modules.write(name, "");
+    // By this server's clock, which some tests put forward.
+    const now = Date.now() / 1000 + Number((await this.modules.read("skew")) ?? 0);
+    await utimes(this.modules.path(name), now, now);
     return id;
   }
   /** A release that is ready, and its offer. */
@@ -169,6 +181,14 @@ class PlatformHost {
     await this.serve();
     expect(await this.told(id)).toMatchObject({ state: "done", reason: null });
     return id;
+  }
+  /** How each one ended that the audit isn't known to have yet: the plan's id, how, and why. */
+  async ended(): Promise<readonly (readonly [string, string, string | null])[]> {
+    return (await this.stated()).ended.map(({ id, reason, result }) => [id, result, reason]);
+  }
+  /** Answers, as the API does, that the audit has it. */
+  async recorded(id: string): Promise<void> {
+    await this.modules.write(`${REQUESTS}/asked/${id}.platform-recorded`, "");
   }
   async later(seconds: number): Promise<void> {
     const skew = Number((await this.modules.read("skew")) ?? 0);
@@ -445,11 +465,13 @@ describe("what an owner may ask about the platform", () => {
       `${id}1.platform-cancel`,
       `${id}1.platform-cancel.${offer}`,
       `${id}1.platform-install.${offer}`,
+      `${id}1.platform-recorded.${id}1`,
+      `${id}.platform-recorded`,
     ]) {
       await host.modules.write(`${REQUESTS}/asked/${name}`, "install something else\n");
     }
     const output = await host.serve();
-    expect(output.match(/something that is no request/gu)).toHaveLength(14);
+    expect(output.match(/something that is no request/gu)).toHaveLength(16);
     expect(await readdir(host.modules.path(`${REQUESTS}/asked`))).toEqual([]);
     expect(await host.state()).toMatchObject({ state: "ready", plan: null });
   });
@@ -550,6 +572,22 @@ describe("what an owner may ask about the platform", () => {
     await host.serve();
     expect(await host.told(late)).toMatchObject({ state: "failed", reason: "OFFER_CHANGED" });
     expect((await host.state()).plan).toBeNull();
+  });
+
+  it("plans nothing for now that was asked hours before this server heard of it", async () => {
+    const host = await PlatformHost.create();
+    const offer = await host.ready();
+    const late = await host.ask("platform-now", offer, "at-once");
+    await host.later(7201);
+    await host.serve();
+    expect(await host.told(late)).toMatchObject({ state: "failed", reason: "TIME" });
+    expect(await host.state()).toMatchObject({ plan: null });
+    // A little later is still now.
+    const soon = await host.ask("platform-now", offer, "at-once");
+    await host.later(600);
+    await host.serve();
+    expect(await host.told(soon)).toMatchObject({ state: "done" });
+    expect(await host.state()).toMatchObject({ plan: { id: soon } });
   });
 
   it("plans one at a time, and cancels only that one", async () => {
@@ -823,6 +861,55 @@ command_maintenance_update_planned; kill "$(cat "$WORK/holder")" 2>/dev/null || 
     expect(await host.history()).toEqual([expect.stringMatching(/^missed .* - OFF$/u)]);
   });
 
+  it.each<[string, (host: PlatformHost) => Promise<string>]>([
+    [
+      "built again",
+      async (host) => {
+        await rm(host.modules.path("image"));
+        await host.modules.write("while-built", 'echo 10801 >"$WORK/skew"\n');
+        return "";
+      },
+    ],
+    // The last thing before its journal is written.
+    ["looked at once more", async () => 'module_doctor() { echo 10801 >"$WORK/skew"; }\n'],
+  ])("doesn't begin when its two hours were over while it was %s", async (_, slow) => {
+    const [host, id] = await planned();
+    // Everything is as approved, and there was time when this began.
+    await host.later(7100);
+    const { code, output } = await host.run(
+      `${await slow(host)}command_maintenance_update_planned`,
+    );
+    expect(code, output).toBe(0);
+    expect(output).toContain("begins.");
+    expect(output).toContain("was over before everything was ready for it");
+    expect(await began(host)).toEqual([]);
+    expect((await host.calls()).filter((call) => /^compose stop/u.test(call))).toEqual([]);
+    expect(await host.modules.read("state/upgrade")).toBeUndefined();
+    expect(await host.state()).toMatchObject({
+      installed: FROM,
+      state: "ready",
+      plan: null,
+      running: null,
+      last: { id, result: "missed", reason: "BUSY" },
+    });
+    expect(await host.ended()).toEqual([[id, "missed", "BUSY"]]);
+    expect(await host.history()).toEqual([expect.stringMatching(/^missed .* - BUSY$/u)]);
+    expect(await host.timer()).not.toContain("OnCalendar");
+    // Nor afterwards.
+    await host.planned();
+    expect(await began(host)).toEqual([]);
+  });
+
+  it("begins when it was looked at in time, however late it is", async () => {
+    const [host] = await planned();
+    await host.later(7100);
+    const { code, output } = await host.run(
+      `module_doctor() { echo 10790 >"$WORK/skew"; }\ncommand_maintenance_update_planned`,
+    );
+    expect(code, output).toBe(0);
+    expect(await began(host)).toHaveLength(1);
+  });
+
   it("begins late, but within its two hours, after the server was off", async () => {
     const [host] = await planned();
     await host.later(7000);
@@ -865,6 +952,160 @@ command_maintenance_update_planned; kill "$(cat "$WORK/holder")" 2>/dev/null || 
     const id = await host.ask("platform-now", offer, "at-once");
     await host.run("update_take_requests");
     expect(await host.told(id)).toMatchObject({ state: "failed", reason: "BUSY" });
+  });
+});
+
+describe("how each one that was asked for ended", () => {
+  /** One that is planned for now, and missed: the server sleeps through its time. */
+  const missed = async (host: PlatformHost, offer: string): Promise<string> => {
+    const id = await host.plan("platform-now", offer, "notice");
+    await host.later(7321);
+    await host.planned();
+    return id;
+  };
+
+  it("is told until the audit has it, each by itself, and is in the history", async () => {
+    const host = await PlatformHost.create();
+    const offer = await host.ready();
+    const first = await missed(host, offer);
+    const second = await missed(host, offer);
+    // Nothing comes from the API while its audit can't be written: neither is forgotten for the other.
+    await host.serve();
+    expect(await host.ended()).toEqual([
+      [first, "missed", "OFF"],
+      [second, "missed", "OFF"],
+    ]);
+    await host.recorded(second);
+    await host.recorded("f".repeat(32));
+    await host.serve();
+    expect(await host.ended()).toEqual([[first, "missed", "OFF"]]);
+    await host.recorded(first);
+    await host.serve();
+    expect(await host.ended()).toEqual([]);
+    // What people see of the last one stays, and what was answered is gone.
+    expect(await host.state()).toMatchObject({ last: { id: second, result: "missed" } });
+    expect(await readdir(host.modules.path(`${REQUESTS}/asked`))).toEqual([]);
+    expect(await host.history()).toHaveLength(2);
+  });
+
+  it("is in the history also when two are missed before a run has the lock", async () => {
+    const host = await PlatformHost.create();
+    const offer = await host.ready();
+    // Somebody else has it all the time.
+    const held = `( exec 8>>"$lock_file"; flock 8; echo "$BASHPID" >"$WORK/holder"; exec sleep 600 ) >/dev/null 2>&1 &
+until [[ -s "$WORK/holder" ]] && ! ( exec 8>>"$lock_file"; flock -n 8 ); do command sleep 0.05; done\n`;
+    for (const _ of [1, 2]) {
+      await host.ask("platform-now", offer, "at-once");
+      await rm(host.modules.path("holder"), { force: true });
+      const { code, output } = await host.run(
+        `${held}update_take_requests
+echo $(($(cat "$WORK/skew" 2>/dev/null || echo 0) + 7201)) >"$WORK/skew"
+command_maintenance_update_planned; kill "$(cat "$WORK/holder")"`,
+      );
+      expect(code, output).toBe(0);
+    }
+    expect(await host.history()).toEqual([]);
+    expect((await host.ended()).map(([, ...how]) => how)).toEqual([
+      ["missed", "OFF"],
+      ["missed", "OFF"],
+    ]);
+    // The audit had them first: that takes nothing from the history.
+    for (const [id] of await host.ended()) await host.recorded(id);
+    await host.serve();
+    await host.serve();
+    expect(await host.history()).toHaveLength(2);
+    expect(await host.ended()).toEqual([]);
+  });
+
+  it("is one for each: refused, cancelled, undone; and none of what plans nothing", async () => {
+    const host = await PlatformHost.create();
+    const offer = await host.ready();
+    const refused = await host.ask("platform-now", digest("0"), "at-once");
+    await host.ask("platform-look");
+    await host.ask("platform-cancel", "f".repeat(32));
+    await host.serve();
+    const cancelled = await host.plan("platform-at", offer, moment(3600));
+    await host.plan("platform-cancel", cancelled);
+    await host.ask("platform-cancel", cancelled);
+    await host.serve();
+    // What is asked beside it is refused, and the one there is stays.
+    const undone = await host.plan("platform-now", offer, "at-once");
+    const beside = await host.ask("platform-now", offer, "at-once");
+    await host.serve();
+    await host.modules.write("ends", "undone");
+    await host.planned();
+    expect(await host.ended()).toEqual([
+      [refused, "refused", "OFFER_CHANGED"],
+      [cancelled, "cancelled", null],
+      [beside, "refused", "PLANNED"],
+      [undone, "undone", "NOT_STARTED"],
+    ]);
+  });
+
+  it("is not that it was refused when it is under way after the run that planned it was killed", async () => {
+    const host = await PlatformHost.create();
+    const offer = await host.ready();
+    const id = await host.ask("platform-now", offer, "at-once");
+    await host.run(
+      "export EKKLESIA_INSTALL_FAULT=update-plan:written\ncommand_maintenance_modules",
+    );
+    // What was asked is still there, and its plan is taken before anybody reads it again.
+    expect(await readdir(host.modules.path(`${REQUESTS}/asked`))).toHaveLength(1);
+    await host.planned();
+    expect(await host.modules.installation.lines("state/upgrade")).toContain(`plan=${id}`);
+    await host.run("update_take_requests");
+    expect(await host.told(id)).toMatchObject({ state: "done", reason: null });
+    expect(await host.ended()).toEqual([]);
+  });
+
+  it.each([
+    ["missed", 'echo 7300 >"$WORK/skew"; command_maintenance_update_planned', "OFF"],
+    ["cancelled", "command_maintenance_modules", null],
+  ])("is %s once, when the run that wrote it down was killed over it", async (result, run, why) => {
+    const host = await PlatformHost.create();
+    const id = await host.plan("platform-at", await host.ready(), moment(1));
+    await host.later(2);
+    if (result === "cancelled") await host.ask("platform-cancel", id);
+    const { code } = await host.run(`export EKKLESIA_INSTALL_FAULT=update-plan:ended\n${run}`);
+    expect(code).toBeNull();
+    expect(await host.modules.installation.lines("state/update-offer/plan")).toContain(`id=${id}`);
+    // The API may read it, and answer, before anything goes on here.
+    await host.recorded(id);
+    await host.serve();
+    expect(await host.state()).toMatchObject({ plan: null, ended: [] });
+    await host.planned();
+    await host.serve();
+    expect(await host.state()).toMatchObject({
+      ended: [],
+      last: why === null ? null : { id, reason: why, result },
+    });
+    expect(await host.history()).toHaveLength(why === null ? 0 : 1);
+    expect((await host.calls()).join("\n")).not.toContain("BEGAN");
+  });
+
+  it("is given up for nothing: with too many of them, no more is planned", async () => {
+    const host = await PlatformHost.create();
+    const offer = await host.ready();
+    const ids = Array.from({ length: 64 }, (_, index) => index.toString(16).padStart(32, "0"));
+    await host.modules.write(
+      "state/update-offer/ended",
+      ids.map((id) => `${id} missed ${TO} OFF 2026-12-30T09:00:00Z\n`).join(""),
+    );
+    const id = await host.ask("platform-now", offer, "at-once");
+    expect(await host.serve()).toContain("until the security audit has how the last 64");
+    expect(await host.told(id)).toMatchObject({ state: "failed", reason: "FAILED" });
+    expect(await host.modules.read("state/update-offer/plan")).toBeUndefined();
+    expect((await host.ended()).map(([ended]) => ended)).toEqual(ids);
+    await host.recorded(ids[0] ?? "");
+    await host.plan("platform-at", offer, moment(3600));
+    // The end of what is planned always has its place.
+    await host.modules.write(
+      "state/update-offer/ended",
+      ids.map((each) => `${each} missed ${TO} OFF 2026-12-30T09:00:00Z\n`).join(""),
+    );
+    await host.later(3600 + 7201);
+    await host.planned();
+    expect(await host.ended()).toHaveLength(65);
   });
 });
 

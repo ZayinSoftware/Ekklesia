@@ -900,7 +900,11 @@ installation report, also those made at a terminal.
 
 **How it is recorded.** `platform.update.look` or `platform.update.request` first, then the request.
 An update always replaces the API that was asked for it, so `platform.update.result` is written by whichever
-API runs next, once for each request (`core/src/platform-update/platform-update-results.ts`).
+API runs next, once for each plan (`core/src/platform-update/platform-update-results.ts`). It goes on looking
+for as long as the server hasn't taken a request, a plan hasn't ended, or an end isn't recorded. The server
+tells of every end (`ended` in `update.json`) until the API answers, with an empty file
+`<the plan's id>.platform-recorded`, that the audit has it. So neither a server that takes a request hours
+later, nor a restart, nor an audit that can't be written for a while loses one.
 
 `core/tests/platform-update.test.ts` and `apps/api/tests/platform-update-routes.test.ts` cover this side, over
 the very words that `tests/installer-platform-update.test.ts` has the installer write;
