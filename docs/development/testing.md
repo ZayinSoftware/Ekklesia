@@ -858,6 +858,13 @@ Installing, updating and removing modules from the Dashboard
   each request is answered with), and `tests/installer-waiting-page.test.ts` (who has the API's name and address at
   every step, that there is never nobody and never both, and that nothing of it stays). The installer and the page are
   tested with the same states, `surfaces/shell/tests/fixtures/waiting-states.jsonl`.
+- What an owner sees and asks for on **Settings → System**: `surfaces/shell/tests/platform-update-page.test.tsx` (every
+  step, against a server that answers as the API does), `platform-update-copy.test.ts` (every state in words) and
+  `tonight.test.ts` (3 AM in the church's time zone, also over a change of the clocks).
+  `apps/api/tests/platform-update-routes.test.ts` has the page's own code read every state that the installer writes.
+- People who are working meanwhile (ADR 0152 §10): `apps/api/tests/server-notice-routes.test.ts` (what they are told and
+  when), `surfaces/shell/tests/server-return.test.tsx` (that they are told, that nothing they typed is lost or sent twice
+  or for someone else, and that only they reload the page), `server-presence.test.ts` and `unanswered-changes.test.ts`.
 - `tests/installer-update-proxy.test.ts` covers the installation's own proxy in an update: how the new one is tried
   beside the old one, and that the old one comes back, with its files, when the new one doesn't answer as it did.
 - `apps/api/tests/permission-records-startup.integration.ts` proves that a start that fails suspends

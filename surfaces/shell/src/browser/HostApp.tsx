@@ -450,6 +450,7 @@ function SettingsPageView(props: {
           back={settingsBack(history, returnTo)}
           config={config}
           onNavigationChanged={props.onNavigationChanged}
+          serverReturns={props.serverReturns}
           // What the top of the sidebar shows is the platform owner's (ADR 0134), whom Settings
           // offers Branding.
           sidebarChoice={

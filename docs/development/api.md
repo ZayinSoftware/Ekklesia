@@ -940,6 +940,22 @@ asks about twice a minute:
 - **`dashboard`** changes with the Dashboard's own files. A page that is still open after an update sees that there
   is a newer one, and says so. It is never reloaded by itself (ADR 0152 §10).
 
+**What becomes of a save** that the server didn't answer because it went away
+(`surfaces/shell/src/unanswered-changes.ts`): the page says that it isn't saved yet, and never that it is before that is
+known. What the shell's own pages do with one, and why:
+
+| Saved from | Sent again by itself? |
+| --- | --- |
+| The church's name, what the sidebar shows, the time zone | Yes, once: each names the revision it was based on. What is there is read first. The same value is saved, the same revision means that nothing happened, and anything else is someone's newer choice, which stays (`autosave-field.ts`) |
+| The order of the navigation | No. It is read again, and shows what is there |
+| The logo, email, a navigation group, someone's own appearance | No. The page says that it isn't known, or shows what was stored before |
+| Roles, assignments, permissions, accounts, displays | No. A person decides about each, and it is recorded who did |
+| Installing or updating anything | No. The installer keeps what it was asked for, and the page follows that |
+
+Nothing a module sent is ever sent again by the shell: the module knows whether twice is the same as once
+([A save that gets no answer](../module-development/README.md#a-save-that-gets-no-answer)). After the server was away, no
+change of anyone's is sent before it is known that the same person is still signed in (`server-presence.ts`).
+
 Asking also counts as being at work, for two and a half minutes (`apps/api/src/people-at-work.ts`). That is kept in this
 process's memory alone, by account, and all that is said of it is how many others there are, to a platform owner who
 is about to update.

@@ -2914,6 +2914,16 @@ systemd, has it. Nothing updates by itself.
 A fifth name asks for nothing: `<the plan's id>.platform-recorded` is the API's answer that the security audit has
 how that update ended.
 
+**What the owner sees.** One card says that a version is ready, what stands in its way, or when it is planned.
+*Tonight* is the next 3 AM in the church's time zone, sent as an exact moment, so that a later change of the time zone
+or the clocks doesn't move it. The page asks once, for exactly the version it shows, with about how long the Dashboard
+will be away. The server works that out from how long its last backup took and how large its database is. The owner
+who asked for *now* is taken to [the waiting page](#the-waiting-page) once that answers, and nobody else is.
+
+**Who else is working** is told on every page: two minutes ahead for *now*, which starts at once when nobody else has the
+Dashboard open, and 15 minutes ahead for a planned one
+([What an open Dashboard is told](../docs/development/api.md#what-an-open-dashboard-is-told)).
+
 **Getting it ready.** Once a day and when an owner asks, `ekklesia-<instance>-<id>-prepare.service` looks at the
 newest releases there are, takes the newest that the installed one can go to by itself, and, at low priority and
 with nothing stopped:

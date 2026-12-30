@@ -1067,7 +1067,7 @@ is back, and a permission that waited for a decision waits on ([Modules from the
 Dashboard](../../deploy/README.md#modules-from-the-dashboard)).
 
 **The platform's own update** ([ADR
-0152](../architecture/decisions/0152-the-platform-is-updated-from-the-dashboard.md)) has its server part.
+0152](../architecture/decisions/0152-the-platform-is-updated-from-the-dashboard.md)) is made from the Dashboard.
 `ekklesia-install upgrade` tries a release that says it can be undone, before it stays: after the off-host
 restore point it copies the whole database on the host, runs the new release behind the closed door, and undoes
 everything by itself unless the new release is well. A power cut at any point ends with exactly the old or exactly
@@ -1077,8 +1077,10 @@ request makes it, now or at a planned moment, through the API's `/api/v1/platfor
 change of the modules, a small page with the church's name and logo answers at the API's own address and opens the
 Dashboard once it is back ([The waiting page](../../deploy/README.md#the-waiting-page)). The new release's own proxy is
 tried beside the one that runs, and that one is put back when the new one doesn't answer as it did ([The installation's
-own proxy in an update](../../deploy/README.md#the-installations-own-proxy-in-an-update)). **Not built yet:** Settings →
-System's own part of it.
+own proxy in an update](../../deploy/README.md#the-installations-own-proxy-in-an-update)). **Settings → System** has it for
+the platform owner: what there is, what stands in the way, *now* or *tonight* at 3 AM in the church's time zone, and the
+history. Whoever else has the Dashboard open is told before it goes away, keeps what they typed, and is told what became of
+a save that got no answer ([What an open Dashboard is told](api.md#what-an-open-dashboard-is-told)).
 
 ## Stage 2: accounts, access, and data protection
 

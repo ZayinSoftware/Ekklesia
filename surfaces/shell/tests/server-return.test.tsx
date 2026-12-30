@@ -12,6 +12,11 @@ import {
   type TimeZoneSettings,
 } from "../src/installation-protocol.js";
 import { createServerPresence } from "../src/server-presence.js";
+import {
+  CHURCH_GROUPS,
+  CHURCH_MODULES,
+  navigationPlatform,
+} from "./support/navigation-platform.js";
 import { act, beginSteps, endSteps } from "./support/react-steps.js";
 
 declare global {
@@ -218,6 +223,69 @@ describe("a setting that saves by itself, when the server goes away", () => {
     await choose("America/Chicago");
     expect(lost).toHaveBeenCalledOnce();
     expect(told).toEqual(["It isn't known whether the time zone was saved"]);
+  });
+});
+
+describe("the order of the navigation, when the server goes away", () => {
+  const first = () =>
+    container.querySelector('[data-testid="arrange-list-group:presentation"] li')?.textContent;
+  const LAYOUT = "/api/v1/dashboard/navigation/layout";
+
+  /** Moves Signage down on a server that does it, goes away before it answers, and is back a minute later. */
+  const move = async (afterwards: (path: string) => Response | undefined = () => undefined) => {
+    const platform = navigationPlatform({ groups: CHURCH_GROUPS, modules: CHURCH_MODULES });
+    let server: "back" | "gone" | "here" = "here";
+    const send = async (input: RequestInfo | URL, init?: RequestInit) => {
+      const { pathname } = new URL(String(input));
+      if (server === "gone") return new Response("", { status: 503 });
+      if (init?.method === "PUT") {
+        await platform.fetch(input, init);
+        server = "gone";
+        return new Response("", { status: 502 });
+      }
+      if (pathname === "/api/v1/installation/presentation") {
+        return Response.json({ logo: null, name: null, sidebar: "name" });
+      }
+      return (server === "back" ? afterwards(pathname) : undefined) ?? platform.fetch(input, init);
+    };
+    const presence = createServerPresence({ apiBaseUrl, fetch: send as typeof fetch }, TIMING);
+    await act(async () =>
+      root.render(
+        <HostApp
+          config={presence.config}
+          history={createMemoryHostHistory("/settings/navigation")}
+          presence={presence}
+        />,
+      ),
+    );
+    await pass(0);
+    expect(first()).toContain("Signage");
+    await press("move-signage");
+    await press("move-signage-down");
+    await pass(60_000);
+    expect(first()).toContain("Signage");
+    server = "back";
+    await pass(TIMING.retryMs);
+    return platform;
+  };
+
+  it("shows what was kept after all, and doesn't send it again", async () => {
+    const platform = await move();
+    expect(first()).toBeDefined();
+    expect(first()).not.toContain("Signage");
+    expect(container.textContent).not.toContain("couldn't be saved");
+    expect(platform.writes()).toHaveLength(1);
+  });
+
+  it("keeps the page when it can't be read again", async () => {
+    let asked = 0;
+    await move((path) => {
+      if (path !== LAYOUT) return undefined;
+      asked += 1;
+      return Response.json({ code: "DASHBOARD_READ_FAILED" }, { status: 500 });
+    });
+    expect(asked).toBe(1);
+    expect(first()).toContain("Signage");
   });
 });
 

@@ -89,6 +89,8 @@ export interface NavigationSettingsPageProps {
   readonly back: PageHeaderBack;
   /** The navigation changed: the shell reads it again so the sidebar shows it at once. */
   readonly onNavigationChanged: () => void;
+  /** How often the server has come back since the Dashboard was opened. */
+  readonly serverReturns?: number;
   /** The shell's identity, for what the top of the sidebar shows, when this person is the platform
    * owner (Settings offers them Branding); otherwise the page shows only the groups. */
   readonly sidebarChoice: SharedIdentity | undefined;
@@ -778,7 +780,7 @@ function failureCode(error: unknown): string | undefined {
 }
 
 export function NavigationSettingsPage(props: NavigationSettingsPageProps): ReactElement {
-  const { config, onNavigationChanged } = props;
+  const { config, onNavigationChanged, serverReturns = 0 } = props;
   const [state, setState] = useState<LoadState>({ kind: "loading" });
   const [busy, setBusy] = useState(false);
   const [announcement, setAnnouncement] = useState("");
@@ -801,31 +803,38 @@ export function NavigationSettingsPage(props: NavigationSettingsPageProps): Reac
   }, []);
 
   const load = useCallback(
-    async (signal?: AbortSignal): Promise<void> => {
+    async (signal?: AbortSignal, again = false): Promise<void> => {
       try {
         const next = await loadNavigationLayout(config, signal);
         if (mounted.current && !signal?.aborted) {
           setState({ kind: "ready", layout: next });
+          if (again) {
+            setNotice(undefined);
+          }
         }
       } catch (error) {
         if (!mounted.current || signal?.aborted) {
           return;
         }
         const code = failureCode(error);
-        setState({
-          kind:
-            code === "HOST_ACCESS_DENIED" || code === "HOST_UNAUTHENTICATED" ? "denied" : "failed",
-        });
+        const denied = code === "HOST_ACCESS_DENIED" || code === "HOST_UNAUTHENTICATED";
+        // What is on the page stays there when only reading it again fails.
+        setState((shown) =>
+          again && !denied && shown.kind === "ready"
+            ? shown
+            : { kind: denied ? "denied" : "failed" },
+        );
       }
     },
     [config],
   );
 
+  // Read again once the server was away: a move it didn't answer may have been kept after all (ADR 0152 §10).
   useEffect(() => {
     const controller = new AbortController();
-    void load(controller.signal);
+    void load(controller.signal, serverReturns > 0);
     return () => controller.abort();
-  }, [load]);
+  }, [load, serverReturns]);
 
   /** The arrangement changed elsewhere: show the latest, and say so. */
   const recoverFromStale = useCallback(async () => {
