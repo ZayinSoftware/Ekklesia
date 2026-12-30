@@ -1,6 +1,5 @@
 import { mkdir, readdir, writeFile } from "node:fs/promises";
 import { afterAll, describe, expect, it } from "vitest";
-import { MigrationRunnerError } from "../core/src/migrations/runner.js";
 import { removeScratch } from "./backup-test-support.js";
 import {
   CALENDAR,
@@ -242,20 +241,17 @@ describe("the modules that an update is undone over (ADR 0176 §4)", () => {
 
   it("are the one whose migration couldn't be applied, never the platform", async () => {
     const host = await approved();
-    const not = async (error: MigrationRunnerError) => {
-      await host.write("migrations.log", `Applying.\n[${error.code}] ${error.message}\n`);
+    const not = async (said: string) => {
+      await host.write("migrations.log", `Applying.\n${said}\n`);
       const { output } = await host.run(
         `${SETUP}upgrade_journal_set unfit ""; update_modules_not_migrated "$WORK/migrations.log"; echo "over: $(recorded_upgrade unfit)"`,
       );
       return output.trim().split("\n").at(-1);
     };
-    const why = "MIGRATION_EXECUTION_FAILED";
-    expect(await not(new MigrationRunnerError(why, "calendar:0002_more"))).toBe(
-      "over: calendar 0.1.0",
-    );
-    expect(await not(new MigrationRunnerError(why, { moduleId: "signage" }))).toBe(
-      "over: signage 0.4.0",
-    );
-    expect(await not(new MigrationRunnerError(why, "core:0043_more"))).toBe("over:");
+    // Exactly the words that core/tests/migration-runner-safety.test.ts pins.
+    const failed = "[MIGRATION_EXECUTION_FAILED] Migration execution failed.";
+    expect(await not(`${failed} Migration: calendar:0002_more.`)).toBe("over: calendar 0.1.0");
+    expect(await not(`${failed} Module: signage.`)).toBe("over: signage 0.4.0");
+    expect(await not(`${failed} Migration: core:0043_more.`)).toBe("over:");
   });
 });
