@@ -1,7 +1,12 @@
 import { chmod, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { Installation, removeScratch, repositoryRoot } from "./backup-test-support.js";
+import {
+  INSTALLATION,
+  Installation,
+  removeScratch,
+  repositoryRoot,
+} from "./backup-test-support.js";
 
 /**
  * An update on trial (ADR 0152 §1, §4 to §8): the installer's own functions with Docker, Compose, the
@@ -66,6 +71,10 @@ const SETUP = [
   '    *StartedAt*) of "$id" started ;;',
   '    *) of "$id" state ;;',
   "    esac ;;",
+  // Each is this installation's, unless $WORK/foreign-<id> has other labels: its id, project and instance.
+  "  container)",
+  '    id="${*: -1}"; [[ -f "$WORK/containers/$id" ]] || return 1',
+  '    cat "$WORK/foreign-$id" 2>/dev/null || echo "$install_id|$project|$instance" ;;',
   "  network)",
   '    case "$1" in',
   '    inspect) [[ "$4" == egress ]] && echo false || echo true ;;',
@@ -288,6 +297,18 @@ container c4 copier; container c5 pump; update_stopped_runs && echo ready`,
     );
     expect(code).toBe(1);
     expect(output).toContain(words);
+  });
+
+  it("stops nothing at all when one of them isn't this installation's", async () => {
+    const made = await installation("restore-point", []);
+    await writeFile(path.join(made.work, "foreign-c1"), "another-id|ekklesia-main|main\n");
+    const { code, output } = await run(
+      made,
+      `container c1 copier running then healthy data trial "20 90"; container c2 pump running then healthy data "" "3 5"; update_stop_others`,
+    );
+    expect(code).toBe(1);
+    expect(output).toContain("container c1 of project ekklesia-main doesn't say that it is");
+    expect(await calls(made).catch(() => [])).toEqual([]);
   });
 
   const TRIED = `cat >"$WORK/compose.yaml" <<'FILE'
@@ -669,6 +690,38 @@ describe("undoing (ADR 0152 §8)", () => {
     expect((await made.lines("state/history")).at(-1)).toMatch(
       new RegExp(`^undone 2\\S+Z 0\\.2\\.15 0\\.2\\.16 ${RUN} INTERRUPTED$`, "u"),
     );
+  });
+
+  it("leaves a container alone that isn't this installation's, and puts nothing back beside it", async () => {
+    for (const labels of [
+      "another-id|ekklesia-main|main",
+      "|ekklesia-main|",
+      `${INSTALLATION}|ekklesia-main|other`,
+    ]) {
+      const made = await undoing("trial");
+      await writeFile(path.join(made.work, "foreign-tried-new"), `${labels}\n`);
+      const { code, output } = await run(made, `${RUNNING}; ${UNDO}`);
+      expect(code, labels).toBe(1);
+      expect(output).toContain(
+        "container tried-new of project ekklesia-main doesn't say that it is",
+      );
+      expect(await calls(made).catch(() => []), labels).toEqual([]);
+      expect(await made.exists("containers/tried-new"), labels).toBe(true);
+      expect((await journal(made)).step, labels).toBe("trial");
+      // Once it is gone, the same run ends as it should.
+      await rm(path.join(made.work, "containers/tried-new"));
+      expect((await run(made, UNDO)).code, labels).toBe(0);
+    }
+  });
+
+  it("calls no copy good while a container of the project isn't this installation's", async () => {
+    const made = await installation("copying");
+    const note = 'update_note_containers "$WORK/noted" && echo noted || echo refused';
+    const containers = "container p postgres; container q other";
+    expect((await run(made, `${containers}; ${note}`)).output.trim()).toBe("noted");
+    expect(await made.read("noted")).toBe("p then\nq then\n");
+    await writeFile(path.join(made.work, "foreign-q"), "|ekklesia-main|\n");
+    expect((await run(made, note)).output.trim()).toBe("refused");
   });
 
   it("answers at once when nothing of the database was changed yet", async () => {

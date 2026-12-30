@@ -24271,10 +24271,13 @@ without_compose_file() {
 # read-only and without a network, and what is free on the filesystem Docker keeps it on.
 in_place_room() { volume_room "${project}_object-storage-data"; }
 
-# volume_room <volume>: the KiB in it, and the KiB free on the filesystem Docker keeps its volumes on.
+# volume_room <volume>: the KiB in it, and the KiB free on the filesystem Docker keeps its volumes on. Fails when either
+# could not be measured whole; what uses the volume may take a file away meanwhile, so it is measured a few times.
 volume_room() {
   # shellcheck disable=SC2016
-  in_place_volume_shell 'du -sk /volume | cut -f 1; df -Pk /volume | awk "NR == 2 { print \$4 }"' "${1}:/volume:ro" |
+  in_place_volume_shell 'held=""; for try in 1 2 3 4 5; do held="$(du -sk /volume)" && break; held=""; done
+    [ -n "$held" ] || exit 1
+    echo "${held%%[!0-9]*}"; df -Pk /volume | awk "NR == 2 { print \$4 }"' "${1}:/volume:ro" |
     paste -sd ' ' -
 }
 
@@ -24303,7 +24306,8 @@ in_place_volume_shell() {
     mounts+=(--mount "$options")
   done
   docker run --rm --network none --read-only --user 0 --cap-drop ALL --cap-add CHOWN --cap-add DAC_OVERRIDE \
-    --cap-add FOWNER --cap-add FSETID --security-opt no-new-privileges --label "${INSTANCE_LABEL}=${instance}" \
+    --cap-add FOWNER --cap-add FSETID --security-opt no-new-privileges \
+    --label "${ID_LABEL}=${install_id}" --label "${INSTANCE_LABEL}=${instance}" \
     "${mounts[@]}" --entrypoint sh "$image" -ec "$script" 2>/dev/null
 }
 
@@ -27010,6 +27014,7 @@ take_prepare_lock() {
 # what it would apply, never the migrations already applied.
 upgrade_checks() {
   local output status=0 counts pending blocked shown
+  refuse_foreign_resources
   output="$(EKKLESIA_IMAGE="$(upgrade_image_tag)" compose run --rm --no-deps -T migrate \
     node core/dist/cli/validate-modules.js 2>&1)" || status=$?
   if ((status == 0)); then
@@ -27476,6 +27481,9 @@ upgrade_keep_target() {
 upgrade_begin() {
   local reason next failed=""
   if [[ "$update_way" == trial ]]; then
+    # An undo removes what the trial added to this project, so nobody else's may be in it: asked again, since the
+    # plan (upgrade_checks) may have waited for its confirmation.
+    refuse_foreign_resources
     update_images "$release_work/target"
     failed="$(module_doctor)" ||
       die "Doctor could not say how the installation is now, so the upgrade does not begin; nothing was changed."
@@ -27853,19 +27861,44 @@ update_settings_digest() {
   printf '%s %s' "$configuration" "$records" | digest_of
 }
 
-# update_volume_free <volume>: no container has it: each that does is this installation's, and goes.
+# update_ours <container|volume> <id or name>: it carries this installation's id, and the name of no other project or
+# instance. A name alone proves nothing, and what Docker can't say isn't ours: an update removes, empties and
+# stops nothing without asking this.
+update_ours() {
+  local at=.Config.Labels labels owner of_project of_instance
+  [[ "$1" == container ]] || at=.Labels
+  labels="$(docker "$1" inspect \
+    --format "{{index ${at} \"${ID_LABEL}\"}}|{{index ${at} \"${COMPOSE_PROJECT_LABEL}\"}}|{{index ${at} \"${INSTANCE_LABEL}\"}}" \
+    "$2" 2>/dev/null)" || return 1
+  IFS='|' read -r owner of_project of_instance <<<"$labels"
+  [[ -n "$install_id" && "$owner" == "$install_id" && -n "${of_project}${of_instance}" ]] &&
+    [[ -z "$of_project" || "$of_project" == "$project" ]] && [[ -z "$of_instance" || "$of_instance" == "$instance" ]]
+}
+# update_there <container>: Docker still lists it, or can't say.
+update_there() {
+  local listed
+  listed="$(docker ps --all --quiet --no-trunc --filter "id=$1")" || return 0
+  [[ -n "$listed" ]]
+}
+
+# update_volume_free <volume>: the volume is this installation's, and no container has it: each that does is this
+# installation's, too, and goes. When one of them isn't, none is touched.
 update_volume_free() {
-  local id ids labels
+  local id ids own=()
+  update_ours volume "$1" || {
+    note "the volume ${1} doesn't say that it is this installation's; it was left as it is."
+    return 1
+  }
   ids="$(docker ps --all --quiet --no-trunc --filter "volume=$1")" || return 1
   for id in $ids; do
-    labels="$(docker inspect --format "{{index .Config.Labels \"${COMPOSE_PROJECT_LABEL}\"}} {{index .Config.Labels \"${INSTANCE_LABEL}\"}}" "$id" 2>/dev/null)" ||
-      continue
-    [[ "$labels" == "${project} "* || "$labels" == *" ${instance}" ]] || {
-      note "container ${id:0:12}, which is not this installation's, uses the volume ${1}; it was left as it is."
+    if update_ours container "$id"; then
+      own+=("$id")
+    elif update_there "$id"; then
+      note "container ${id:0:12}, which doesn't say that it is this installation's, uses the volume ${1}; it was left as it is."
       return 1
-    }
-    docker rm --force "$id" >/dev/null 2>&1 || true
+    fi
   done
+  for id in "${own[@]}"; do docker rm --force "$id" >/dev/null 2>&1 || true; done
   ids="$(docker ps --all --quiet --filter "volume=$1")" && [[ -z "$ids" ]]
 }
 
@@ -27886,13 +27919,28 @@ update_cluster() {
     }' <<<"$control"
 }
 
+# update_settings_size: the KiB of what goes back beside the database, the very names that are copied. Fails when
+# any of it could not be measured; a file may be replaced meanwhile, so it is measured a few times.
+update_settings_size() {
+  local list names=() sizes attempt
+  for attempt in 1 2 3; do
+    if list="$(update_settings_of "$state_directory")" && [[ -n "$list" ]] && mapfile -t names <<<"$list" &&
+      sizes="$(du -skl -- "$etc_directory" "${names[@]/#/${state_directory}/}" 2>/dev/null)"; then
+      awk '$1 !~ /^[0-9]+$/ { bad = 1 } { kib += $1 } END { if (bad || NR == 0) exit 1; print kib }' <<<"$sizes"
+      return
+    fi
+    ((attempt == 3)) || without_lock sleep 1
+  done
+  return 1
+}
+
 # update_copy_room: whether this host has room for the copy, and for what the update adds meanwhile. Says
 # why not, and fails.
 update_copy_room() {
   local sizes held free settings beside need
   sizes="$(volume_room "${project}_postgres-data")" && read -r held free <<<"$sizes" &&
     [[ "$held" =~ ^[0-9]+$ && "$free" =~ ^[0-9]+$ ]] &&
-    settings="$(du -sk -- "$etc_directory" "$state_directory/modules" 2>/dev/null | awk '{ kib += $1 } END { print kib + 0 }')" &&
+    settings="$(update_settings_size)" && [[ "$settings" =~ ^[0-9]+$ ]] &&
     beside="$(df -Pk -- "$state_directory" 2>/dev/null | awk 'NR == 2 { print $4 }')" && [[ "$beside" =~ ^[0-9]+$ ]] || {
     printf 'how much room the copy of the database needs, or how much Docker has for it, could not be measured'
     return 1
@@ -27913,12 +27961,15 @@ update_copy_room() {
 # update_copy_make: the copy, made once every writer has stopped and the restore point is good. PostgreSQL
 # is shut down here, and its container removed.
 update_copy_make() {
-  local live="${project}_postgres-data" volume directory names=() list cluster settings
+  local live="${project}_postgres-data" volume directory names=() list cluster settings copy
   directory="$(update_copy_directory)"
   # Docker would make a missing one, empty.
   volume_exists "$live" || die "the volume ${live} is gone, and this installation's data with it, so nothing was copied."
   update_copy_drop
-  upgrade_journal_set copy "$(openssl rand -hex 4)" step copying
+  copy="$(openssl rand -hex 4)"
+  ! volume_exists "${project}_postgres-data-before-${copy}" ||
+    die "a volume named ${project}_postgres-data-before-${copy} is there already, so nothing was copied."
+  upgrade_journal_set copy "$copy" step copying
   update_tell_step
   fault_point update-copy named
   volume="$(update_copy_volume)"
@@ -27932,7 +27983,7 @@ update_copy_make() {
     die "PostgreSQL did not shut down cleanly, so its data was not copied."
   fault_point update-copy stopped
   docker volume create --label "${COMPOSE_PROJECT_LABEL}=${project}" --label "${ID_LABEL}=${install_id}" \
-    --label "${INSTANCE_LABEL}=${instance}" "$volume" >/dev/null ||
+    --label "${INSTANCE_LABEL}=${instance}" "$volume" >/dev/null && update_ours volume "$volume" ||
     die "the volume ${volume}, for the copy of the database, could not be made."
   in_place_volume_copy "$live" "$volume" || die "the database's volume could not be copied whole."
   fault_point update-copy database
@@ -27978,11 +28029,11 @@ update_copy_put_back() {
     die "the copy of the database (${volume}) is not what it was when it was made, so nothing was put back from it."
   [[ "$(update_settings_digest "$directory/etc" "$directory/state")" == "$(recorded_upgrade copy-settings)" ]] ||
     die "the copy of the configuration and records (${directory}) is not what it was when it was made, so nothing was put back from it."
-  update_volume_free "$live" || die "PostgreSQL's container could not be removed, so its data was not put back."
   volume_exists "$live" ||
     docker volume create --label "${COMPOSE_PROJECT_LABEL}=${project}" --label com.docker.compose.volume=postgres-data \
       --label "${ID_LABEL}=${install_id}" --label "${INSTANCE_LABEL}=${instance}" "$live" >/dev/null ||
     die "the volume ${live} is gone and could not be made again."
+  update_volume_free "$live" || die "PostgreSQL's container could not be removed, so its data was not put back."
   in_place_volume_empty "$live" || die "the database's volume could not be emptied to put its copy back."
   fault_point update-undo emptied
   in_place_volume_copy "$volume" "$live" && [[ "$volume_copied" == "$(recorded_upgrade copy-database)" ]] &&
@@ -28275,11 +28326,15 @@ update_ways_back() {
 # update_stop_others: every service that says it stops before the copy (UPDATE_STOP_LABEL), in its order, and
 # its container removed: Docker would start a stopped one again after a restart of the host.
 update_stop_others() {
-  local list order seconds service id stopped=()
+  local list entry order seconds service id stopped=()
   list="$(docker ps --no-trunc --filter "label=${COMPOSE_PROJECT_LABEL}=${project}" --filter "label=${UPDATE_STOP_LABEL}" \
     --format "{{.Label \"${UPDATE_STOP_LABEL}\"}} {{.Label \"com.docker.compose.service\"}} {{.ID}}")" ||
     die "Docker could not list what else stops for an update; nothing was backed up."
   [[ -n "$list" ]] || return 0
+  while IFS= read -r entry; do
+    update_ours container "${entry##* }" ||
+      die "container ${entry##* } of project ${project} doesn't say that it is this installation's, so it was not stopped; nothing was backed up."
+  done <<<"$list"
   # Known before the first one stops: an undo starts each of them again.
   mapfile -t stopped < <(sort -n <<<"$list" | awk '{ print $3 }')
   upgrade_journal_set stopped "${stopped[*]}"
@@ -28699,7 +28754,8 @@ update_note_containers() {
   ids="$(docker ps --quiet --no-trunc --filter "label=${COMPOSE_PROJECT_LABEL}=${project}")" || return 1
   list=""
   for id in $ids; do
-    list+="$(docker inspect --format '{{.Id}} {{.State.StartedAt}}' "$id")"$'\n' || return 1
+    # Whatever isn't in this list is the trial's, and an undo removes it.
+    update_ours container "$id" && list+="$(docker inspect --format '{{.Id}} {{.State.StartedAt}}' "$id")"$'\n' || return 1
   done
   printf '%s' "$list" >"$1"
 }
@@ -28707,16 +28763,24 @@ update_note_containers() {
 # update_remove_trial: every container of the installation that did not run when the copy was made, known to
 # this release or not: the new release's services, and whatever one-off of it is left.
 update_remove_trial() {
-  local file ids id left attempt
+  local file ids id left attempt foreign=""
   file="$(update_containers_file)"
   [[ -f "$file" ]] || die "what ran before the update isn't written down any more (${file}), so nothing was put back."
   for attempt in 1 2 3; do
-    left=""
+    left="" foreign=""
     ids="$(docker ps --all --quiet --no-trunc --filter "label=${COMPOSE_PROJECT_LABEL}=${project}")" ||
       die "Docker could not list the installation's containers."
     for id in $ids; do
-      grep -q "^${id} " "$file" || left+=" ${id}"
+      if grep -q "^${id} " "$file"; then
+        continue
+      elif update_ours container "$id"; then
+        left+=" ${id}"
+      elif update_there "$id"; then
+        foreign="$id"
+      fi
     done
+    [[ -z "$foreign" ]] ||
+      die "container ${foreign:0:12} of project ${project} doesn't say that it is this installation's. It was left as it is, and nothing was put back beside it: remove it, or give it another project."
     [[ -n "$left" ]] || return 0
     # shellcheck disable=SC2086 # one argument per container
     docker rm --force $left >/dev/null 2>&1 || true

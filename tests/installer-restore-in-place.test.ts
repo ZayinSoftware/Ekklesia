@@ -445,7 +445,7 @@ describe("restore in place: setting the installation's data aside", () => {
     );
     expect(outcome.code, outcome.output).toBe(0);
     expect(await installation.lines("calls")).toEqual([
-      `DOCKER run --rm --network none --read-only --user 0 --cap-drop ALL --cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add FOWNER --cap-add FSETID --security-opt no-new-privileges --label org.ekklesia.install.instance=main --mount type=volume,source=${LIVE_VOLUME},target=/from,volume-nocopy,readonly --mount type=volume,source=${KEPT_VOLUME},target=/to,volume-nocopy --entrypoint sh postgres:pinned -ec true`,
+      `DOCKER run --rm --network none --read-only --user 0 --cap-drop ALL --cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add FOWNER --cap-add FSETID --security-opt no-new-privileges --label org.ekklesia.install.id=0f3c2a1b-4d5e-4f60-8a7b-9c0d1e2f3a4b --label org.ekklesia.install.instance=main --mount type=volume,source=${LIVE_VOLUME},target=/from,volume-nocopy,readonly --mount type=volume,source=${KEPT_VOLUME},target=/to,volume-nocopy --entrypoint sh postgres:pinned -ec true`,
     ]);
   });
 

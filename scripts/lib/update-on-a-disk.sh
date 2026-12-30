@@ -53,7 +53,8 @@ docker() {
 }
 docker_volume() {
   command docker volume inspect "${project}_$1" >/dev/null 2>&1 ||
-    command docker volume create --opt type=none --opt o=bind --opt "device=$disk/volumes/$1" "${project}_$1" >/dev/null
+    command docker volume create --opt type=none --opt o=bind --opt "device=$disk/volumes/$1" \
+      --label "${COMPOSE_PROJECT_LABEL}=${project}" --label "${ID_LABEL}=${install_id}" "${project}_$1" >/dev/null
 }
 # shellcheck disable=SC2329
 compose() {
@@ -89,6 +90,7 @@ postgres_start() {
   docker volume ls >/dev/null
   command docker run --detach --name "$postgres_container" --network none \
     --label "${COMPOSE_PROJECT_LABEL}=${project}" --label com.docker.compose.service=postgres \
+    --label "${ID_LABEL}=${install_id}" \
     --volume "${project}_postgres-data:/var/lib/postgresql" --env POSTGRES_PASSWORD=cuts --env POSTGRES_DB=ekklesia \
     "$(pinned_postgres_image)" -c max_wal_size=64MB -c min_wal_size=32MB >/dev/null
   # Over TCP: on a new volume the image first runs a server that listens on its socket alone.

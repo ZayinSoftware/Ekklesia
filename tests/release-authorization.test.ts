@@ -1,4 +1,7 @@
+import { execFile } from "node:child_process";
 import { readFile } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { describe, expect, it } from "vitest";
 import {
   ASSET_HOSTS,
@@ -20,6 +23,7 @@ import {
   parseReleaseManifest,
   parseUpdateFacts,
   parseVerifyArguments,
+  releasePrecedes,
   SIGNERS,
   signerOf,
   statementProblems,
@@ -254,6 +258,10 @@ describe("what a release states about being updated to (ADR 0152 §14)", () => {
       { ...facts, from: ["0.2.12"] },
       { ...facts, from: ["0.3.0-rc.1"] },
       { ...facts, from: ["0.2"] },
+      // A version in a spelling that could be a second name of another.
+      { ...facts, from: ["0.2.11-rc.01"] },
+      { ...facts, from: ["0.2.11-rc..1"] },
+      { ...facts, from: ["0.02.10"] },
       { ...facts, from: ["0.2.10", "0.2.10"] },
       { ...facts, from: "0.2.10" },
       { ...facts, previousImagesOpen: ["api"] },
@@ -265,6 +273,69 @@ describe("what a release states about being updated to (ADR 0152 §14)", () => {
     ]) {
       expect(stated(update), JSON.stringify(update)).toBeUndefined();
     }
+  });
+
+  /** Each comes before the next: Semantic Versioning 2.0.0 §11's own example, and what it doesn't show. */
+  const ORDER = [
+    "0.2.9",
+    "0.2.10-development",
+    "0.2.10",
+    "0.2.11-1",
+    "0.2.11-2",
+    "0.2.11-10",
+    "0.2.11-99999999999999999999",
+    "0.2.11-100000000000000000000",
+    "0.2.11-Beta",
+    "0.2.11-alpha",
+    "0.2.11-alpha.1",
+    "0.2.11-alpha.beta",
+    "0.2.11-beta",
+    "0.2.11-beta.2",
+    "0.2.11-beta.11",
+    "0.2.11-rc.1",
+    "0.2.11-rc.1.1",
+    "0.2.11",
+    "0.2.12-rc.1",
+    "0.10.0",
+    "1.0.0",
+  ];
+
+  it("counts only what comes before it as earlier, two test versions of one release too, and never both ways", () => {
+    for (const [at, earlier] of ORDER.entries()) {
+      for (const [index, later] of ORDER.entries()) {
+        const what = `${earlier} before ${later}`;
+        expect(releasePrecedes(earlier, later), what).toBe(at < index);
+        expect(parseUpdateFacts({ ...facts, from: [earlier] }, later) !== undefined, what).toBe(
+          at < index,
+        );
+      }
+    }
+    // Which of these comes first can't be said, so neither does.
+    for (const [one, other] of [
+      ["0.2.11-rc.1", "0.2.11-rc.01"],
+      ["0.2.11-rc.1", "0.2.11-rc.1+build"],
+      ["0.2.11-rc", "0.2.11-rc."],
+      ["0.2.11", "0.2.011"],
+    ] as const) {
+      expect([releasePrecedes(one, other), releasePrecedes(other, one)]).toEqual([false, false]);
+    }
+  });
+
+  it("follows the very order the installer does", async () => {
+    const installer = fileURLToPath(new URL("../deploy/ekklesia-install", import.meta.url));
+    const pairs = ORDER.flatMap((one) => ORDER.map((other) => `${one} ${other}`));
+    const { stdout } = await promisify(execFile)("bash", [
+      "-c",
+      `export LC_ALL=C; eval "$(sed -n '/^version_order() {/,/^}/p' "$0")"; while read -r a b; do version_order "$a" "$b"; done <<<"$1"`,
+      installer,
+      pairs.join("\n"),
+    ]);
+    expect(stdout.trim().split("\n")).toEqual(
+      pairs.map((pair) => {
+        const [one, other] = pair.split(" ") as [string, string];
+        return releasePrecedes(one, other) ? "-1" : releasePrecedes(other, one) ? "1" : "0";
+      }),
+    );
   });
 
   it("is what this repository's own file states", async () => {

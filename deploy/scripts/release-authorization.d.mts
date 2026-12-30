@@ -103,6 +103,7 @@ export declare function signerOf(
   repository: string,
   signers?: Readonly<Record<string, Partial<Signer>>>,
 ): Signer;
+export declare function releasePrecedes(earlier: string, later: string): boolean;
 export declare function parseUpdateFacts(value: unknown, version: string): UpdateFacts | undefined;
 export declare function parseReleaseManifest(bytes: Uint8Array): ReleaseManifestFacts;
 export declare function authorizationStatement(

@@ -296,19 +296,58 @@ export const UPDATE_IMAGES = Object.freeze(["object-storage", "postgres"]);
 /** One plain sentence: letters, digits and simple punctuation, for a terminal and a page alike. */
 const UPDATE_SENTENCE = /^[A-Z0-9][A-Za-z0-9 .,:;'()/-]{0,198}\.$/u;
 
-/** The numbers of an exact version, to compare two by. */
-const versionNumbers = (version) =>
-  version
-    .replace(/-.*$/u, "")
-    .split(".")
-    .map((part) => Number(part));
+/** A version whose place among others is certain: Semantic Versioning 2.0.0 §9, without build metadata. In
+ * any other spelling two different ones could count as the same (`1.0.0-rc.1` and `1.0.0-rc.01`). */
+const ORDERED_VERSION =
+  /^(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}(?:-(?:0|[1-9][0-9]*|[0-9]*[A-Za-z][0-9A-Za-z]*)(?:\.(?:0|[1-9][0-9]*|[0-9]*[A-Za-z][0-9A-Za-z]*))*)?$/u;
+
+/** Which of two parts of a version comes first: numbers by their value, however long, and before words;
+ * words in ASCII order. Negative, 0 or positive. */
+const comparePart = (left, right) => {
+  const [leftNumber, rightNumber] = [left, right].map((part) => /^[0-9]+$/u.test(part));
+  if (leftNumber !== rightNumber) return leftNumber ? -1 : 1;
+  if (leftNumber && left.length !== right.length) return left.length - right.length;
+  return left === right ? 0 : left < right ? -1 : 1;
+};
+
+/**
+ * Whether one release comes before another, by the precedence of Semantic Versioning 2.0.0 §11, the rule the
+ * installer's own `version_order` follows: a prerelease before its release, and two of one version part by part, the
+ * shorter first when it is the beginning of the longer. False for a version that isn't exactly one, and for equals.
+ */
+export function releasePrecedes(earlier, later) {
+  if (
+    ![earlier, later].every(
+      (version) => typeof version === "string" && ORDERED_VERSION.test(version),
+    )
+  ) {
+    return false;
+  }
+  const [left, right] = [earlier, later].map((version) => {
+    const [numbers, prerelease] = version.split("-");
+    return { numbers: numbers.split("."), words: prerelease?.split(".") };
+  });
+  for (const [index, part] of left.numbers.entries()) {
+    const order = comparePart(part, right.numbers[index]);
+    if (order !== 0) return order < 0;
+  }
+  if (left.words === undefined || right.words === undefined) {
+    return left.words !== undefined && right.words === undefined;
+  }
+  for (const [index, part] of left.words.entries()) {
+    if (index >= right.words.length) return false;
+    const order = comparePart(part, right.words[index]);
+    if (order !== 0) return order < 0;
+  }
+  return left.words.length < right.words.length;
+}
 
 /**
  * What a release of Ekklesia states about being updated to (ADR 0152 §14), as `deploy/dashboard-update.json`
  * holds it and its release manifest carries it as `update`:
  *
- * - `from`: the versions whose Dashboard may update to it, each earlier than it: exactly those from
- *   which its own CI made the update, and undid it;
+ * - `from`: the versions whose Dashboard may update to it, each earlier than it (`releasePrecedes`): exactly
+ *   those from which its own CI made the update, and undid it;
  * - `attended`: what an update to it does that can't be taken back, or that needs a person at the
  *   server, one sentence each. With any, only the terminal's attended way installs it;
  * - `previousImagesOpen`: which of UPDATE_IMAGES' previous images open what this release's wrote.
@@ -324,17 +363,9 @@ export function parseUpdateFacts(value, version) {
     list.length <= most &&
     new Set(list).size === list.length &&
     list.every((entry) => typeof entry === "string" && valid(entry));
-  const earlier = (entry) => {
-    if (!VERSION.test(entry)) return false;
-    const ours = versionNumbers(version);
-    const theirs = versionNumbers(entry);
-    const index = ours.findIndex((part, at) => part !== theirs[at]);
-    // Of one version's own prereleases, which came first is not told from their names here.
-    return index === -1 ? entry.includes("-") && entry !== version : theirs[index] < ours[index];
-  };
   if (
     Object.keys(rest).length > 0 ||
-    !listOf(from, earlier, 100) ||
+    !listOf(from, (entry) => releasePrecedes(entry, version), 100) ||
     !listOf(attended, (entry) => UPDATE_SENTENCE.test(entry), 10) ||
     !listOf(previousImagesOpen, (entry) => UPDATE_IMAGES.includes(entry), UPDATE_IMAGES.length)
   ) {

@@ -30,7 +30,8 @@ const CONTROL = [
   "Latest checkpoint's TimeLineID:       1",
 ];
 
-/** Docker's volumes are files named after them; every action on one is recorded in $WORK/calls. */
+/** Docker's volumes are files named after them, each this installation's unless its file has other labels (its id,
+ * project and instance); every action on one is recorded in $WORK/calls. */
 const SETUP = [
   'mkdir -p "$state_directory/logs"',
   'install() { local a=(); while (($#)); do case "$1" in -o | -g) shift 2 ;; *) a+=("$1"); shift ;; esac; done; command install "${a[@]}"; }',
@@ -40,6 +41,7 @@ const SETUP = [
   'volume_exists() { [[ -f "$WORK/volume-$1" ]]; }',
   'docker() { case "$1 ${2-}" in',
   '  "volume create") call "CREATE ${*: -1}"; : >"$WORK/volume-${*: -1}" ;;',
+  '  "volume inspect") if [[ -s "$WORK/volume-$5" ]]; then cat "$WORK/volume-$5"; else echo "$install_id|$project|$instance"; fi ;;',
   '  "volume rm") call "REMOVE $3"; rm "$WORK/volume-$3" ;;',
   "  esac; }",
   'in_place_volume_shell() { cat "$WORK/control"; }',
@@ -89,6 +91,7 @@ async function change(made: Installation): Promise<void> {
   await writeFile(at("state/claims"), "generation=5\n");
 }
 
+const run = (made: Installation, script: string) => made.run(`${SETUP}\n${script}`);
 const settings = (made: Installation) =>
   made.run(`${SETUP}\nupdate_settings_digest "$etc_directory" "$state_directory"`);
 
@@ -360,37 +363,116 @@ describe("going back", () => {
 });
 
 describe("the volume's other users, and room for the copy", () => {
-  it("removes what this installation left on a volume, and refuses to go on with another's", async () => {
-    const containers = (labels: string) =>
+  const OTHER = "11111111-4d5e-4f60-8a7b-9c0d1e2f3a4b";
+  /** update_volume_free with these containers on the volume: their ids and labels. One without labels can't be
+   * inspected, and \"gone\" is one that ends before it is. */
+  const free = async (
+    containers: Readonly<Record<string, string | undefined>>,
+    volume = `${INSTALLATION}|ekklesia-main|main`,
+  ) => {
+    const made = await Installation.create();
+    await mkdir(path.join(made.work, "containers"));
+    await writeFile(path.join(made.work, `volume-${LIVE}`), `${volume}\n`);
+    for (const [id, labels] of Object.entries(containers)) {
+      await writeFile(path.join(made.work, "containers", id), labels ?? "");
+    }
+    const { output } = await made.run(
       [
         SETUP,
-        'docker() { case "$1" in',
-        '  ps) [[ -f "$WORK/removed" ]] || echo 0123456789abcdef ;;',
-        `  inspect) echo ${JSON.stringify(labels)} ;;`,
-        '  rm) call "$*"; : >"$WORK/removed" ;;',
+        'docker() { local id="${*: -1}"; case "$1" in',
+        '  ps) if [[ "$id" == id=* ]]; then ls "$WORK/containers" | grep -x "${id#id=}" || true; else ls "$WORK/containers"; fi ;;',
+        `  volume) cat "$WORK/volume-$id" ;;`,
+        '  container) if [[ "$(cat "$WORK/containers/$id")" == gone ]]; then rm "$WORK/containers/$id"; return 1; fi',
+        '    [[ -s "$WORK/containers/$id" ]] && cat "$WORK/containers/$id" ;;',
+        '  rm) call "$*"; rm "$WORK/containers/$3" ;;',
         "  esac; }",
         `update_volume_free ${LIVE} && echo free || echo used`,
-      ].join("\n");
-    // The installation's own service, and a copy that a killed run of the installer left running.
-    for (const labels of ["ekklesia-main ", " main"]) {
-      const made = await Installation.create();
-      expect((await made.run(containers(labels))).output.trim()).toBe("free");
-      expect(await made.lines("calls")).toEqual(["rm --force 0123456789abcdef"]);
+      ].join("\n"),
+    );
+    return { calls: await made.lines("calls").catch(() => []), output: output.trim() };
+  };
+
+  it.each([
+    ["the installation's own service", `${INSTALLATION}|ekklesia-main|main`],
+    ["a service whose Compose file names no instance", `${INSTALLATION}|ekklesia-main|`],
+    ["a copy that a killed run of the installer left running", `${INSTALLATION}||main`],
+  ])("removes %s from a volume", async (_, labels) => {
+    expect(await free({ c1: labels })).toEqual({ calls: ["rm --force c1"], output: "free" });
+  });
+
+  it.each<[string, string | undefined]>([
+    ["another installation of the same names", `${OTHER}|ekklesia-main|main`],
+    ["one that has only the project's name", "|ekklesia-main|"],
+    ["one that has only the instance's name", "||main"],
+    ["one of another project", `${INSTALLATION}|ekklesia-other|main`],
+    ["one of another instance", `${INSTALLATION}|ekklesia-main|other`],
+    ["one that names neither", `${INSTALLATION}||`],
+    ["one without labels", "||"],
+    ["one that Docker can't say anything of", undefined],
+  ])("touches no container when the volume is used by %s", async (_, labels) => {
+    const { calls, output } = await free({
+      c1: `${INSTALLATION}|ekklesia-main|main`,
+      c2: labels,
+    });
+    expect(calls).toEqual([]);
+    expect(output).toContain("container c2, which doesn't say that it is this installation's");
+    expect(output.endsWith("used")).toBe(true);
+  });
+
+  it("goes on when one ends by itself meanwhile", async () => {
+    expect(await free({ c1: "gone" })).toEqual({ calls: [], output: "free" });
+  });
+
+  it.each([
+    [`${OTHER}|ekklesia-main|main`],
+    ["|ekklesia-main|"],
+    ["||"],
+  ])("touches nothing of a volume labelled %j, though it has the name", async (volume) => {
+    const { calls, output } = await free({ c1: `${INSTALLATION}|ekklesia-main|main` }, volume);
+    expect(calls).toEqual([]);
+    expect(output).toContain(`the volume ${LIVE} doesn't say that it is this installation's`);
+    expect(output.endsWith("used")).toBe(true);
+  });
+
+  it("neither copies, empties nor removes a volume that isn't this installation's", async () => {
+    const COPIED = `${LIVE}-before-0a1b2c3d`;
+    for (const [step, foreign, script] of [
+      ["restore-point", LIVE, "update_copy_make"],
+      ["trial", LIVE, "update_go_back"],
+      ["trial", COPIED, "update_go_back"],
+      ["copying", COPIED, "update_go_back"],
+      ["decided", COPIED, "update_copy_drop"],
+    ] as const) {
+      const what = `${script} at ${step}, ${foreign}`;
+      const made = await installation(step, [
+        "copy=0a1b2c3d",
+        `copy-database=${DIGEST}`,
+        `copy-cluster=${CLUSTER}`,
+      ]);
+      const at = path.join(made.work, `volume-${COPIED}`);
+      if (step !== "restore-point") await writeFile(at, "");
+      await mkdir(path.join(made.work, "state/upgrade-copy"), { recursive: true });
+      await run(made, 'cp -a "$etc_directory" "$state_directory/upgrade-copy/etc"');
+      await writeFile(path.join(made.work, `volume-${foreign}`), `${OTHER}|ekklesia-main|main\n`);
+      const { code, output } = await run(made, script);
+      expect(code, what).toBe(1);
+      expect(output, what).toContain(`the volume ${foreign} doesn't say that it is`);
+      expect(
+        (await made.lines("calls").catch(() => [])).filter((call) => !call.startsWith("COMPOSE")),
+        what,
+      ).toEqual([]);
+      expect(await made.exists(`volume-${foreign}`), what).toBe(true);
     }
-    const made = await Installation.create();
-    const { output } = await made.run(containers("ekklesia-other other"));
-    expect(output).toContain("which is not this installation's");
-    expect(output.trim().endsWith("used")).toBe(true);
-    expect(await made.exists("calls")).toBe(false);
   });
 
   it("wants room for the copy, for as much again that the update may add, and some to spare", async () => {
     const made = await installation("restore-point");
     const room = async (free: number) =>
       made.run(
-        `${SETUP}\nvolume_room() { echo "5242880 ${free}"; }\ndu() { echo "1024 x"; }\nupdate_copy_room && echo room`,
+        `${SETUP}\nvolume_room() { echo "5242880 ${free}"; }\ndu() { echo "1000 x"; echo "24 y"; }\nupdate_copy_room && echo room`,
       );
     expect((await room(2 * 5242880 + 1024 + 1048576)).output.trim()).toBe("room");
+    expect((await room(2 * 5242880 + 1024 + 1048575)).code).toBe(1);
     const short = await room(5242880);
     expect(short.code).toBe(1);
     expect(short.output).toBe(
@@ -398,10 +480,52 @@ describe("the volume's other users, and room for the copy", () => {
     );
   });
 
+  it("measures the very files that are copied, whatever they are called, and none that aren't", async () => {
+    const made = await installation("restore-point");
+    const size = async () => Number((await made.run(`${SETUP}\nupdate_settings_size`)).output);
+    const before = await size();
+    const add = (file: string) =>
+      made.run(`head -c 5242880 /dev/zero | tr '\\0' x >"$state_directory/${file}"`);
+    await mkdir(path.join(made.work, "state/audit"));
+    await add("audit/history");
+    await add("nobody-knows-this-name");
+    const both = await size();
+    expect(both - before).toBeGreaterThanOrEqual(10240);
+    expect(both - before).toBeLessThan(10400);
+    // The update's own places and logs stay where they are.
+    await mkdir(path.join(made.work, "state/logs"), { recursive: true });
+    await add("logs/update.log");
+    expect(await size()).toBe(both);
+    // So an update that has no room for them is refused.
+    const { code, output } = await made.run(
+      `${SETUP}\nvolume_room() { echo "0 $((1048576 + ${both} - 1))"; }\nupdate_copy_room`,
+    );
+    expect(code).toBe(1);
+    expect(output).toContain("there while it can still be undone: free");
+  });
+
+  it.each([
+    ["a file that can't be measured", 'du() { echo "12 x"; return 1; }'],
+    ["an answer that is no size", 'du() { echo "du: x"; }'],
+    ["no answer", "du() { :; }"],
+    ["a name that can't be copied", ': >"$state_directory/two words"'],
+    ["a volume that can't be measured", "volume_room() { return 1; }"],
+    ["no room for the volume told", "volume_room() { echo 1024; }"],
+    ["a file system that can't be asked", "df() { return 1; }"],
+  ])("refuses the update for %s, and takes nothing for 0", async (_, stub) => {
+    const made = await installation("restore-point");
+    const { code, output } = await made.run(
+      `${SETUP}\nwithout_lock() { :; }\nvolume_room() { echo "1024 99999999"; }\n${stub}\nupdate_copy_room && echo room`,
+    );
+    expect(code).toBe(1);
+    expect(output).toContain("could not be measured");
+    expect(output).not.toContain("room\n");
+  });
+
   it("labels the copy as the installation's, so discarding the installation removes it too", async () => {
     const made = await installation("restore-point");
     const { code } = await made.run(
-      `${SETUP}\ndocker() { [[ "$1 $2" != "volume create" ]] || printf '%s\\n' "$*" >>"$WORK/created"; }\nupdate_copy_make`,
+      `${SETUP}\neval "real_$(declare -f docker)"\ndocker() { [[ "$1 $2" != "volume create" ]] || printf '%s\\n' "$*" >>"$WORK/created"; real_docker "$@"; }\nupdate_copy_make`,
     );
     expect(code).toBe(0);
     expect((await made.lines("created"))[0]).toContain(
