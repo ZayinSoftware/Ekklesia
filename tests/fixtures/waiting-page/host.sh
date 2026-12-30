@@ -1,7 +1,7 @@
 # What tests/installer-waiting-page.test.ts gives the installer's functions for the waiting page: Docker, as files.
 #
 # A container is $WORK/containers/<id>, of `key=value` lines: what (api or page), place, state, net (the address it holds,
-# or container:<id> for that one's network place) and restarts. As with Docker, no two that run have the same address, and
+# or container:<id> for that one's network place), restarts, and its labels. As with Docker, no two that run have the same address, and
 # one in another's network place needs it to run. $WORK/fails-<what> makes one thing fail.
 #
 # $WORK/seen has who answers at the API's address after each thing that is done, when it is another than before: `api`, the
@@ -32,7 +32,7 @@ sees() {
   [[ "$(tail -n 1 "$WORK/seen" 2>/dev/null)" == "$who" ]] || echo "$who" >>"$WORK/seen"
 }
 docker() {
-  local verb="$1" id file filter only=() name="" net="" place="" other
+  local verb="$1" id file filter only=() name="" net="" place="" other labels=""
   shift
   case "$verb" in
   ps)
@@ -44,6 +44,7 @@ docker() {
       for filter in "${only[@]}"; do case "$filter" in
         label=org.ekklesia.install.waiting) [[ "$(of "$id" what)" == page ]] || continue 2 ;;
         label=org.ekklesia.install.waiting=*) [[ "$(of "$id" place)" == "${filter##*=}" ]] || continue 2 ;;
+        label=org.ekklesia.install.*=*) grep -qxF -- "$filter" "$file" || continue 2 ;;
         label=com.docker.compose.service=*) [[ "$(of "$id" what)" == "${filter##*=}" ]] || continue 2 ;;
       esac; done
       echo "$id"
@@ -53,10 +54,10 @@ docker() {
     ! fails create || return 1
     printf '%s\n' "$*" >>"$WORK/created"
     while (($#)); do case "$1" in
-      --name) name="$2" ;; --network) net="$2" ;; --ip) net="$2" ;; --label) [[ "$2" != org.ekklesia.install.waiting=* ]] || place="${2##*=}" ;;
+      --name) name="$2" ;; --network) net="$2" ;; --ip) net="$2" ;; --label) labels+="label=$2"$'\n'; [[ "$2" != org.ekklesia.install.waiting=* ]] || place="${2##*=}" ;;
     esac; shift; done
     [[ ! -e "$WORK/containers/$name" ]] || return 1
-    printf 'what=page\nplace=%s\nstate=created\nnet=%s\nrestarts=0\n' "$place" "$net" >"$WORK/containers/$name"
+    printf 'what=page\nplace=%s\nstate=created\nnet=%s\nrestarts=0\n%s' "$place" "$net" "$labels" >"$WORK/containers/$name"
     echo "$name"
     ;;
   start | restart)

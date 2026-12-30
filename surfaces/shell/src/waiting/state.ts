@@ -24,6 +24,10 @@ export type WaitingState =
   | { readonly name: "undoing"; readonly stage: UndoStage }
   /** Putting it back has not worked yet. The server goes on trying. */
   | { readonly name: "stuck" }
+  /** The update stays. The server is about to answer again. */
+  | { readonly name: "updated"; readonly readyAt: number | null }
+  /** The version before is back, and runs. The server is about to answer again. */
+  | { readonly name: "undone" }
   /** The server starts again, for a change of its modules. */
   | { readonly name: "restarting"; readonly readyAt: number | null };
 
@@ -89,10 +93,12 @@ export function parseWaitingState(text: string): WaitingState {
       return stage === undefined ? WAITING_STATE_UNKNOWN : { name: "undoing", stage };
     }
     case "stuck":
-      return { name: "stuck" };
-    case "restarting": {
+    case "undone":
+      return { name: file.state };
+    case "restarting":
+    case "updated": {
       const readyAt = estimate(file.since, file.seconds);
-      return readyAt === undefined ? WAITING_STATE_UNKNOWN : { name: "restarting", readyAt };
+      return readyAt === undefined ? WAITING_STATE_UNKNOWN : { name: file.state, readyAt };
     }
     default:
       return WAITING_STATE_UNKNOWN;

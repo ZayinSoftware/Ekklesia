@@ -1,7 +1,12 @@
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { Installation, removeScratch, repositoryRoot } from "./backup-test-support.js";
+import {
+  INSTALLATION,
+  Installation,
+  removeScratch,
+  repositoryRoot,
+} from "./backup-test-support.js";
 
 /**
  * The installation's own proxy while the platform is updated (ADR 0152 §4, §5): the new release's is tried beside the
@@ -25,7 +30,11 @@ const kept = "state/upgrade-proxy";
 
 const WELL = "ok     the Dashboard\nok     the API's readiness\n";
 const AWAY = "failed the Dashboard: it answered 503\nfailed the API's readiness: it answered 503\n";
-const BROKEN = "failed the Dashboard: the certificate could not be verified\n";
+const BROKEN =
+  "failed the Dashboard: the certificate could not be verified\nfailed the API's readiness: the certificate could not be verified\n";
+/** Nothing answered: not the same as another one's, whatever that said. */
+const DEAD =
+  "failed the Dashboard: nothing answers at that address\nfailed the API's readiness: nothing answers at that address\n";
 
 /** What Compose says of the proxy's services: with the whole file's other parts, and what it would make. */
 const CONFIG = (work: string) => `name: ekklesia-main
@@ -168,9 +177,8 @@ describe("the new release's proxy, beside the one that runs", () => {
     const { code, output } = await run(made, TRY);
     expect(code, output).toBe(0);
     expect(await calls(made)).toEqual([
-      "REMOVE ekklesia-main-routing-tried",
       "TRY --detach --no-deps --name ekklesia-main-routing-tried routing",
-      "REMOVE ekklesia-main-routing-tried",
+      "REMOVE tried-one",
     ]);
     expect(await made.read("overlay")).toBe(
       [
@@ -202,7 +210,7 @@ describe("the new release's proxy, beside the one that runs", () => {
     const second = await run(
       made,
       `routing_origin_address() { printf 10.0.0.62; }
-compose() { [[ "$3" != run ]] || { cp "$2" "$WORK/overlay"; cp "$release_work/proxy/Caddyfile" "$WORK/tried-with"; }; }
+compose() { [[ "$3" != run ]] || { cp "$2" "$WORK/overlay"; cp "$release_work/proxy/Caddyfile" "$WORK/tried-with"; : >"$WORK/tried-runs"; }; }
 ${TRY}`,
       "tunnel",
     );
@@ -217,6 +225,10 @@ ${TRY}`,
     ["it doesn't answer as that one does", "says-tried", BROKEN],
     ["it says nothing", "says-tried", ""],
     ["it can't be made", "fails-tried", ""],
+    // What it would say is what that one says.
+    ["it never becomes ready", "fails-tried-start", ""],
+    ["the check through it ends before it is done", "exits-tried", "125"],
+    ["the check through that one ends before it is done", "exits-running", "125"],
   ])("has the update undone when %s", async (_, file, content) => {
     const made = await installation();
     await put(made, file, content);
@@ -227,7 +239,46 @@ ${TRY}`,
     expect(code).toBe(1);
     expect(output).toContain("because NOT_WELL");
     expect(output).toContain("0.2.16's own proxy does not answer as the one that runs does");
-    expect((await calls(made)).at(-1)).toBe("REMOVE ekklesia-main-routing-tried");
+    expect(await made.exists("tried-runs")).toBe(false);
+  });
+
+  it.each([
+    ["neither says anything", ""],
+    ["neither can be asked", DEAD],
+    ["both are said half of", "ok     the Dashboard\n"],
+  ])("isn't taken for the same when %s", async (_, says) => {
+    const made = await installation();
+    await put(made, "says-old", says);
+    await put(made, "says-tried", says);
+    const { code, output } = await run(
+      made,
+      `update_because() { :; }; release_version=0.2.16; ${TRY}`,
+    );
+    expect(code).toBe(1);
+    expect(output).toContain("0.2.16's own proxy does not answer as the one that runs does");
+  });
+
+  it("takes the place of one that an earlier try left, and never of another's with its name", async () => {
+    const made = await installation();
+    await put(made, "there-already", `${INSTALLATION}|ekklesia-main|main\n`);
+    const own = await run(made, TRY);
+    expect(own.code, own.output).toBe(0);
+    expect((await calls(made))[0]).toBe("REMOVE another-one");
+    for (const labels of [
+      "||",
+      `${INSTALLATION}|ekklesia-other|main`,
+      "another|ekklesia-main|main",
+    ]) {
+      const foreign = await installation();
+      await put(foreign, "there-already", `${labels}\n`);
+      const { code, output } = await run(foreign, TRY);
+      expect(code).toBe(1);
+      expect(output).toContain(
+        "container another-one, which doesn't say that it is this installation's, has the name ekklesia-main-routing-tried. It was left as it is",
+      );
+      expect(await calls(foreign)).toEqual([]);
+      expect(await foreign.exists("there-already")).toBe(true);
+    }
   });
 
   it("isn't there where the proxy isn't the installation's, or serves nobody yet", async () => {
@@ -284,6 +335,7 @@ describe("the new release's proxy, once the update stays", () => {
     ["doesn't start", "fails-new", ""],
     ["doesn't answer as that one did", "says-new", BROKEN],
     ["says nothing", "says-new", ""],
+    ["doesn't answer at all", "says-new", DEAD],
   ])("gives it back when it %s, on the files that one read", async (_, file, content) => {
     const made = await installation();
     await put(made, file, content);
@@ -315,6 +367,35 @@ update_proxy_keep; update_replace_proxy`,
     expect(next.code, next.output).toBe(0);
     expect(await made.exists(kept)).toBe(false);
     expect(await made.read("etc/managed-proxy/Caddyfile")).toBe("newer\n");
+  });
+
+  it("gives it back when the tunnel's connector doesn't start, and the next one tries again", async () => {
+    const made = await installation();
+    await put(made, "services", "api\nrouting\ntunnel\ntunnel-gate\ntunnel-guard\npostgres\n");
+    await put(made, "fails-connector", "");
+    const { code, output } = await run(made, REPLACE, "tunnel");
+    expect(code, output).toBe(0);
+    expect(output).toContain("no such image");
+    expect(output).toContain("so that one is put back");
+    expect((await calls(made)).slice(1)).toEqual([
+      "UP api postgres",
+      `NEW ${WAIT} routing tunnel-gate tunnel-guard`,
+      "CONNECTOR --timeout 1",
+      `OLD ${WAIT} routing`,
+    ]);
+    expect(await made.read("runs")).toBe("old");
+    expect(await made.read("etc/managed-proxy/Caddyfile")).toBe("old\n");
+
+    await rm(path.join(made.work, "fails-connector"));
+    const next = await run(
+      made,
+      `mkdir -p "$(update_copy_directory)"; ${NOTE}; update_proxy_keep; recorded_upgrade() { echo 0.2.17; }; update_replace_proxy`,
+      "tunnel",
+    );
+    expect(next.code, next.output).toBe(0);
+    expect((await calls(made)).at(-1)).toBe("CONNECTOR --timeout 1");
+    expect(await made.read("runs")).toBe("new");
+    expect(await made.exists(kept)).toBe(false);
   });
 
   it("stays when nobody was answered before it either, if it runs", async () => {
