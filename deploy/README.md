@@ -2392,8 +2392,10 @@ fresh ones.
 through its steps keeps the answers it was given (in its answers file, or typed at a terminal) in
 `<ETC_ROOT>/<instance>/answers`, root's, mode `600`, beside the instance's name and roots. It leaves
 out the answers that hold for one run: `CONFIRM_MIGRATIONS`, `PRERELEASE`, `RELEASE`, a restore's,
-and the credential files a first run reads once (`BACKUP_SHARE_CREDENTIALS`, `TUNNEL_TOKEN_FILE`). A
-default is never kept, so the new release's defaults apply. No answer is a secret. An answers file
+and the credential files a first run reads once (`BACKUP_SHARE_CREDENTIALS`, `TUNNEL_TOKEN_FILE`).
+`PRERELEASE` is asked for again only by what may bring another release: a cancelled move and an in-place
+restore bring back the one that is installed. A default is never kept, so the new release's defaults
+apply. No answer is a secret. An answers file
 given with `--answers` goes over them: each answer in it takes the saved one's place, so give only
 what changes, with `INSTANCE`, `ETC_ROOT` and `STATE_ROOT` if they are not the defaults. An
 installation without saved answers (installed before they were kept) needs its whole answers file,
@@ -3535,6 +3537,15 @@ ADR 0102 §9).**
 - **It cannot migrate.** Its `migrations:apply` refuses the database and changes nothing.
 - **To recover,** roll forward: nothing is applied again, every check passes, and the name, logo, and
   sidebar choice are as they were. Or restore the backup taken in step 2.
+
+**Rolling back past the church's time zone (`core:0029_installation_time_zone`, ADR 0142).**
+- **What the previous image does.** It runs, reads and saves the church's name, seals, and verifies,
+  including the records this release wrote about the time zone. It leaves the time zone alone, and
+  modules go back to their own setting, if they have one.
+- **It cannot migrate.** Its `migrations:apply` refuses the database and changes nothing, and its Doctor
+  fails the migration plan for the same reason. Never run with Doctor failing.
+- **To recover,** roll forward: nothing is applied again, and the time zone is as it was. Or restore the
+  backup taken in step 2.
 
 **Rolling back past the administrative Account reads (ADR 0097 §16, task 19a).** It adds no
 migration, so the previous image runs and is ready.

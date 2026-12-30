@@ -29,6 +29,12 @@ export interface ServerPresenceTiming {
 
 const TIMING: ServerPresenceTiming = { lateMs: 120_000, retryMs: 1_500 };
 
+/** How long to wait before the server is tried once more: longer each time, up to half a minute, and not
+ * the same for every page, so that many of them don't all come at once. */
+export function retryDelayMs(tries: number, random: () => number = Math.random): number {
+  return Math.min(2_000 * 2 ** tries, 30_000) * (0.5 + random() / 2);
+}
+
 /** Public, and cheap: what the sign-in page reads too. */
 const PROBE_PATH = "/api/v1/installation/presentation";
 

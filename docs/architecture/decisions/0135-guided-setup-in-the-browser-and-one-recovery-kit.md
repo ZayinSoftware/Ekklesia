@@ -19,6 +19,9 @@
   - **Amended by [0161](0161-when-the-dashboard-may-have-a-public-address.md)
     (2026-12-29; §6), once it is built:** *Anywhere* adds a public address to the inside one, in three ways, and a church's
     own web server isn't one of them for now.
+  - **Amended by [0167](0167-changes-reach-the-backup-within-seconds.md) (2026-12-30), once it is
+    built:** the Dashboard also says up to when changes are backed up, and has *Back up now* (§9), and a restore
+    offers the newest point first (§10). The one recovery kit doesn't change.
 - Date: 2026-12-25
 - **Amends:**
   - [0102](0102-stage-2-5a-installation-and-operational-setup.md) **§3** (a terminal or an answers

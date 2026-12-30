@@ -198,6 +198,8 @@ async function applyCoreMigrations(url: string): Promise<void> {
       "core:0025_installation_identity_branding",
       "core:0026_security_audit_mail_applied",
       "core:0027_password_reset_stored_hashed",
+      "core:0028_encryption_keys",
+      "core:0029_installation_time_zone",
     ]);
     await applyModuleMigrations({
       aggregate,
@@ -262,6 +264,8 @@ describe.sequential("live Core authorization store", () => {
       "ekklesia_core_device",
       "ekklesia_core_device_pairing_request",
       "ekklesia_core_device_permission",
+      // Platform encryption (ADR 0081, migration 0028).
+      "ekklesia_core_encryption_setup",
       "ekklesia_core_event",
       "ekklesia_core_event_consumer",
       "ekklesia_core_event_deferred_stream",
@@ -274,6 +278,7 @@ describe.sequential("live Core authorization store", () => {
       // The church's name and branding, one row each (ADR 0102 §9, migration 0025).
       "ekklesia_core_installation_branding",
       "ekklesia_core_installation_identity",
+      "ekklesia_core_key",
       "ekklesia_core_migrations",
       "ekklesia_core_module_configuration",
       // The module inventory the audit's module records compare with (ADR 0086, task 13).

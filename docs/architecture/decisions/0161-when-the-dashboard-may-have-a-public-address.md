@@ -133,6 +133,10 @@ public address needs it all the time, and not only on the day it opens. One bad 
 | A check finds the backups damaged, or the last try to restore one failed and none has worked since. The place was removed, or replaced and has no good backup yet. No confirmed recovery kit belongs to them | Closes at once |
 | Doctor can't tell, for example because what the backup reports is missing or can't be read | Closes: not known counts as no |
 
+**Only the nightly backup counts here** (0102 §11), with its own check. The copy of changes that ADR
+[0167](0167-changes-reach-the-backup-within-seconds.md) adds beside it neither opens the address nor closes it
+(0167 §13).
+
 **What applies later** changes with the platform owner. When 0077's administrators take the owner's place
 (task 27b), the condition about two-step sign-in is about every administrator, and the one about a single Account
 ends. What a staff Account needs for a public address is decided before the release that brings that, not here.

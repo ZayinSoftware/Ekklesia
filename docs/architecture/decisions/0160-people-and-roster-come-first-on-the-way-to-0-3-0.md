@@ -6,6 +6,8 @@
 - Amended by [0161](0161-when-the-dashboard-may-have-a-public-address.md) (2026-12-29): how the conditions of
   §3 are checked, and up to 72 hours to update, in one case, before the public address closes. The refusal
   and the exception in §3 end with the release that has it.
+- Amended by [0167](0167-changes-reach-the-backup-within-seconds.md) (2026-12-30): four releases get a part of the
+  continuous copy, and one condition more comes before real people's information goes in (§11 there).
 - Date: 2026-12-28
 - Amends:
   - [0106](0106-dependencies-decide-order-not-a-pull-request-limit.md), rule 9, and

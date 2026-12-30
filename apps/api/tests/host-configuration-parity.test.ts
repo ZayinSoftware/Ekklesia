@@ -166,6 +166,13 @@ describe("host configuration parity between startApi and Doctor", () => {
     );
   });
 
+  it("hands the API the same root key directory Doctor and the root key command read", () => {
+    expect(readConfigFromEnvironment(environment()).encryptionKeyDirectory).toBeUndefined();
+    const env = environment({ EKKLESIA_ENCRYPTION_KEY_DIR: "/var/lib/ekklesia/keys" });
+    expect(readConfigFromEnvironment(env).encryptionKeyDirectory).toBe("/var/lib/ekklesia/keys");
+    expect(loadHostConfiguration(env).encryptionKeyDirectory).toBe("/var/lib/ekklesia/keys");
+  });
+
   it("hands the API the same modules directory Doctor and the operator commands read", () => {
     expect(readConfigFromEnvironment(environment()).modulesDirectory).toBeUndefined();
     const env = environment({ EKKLESIA_MODULES_DIR: "/var/lib/ekklesia/modules" });

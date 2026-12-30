@@ -1,6 +1,6 @@
 /**
- * The church's name and the installation's branding (ADR 0102 §9, ADR 0046): their rules, their
- * checks, and their store.
+ * The church's name, the installation's branding (ADR 0102 §9, ADR 0046), and the church's time zone
+ * (ADR 0142): their rules, their checks, and their store.
  */
 export {
   createInstallationDrizzleView,
@@ -55,10 +55,13 @@ export {
   type InstallationStore,
   InstallationStoreError,
   type InstallationStoreErrorCode,
+  type InstallationTimeZone,
   isInstallationSidebar,
   type RemoveInstallationLogoInput,
   readInstallationName,
   type SetInstallationLogoInput,
   type SetInstallationNameInput,
   type SetInstallationSidebarInput,
+  type SetInstallationTimeZoneInput,
 } from "./store.js";
+export { INSTALLATION_TIME_ZONE_MAX_LENGTH, isInstallationTimeZone } from "./time-zone.js";
