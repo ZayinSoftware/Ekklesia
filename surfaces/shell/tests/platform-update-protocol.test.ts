@@ -104,13 +104,20 @@ describe("what there is", () => {
       running: { ...READY.running, step: "polishing" },
     };
     expect(parsePlatformUpdate(newer)).toEqual({ ...newer, offer: READ.offer });
-    // So is what a module's newer version can do.
-    const unknown = { ...UPDATE, newAccess: [{ kind: "telephone", numbers: 2 }], icon: undefined };
-    const { icon: _icon, ...plain } = unknown;
-    expect(
-      parsePlatformUpdate({ ...READY, offer: { ...READY.offer, updates: [plain] } }).offer
-        ?.updates[0],
-    ).toEqual({ ...unknown, newAccess: [{ kind: "other" }] });
+  });
+
+  it("offers nothing that asks for what the Dashboard has no words for", () => {
+    const asksFor =
+      (...newAccess: readonly object[]) =>
+      () =>
+        parsePlatformUpdate({
+          ...READY,
+          offer: { ...READY.offer, updates: [{ ...UPDATE, newAccess }] },
+        });
+    expect(asksFor({ kind: "names" })().offer?.updates[0]?.newAccess).toEqual([{ kind: "names" }]);
+    expect(asksFor({ kind: "names" }, { kind: "telephone", numbers: 2 })).toThrow();
+    // Nor what says more of a kind than is known.
+    expect(asksFor({ kind: "names", of: "everyone" })).toThrow();
   });
 
   it("is nothing at all when any of it isn't what the server says", () => {

@@ -321,10 +321,7 @@ describe("what there is", () => {
           icon: "calendar",
           id: "calendar",
           name: "The calendar",
-          newAccess: [
-            { kind: "module", module: "signage", name: "Signage", required: false },
-            { kind: "other" },
-          ],
+          newAccess: [{ kind: "module", module: "signage", name: "Signage", required: false }],
           repository: "https://github.com/example-org/calendar",
           sha256: expect.stringMatching(/^[0-9a-f]{64}$/u),
           version: "0.2.0",

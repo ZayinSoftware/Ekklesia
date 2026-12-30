@@ -1,12 +1,8 @@
 import type { EkklesiaStatusTone } from "@ekklesia/ui";
-import type {
-  NewAccess,
-  PastPlatformUpdate,
-  PlatformUpdateView,
-} from "../platform-update-protocol.js";
+import type { PastPlatformUpdate, PlatformUpdateView } from "../platform-update-protocol.js";
 import type { NamedModule } from "../protocol-values.js";
 import { calendarDate } from "./display-time.js";
-import { accessLine, daysAgo, NEEDS_HELP, timeOfDay, together } from "./module-installer-copy.js";
+import { daysAgo, NEEDS_HELP, timeOfDay, together } from "./module-installer-copy.js";
 import type { ShellIconName } from "./shell-icons.js";
 import { placeOf } from "./time-zones.js";
 import { clocksDiffer, isTonight, timeThere } from "./tonight.js";
@@ -78,10 +74,6 @@ const doesNotWork = (modules: readonly NamedModule[]): string =>
 /** Which modules have no version for it. */
 export const notYet = (modules: readonly NamedModule[], version: string): string =>
   `${doesNotWork(modules)} ${version} yet.`;
-
-/** What a module's new version can do that it couldn't. */
-export const newAccessLine = (access: NewAccess): string =>
-  access.kind === "other" ? "Do something it couldn’t before" : accessLine(access).text;
 
 /** Until when they are off. */
 export const offUntil = (modules: readonly NamedModule[]): string =>

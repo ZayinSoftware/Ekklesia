@@ -287,7 +287,6 @@ describe("with the modules", () => {
           newAccess: [
             { kind: "names" },
             { kind: "module", module: "calendar", name: "Calendar", required: false },
-            { kind: "other" },
           ],
           repository: "https://github.com/example-org/signage",
           sha256: "5".repeat(64),
@@ -318,9 +317,7 @@ describe("with the modules", () => {
     expect(platform?.textContent).toContain("Version 0.2.16");
     expect(modules.map((module) => module.textContent)).toEqual([
       expect.stringContaining("Calendar 0.2.0"),
-      expect.stringMatching(
-        /^Signage 0\.5\.0.*NewRead people’s names.*NewWork with Calendar.*NewDo something it couldn’t before$/u,
-      ),
+      expect.stringMatching(/^Signage 0\.5\.0.*NewRead people’s names.*NewWork with Calendar$/u),
     ]);
     expect(modules[1]?.querySelector("a")?.getAttribute("href")).toBe(
       "https://github.com/example-org/signage/releases/tag/v0.5.0",

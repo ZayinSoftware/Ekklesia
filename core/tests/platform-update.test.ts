@@ -88,9 +88,7 @@ describe("what the server tells of updating the platform", () => {
         key !== "to" || value?.module === undefined
           ? value
           : {
-              access: value.module.access.map((access: { kind: string }) =>
-                access.kind === "telephone" ? { kind: "other" } : access,
-              ),
+              access: value.module.access,
               icon: value.module.icon,
               name: value.module.name,
               repository: value.repository,
@@ -208,18 +206,14 @@ describe("what the server tells of updating the platform", () => {
     };
   };
 
-  it("takes from a module's newer version what it knows, and hides nothing that it doesn't", async () => {
+  it("takes from a module's newer version what it knows", async () => {
     const { module, read } = await withModules();
     expect(module).toMatchObject({ change: "update", id: "calendar", version: "0.1.0" });
     const to = (change: object) =>
       read({ to: { ...module.to, ...change } })?.offer?.offer.modules[0]?.to;
     const said = to({});
     expect(said).toEqual({
-      access: [
-        { kind: "files" },
-        { kind: "module", module: "signage", required: false },
-        { kind: "other" },
-      ],
+      access: [{ kind: "files" }, { kind: "module", module: "signage", required: false }],
       icon: "calendar",
       name: "The calendar",
       repository: "https://github.com/example-org/calendar",
@@ -236,6 +230,9 @@ describe("what the server tells of updating the platform", () => {
       { module: { ...module.to.module, name: "" } },
       { module: { ...module.to.module, version: "newest" } },
       { module: { ...module.to.module, access: [{ module: "signage" }] } },
+      // Nor is there an offer of what nobody could be told: an unknown kind, or more of a known one.
+      { module: { ...module.to.module, access: [{ kind: "telephone", numbers: 2 }] } },
+      { module: { ...module.to.module, access: [{ kind: "names", of: "everyone" }] } },
       { module: undefined },
       { repository: "http://example.org/calendar" },
       { sha256: "5" },

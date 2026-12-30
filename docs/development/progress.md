@@ -1088,7 +1088,7 @@ version that the new release accepts together with it, with one backup, one tria
 --with-modules` does so at a terminal. No module stands in the way of an update: the page advises to wait for one that has
 no version yet, and an owner can go without it until it has one, with everything it keeps. A module that fits and doesn't
 start with the new release, or whose migration fails there, is named, and that version isn't tried with that release
-again. An optional dependency on a version that doesn't fit only turns that link off, where it refused the whole set
+again. A version that asks for something the installed release has no words for isn't brought along. An optional dependency on a version that doesn't fit only turns that link off, where it refused the whole set
 before ([The modules in an update](../../deploy/README.md#the-modules-in-an-update)).
 
 ## Stage 2: accounts, access, and data protection

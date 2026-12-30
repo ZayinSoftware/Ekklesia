@@ -49,11 +49,8 @@ export interface UpdatedAlong extends NamedModule {
   readonly repository: string;
   readonly sha256: string;
   /** What it can do that it couldn't. */
-  readonly newAccess: readonly NewAccess[];
+  readonly newAccess: readonly ModuleAccess[];
 }
-
-/** `other`: something this version of the Dashboard has no words for. */
-export type NewAccess = ModuleAccess | { readonly kind: "other" };
 
 export interface LeftOutModule extends NamedModule {
   /** Whether it shows its own page on screens. */
@@ -136,8 +133,6 @@ function offered(given: Record<string, unknown>): OfferedPlatformUpdate {
   };
 }
 
-const KNOWN = ["accounts", "files", "module", "names", "screens", "sign-up"];
-
 function parseUpdated(value: unknown): UpdatedAlong {
   const { icon, ...given } = value as Record<string, unknown>;
   const module = exact(given, ["id", "name", "newAccess", "repository", "sha256", "version"]);
@@ -145,10 +140,8 @@ function parseUpdated(value: unknown): UpdatedAlong {
     icon: icon === undefined ? undefined : text(icon),
     id: text(module.id),
     name: text(module.name),
-    newAccess: list((entry): NewAccess => {
-      const kind = text((entry as { readonly kind?: unknown } | null)?.kind);
-      return KNOWN.includes(kind) ? parseAccess(entry) : Object.freeze({ kind: "other" });
-    }, module.newAccess),
+    // Nobody can approve what there are no words for, so with it none of this is read.
+    newAccess: list(parseAccess, module.newAccess),
     repository: webAddress(module.repository),
     sha256: text(module.sha256),
     version: text(module.version),

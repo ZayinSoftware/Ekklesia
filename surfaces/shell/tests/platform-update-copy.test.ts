@@ -3,7 +3,6 @@ import {
   aboutMinutes,
   ago,
   askProblem,
-  newAccessLine,
   nightLine,
   nothingLost,
   notYet,
@@ -279,11 +278,6 @@ describe("words about the modules", () => {
       "Nothing in it is lost.",
       "Nothing in them is lost.",
     ]);
-  });
-
-  it("have some for what a newer version can do that this one knows nothing of", () => {
-    expect(newAccessLine({ kind: "other" })).toBe("Do something it couldn’t before");
-    expect(newAccessLine({ kind: "names" })).toBe("Read people’s names");
   });
 
   it("say that there is no way back, to one version or to several", () => {

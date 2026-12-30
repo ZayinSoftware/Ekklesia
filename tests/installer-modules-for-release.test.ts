@@ -1,4 +1,4 @@
-import { mkdir, readdir } from "node:fs/promises";
+import { mkdir, readdir, readFile } from "node:fs/promises";
 import { afterAll, describe, expect, it } from "vitest";
 import { removeScratch } from "./backup-test-support.js";
 import {
@@ -25,7 +25,7 @@ const NEXT = "ekklesia-main-upgrade";
 const NEXT_REVISION = "9c0d1e2f3a4b9c0d1e2f3a4b9c0d1e2f3a4b9c0d";
 const KEPT = "state/update-offer/modules";
 /** The release in hand, as the update names it. */
-const FOR = `modules_for "$state_directory/update-offer/modules" "$WORK/next" ${NEXT_REVISION} ${NEXT}`;
+const FOR = `release_work="$WORK/release-work"; mkdir -p -- "$release_work"; modules_for "$state_directory/update-offer/modules" "$WORK/next" ${NEXT_REVISION} ${NEXT}`;
 
 const newer = (
   module: FakeModule,
@@ -226,10 +226,100 @@ describe("which version of each module goes with another release", () => {
     await run(host, `modules_unfit[${JSON.stringify(unfit)}]=1`, "modules_look", "modules_fit");
     expect(await fit(host)).toEqual(expected);
     // That is about one release alone.
-    await run(host, `modules_unfit[${JSON.stringify(unfit)}]=1`, FOR, "modules_fit");
+    await run(
+      host,
+      `modules_unfit[${JSON.stringify(unfit)}]=1`,
+      FOR,
+      "modules_look",
+      "modules_fit",
+    );
     expect(await fit(host)).toEqual([
       releases.length === 0 ? "signage keep" : "signage update 0.5.0",
     ]);
+  });
+
+  it("looks further back than the versions that are known not to work with it, however many there are", async () => {
+    // One more than are read, and all but the oldest known not to work.
+    const versions = Array.from({ length: 21 }, (_, index) => `0.5.${index}`);
+    const known = versions.slice(1).map((version) => `modules_unfit["signage ${version}"]=1`);
+    for (const installed of [SIGNAGE, old(SIGNAGE)]) {
+      const host = await installedWith(
+        [installed],
+        versions.map((version) => newer(SIGNAGE, version)),
+      );
+      const output = await run(host, ...known, "modules_look", "modules_fit");
+      expect(await fit(host)).toEqual(["signage update 0.5.0"]);
+      // Nothing of the others is asked for.
+      expect(output).toContain("Module signage 0.5.0 was verified");
+      expect(output).not.toMatch(/signage 0\.5\.(?!0 )/u);
+    }
+  });
+
+  it("takes the kept version for one that is known not to work, once it is", async () => {
+    const host = await installedWith(
+      [old(SIGNAGE)],
+      [newer(SIGNAGE, "0.5.0"), newer(SIGNAGE, "0.6.0")],
+    );
+    await run(host, "modules_look", "modules_fit");
+    expect(await fit(host)).toEqual(["signage update 0.6.0"]);
+    await run(host, 'modules_unfit["signage 0.6.0"]=1', "modules_look", "modules_fit");
+    expect(await fit(host)).toEqual(["signage update 0.5.0"]);
+  });
+
+  describe("what a version asks for", () => {
+    const asking = (version: string, ...access: readonly object[]) =>
+      newer(SIGNAGE, version, { says: { access } });
+    const FILES = { kind: "files" };
+
+    it("is something the Dashboard has words for, or the one before it comes along", async () => {
+      for (const unknown of [
+        { kind: "telephone", numbers: 2 },
+        // More of a kind than is known.
+        { kind: "names", of: "everyone" },
+        { kind: "module", module: "calendar", required: "sometimes" },
+      ]) {
+        const releases = [asking("0.5.0", FILES), asking("0.6.0", FILES, unknown)];
+        const host = await installedWith([SIGNAGE], releases);
+        const output = await run(host, "modules_look", "modules_fit");
+        expect(await fit(host), JSON.stringify(unknown)).toEqual(["signage update 0.5.0"]);
+        expect(output).toContain(
+          "module signage 0.6.0 asks for something that this release can't put into words",
+        );
+      }
+    });
+
+    it("never stops the platform: the module stays as it is, or waits for its own update", async () => {
+      for (const [installed, expected] of [
+        [SIGNAGE, "signage keep"],
+        [old(SIGNAGE), "signage out platform"],
+      ] as const) {
+        const host = await installedWith([installed], [asking("0.5.0", { kind: "telephone" })]);
+        await run(host, "modules_look", "modules_fit");
+        expect(await fit(host)).toEqual([expected]);
+      }
+    });
+
+    it("may be every kind that Core reads, in its own form", async () => {
+      // The other side of core/tests/module-offer.test.ts.
+      const known = new URL("../core/tests/fixtures/platform-update/access.jsonl", import.meta.url);
+      const every: readonly object[] = (await readFile(known, "utf8"))
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line));
+      expect(every.length).toBeGreaterThan(5);
+      for (const access of [[], every, ...every.map((one) => [one])]) {
+        const host = await installedWith([SIGNAGE], [asking("0.5.0", ...access)]);
+        await run(host, "modules_look", "modules_fit");
+        expect(await fit(host), JSON.stringify(access)).toEqual(["signage update 0.5.0"]);
+      }
+      // What it calls itself is no access.
+      const host = await installedWith(
+        [SIGNAGE],
+        [newer(SIGNAGE, "0.5.0", { says: { access: [{ kind: "x" }], name: ',"access":[],' } })],
+      );
+      await run(host, "modules_look", "modules_fit");
+      expect(await fit(host)).toEqual(["signage keep"]);
+    });
   });
 
   it("goes by the new release's own catalog", async () => {

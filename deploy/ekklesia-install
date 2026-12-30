@@ -30108,14 +30108,20 @@ update_history_settle() {
 # modules: their versions aren't tried with it again (`unfit`), so it is another update that is got ready next, and
 # each version of a module can have the platform away once.
 update_over() {
-  local to unfit names="" kept=""
+  local to unfit names="" kept="" release module
   to="$(recorded_upgrade to)"
+  # Of another release's trials nothing is forgotten, however this one ended, until that release can't be updated to
+  # any more: it is the installed one, or an older one.
+  [[ ! -f "$(update_offer_file unfit)" ]] || while read -r release module; do
+    [[ -n "$module" ]] || continue
+    [[ "$1" != undone && "$(version_order "$release" "$to")" != 1 ]] || kept+="${release} ${module}"$'\n'
+  done <"$(update_offer_file unfit)"
   if [[ "$1" == undone ]]; then
-    kept="$(TO="$to" awk '$1 == ENVIRON["TO"]' "$(update_offer_file unfit)" 2>/dev/null)" || true
     unfit="$(recorded_upgrade unfit | xargs -r -n 2)"
     names="$(awk '{ print $1 }' <<<"$unfit" | paste -sd ' ' -)"
-    [[ -z "$unfit" ]] || kept="$(printf '%s\n' "$kept" "$(sed "s/^/${to} /" <<<"$unfit")" | sed '/^$/d' | sort -u)"
+    [[ -z "$unfit" ]] || kept+="$(sed "s/^/${to} /" <<<"$unfit")"
   fi
+  kept="$(sed '/^$/d' <<<"$kept" | sort -u)"
   update_plan_lock
   update_end "$(recorded_upgrade plan)" "$1" "$to" "${2-}"
   update_last "$(recorded_upgrade plan)" "$to" "$1" "${2-}" "" "$names"
@@ -31631,18 +31637,33 @@ newest_module_versions() {
   done
 }
 
+# module_access_known <description>: whether the Dashboard has words for all that the module asks for. A newer
+# release's image may name kinds of access that came after this one (ModuleAccess in Core's module-offer.ts), or say
+# more of one that is known. Only these forms, exactly, can be approved (ADR 0143 §9).
+module_access_known() {
+  local plain='\{"kind":"(files|names|accounts|sign-up|screens)"\}' other access
+  other="\\{\"kind\":\"module\",\"module\":\"${MODULE_ID_WORDS}\",\"required\":(true|false)\\}"
+  access="(${plain}|${other})"
+  [[ "$1" =~ ,\"access\":\[(${access}(,${access})*)?\], ]]
+}
+
 # module_fetch <module> <repository>: the module's newest release that suits, verified and kept with
 # what its package says of itself; and, when none does, what introduces the newest, and whether it needs a
 # newer platform (`later.json`) or was made for older ones (`older.json`). Dies when it cannot be said, and
-# what was kept stays.
+# what was kept stays. A version that is known not to work with the release (modules_unfit) is none of them, and
+# none of the few that are read and tried either: the next one is.
 module_fetch() {
   local id="$1" repository="$2" kept next installed versions version target file status output identity prerelease other="" needs tried=0
+  local listed=""
   kept="$(module_offers_directory)/${id}"
   next="$(module_offers_directory)/.${id}.next"
   installed="$(installed_module_version "$id")"
   versions="$(release_versions "$repository" "$module_ca_file")" ||
     die "module ${id}'s releases could not be listed over verified HTTPS."
-  versions="$(newest_module_versions "$versions" "$installed")"
+  while IFS= read -r version; do
+    [[ -z "$version" || -n "${modules_unfit["$id $version"]-}" ]] || listed+="${version}"$'\n'
+  done <<<"$versions"
+  versions="$(newest_module_versions "$listed" "$installed")"
   for version in $versions; do
     ((tried < MODULE_RELEASES_TRIED)) || break
     status=3
@@ -31691,6 +31712,11 @@ module_fetch() {
       [[ -z "$other" ]] || continue
       other="$(sed -n 's/^module=//p' <<<"$output")"
       needs="$(sed -n 's/^needs=//p' <<<"$output")"
+      continue
+    fi
+    # What another release says of it is shown by this one.
+    if [[ -n "$modules_revision" ]] && ! module_access_known "$(sed -n 's/^module=//p' <<<"$output")"; then
+      note "module ${id} ${version} asks for something that this release can't put into words, so nobody could approve it here; once the platform is updated, it can be."
       continue
     fi
     # Module storage is root's, and readable by the API's user: this is what is put there.

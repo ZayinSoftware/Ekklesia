@@ -2595,9 +2595,14 @@ sudo /path/to/its/checkout/deploy/ekklesia-install upgrade --plan --with-modules
 
 **When a module fits and still doesn't work with the new release,** because it doesn't start or its migration fails, the
 update is undone, and the command, its log and the page name the module. `update-offer/unfit` keeps which version didn't work with
-which release. With `--with-modules`, and from the Dashboard, that version isn't tried with that release again: another
-version of the module is, or the update goes without it. Without the option, `upgrade` tries every module as it is
-once more. A module that never finishes starting isn't named by anything: remove it, and update again.
+which release, for each release until the installation has it or a newer one. With `--with-modules`, and from the Dashboard,
+that version isn't tried with that release again: its next newest one is, or the one that is installed, or the update goes
+without the module. Without the option, `upgrade` tries every module as it is once more. A module that never finishes
+starting isn't named by anything: remove it, and update again.
+
+**What a module's new version asks for** (ADR 0143 §9) is shown before an owner approves it, in the installed release's own
+words. A version that asks for something that came with a newer release has none there, so it isn't brought along: an older
+one is, or the module stays as it is, or it waits for its own update, which the new release can put into words.
 
 ##### The waiting page
 

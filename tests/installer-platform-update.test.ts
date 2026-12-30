@@ -1,4 +1,4 @@
-import { mkdir, readdir, readFile, rm, utimes, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rename, rm, utimes, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { removeScratch, repositoryRoot } from "./backup-test-support.js";
@@ -444,16 +444,12 @@ describe("the modules, with an update (ADR 0176)", () => {
   const PLATFORM = `core:0043_more@${digest("7")}`;
   /** One that the new release doesn't run as it is. */
   const old = (module: FakeModule): FakeModule => ({ ...module, refusedBy: [NEXT] });
-  /** Its next version, which says of itself what the new release's image understands, and more than this one's does. */
+  /** Its next version, which says of itself what the new release's image understands. */
   const next = (module: FakeModule, version: string, more: Partial<FakeModule> = {}) => ({
     ...module,
     refusedBy: [],
     says: {
-      access: [
-        { kind: "files" },
-        { kind: "module", module: "signage", required: false },
-        { kind: "telephone", numbers: 2 },
-      ],
+      access: [{ kind: "files" }, { kind: "module", module: "signage", required: false }],
       icon: "calendar",
       name: `The ${module.id}`,
     },
@@ -763,7 +759,7 @@ describe("the modules, with an update (ADR 0176)", () => {
       expect(state.only).toBeNull();
     });
 
-    it("goes without it when neither works, and knows each until another release is tried", async () => {
+    it("goes without it when neither works, and tries each with another release", async () => {
       const host = await hostWith([SIGNAGE, CALENDAR], [NEWER]);
       await undoneOver(host, "calendar 0.2.0");
       const { state } = await undoneOver(host, "calendar 0.1.0");
@@ -774,6 +770,85 @@ describe("the modules, with an update (ADR 0176)", () => {
         "calendar update 0.2.0",
         "signage keep",
       ]);
+    });
+
+    it("offers an older version that isn't tried yet before it goes without", async () => {
+      const host = await hostWith(
+        [SIGNAGE, old(CALENDAR)],
+        [next(CALENDAR, "0.1.5"), next(CALENDAR, "0.2.0")],
+      );
+      const { state } = await undoneOver(host, "calendar 0.2.0");
+      expect(becomes(state.offer)).toEqual(["calendar update 0.1.5", "signage keep"]);
+    });
+
+    it("forgets nothing about a release while another one is tried, until the installation is past it", async () => {
+      const LATER = "0.2.17";
+      const host = await hostWith([SIGNAGE, CALENDAR], [NEWER]);
+      await undoneOver(host, "calendar 0.2.0");
+      const offeredNow = async () => {
+        await host.prepare();
+        return becomes((await host.state()).offer);
+      };
+      // Another release, and what didn't work with that one.
+      await host.release(LATER);
+      expect(await offeredNow()).toEqual(["calendar update 0.2.0", "signage keep"]);
+      await host.modules.write("unfit", "signage 0.4.0\n");
+      await updated(host, (await host.state()).offer?.digest ?? "");
+      await host.planned();
+      expect(await offeredNow()).toEqual(["calendar update 0.2.0", "signage without"]);
+      expect(await host.state()).toMatchObject({ last: { result: "undone" }, version: LATER });
+      // It is withdrawn: the one before it is the newest again.
+      await rename(host.modules.path(`platform/${LATER}`), host.modules.path("withdrawn"));
+      expect(await offeredNow()).toEqual(["calendar keep", "signage keep"]);
+      expect(await host.modules.installation.lines("state/update-offer/unfit")).toEqual([
+        `${TO} calendar 0.2.0`,
+        `${LATER} signage 0.4.0`,
+      ]);
+      // One that ends otherwise, over nothing that can be named, forgets nothing either.
+      await rm(host.modules.path("unfit"));
+      await updated(host, await host.offered());
+      await host.planned();
+      expect(await host.modules.installation.lines("state/update-offer/unfit")).toHaveLength(2);
+      await rename(host.modules.path("withdrawn"), host.modules.path(`platform/${LATER}`));
+      expect(await offeredNow()).toEqual(["calendar update 0.2.0", "signage without"]);
+      // Installed, neither it nor an older one is updated to again. Newer ones are.
+      await host.modules.write(
+        "state/update-offer/unfit",
+        `${TO} calendar 0.2.0\n${LATER} signage 0.4.0\n0.2.18 signage 0.4.0\n`,
+      );
+      const { code, output } = await host.run(
+        `printf 'way=trial\\nto=${TO}\\nstep=decided\\n' >"$(upgrade_journal_file)"; update_over installed`,
+      );
+      expect(code, output).toBe(0);
+      expect(await host.modules.installation.lines("state/update-offer/unfit")).toEqual([
+        "0.2.17 signage 0.4.0",
+        "0.2.18 signage 0.4.0",
+      ]);
+    });
+
+    it("begins nothing by itself: the next one is another offer, which an owner approves", async () => {
+      const host = await hostWith([SIGNAGE, CALENDAR], [NEWER]);
+      await host.modules.write("ends", "undone");
+      await host.modules.write("unfit", "calendar 0.2.0\n");
+      const first = await host.ready();
+      await updated(host, first);
+      await host.planned();
+      const began = async () =>
+        (await host.calls()).filter((call) => call.startsWith("BEGAN")).length;
+      expect(await began()).toBe(1);
+      // Got ready at once, and neither planned nor made, whatever starts the planned one's unit.
+      await host.prepare();
+      expect(await host.state()).toMatchObject({ plan: null, state: "ready" });
+      await host.planned();
+      expect(await began()).toBe(1);
+      // What was approved before doesn't approve this one, nor the first one again.
+      expect(await host.offered()).not.toBe(first);
+      const again = await host.ask("platform-now", first, "at-once");
+      await host.serve();
+      expect(await host.told(again)).toMatchObject({ reason: "OFFER_CHANGED", state: "failed" });
+      await host.planned();
+      expect(await began()).toBe(1);
+      expect((await host.state()).plan).toBeNull();
     });
 
     it("tries every module as it is once more at a terminal, and says what --with-modules has instead", async () => {

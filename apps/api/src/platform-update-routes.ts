@@ -10,7 +10,6 @@ import type { EkklesiaIdentityRuntime } from "@ekklesia/core/identity";
 import type { DiscoveredModule } from "@ekklesia/core/modules";
 import {
   newPlatformUpdateRequestId,
-  type OfferedAccess,
   type OfferedModule,
   type OfferedPlatformUpdate,
   PLATFORM_UPDATE_AHEAD_MS,
@@ -58,14 +57,11 @@ interface OfferedView {
   readonly seconds: number;
 }
 
-/** What a module can do, as with modules (`ModuleAccessView`), or something this version has no words for. */
-type OfferedAccessView = ModuleAccessView | Extract<OfferedAccess, { readonly kind: "other" }>;
-
 export interface UpdatedAlongView
   extends Pick<OfferedModule, "icon" | "name" | "repository" | "sha256" | "version"> {
   readonly id: string;
   /** What it can do that it couldn't. */
-  readonly newAccess: readonly OfferedAccessView[];
+  readonly newAccess: readonly ModuleAccessView[];
 }
 
 export interface LeftOutView {
@@ -226,7 +222,7 @@ export function createPlatformUpdateRoutes(options: CreatePlatformUpdateRoutesOp
     return {
       ...(to.icon === undefined ? {} : { icon: to.icon }),
       newAccess: to.access
-        .filter((access) => access.kind === "other" || isNew(access))
+        .filter(isNew)
         .map((access) =>
           access.kind === "module" ? { ...access, name: nameOf(access.module) } : access,
         ),

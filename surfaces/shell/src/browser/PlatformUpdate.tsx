@@ -4,11 +4,10 @@ import type { PlatformUpdateOffer, PlatformUpdateView } from "../platform-update
 import { PillChoiceGroup } from "./choice-group.js";
 import { Details, Note, WhatsNew } from "./ModuleChangeDialog.js";
 import { ModuleIcon } from "./module-icon.js";
-import { lookLine, together } from "./module-installer-copy.js";
+import { accessLine, lookLine, together } from "./module-installer-copy.js";
 import {
   askProblem,
   awayFor,
-  newAccessLine,
   nightLine,
   nothingLost,
   notYet,
@@ -121,7 +120,7 @@ function Everything(props: {
           {module.newAccess.map((access) => (
             <small key={access.kind === "module" ? access.id : access.kind}>
               <Badge tone="warning">New</Badge>
-              {newAccessLine(access)}
+              {accessLine(access).text}
             </small>
           ))}
         </li>

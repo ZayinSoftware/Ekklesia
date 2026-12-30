@@ -18,7 +18,7 @@ import {
   version,
   words,
 } from "../host/told-document.js";
-import type { ModuleAccess } from "../modules/module-offer.js";
+import { type ModuleAccess, readAccess } from "../modules/module-offer.js";
 
 /**
  * What this server found when it looked for a newer version of the platform, what it prepared, and what it
@@ -32,7 +32,8 @@ import type { ModuleAccess } from "../modules/module-offer.js";
  * makes the offer again, and starts only when it is still that one.
  *
  * **Strict,** as what is told of modules is. Nothing here holds a path, a log, or a cause. Only what a module's
- * newer version says of itself is read less strictly (`OfferedModule`): the new release wrote that.
+ * newer version says of itself is read less strictly (`OfferedModule`), but for what it asks for: the new release
+ * wrote that.
  */
 export const PLATFORM_UPDATE_FORMAT = 1;
 export const PLATFORM_UPDATE_MAX_BYTES = 256 * 1024;
@@ -132,14 +133,12 @@ export interface PlatformRelease {
   readonly manifest: string;
 }
 
-/** What a module's newer version can do: a kind of `ModuleAccess`, or one that this version of the platform has no
- * words for, `other`. */
-export type OfferedAccess = ModuleAccess | { readonly kind: "other" };
-
 /**
  * The version of an installed module that comes along. The **new** release's image described it, in its own format of
  * a module's offer (`ModuleOffer`), which may say more than this release's. So what isn't known here isn't refused:
- * that would hide the whole update. It is left out, and an access of an unknown kind is told as one.
+ * that would hide the whole update. It is left out. Only what the module asks for (`access`) is read strictly, for
+ * nobody can approve what the Dashboard has no words for: the installer takes no version along that asks for more than
+ * this release knows, so there is none here.
  */
 export interface OfferedModule {
   readonly name: string;
@@ -148,7 +147,7 @@ export interface OfferedModule {
   /** Where its releases are, a web address. */
   readonly repository: string;
   readonly sha256: string;
-  readonly access: readonly OfferedAccess[];
+  readonly access: readonly ModuleAccess[];
 }
 
 /**
@@ -357,22 +356,6 @@ function fields(value: unknown): Readonly<Record<string, unknown>> {
     ? (value as Readonly<Record<string, unknown>>)
     : unreadable();
 }
-
-const readAccess: Read<OfferedAccess> = (value) => {
-  const { kind, module, required } = fields(value);
-  switch (kind) {
-    case "files":
-    case "names":
-    case "accounts":
-    case "sign-up":
-    case "screens":
-      return { kind };
-    case "module":
-      return { kind, module: moduleId(module), required: flag(required) };
-    default:
-      return typeof kind === "string" ? { kind: "other" } : unreadable();
-  }
-};
 
 const readOffered: Read<OfferedModule & { readonly id: string }> = (value) => {
   const given = fields(value);
