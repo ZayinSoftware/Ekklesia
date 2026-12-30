@@ -84,6 +84,11 @@ and certificates.
 
 In each of them the last thing before the application is Ekklesia's, so Ekklesia can close it by itself.
 
+**Through Cloudflare, the web address is one level below the church's domain,** such as `ekklesia.example.org`.
+The certificate that comes with every Cloudflare account covers nothing deeper, and the one that does costs
+extra. Setup says so as soon as a deeper name is typed, before it makes anything, and goes on only if the
+account has a certificate for it.
+
 **A church's own web server or another proxy can't make it public for now.** Whether that closes, and whether it
 tells the truth about who a visitor is, depends on a program that Ekklesia doesn't run. It stays possible for the
 church's own network (0104 §12, §13). When a church needs it for a public address, that is a decision of its own.
@@ -282,7 +287,9 @@ Then, each a pull request of its own, or several. The refusal of 0160 §3 is tak
 4. Core's side of the conditions: its checks in Doctor, the refusals of §3, the two names, and what System and the
    email say.
 5. The installer's side: a public address beside the inside one, the permit, the hourly check, the list, and how
-   visitors are known. This is the largest, because the installer has one way in for each installation today.
+   visitors are known. This is the largest, because the installer has one way in for each installation today. Its
+   record and the permit hold a list of public names, though there is only one now. A second one, for a page
+   that isn't the Dashboard, takes a decision of its own and stands behind the same gate, checks and list.
 6. Setup's pages for adding, opening and closing it, and the owner's *Close* and *Open* in System.
 7. The runs for real, with the maintainer's Cloudflare account and on virtual servers.
 
@@ -325,4 +332,8 @@ Then, each a pull request of its own, or several. The refusal of 0160 §3 is tak
   with the pinned version when it is built.
 - [Cloudflare's request headers](https://developers.cloudflare.com/fundamentals/reference/http-headers/), read on
   2026-12-29: which header names the visitor, and that an account can remove or replace it.
+- [What Cloudflare's own certificates cover](https://developers.cloudflare.com/ssl/edge-certificates/universal-ssl/limitations/),
+  read on 2026-12-30: the domain and names one level below it.
+  [More than that](https://developers.cloudflare.com/ssl/edge-certificates/advanced-certificate-manager/) is a
+  paid addition on every plan.
 - Core `dc369c33`: `deploy/ekklesia-install`, `apps/api/src/`, `core/src/diagnostics/`.
