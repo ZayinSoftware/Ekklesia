@@ -30,7 +30,7 @@ says what exists today, how to use it, and what it does **not** yet do.
 | The client's network and kind, in TypeScript and SQL | `core/src/audit/client.ts`, and the migration's twins |
 | Request ids (`X-Request-Id`) | `apps/api/src/request-id.ts`, assigned in `client-address.ts` |
 | Checkpoints, one row each, and the audit worker's claim | `ekklesia_core_security_audit_checkpoint`, `…_checkpointer` (migration `core:0015_security_audit_checkpoints`) |
-| The audit worker: the sealer, and checkpoints signed with a host key only it holds, as the sealer role (ADR 0084 P4) | `core/src/audit/sealer.ts`, `core/src/audit/checkpointer.ts`, `core/src/cli/audit-worker.ts`, `core/src/audit/worker-status.ts`; the reference deployment's `audit` service |
+| The audit worker: the sealer, and checkpoints signed with a host key only it holds, as the sealer role (ADR 0084 P4) | `core/src/audit/sealer.ts`, `core/src/audit/checkpointer.ts`, `core/src/cli/audit-worker.ts`, `core/src/audit/worker-door.ts`, `core/src/audit/worker-status.ts`; the reference deployment's `audit` service |
 | The signing key's host file, and its public half | `core/src/audit/signing-key.ts`, `pnpm audit:signing-key`, `deploy/scripts/create-audit-key.sh` |
 | The host's checkpoint file, and files it retained | `core/src/audit/checkpoint-file.ts`, in `EKKLESIA_AUDIT_DIR` |
 | A quiesced backup's check of its copy of the checkpoint file, and the off-host anchors uploader's of each copy, bound with `--key` to the installation's own public key, with the same reader | `core/src/cli/audit-checkpoint-file.ts` (`deploy/ekklesia-install` runs it in the installation's image) |
@@ -529,9 +529,18 @@ beginning of history, `1:1:`, so its first pass seals the imported rows and ever
   with, not just its URL: the derived sealer role logged in as itself, or, in single-role mode, a
   database never converted to the roles. A wrong role is refused at once; a database not reachable yet
   is retried, and nothing seals or signs meanwhile.
+- **The installer's door, next** (ADR 0152 §6, `core/src/audit/worker-door.ts`). While the server's
+  installer tries another version, `told/closed` stands in the directory
+  `EKKLESIA_MODULE_REQUESTS_DIR` names, which the reference deployment mounts read-only into `audit`. A
+  worker that starts then has loaded its key and checked its role. It checks that it could begin
+  (`checkSecurityAuditStandby`: the protections, the host's checkpoint file, that the database reaches the
+  file's newest checkpoint, and every link after the newest checkpoint) and waits. It takes no claim and
+  writes nothing, in the database or on the host, so an update that is undone leaves a history that goes
+  on where it was. Once the file is gone it begins, by itself. A worker that is already past the door
+  never looks at it again: a module change closes the same door, and the history is kept meanwhile.
 - **Readiness.** The worker's container is healthy only while both jobs pass; a sealer stopped on a
   changed protection, or a signer waiting on a restore gap, makes it unhealthy while it stays alive
-  (`core/src/audit/worker-status.ts`).
+  (`core/src/audit/worker-status.ts`). Behind the door it is healthy only when it could begin.
 
 ## Checkpoints and the signing key
 

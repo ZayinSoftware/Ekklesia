@@ -12790,7 +12790,10 @@ resources_content() {
     printf '  %s:\n    labels:\n%s\n' "$service" "$labels"
     printf '    deploy:\n      resources:\n        limits:\n          cpus: "%s"\n          memory: %s\n' \
       "${answers[$(limit_key "$service" cpus)]}" "${answers[$(limit_key "$service" memory)]}"
-    [[ "$service" != migrate && "$service" != api ]] || report_mount_content "$service"
+    case "$service" in
+      api | migrate) report_mount_content "$service" ;;
+      audit) door_mount_content ;;
+    esac
   done
   printf 'volumes:\n'
   for service in postgres-data object-storage-data; do
@@ -27949,8 +27952,19 @@ module_unit_base() { printf 'ekklesia-%s-%s-modules' "$instance" "${install_id:0
 module_requests_mount_content() {
   printf '      - type: bind\n        source: %s\n        target: %s/asked\n' "$(module_asked_directory)" "$MODULE_REQUESTS_TARGET"
   printf '        bind:\n          create_host_path: false\n'
+  module_told_mount_content
+}
+
+module_told_mount_content() {
   printf '      - type: bind\n        source: %s\n        target: %s/told\n' "$(module_told_directory)" "$MODULE_REQUESTS_TARGET"
   printf '        read_only: true\n        bind:\n          create_host_path: false\n'
+}
+
+# What `audit` mounts: only where it is told that the door is closed, to read. An audit worker that starts
+# while this server tries another version checks that it could begin and waits (ADR 0152 §6).
+door_mount_content() {
+  printf '    environment:\n      EKKLESIA_MODULE_REQUESTS_DIR: %s\n    volumes:\n' "$MODULE_REQUESTS_TARGET"
+  module_told_mount_content
 }
 
 ensure_module_request_directories() {

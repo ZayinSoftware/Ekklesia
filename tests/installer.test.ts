@@ -1393,6 +1393,33 @@ function withModuleRequests(golden: string, count: number): string {
   );
 }
 
+/**
+ * What tells `audit` that the installer's door is closed (ADR 0152 §6): the directory where `api` is told,
+ * to read, and nothing of where it asks. Applied to golden output from before it, once for each instance's
+ * `audit` and to nothing else.
+ */
+function withAuditDoor(golden: string, instances: readonly string[]): string {
+  const audit =
+    /^ {2}audit:\n {4}labels:\n(?: {6}.*\n)*? {6}[a-z.]+instance: "([a-z]+)"\n(?: {6}.*\n)* {4}deploy:\n(?: {6,}.*\n)*/gmu;
+  expect([...golden.matchAll(audit)].map((match) => match[1])).toEqual(instances);
+  return golden.replaceAll(
+    audit,
+    (definition, instance: string) =>
+      `${definition}${[
+        "    environment:",
+        "      EKKLESIA_MODULE_REQUESTS_DIR: /run/ekklesia/module-requests",
+        "    volumes:",
+        "      - type: bind",
+        `        source: <work>/state/${instance}/module-requests/told`,
+        "        target: /run/ekklesia/module-requests/told",
+        "        read_only: true",
+        "        bind:",
+        "          create_host_path: false",
+        "",
+      ].join("\n")}`,
+  );
+}
+
 describe("an installation made before S3a, re-run by this installer (ADR 0102 S3)", () => {
   it("computes every same-origin setting, input and Compose argument as main's installer did before S3a", async () => {
     const fixture = path.join(repositoryRoot, "tests", "fixtures", "installer-same-origin");
@@ -1408,13 +1435,17 @@ describe("an installation made before S3a, re-run by this installer (ADR 0102 S3
     // difference means an installation made before S3a would have its settings, its steps' inputs, or
     // its Compose project changed by the next run, with no networking answer given.
     //
-    // Three differences are intended, and are the only ones allowed, each applied here rather than by
+    // Four differences are intended, and are the only ones allowed, each applied here rather than by
     // editing golden.txt, so the evidence stays exactly what that installer printed: `migrate`'s and
     // `api`'s report mount, with the setup's directory for `api` (withReportMount), what `api` asks of
-    // the server for modules (withModuleRequests), and Dashboard mail's host directory in compose.env (withMailDirectory).
+    // the server for modules (withModuleRequests), what tells `audit` that the door is closed
+    // (withAuditDoor), and Dashboard mail's host directory in compose.env (withMailDirectory).
     const golden = await readFile(path.join(fixture, "golden.txt"), "utf8");
     expect(stdout).toBe(
-      withMailDirectory(withModuleRequests(withReportMount(golden, 2), 2), ["main", "main"]),
+      withMailDirectory(
+        withAuditDoor(withModuleRequests(withReportMount(golden, 2), 2), ["main", "main"]),
+        ["main", "main"],
+      ),
     );
   });
 });
@@ -1435,11 +1466,14 @@ describe("an installation made with an existing proxy by S3a part 1, re-run by t
     // have its networking record, its ingress network, its proxy's routes, or its steps' inputs changed
     // by the next run. The differences allowed are `migrate`'s and `api`'s report mount, with the setup's
     // directory for `api` (withReportMount), what `api` asks of the server for modules
-    // (withModuleRequests), and Dashboard mail's host directory in compose.env (withMailDirectory), once
-    // for each instance.
+    // (withModuleRequests), what tells `audit` that the door is closed (withAuditDoor), and Dashboard
+    // mail's host directory in compose.env (withMailDirectory), once for each instance.
     const golden = await readFile(path.join(fixture, "golden.txt"), "utf8");
     expect(stdout).toBe(
-      withMailDirectory(withModuleRequests(withReportMount(golden, 2), 2), ["x", "m"]),
+      withMailDirectory(
+        withAuditDoor(withModuleRequests(withReportMount(golden, 2), 2), ["x", "m"]),
+        ["x", "m"],
+      ),
     );
   });
 });

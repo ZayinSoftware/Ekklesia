@@ -169,6 +169,7 @@ services:
     # readiness: alive, and both sealing and checkpoints finished a pass recently without stopping
     # (core/src/audit/worker-status.ts). A worker whose sealing stopped on a changed protection, or
     # whose checkpoints wait for a restore gap's acknowledgement, is reported unhealthy, never healthy.
+    # One that waits while the installer tries another version is healthy when it could begin (ADR 0152 §6).
     healthcheck:
       test: ["CMD", "node", "core/dist/cli/audit-worker-health.js"]
       interval: 30s

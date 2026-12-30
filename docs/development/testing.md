@@ -1612,7 +1612,10 @@ and sealer credentials.
     skipping and repeating nothing;
   - the runtime role's and the owner's credentials are refused;
   - a changed protection stops both jobs until it is restored;
-  - single-role mode seals with the one role.
+  - single-role mode seals with the one role;
+  - behind the installer's closed door it changes nothing, in the database or on the host, also when it is
+    stopped there; it begins once the door opens; and it says when the chain would keep it from beginning
+    (ADR 0152 §6).
 - **`security-audit-integrity.integration.ts`.** It names a sealer-only definer granted to the runtime
   role, an event transition granted to the sealer role, and a definer granted to another
   installation's runtime role.
