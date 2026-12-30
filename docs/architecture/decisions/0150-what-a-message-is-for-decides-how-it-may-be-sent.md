@@ -51,7 +51,7 @@ There are four, and Core's code holds the list:
 
 | Class | For | Who can send it | What it may skip |
 | --- | --- | --- | --- |
-| **Account security** | Verification, password reset, invitation, a warning about one's own sign-in, and Core's warnings to those who run the installation | **Core only.** It is not in the module contract | The person's preferences. Nobody can switch off their own password reset |
+| **Account security** | Verification, password reset, invitation, a warning about one's own sign-in, and the warning mails of 0155 §11 | **Core only.** It is not in the module contract | The person's preferences. Nobody can switch off their own password reset |
 | **Contact check** | The code that proves a number or address is someone's, or that somebody can still read the mailbox a personal link was sent to (ADR 0171) | The module that owns contact details, with Core's fixed text (ADR 0151). Core itself, for personal links and for the church's own contact (0148 §3) | Recorded consent, for that one message somebody just asked for |
 | **Service** | Something the recipient takes part in or asked for: their own schedule, a change to an event they signed up for | A module, with an approved kind | Nothing |
 | **Announcement** | What the church wants many to know: a newsletter, an invitation | A module, with an approved kind | Nothing |
@@ -187,7 +187,7 @@ whatever was checked before:
   address to an outside service, a newsletter too.
 - **A mark doesn't stop account security,** because someone who unsubscribed from a newsletter must still
   be able to reset a password. Such mail leaves only when someone enters that address to sign in, to
-  register, or to invite, or to warn its owner.
+  register, or to invite, or to warn its owner, and for the warning mails of 0155 §11.
 
 **The entry comes first.** An email hands information about people to an outside service. So before each submission
 Core saves who that is about, and waits until it is on disk, in the order of 0155 §2:
@@ -206,9 +206,11 @@ Core saves who that is about, and waits until it is on disk, in the order of 015
   submission begins, or the service answered that it didn't take it. If the process ended after that record and
   before an answer, nobody knows. Then the state is *We can't tell*, and no entry claims more.
 
-**What goes on while openings are stopped** is what 0155 §11 names: signing in, and one's own Account. For email that
-is a closed list in Core's code, in Core's fixed words: the link that confirms an address, the link to set a new
-password, and the warnings about one's own sign-in, such as that the password was changed.
+**What goes on while openings are stopped** is what 0155 §11 names. For email that is a closed list in Core's code,
+in Core's fixed words. It has two parts, each with its own type, fields, recipients and checks.
+
+**First, signing in and one's own Account:** the link that confirms an address, the link to set a new password, and
+the warnings about one's own sign-in, such as that the password was changed.
 
 - **They hold only what belongs to this one Account or registration:** its address, the link and until when it
   works, when it was asked for, and the church's name. Nothing from People or another module, no other person's
@@ -217,12 +219,28 @@ password, and the warnings about one's own sign-in, such as that the password wa
   "Sent to" with the service's name. If it can't be saved, the email doesn't leave.
 - **Core looks again right before it submits one:** the Account or registration is still there and may use this link,
   the address is still its own, and the link still works.
-- **Core's warnings to those who run the installation go on as well,** such as that openings will stop or have stopped
-  (0155 §11). They go to the address of an Account, are about the installation, and name nobody. The rules above hold
-  for them too.
-- **An invitation is not on this list.** It goes to somebody else, and can hold a personal message and what it offers
-  (0079 §3). While openings are stopped it isn't sent. Whoever invites is told, and sends it later. Nobody is locked
-  out by that.
+
+**Second, the warning mails of 0155 §11,** that entries aren't being copied off the server. They are needed most once
+openings have stopped, so they go on before the stop and after it.
+
+- **They hold only** which warning it is, since when the oldest entry has waited, when openings stop or since when
+  they have stopped, the church's name, the address of the page in Settings, and **the newest signed seal**: its
+  number, its hash and its signature (0080 §6). Core reads the seal when it draws the mail, and it stands in every one,
+  because 0155 §11 counts on it as an anchor outside the server. There is no name and no id of a person, not even the
+  recipient's, nothing from a module, and no text that somebody typed. Their type has no field for it.
+- **They go to exactly those whom 0155 §11 names for that warning:** the administrators, and from the one after 24
+  hours on also those who may agree to access (0154 §5).
+- **Core looks again right before it submits one, for each recipient:** this person is still one of those whom this
+  warning is for, their Account is active, the address is still its own and confirmed, and the reason for the warning
+  still holds. Whoever is no longer an administrator, or may no longer agree to access, gets nothing.
+- **Each has its entry first,** in the security audit, under the Account it goes to: which warning, the seal's number,
+  and "Sent to" with the service's name. If it can't be saved, the mail doesn't leave. The Overview and Doctor show
+  the warning all the same.
+
+**Nothing else is on the list.** Only a decision can add to it, and it names the fields, the recipients and the checks
+in the same way. **An invitation is not on it:** it goes to somebody else, and can hold a personal message and what it
+offers (0079 §3). While openings are stopped it isn't sent. Whoever invites is told, and sends it later. Nobody is
+locked out by that.
 
 ### 5. Consent belongs to People, the opt-out mark to Core
 
@@ -359,10 +377,19 @@ design: one email for a shared address, a preview of one person at a time, and w
 - The process is ended after the entry and before Core records that the submission begins: the message still waits,
   and a second entry says that nothing went out. It is ended at any moment after that record and before an answer:
   the message is *We can't tell*, and no entry says that nothing went out.
-- While openings are stopped, the emails for a new password and for confirming an address, a warning about one's own
-  sign-in, and the one that openings have stopped go out, each with its entry. An invitation doesn't. None of them
-  can be made with a name, a typed text, or a value from a module. If
-  the Account's address changes, or the Account is deleted, right before the submission, nothing leaves.
+- While openings are stopped, the emails for a new password and for confirming an address, and a warning about one's own
+  sign-in go out, each with its entry. An invitation doesn't. None of them can be made with a name, a typed text, or a
+  value from a module. If the Account's address changes, or the Account is deleted, right before the submission,
+  nothing leaves.
+- The warning mail after 24 hours reaches the administrators and those who may agree to access, and nobody else. It
+  carries the newest signed seal, and the audit's verifier takes number, hash and signature from it as an anchor. It
+  can't be made without a seal's fields, or with a name, an id, a typed text or a value from a module.
+- Right before a warning mail is submitted, somebody stops being an administrator, may no longer agree to access, is
+  locked, or changes their address: nothing leaves for them or to the old address, and the others get theirs. Its
+  entry can't be saved: it doesn't leave.
+- After the stop, a warning mail still goes out with its entry and the newest seal, while a schedule, a newsletter, a
+  contact check for a person and an invitation wait. Once every entry is copied and checked, a warning that was still
+  waiting isn't sent any more.
 - Every email is compared with its cover by 0155's test kit, with invented people who have values of their own. One
   name in it that the cover leaves out fails the module.
 - A handle is used by another module, for another kind, for a second delivery, and after its deadline: each
