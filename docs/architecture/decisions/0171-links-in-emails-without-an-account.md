@@ -248,7 +248,7 @@ information. **This one use may go beyond that** *(the maintainer, 2026-12-30, 1
 
 | | Owns | Never has |
 | --- | --- | --- |
-| **Core** | **The link:** making it, checking it, its end, ending it early. The code. The page. The entry for every step | What was answered. It passes the answers on inside the transaction and keeps none: they are in no table, entry, log or error of Core's |
+| **Core** | **The link:** making it, checking it, its end, ending it early. The code. The page. The entry for every step | What was answered. It passes the answers on inside the transaction and keeps none: they are in no table, entry, line, log or error of Core's |
 | **People** | **The agreement:** who the guardian is, the questions, the sealed record of the answers, who may open it, and what follows from it, such as where his name appears and who may plan him | The secret, the code, the network, the device |
 | **Roster** | Who serves when. It gets the four answers of 0169 §4, in the same words as for everybody: a name or "Covered", may serve or "Ask the church office", can be reached or not | That there is a guardian, an agreement, a question, an answer or a link. Nothing tells it that one of them changed |
 
@@ -261,10 +261,20 @@ information. **This one use may go beyond that** *(the maintainer, 2026-12-30, 1
   and the ministries in them. It has no field for an answer, and Core refuses one. So a mistake in People can't show it. The ministries are always
   those that the office asks about, whatever she said before: one that was missing the second time would be an answer. The email that confirms has
   fixed words.
-- **Nor can the page's words or its speed give it away.** 0177 ([proposed](https://github.com/ZayinSoftware/Ekklesia/pull/457)) writes down outside
-  the server what somebody takes back, before it takes effect, and the page then says "In effect here" and, once it is so, "Safe for a restore". For
-  this use Core does that with every answer, also with one that takes nothing back. So whoever reads this mailbox sees the same sentences and waits as
-  long, whatever was answered.
+- **Nor can anything that follows give it away:** the page's words, its speed, or what it shows later. 0177
+  ([proposed](https://github.com/ZayinSoftware/Ekklesia/pull/457)) has each withdrawal leave a line outside the server, and closes everything about
+  people while no place takes that line. If only a no did this, whoever reads this mailbox could tell it from a yes. So **every answer leaves the same
+  line, whatever it says,** also one that the office enters:
+  - **It says one thing:** this agreement was answered again, so nothing from before counts any more. It has the reference of the sealed record and a
+    number, and is as long as every other line. It has no answer, date of birth, ministry or name, and nothing that says whether something was taken
+    back. It is neither a second answer nor a second entry: what counts is the one sealed answer in People, with its one entry (below).
+  - **It can only close.** If a restore finds one that is newer than the database, the agreement waits until the guardian has answered again and the
+    office has talked to her and confirmed her (0169 §12). It never says that there was a yes, and never brings one back: she gives it again.
+  - **First the answer, then the line, then the page's words** (0177 §3). The answer, the used ticket, the entry and the line's number are one
+    transaction. If any part is refused, there is no number and no line, and what stood before goes on counting. If the server stops after it, Core
+    sends the line when it starts again, before anything else.
+  - **If no place takes it,** everything about people closes for everybody (0177 §4), after a yes just as after a no. The page and the next request
+    through this link then read the same.
 - **The answers it takes are fixed too:** a choice among those shown, and one date. The ticket (§7) holds them only as a keyed hash, like the code
   (§5), and that goes as soon as the ticket is used or over: whoever also had the key could try every date.
 - **What says that she answers for him is on record before anybody can read it, as what it is.** Two things say so: the email with the questions, in
@@ -461,7 +471,14 @@ If the first fails, the design comes back to the maintainer. The secret doesn't 
 - **The exception (§7a):** another module, a package with the id `people` that People's own release didn't sign, and People with a second such use are
   each refused, when installed and when they call. A page asked for without the code, with one that is 31 minutes old, and with that of another link:
   no name, no question, and an answer sent all the same isn't saved. People is made to give an answer back with the questions: Core refuses the page.
-  Two answers, of which one takes something back, with a place outside that answers late: the same words, after the same wait.
+- **Every combination of a guardian's answers leaves one line outside the server** (§7a), and two lines differ in their reference and number only. The
+  places are opened and searched: no answer, date, ministry or name.
+  - The answer is refused, its entry is refused, and the process is ended before the commit, right after it, and while the line is on its way.
+    Afterwards there is no answer, no entry and no line, or exactly one of each, and the page never said "saved" in the first case.
+  - No place answers, or one answers late: after a yes and after a no the same words come after the same wait, everything about people closes, and the
+    next request reads the same, until a place has the line.
+  - A database from before the answer is restored, once for each combination: the agreement waits every time. Neither the guardian's new answer alone
+    nor the office alone opens it, also where the lost answer was a yes to the safety question.
 - **The guardian's answers are nowhere but in People's sealed record:** the whole database, every log and every error are searched for them, for each
   combination. For each step there is exactly one entry, and with its entry refused, there is no step. **The email with the questions and the page
   that asks them:** each has an entry that names both people and the `sensitive` kind, on disk before the submission and before the first question.

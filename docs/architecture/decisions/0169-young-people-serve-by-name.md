@@ -348,20 +348,27 @@ The number opens nothing by itself. Until then everything is built and tried wit
 | **They stop serving** | The agreement is deleted when the last month that showed the name has ended, and their record in People with it, if the church keeps nothing else about them |
 
 **After a restore** the old agreement would be there again, and the name with it. So an agreement that has ended since the backup stays ended, and a
-setting that became narrower stays narrow. Both are on the list of what is taken back again (0167 §11), from the release that brings them. What else
-follows depends on how much the restore can show. 0155 §11 has the rule, and [0177](https://github.com/ZayinSoftware/Ekklesia/pull/457), still
-proposed, says how a restore finds out by itself which of these it is:
+setting that became narrower stays narrow. Both are on the list of what is taken back again (0167 §11), from the release that brings them. **For
+everything else it counts whether the restore can prove that nothing is missing.** That nobody knows of a change is no proof (0155 §11).
+[0177](https://github.com/ZayinSoftware/Ekklesia/pull/457), still proposed, says how a restore finds that out by itself:
 
-| The restore can show | Agreements and settings |
+| | Agreements, and the settings of §3 |
 | --- | --- |
-| **Everything,** as after an ordinary failure | They count as they did, less what was taken back. Nobody is asked anything |
-| **Everything but a short time,** for example after a fire | What somebody could have taken back in that time by themselves, through a link that worked then, stays off until they say yes again: a guardian's agreement, and the places where a name appears. For what only staff could have entered, the staff answer (0177 §5). Everything else counts |
-| **Not what is missing, or since when** | Every agreement waits. First the office confirms again who the guardian is, and the address (§5), and then the guardian answers. Where a name appears, the narrowest holds until the person has chosen again |
+| **Proven complete,** for example after a broken disk | They count as they did, less what was taken back. Nobody is asked anything, but for a guardian whose last answer the database doesn't have (0171 §7a) |
+| **In part:** everything up to a last sign, and nothing after it, for example after a fire | Anybody could have changed something in the last minute, so each agreement and each setting waits (below), for everybody who serves |
+| **Uncertain** | The same, and nothing about anybody is shown before they have answered (0177 §5) |
 
-- **While an agreement waits,** the name is shown nowhere and nobody can plan him, as if it had ended. But nothing is deleted, and his dates stay his:
-  whoever plans reads "Covered" there, and "Ask the church office" (§4).
-- **Nobody can shorten the waiting,** and it doesn't say why: an adult whom the restore holds back until they have answered (0177 §5) reads the same.
-- **Until 0177 is built, the last row holds for whatever the history's copy can't show.**
+- **An agreement counts again with both:** the guardian's own answer, through a contact that was hers before, and the office, which confirms by name
+  who the guardian is and the address (§5). Neither is enough alone. The office talks to her first, because what is missing can have been a yes to the
+  safety question.
+- **A setting counts again when its own person says yes,** for a young person the guardian. One message asks each for all of theirs. No member of
+  staff can say it for them. What staff have limited stays.
+- **Until then the narrowest holds, for everybody who serves alike.** Dates stay as they are. Emails and paper say "Covered", and whoever wants to
+  give somebody a new date reads "Ask the church office" (§4). Only whoever plans that ministry goes on seeing the names, as far as 0177 §5 lets staff
+  see somebody who hasn't answered. So the waiting doesn't say who is young.
+- **If all that is known is that she answered again** (0171 §7a), it can have been a no. Then the name is shown nowhere, not even to whoever plans,
+  until both have spoken. An adult who is held back (0157 §5) reads the same.
+- **No day that passes and no confirmation shortens it.** Until 0177 is built, whatever the history's copy can't show is treated as uncertain.
 
 The guardian can see, correct and have deleted what they agreed to. 0157 says how. The link never shows it. If they want to see it, they ask the
 church, and are recognised as everybody is who asks for their own. They don't get what another guardian said.
@@ -390,10 +397,10 @@ church, and are recognised as everybody is who asks for their own. They don't ge
 - Searching the whole church for the exact name finds nobody, with the same words, the same entry and the same "there are more" as for a name that
   doesn't exist. The same with a setting that can't be opened.
 - The guardian's record is deleted: the name is gone from every view, past months included.
-- A backup from before an agreement ended is restored: no view and no email shows the name. **Each row of §12's table about a restore:** with
-  everything there, nobody is asked, and the other agreements go on. With a short time missing, exactly those wait whose guardian or who themselves
-  had a link then. With nothing to show it, all wait, and an answer counts only after the office has confirmed the guardian and the address again.
-  While one waits, whoever plans reads the same as for an adult whom the restore holds back.
+- A backup from before an agreement ended is restored: no view and no email shows the name. **Each row of §12's table about a restore:** proven
+  complete, nobody is asked, and the other agreements go on. Without the proof every agreement waits. The guardian answers alone, the office confirms
+  alone, and a year goes by: none of these opens it. Every setting is at its narrowest until its own person's yes, and staff who try to give it are
+  refused. Whoever plans can't tell a young person whose agreement waits from an adult who hasn't answered.
 - A deletion that the guardian asked for is called off: the record is there, and the name isn't, until she has answered again.
 - Another module, which doesn't declare the value, asks for Theo, for an adult who can't be found, and for an id that doesn't exist: the same answer
   three times.
