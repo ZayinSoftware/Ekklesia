@@ -6,6 +6,8 @@
   - **00:54:** ordinary questions may be summed up there; access to sensitive information is recorded
     every time;
   - **01:39:** this design is approved and built for release 0.2.15.
+- Amended by [0167](0167-changes-reach-the-backup-within-seconds.md) §2 (2026-12-30), once it is built: §1, one
+  more login that belongs to no module, with `REPLICATION` and nothing else.
 - Date: 2026-12-28
 - Tracking: issue #400 (this is its first step). §4 also ends, for a module's SQL, the risk 0085 §4.4
   states.
