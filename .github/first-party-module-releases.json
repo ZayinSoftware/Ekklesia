@@ -14,5 +14,9 @@
       "verifiedOn": "2026-12-04"
     }
   ],
-  "unreleased": [{ "repository": "ZayinSoftware/Announcements", "module": "announcements" }]
+  "unreleased": [
+    { "repository": "ZayinSoftware/Announcements", "module": "announcements" },
+    { "repository": "ZayinSoftware/People", "module": "people" },
+    { "repository": "ZayinSoftware/Roster", "module": "roster" }
+  ]
 }

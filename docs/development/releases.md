@@ -235,7 +235,7 @@ with its identity. A repository whose checks are not defined there authorizes no
 | Repository | Required checks |
 | --- | --- |
 | `ZayinSoftware/Ekklesia` | `published-bytes` (npm serves the sealed bytes), `npm-provenance` (each package's provenance, [Provenance verification](#provenance-verification)), `npm-audit-signatures` |
-| Each first-party module: `ZayinSoftware/Signage`, `ZayinSoftware/Announcements`, `ZayinSoftware/Calendar` | `release-commit` (its pull request gate, on the release commit), `module-package` (the package validates and names the version and release commit), `integration` (installed and run in the pinned Ekklesia), `corresponding-source` (built and verified), `published-bytes` (the draft holds exactly the sealed files) |
+| Each first-party module in [`.github/first-party-modules.txt`](../../.github/first-party-modules.txt) | `release-commit` (its pull request gate, on the release commit), `module-package` (the package validates and names the version and release commit), `integration` (installed and run in the pinned Ekklesia), `corresponding-source` (built and verified), `published-bytes` (the draft holds exactly the sealed files) |
 
 A module's release workflow records these when it signs its own authorization (ADR 0108 §14).
 Renaming one is a change to every installer that verifies a module, so a check is only ever added.

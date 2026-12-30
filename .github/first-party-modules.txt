@@ -8,3 +8,5 @@
 ZayinSoftware/Signage
 ZayinSoftware/Announcements
 ZayinSoftware/Calendar
+ZayinSoftware/People
+ZayinSoftware/Roster

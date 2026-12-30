@@ -196,6 +196,8 @@ describe("the files the gate reads", () => {
       "ZayinSoftware/Signage",
       "ZayinSoftware/Announcements",
       "ZayinSoftware/Calendar",
+      "ZayinSoftware/People",
+      "ZayinSoftware/Roster",
     ]);
     expect(firstPartyModulesFromFile("# x\nZayin/Signage # first\nnot a repo\n\n")).toEqual([
       "Zayin/Signage",
@@ -620,7 +622,11 @@ describe("it fails closed", () => {
       );
       expect(moduleReleaseRecordsFromFile(text)).toMatchObject({
         problems: [],
-        unreleased: [{ module: "announcements", repository: "ZayinSoftware/Announcements" }],
+        unreleased: [
+          { module: "announcements", repository: "ZayinSoftware/Announcements" },
+          { module: "people", repository: "ZayinSoftware/People" },
+          { module: "roster", repository: "ZayinSoftware/Roster" },
+        ],
       });
       const file = (entries: unknown, releases: unknown[] = []) =>
         moduleReleaseRecordsFromFile(

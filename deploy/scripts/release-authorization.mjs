@@ -131,6 +131,8 @@ export const SIGNERS = Object.freeze({
   "ZayinSoftware/Signage": moduleSigner("1482795056"),
   "ZayinSoftware/Announcements": moduleSigner("1513058459"),
   "ZayinSoftware/Calendar": moduleSigner("1513058733"),
+  "ZayinSoftware/People": moduleSigner("1518240856"),
+  "ZayinSoftware/Roster": moduleSigner("1518240241"),
 });
 
 /**
