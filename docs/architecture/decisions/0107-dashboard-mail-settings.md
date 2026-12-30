@@ -10,6 +10,8 @@
     the transition protocol (D3) with the maintainer's corrections, D7 option A and D8 option A, each
     with the maintainer's implementation requirements, and the three-pull-request structure (S5a
     Core, S5b the API, S5c Settings → Email).
+  - **Amended by [0165](0165-the-sign-in-is-asked-for-again-before-critical-changes.md)
+    (2026-12-29), once it is built:** changing or removing the mail server asks for the sign-in again.
 - Date: 2026-12-04
 - Amends [0102](0102-stage-2-5a-installation-and-operational-setup.md) §10 (M1's hardening): the
   mail directory holds up to three named entries, not one (§2 below); an empty, uninitialized

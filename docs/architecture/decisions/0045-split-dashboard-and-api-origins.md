@@ -3,7 +3,9 @@
 - Status: Accepted
 - Date: 2026-10-03
 - Amended by: [0098](0098-cors-exposes-retry-after-and-request-id.md): a trusted Dashboard origin may read a
-  response's `Retry-After` and `X-Request-Id` (the CORS clause's exposed response headers)
+  response's `Retry-After` and `X-Request-Id` (the CORS clause's exposed response headers);
+  [0161](0161-when-the-dashboard-may-have-a-public-address.md): an installation with a public address
+  has two pairs of origins, one inside and one public
 - Amends: [0034](0034-host-owned-browser-authentication.md)
 - Extends: [0044](0044-self-hosted-reference-deployment.md)
 - Related: [ADR 0011](0011-identity-http-transport-and-public-enrollment.md),
