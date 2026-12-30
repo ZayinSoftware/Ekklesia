@@ -263,6 +263,18 @@ one* in `docs/module-development/releasing.md`. Without it, a release stops befo
 
 No migration, and no API, permission, or module contract changes.
 
+## Module manifest version 11: a row for each permission, outside services, and going back (ADR 0128, ADR 0143)
+
+**For module authors:** a new module declares manifest version 11. It is version 10 with four required
+fields: each permission's `label` and `access`, its row and box when someone edits a role;
+`externalConnections`, the outside services the module talks to; and `dataReadableBy`, the earlier
+versions that can go on with its data. The module's platform range starts at this release. Modules on
+versions 8 to 10 load as before. The module development guide has the steps, under "Manifest version 11".
+
+**For operators:** nothing changes yet. The pages that use these fields come in later releases.
+
+No migration, and no API or permission changes.
+
 ## A move can be cancelled on a release that is an early version
 
 **For operators:** on an installation of 0.2.14, which was published as an early version, *Cancel the

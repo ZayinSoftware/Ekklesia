@@ -180,6 +180,43 @@ export type ClassifiedPermissionDeclaration = z.output<
   typeof classifiedPermissionDeclarationSchema
 >;
 
+/** The box a permission fills in its row of the role matrix (ADR 0128 §2). */
+export const PERMISSION_ACCESS_LEVELS = Object.freeze(["read", "write"] as const);
+
+export const permissionAccessSchema = z.enum(PERMISSION_ACCESS_LEVELS);
+
+export type PermissionAccess = z.infer<typeof permissionAccessSchema>;
+
+export const PERMISSION_LABEL_MAX_LENGTH = 24;
+
+/**
+ * The short, plain name of the matrix row a permission sits in ("Timelines"). A person reads it, so
+ * it is one line of visible text.
+ */
+export const permissionLabelSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(PERMISSION_LABEL_MAX_LENGTH)
+  .regex(/^[^\p{C}\p{Zl}\p{Zp}]+$/u, {
+    message: "A permission label must be one line of visible text.",
+  });
+
+/**
+ * A permission as manifest version 11 declares it: version 10's declaration, plus where it sits in
+ * the matrix a role is edited as (ADR 0128 §2). Both fields are required and are **presentation
+ * only**: like `description`, authorization never reads them. Which permissions share a row, and that
+ * a row's write implies its read, needs the whole manifest, so the manifest checks it.
+ */
+export const placedPermissionDeclarationSchema = classifiedPermissionDeclarationSchema
+  .extend({
+    label: permissionLabelSchema,
+    access: permissionAccessSchema,
+  })
+  .strict();
+
+export type PlacedPermissionDeclaration = z.output<typeof placedPermissionDeclarationSchema>;
+
 /**
  * Distinguishes a grant an operator/system created directly (`explicit`) from one a module
  * created as a side effect of its own business operation, attributed to some source the module
