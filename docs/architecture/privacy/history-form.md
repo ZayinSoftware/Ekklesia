@@ -25,9 +25,12 @@ As today ([0080](../decisions/0080-security-audit.md) §2 and §6): one record, 
     needed. Nothing in it says that there is another, but for the number of the request that both carry until they end.
   - The same goes for a change, for a refusal, and for an answer that was lost.
 
-**An entry that names nobody, and leads to none that ends,** never ends and stays whole: that a module was updated, a checkpoint, a statement. One that names
-nobody but has the number of a request or a pointer, such as "this answer was lost", ends together with what it belongs to. Otherwise it would keep the
-time that the other one lost.
+**An entry that names nobody, and leads to none that ends,** never ends and stays whole: that Core found another version of a module when it started, a
+checkpoint, a statement. One that names nobody but has the number of a request or a pointer, such as "this answer was lost" or the result of a module's
+update, ends together with what it belongs to. Otherwise it would keep the time that the other one lost.
+
+- *A known limit:* what Core found at that start still has its time. With the line "somebody asked for an update of this module in this month" it mostly
+  tells when that was. It leads to nobody by itself, and there are few administrators in any month.
 
 ## Its line
 
@@ -100,8 +103,9 @@ anybody can sign in, without asking. The old keys are on the list of destroyed o
 The entries and the list of whom each is about are divided into one part for each period: 90 days, 1, 3, 7 and 10 years, and *not decided*. No statistics
 are kept of the columns with ids. The API's login reads them and writes nothing; only the function that appends does.
 
-A step that is repeated after a crash is still recorded once. PostgreSQL can keep `idempotencyKey` unique only within one part, and that is enough: the same
-step makes the same entry with the same period. If a new release has changed that step's period in between, the function looks in the other parts first.
+A step that is repeated after a crash is still recorded once. PostgreSQL can keep `idempotencyKey` unique only within one part, and a repeated step can have
+another period by then. So for an entry with such a key the function takes a lock on the key and looks in every part first. Few entries have one. **An entry
+that is one of two for the same opening has none, or its period is part of it.** Otherwise the second would be taken for a repetition and dropped.
 
 **Tried** with 3.65 million invented entries of ten years, for a table that held only the names (462 MB):
 
