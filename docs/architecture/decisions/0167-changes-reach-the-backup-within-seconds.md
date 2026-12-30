@@ -35,6 +35,9 @@
   - the nightly backup, its three repositories, its weekly check, and the anchors (0102 §11, §14);
   - **the one recovery kit** (0135 §7). It opens the continuous copy too, and nobody has to print a new one;
   - how the storage is mounted and what it must offer (0103);
+  - what still has to be proven before a church relies on an installation: Stage 2.5a's proofs, on the
+    church's own storage, with published releases and a real restore (0102, 0137 §2). This ADR replaces none
+    of them;
   - one server in charge, decided by claims and never by a clock (0136 §1);
   - the shape of a platform update, its restore point and its decision (0152);
   - **[0155](0155-every-opening-is-recorded-and-people-can-see-it.md).** This is not the protected copy of the
@@ -71,6 +74,7 @@ used.
 | **Starting point** | A complete physical copy of the database, taken while it runs. Changes are replayed onto it |
 | **Stream** | Everything the copier of one installation, under one claim, stores for one database: its own directory and its own key |
 | **Chain** | A starting point and the changes after it, without a gap. Only a chain can be restored |
+| **Section** | A starting point and the change files up to the next one. What is kept, needed or removed is always whole sections |
 | **Writer** | One file of a stream, and whoever writes it. A new run of the copier and a new starting point each begin the next one. Writers are numbered |
 | **Position** | A place in the change log (LSN) |
 
@@ -149,8 +153,8 @@ A committed transaction is **backed up** when all of this holds, and Core says i
   both are wrong.
 - **One contract for modules** (0.2.17). In its transaction a module asks for a mark and keeps it in its own
   row. Later it asks Core about it, and gets *backed up* or *waiting, since when*. It never sees a position, a
-  slot or the copier. An import says "Saved. All 214 gifts are backed up", and for a few seconds before that
-  "Saved. Backing up".
+  number of the log or the copier. An import says "Saved. All 214 gifts are backed up", and for a few seconds
+  before that "Saved. Backing up".
 - **A mark names the database it was made in.** After a restore into a new one, transaction numbers begin
   again. A mark from before counts as backed up once the new database's first starting point does, because the
   row itself is in it.
@@ -193,7 +197,8 @@ A committed transaction is **backed up** when all of this holds, and Core says i
   stays in charge.
 - **A new file first, then the starting point.** So no file reaches back over the starting point it belongs
   to, and what is too old can really go (§9, §10).
-- **One that was cut off** counts as nothing. The next one removes it. None is taken during a change (§12).
+- **One that was cut off** counts as nothing. The next one ends its writer (§7) and removes it. None is taken
+  during a change (§12).
 - **A new chain begins** when changes are missing, when the last stored bytes and the database's own don't
   match, and when the database's identity or timeline changed. **A new stream begins** with a new claim, after
   a restore, after PostgreSQL's files were changed while it was stopped, for a new major version, and when a
@@ -215,10 +220,24 @@ depends on when somebody looked, or on a cache:**
 
 - **To confirm a round, a writer creates its *turn*,** one name beside its file, exclusively, and deletes it
   again. Creating a name exclusively is decided by the storage alone.
-- **To end a writer, one creates the same name as a directory and a flushed file in it,** trying again until
-  both succeed. It is ended only when the file is there, because an empty directory could still be deleted.
-  From then on the writer can't create its turn, so it can never confirm again. Whatever it had confirmed was
+- **To end a writer, one creates the same name as a directory and puts a mark in it,** a small file with a
+  name of its own. The writer is ended once **that very mark was flushed and read back.** Somebody else's mark
+  doesn't count, because nobody knows whether it was flushed. If anything of it fails, one begins again. From
+  then on the writer can't create its turn, so it can never confirm again. Whatever it had confirmed was
   flushed before that, so whoever reads *after* ending it reads all of it.
+- **A writer that died in its turn holds nobody up.** Its turn still lies there, and the one that ends it
+  takes it away, at once, and without asking how old it is. That is always safe: everything the turn could
+  confirm was flushed and read back before the turn was taken. A writer that is only slow, or wakes up later,
+  finds its turn gone or a directory in its place. In both cases this writer is over. Its copier begins again
+  from the start and asks the claims first. A server that takes over made its claim before it touched the
+  turn, so the copier finds that claim and stops for good. Whoever takes over needs a handful of calls,
+  whatever the writer does or doesn't do any more, and no waiting time decides anything.
+- **The storage can lose its power at any of these steps.** Then a turn can be gone or back again, and a
+  directory without a flushed mark as well. Nothing depends on that: a turn never stands for data that wasn't
+  flushed, and a mark counts only once it was read back after its flush.
+- **Nothing relies on the answer to giving a turn back.** A storage can say "removed" although a directory
+  with a mark lies there by now, and leave it as it is (tried, each time). What ends the writer is that it
+  can't create its next turn.
 - **A writer exists only after the one before it was ended.** Its file's name is the next number, created
   exclusively. A new server ends the last writer and then takes the next number, as a directory with a flushed
   file in it, too. If a copier was faster, that writer is ended as well, and so on.
@@ -228,6 +247,10 @@ depends on when somebody looked, or on a cache:**
   claim has none yet. If the old server was faster, that stream is closed as well, and so on. After that, no
   writer of the old claim can begin anywhere.
 - **A copier that finds its next number taken stops for good.** It never goes on to the number after it.
+- **A mark stays as long as its stream,** and what closed the last stream of an old claim stays for good. They
+  are a few small names. When all sections of a closed stream are given up (§9), it goes as a whole: its
+  directory is moved away first, and emptied after that. So a writer that wakes up after weeks finds a mark,
+  or no directory, and never a free name.
 - **The order of a takeover** stays as 0136 §4 has it: the database is restored up to the end that is there,
   and checked. Then the new server claims, closes the old stream, and looks, past its own cache, whether
   something came after. Mostly nothing did, because the old server is off. If something did, the database is
@@ -248,19 +271,36 @@ depends on when somebody looked, or on a cache:**
 ### 8. The church's work comes first
 
 **The primary database never waits for the copy.** PostgreSQL's synchronous replication isn't used: it would
-hold every save while the storage is away. While the copy is behind, PostgreSQL keeps the changes for it (a
-replication slot).
+hold every save while the storage is away. While the copy is behind, PostgreSQL keeps changes for it.
 
-- **PostgreSQL's own limit isn't enough.** `max_slot_wal_keep_size` only acts at a checkpoint, and let the log
-  grow to two and a half times the limit when it was tried. It is set, as a second line.
-- **The first line is Ekklesia's own.** The installation's timer looks every minute at the free room where the
-  database lies and at what waits for the copy. What may wait is a quarter of the room that is free, from 2 to
-  20 GB, and a tenth of the disk, at least 5 GB, stays free. It says when half of that is used, and how long
-  the rest will last at the present rate. **At the limit it stops the copier, drops the slot and lets
-  PostgreSQL clear up.** The Dashboard goes on working. The copy is broken, says so, and begins a new chain by
-  itself as soon as the storage answers.
-- **A slot nobody reads is reported by Doctor and dropped by the same rule,** for example after going back to
-  a release without a copier.
+- **How much it keeps is a fixed amount, and PostgreSQL itself holds to it** (`wal_keep_size`), whatever the
+  copier does. It may be slow, hang, or be gone. The change log on the server is never larger than **what
+  PostgreSQL needs without any copy, plus this amount, plus one file of 16 MB.** Time and speed don't appear
+  in that. It was measured at 1.2 to 2 GB a second, with a copier that hung: at most the amount, to the
+  megabyte.
+- **Never a replication slot.** It would keep everything until somebody reads it. Its own limit
+  (`max_slot_wal_keep_size`) acts only at a checkpoint, and that waits until the copier's connection has
+  ended. With a copier that hung and was still connected, PostgreSQL couldn't clear up any more. The disk
+  filled in seconds, **and the database went down** (tried). Without a slot, nothing can be left behind
+  either.
+- **The amount** is 2 GB. While the storage is away it is raised, to a quarter of the room that is free and at
+  most 20 GB, and lowered again when the copy has caught up. An idle Ekklesia writes about 10 MB a day.
+- **The reserve** is a tenth of the disk and at least 5 GB, and the amount never reaches into it: *free room
+  and what is already kept, less the amount, is at least the reserve.* The reserve is for what PostgreSQL
+  needs without any copy. Its own limit is set to 1 GB (`max_wal_size`) and isn't a hard one: at up to 2 GB a
+  second it needed up to 1.7 GB.
+- **The installation's timer looks every minute** at the free room and sets the amount. It only adjusts. If it
+  comes late, or not at all, the last amount goes on holding. Whatever is written between two looks, the copy
+  takes no more than the amount, and at least three quarters of the room that was free are for the church's
+  own data.
+- **If 2 GB are more than a quarter of the free room, or reach into the reserve, the copy steps back.** The
+  amount becomes zero, the copier stops, PostgreSQL clears up, and the page says since when changes are
+  unprotected and that the server has too little room. The nightly backup goes on. When there is room for
+  twice as much, a new chain begins. **A save is never refused, and never waits, because of the copy.**
+- **A copier that comes too late is told so by PostgreSQL:** the changes it asks for are gone. That is a gap
+  (§6). The page says before that when half of the amount is used, and how long the rest will last.
+- **A hanging copier doesn't keep PostgreSQL from stopping.** It is stopped first. If it can't be, PostgreSQL
+  gives up on it after ten seconds (`wal_sender_timeout`). With the usual minute it took 58 seconds (tried).
 - **A full backup storage** stops confirmations and nothing else.
 - **A storage that doesn't answer can block a program for good.** Through the server's cache that happened:
   the program couldn't be ended any more, not even by the system's administrator, and such a one also keeps a
@@ -280,12 +320,34 @@ replication slot).
   not by the copier. Without it, the storage fills up, or the copy holds deleted information for good. The
   exception is narrow:
   - it asks the claims first, as a backup does. Only the server in charge thins out, and only streams of its
-    own claim and of older ones;
+    own claim and of older ones. What may go is decided by the storage, though, and not by that look (below);
   - it reaches only files under `ekklesia-changes/` of this installation, by exact names. It never touches the
     nightly runs, the anchors, the keys or the claims;
   - it removes nothing unless a newer starting point is complete, checked, and covers what stays;
-  - it asks before each removal whether something is to be kept, and **removes nothing without an answer;**
   - each removal is confirmed by looking again, and recorded.
+- **Whoever needs a section says so on the storage, and the storage decides.** Who thins out may be held up
+  between looking and removing, for minutes or for weeks. Meanwhile another server takes over, a restore
+  begins, or a hold is placed. So nothing is removed because somebody looked. **Beside each section is one
+  name that is either a directory or a file:**
+  - **a directory: it is kept.** Whoever needs the section puts a file of its own in there, with who, since
+    when and why, flushes it and reads it back, and puts a new one there if a power cut took it meanwhile.
+    Only then may it rely on the section. The server in charge does it before a starting point counts, a
+    server that takes over does it for every section it finds, before it closes the old stream, and so do a
+    restore, the automatic check, and a hold that names a backup;
+  - **a file: it is given up for good.** Who thins out takes its own file away and then the directory. **The
+    storage refuses that while anything is in it.** Then it creates the same name as a file, flushes it, and
+    reads back that very one. If something else comes back, or nothing, that name stands for nothing, and it
+    makes a new one. Only after that does it remove data. Whoever comes later can't put anything in there,
+    learns that the section is gone, and takes another one;
+  - who thins out and wakes up later finds a directory that isn't empty, and removes nothing. If it had
+    already given the section up, nobody can have relied on it since.
+- **A restore that can't write there,** because the storage is full, may read all the same. It notices when
+  something is missing, because it proves every piece, and then takes another section.
+- **Whoever set a file there takes it away.** The server in charge may remove those of older claims, and its
+  own checks' that a crash left behind. No other one, however old: a restore on another machine that was given
+  up is shown by Doctor, and a person ends it. Until then every erasure it could undo says "pending".
+- **How old a section is** is taken from the times of the starting points and from the storage's own times for
+  them, and both have to agree. A server whose clock jumps removes nothing.
 - **Removed isn't gone.** The storage's own snapshots, which 0102 §13 asks for, a recycle bin, or a copy
   outside the building can still have it. Such copies are declared with how long they keep things, or as
   *unknown*, and then an erasure can't be verified (0081 §9).
@@ -293,14 +355,15 @@ replication slot).
   and only the storage's own snapshots protect against that. This ADR doesn't change it.
 - **The backup inventory** (0081 §9, Stage 2.5b) counts each chain as a backup of the database. Until it
   exists, a list with the same fields is kept on the server and beside the stream: what it is, from when to
-  when, when it ends, which versions of the root key it needs, which other copies the storage makes of it, and
-  that its removal was confirmed. An entry exists **before** the first byte is stored, and a chain that is
-  still written always counts as holding everything. A database that was restored for a check is in it too,
-  with its end.
+  when, when it ends, which versions of the root key it needs, which other copies the storage makes of it,
+  what §10 has proven about it, and that its removal was confirmed. An entry exists **before** the first byte
+  is stored, and a chain that is still written always counts as holding everything. A database that was
+  restored for a check is in it too, with its end.
 - **A legal hold keeps a backup only if it names it.** A hold protects what is live, and needs no backup for
   that. One is kept only when what is held is gone from the database and stands nowhere else. While it is
-  kept, each erasure it could undo says "pending". Until task 47 builds holds, a mark set on the server does
-  it, with a reason from a short list. No free text: 0081 §8 encrypts what is written about a hold.
+  kept, each erasure it could undo says "pending". It is a file in that directory, and counts for the backup
+  only once it is there. Until task 47 builds holds, one that is set on the server does it, with a reason from
+  a short list. No free text: 0081 §8 encrypts what is written about a hold.
 
 ### 10. What was erased stays erased
 
@@ -309,9 +372,23 @@ can still hold the bytes of a row that was deleted, until PostgreSQL writes over
 destroyed key was still in a starting point that was taken *after* its destruction. So 0081 §9's "backups
 taken before the deletion was committed" isn't enough here:
 
-- **A chain counts as free of a destroyed key only if its starting point was begun after the key tables were
-  written anew** (`VACUUM FULL`), that is recorded, and no file that is left holds changes from before. Until
-  then the erasure is *pending*.
+- **That a section is free of a destroyed key is proven from the section itself, never from a time.** A copy
+  whose recorded beginning was *after* the destruction still had the key, because the changes it needs began
+  before (tried). All of this has to be true:
+  1. the key tables were written anew (`VACUUM FULL`) after the destruction, no old row was left, and Core
+     noted the change log's **position** after that;
+  2. **the starting point begins at or after that position.** What counts is where PostgreSQL begins to replay
+     it, its checkpoint's own position, as it stands in the stored starting point;
+  3. **the first byte of the section's change files is at or after it too.** They begin at a byte, not at a
+     segment. PostgreSQL begins a new segment for each starting point, so nothing from before is needed;
+  4. **the starting point holds no file that the database doesn't know.** A server that dies while it writes a
+     table anew leaves an unfinished file behind. PostgreSQL never removes it, and it is in every later copy.
+     It was tried, and a key destroyed later was in it, although 1 to 3 were true;
+  5. identity and timeline are the ones that the position belongs to.
+- **It is read from the stored files,** after they were read back and authenticated, by the server's job, and
+  noted with the section's hash. **The erasure is done when every section that is left was proven,** and the
+  others are gone. Until then, and whenever something can't be read or isn't known, it is *pending*.
+- **An unfinished file is named by Doctor,** and erasures stay pending while it is there.
 - **Core writes the two key tables anew itself,** right after a destruction, under the API's login. That login
   gets the right to maintain exactly these two tables, which lets it read or change nothing it couldn't
   before. **It counts only when PostgreSQL reports that no old row was left.** While an older transaction is
@@ -399,11 +476,11 @@ taken before the deletion was committed" isn't enough here:
   after the decision. Then it looks back (§6) and goes on in the same chain, whether the update stayed or was
   undone. This was tried both ways, and so was the wrong way: a copier that ran during the trial confirmed
   everything afterwards, and the restore ended at the fork.
-- **If the slot is lost during a trial, the update still stands.** A new chain begins.
-- **The room an update needs** (0152 §7) counts what waits for the copy. It is measured with a slot held: for
-  one table that was written anew, the volume needed more than twice as much.
-- **The attended rollback** stays in the same PostgreSQL and drops the slot, because the older release may
-  have no copier.
+- **If the changes are gone before the copier is back, the update still stands.** A new chain begins.
+- **The room an update needs** (0152 §7) counts the amount that is kept for the copy (§8), which a trial can't
+  go beyond.
+- **The attended rollback** stays in the same PostgreSQL. An older release may have no copier. Then the amount
+  stays as it is, and nothing grows.
 - **Each change is marked in the database,** by the installer: first a named point in the change log, then a
   row with that name, *began*. The row gets its end, *decided* or *went back*, as the last thing before the
   door opens. **No door opens while a change has no end,** also after a restart, and after going back. If the
@@ -431,8 +508,8 @@ needs somebody.
 - **When the storage is away:** "**Backup storage not reachable.** Changes are saved on this server, but not
   yet protected if it fails. Since 14:32." It leaves by itself. On the Overview after 15 minutes. At once if
   the copy is broken or the disk is getting full.
-- **Never** "WAL", "slot" or "container" on the card. *Details*, for the platform's owner, has positions,
-  sizes and the last errors, without paths or secrets.
+- **Never** "WAL", "replication" or "container" on the card. *Details*, for the platform's owner, has
+  positions, sizes and the last errors, without paths or secrets.
 - **Back up now** (0.2.15) is on the card, and on the Overview when the last try failed or the first backup is
   late. It asks for the same nightly run at once, never two at a time, and doesn't replace the night's.
 - **The history of openings has its own line** with its own state (§16).
@@ -543,16 +620,23 @@ On 2026-12-30, with throwaway code, PostgreSQL 18.4, on one cloud machine:
 | All orders of steps of a writer, a second copier and a server that takes over (a model, two rounds each) | 5,622 situations, none wrong. Without the file in the directory, or without taking the next number, there are wrong ones |
 | The same, where the old server may begin a new stream at any step and a look can be out of date (a model) | 133,843 situations with three streams, none wrong. Without taking the next stream's first number, without closing the stream before, or with a copier that skips a taken number, there are wrong ones |
 | A machine that is copied with its memory at any step, and both go on, while another server may take over (a model, up to five rounds) | 18,719 situations, none wrong. Without a name for the round, with one name for all rounds, or if the content is only fixed after the name was taken, confirmed changes can be written over |
+| **A writer that is dead, slow or awake again, two servers that take over, and a storage that loses its power, at any step** (a model), also if it says "removed" and removed nothing | 17,330 situations, none wrong, and whoever takes over always comes to an end alone, in at most ten steps. If a turn is never taken away, it doesn't. Without flushing the mark, without reading it back, or with somebody else's, confirmed changes are missing |
+| **Two that thin out, two that need the section, and the same power cuts** (a model) | 150,499 situations: nobody who relies on a section loses it. It goes wrong if one only looks before removing, without the file in the directory's place, without its flush or its reading back, and if one relies on a file before reading it back |
+| **Both with real calls** on an encrypted SMB 3 share whose storage loses its power, one side held before each of its calls | 1,280 tries with 65 power cuts, on ext4, XFS and Btrfs: nothing confirmed was missing, and nothing that somebody relied on was removed. Whoever took over had ended the old writer after at most 6 s, with the storage's restart in it. This text's earlier rules, on ext4: a section that somebody relied on was removed in 32 of 64 tries, and 17 of 64 takeovers never came to an end. Without the file in the directory's place, or without reading it back, nothing went wrong in 136 tries: only the model shows that these are needed |
+| A server is cut off with its turn open, and comes back later | The other one had ended it after 1.5 s, 3 of 3 times. The old one was told that its turn was removed, although the mark lay there, untouched. It couldn't take another turn |
 | The same writer twice, with other content, as after a snapshot with memory | With a counter alone, the two files show what their contents have in common. With a key from the content they don't. It costs half a millisecond more for each megabyte |
 | A restored database that stays in recovery | It could be dumped, and went on when more came, also in the middle of a segment (PostgreSQL 16) |
 | A database put back to a snapshot, with its slot | Noticed at once, and also after more had been saved than before |
-| `max_slot_wal_keep_size=256MB` and nobody reading | The log grew to 656 MB. The limit acted at the next checkpoint |
+| **How much log is kept,** at 1.2 to 2 GB a second, with a copier that hangs, still connected, and nothing that looks after it | With a fixed amount (256 MB, 1 GB, 2 GB): never more than that beyond PostgreSQL's own need, and the database went on. **With a replication slot and its limit: no limit at all.** The checkpoint waited for the copier, the disk filled, and the database went down |
+| PostgreSQL is stopped while a copier hangs | 58 s with the usual setting, 8 s with ten seconds. In the middle of a starting point 0.2 s |
 | 3 GB, 20 million rows, 1.5 GB of changes | The starting point took 5 s. The database came back with the same content |
 | A platform update, undone and not | The chain went on. The restore gave exactly the running database |
+| **When is a destroyed key gone?** 140 times it was destroyed and its table written anew, around a new change file and a starting point. Every stored byte was searched | By position (§10): "gone" 69 times, never wrong. By time: "gone" 126 times, wrong 27 times |
+| The server dies while the key table is written anew. After that a key is destroyed and the table written anew once more | The unfinished file is in the next starting point, with the destroyed key in it. Position and time both say "gone". Only the list of files shows it |
 | A destroyed key in a new starting point | Still there, also after `VACUUM`. Gone after `VACUUM FULL`, but not while an older transaction was open, and not from PostgreSQL's statistics |
 
-**Not tried:** the church's real storage, other kernels, XFS and Btrfs, a restore through the real installer,
-and files. Nothing here says that it works there.
+**Not tried:** the church's real storage, other kernels, servers other than Samba, a restore through the real
+installer, and files. Nothing here says that it works there.
 
 ## Order of the work
 
