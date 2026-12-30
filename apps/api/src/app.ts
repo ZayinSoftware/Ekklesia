@@ -84,6 +84,7 @@ import { createModuleUiRoutes } from "./module-ui-routes.js";
 import { createPeopleAtWork } from "./people-at-work.js";
 import { createPermissionCatalogRoutes } from "./permission-catalog-routes.js";
 import { createPermissionReviewRoutes } from "./permission-review-routes.js";
+import { FROM_ACCOUNT_HEADER } from "./platform-owner-gate.js";
 import {
   createPlatformUpdateRoutes,
   type PlatformUpdateOptions,
@@ -507,7 +508,7 @@ export function createApiApp(options: CreateApiAppOptions): Hono {
   const corsMiddleware = withCanonicalVary(
     withExposureOnlyToAllowedOrigins(
       cors({
-        allowHeaders: ["Content-Type"],
+        allowHeaders: ["Content-Type", FROM_ACCOUNT_HEADER],
         allowMethods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
         credentials: true,
         exposeHeaders: [...BROWSER_READABLE_RESPONSE_HEADERS],

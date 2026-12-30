@@ -176,6 +176,7 @@ export function TimeZoneCard(props: {
       onTimeZone?.(view.timeZone);
       setState({ kind: "ready", view });
     },
+    config,
     field: (view) => ({ revision: view.revision, value: view.timeZone }),
     notify: (failure: ActionFailure) => setOutcome({ copy: failure, uncertain: failure.uncertain }),
     read: () => readTimeZoneSettings(config),
@@ -185,7 +186,7 @@ export function TimeZoneCard(props: {
         ? "The server doesn't know this place yet. Choose another with the same time."
         : undefined,
     request: `PUT ${INSTALLATION_SETTINGS_PATHS.timeZone}`,
-    save: (revision, timeZone) => saveTimeZone(config, revision, timeZone),
+    save: saveTimeZone,
     view: state.kind === "ready" ? state.view : undefined,
   });
 
