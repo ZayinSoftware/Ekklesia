@@ -14,6 +14,8 @@
   (0107 §4). Dashboard-configured mail is held to outbound address rules and connects through a
   socket Core opens and checks. Every exchange, host or Dashboard, has one overall deadline that
   closes the connection.
+- Amended by [0170](0170-core-draws-the-churchs-emails.md) (2026-12-30), once it is built: an email can hold one
+  picture, the church's logo, and only Core puts it there.
 - Date: 2026-08-24
 - Extends: [0011](0011-identity-http-transport-and-public-enrollment.md),
   [0029](0029-module-configuration-and-secrets.md),

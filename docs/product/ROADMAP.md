@@ -1337,6 +1337,8 @@ A volunteer does not need a login account to be scheduled. If a Person has an em
 
 *Decided 2026-12-30* ([ADR 0169](../architecture/decisions/0169-young-people-serve-by-name.md)): young people who serve can be on the roster by name once a guardian has agreed, and no roster, email, or page says who is young. This doesn't wait for the safeguarding design, and changes nothing else about children.
 
+*Decided 2026-12-30* ([ADR 0170](../architecture/decisions/0170-core-draws-the-churchs-emails.md)): the platform draws the church's emails, with one look set in Branding. So Roster's first email looks like the church's and waits for no other module.
+
 ## Exit criteria
 
 - The current roster PDF → formatter → file distribution chain is no longer required.
