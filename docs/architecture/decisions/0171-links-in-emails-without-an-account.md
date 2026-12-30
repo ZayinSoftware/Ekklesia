@@ -50,8 +50,8 @@ email, and may only do what can be undone.
 | **The link** | See their own part as it is now, and what changed since the email. Answer, and take the answer back. Choose for themselves (§7) |
 | **The link and a six-digit code** (§5) | See what names others, if the email had it too. See a young person's part, and answer for them |
 
-**No link ever shows** a record in People, an address, a phone number, a draft, another month, or the Dashboard. And never anything `sensitive`. **One
-use takes in answers that are, and shows none of them:** a guardian's (§7a).
+**No link ever shows** a record in People, an address, a phone number, a draft, another month, or the Dashboard. And never anything `sensitive`, with
+**one exception:** a guardian's questions (§7a) say for whom she answers, and take in answers that are never shown.
 
 **An answer never changes who serves when.** It is a message to those who plan. They decide what happens. With the choices of §7 somebody decides only
 where their own name stands, or their child's, and what they get by email.
@@ -235,8 +235,8 @@ day.
 ### 7a. The one exception: what a guardian answers
 
 A guardian's questions about a young person who serves (0169 §5) take in what is `sensitive`: that she answers for him, his date of birth, and whether
-somebody shouldn't learn when he serves. Everything else in this decision is about ordinary information. **This one use may take in more** *(the
-maintainer, 2026-12-30, 14:06)*, **and nothing else gets it:**
+somebody shouldn't learn when he serves. Asking them says already that she answers for him. Everything else in this decision is about ordinary
+information. **This one use may go beyond that** *(the maintainer, 2026-12-30, 14:06)*, **and nothing else gets it:**
 
 - **No manifest can ask for it.** It stands in Core's own code, in a list with one entry: this use, for the module `people`, which a church's
   installation takes only from its own signed release (0141 §5). Every other module, every other use, and every other question for `sensitive`
@@ -260,6 +260,12 @@ maintainer, 2026-12-30, 14:06)*, **and nothing else gets it:**
   fixed words.
 - **The answers it takes are fixed too:** a choice among those shown, and one date. The ticket (§7) holds them only as a keyed hash, like the code
   (§5), and that goes as soon as the ticket is used or over: whoever also had the key could try every date.
+- **What says that she answers for him is on record before anybody can read it, as what it is.** Two things say so: the email with the questions, in
+  its approved words (0169 §5), and the page once the code is given. Both give out People's `sensitive` kind for that, about both of them. So Core
+  saves an entry that names Theo and Naomi with this kind, and waits until it is on disk: "Sent to" with the service's name before the email is
+  submitted (0150 §4), and the opening before the page has the first question (0155 §1). If it can't be saved, no email leaves and the page asks
+  nothing. While openings are stopped, neither happens. The email with the code and the one that confirms say nothing of this. Their entries are about
+  her address, with the mark of §8.
 - **Every step is on record, or it didn't happen.** Agreeing, not agreeing, changing, taking back, ending, and each change of where the name appears:
   each commits together with its own entry (§7), by a link, in person or by itself. **One answer is one entry,** with the `sensitive` kind (§8). It
   says what became of the agreement, that where the name appears was changed if it was, when, and "with the link sent to Naomi Fields", and never what
@@ -279,11 +285,18 @@ maintainer, 2026-12-30, 14:06)*, **and nothing else gets it:**
   other people's dates.
 - **Recorded:** made (in the step that saves the hash, after the entry "Sent to" of 0150 §4), opened, code asked for, code refused, answered, taken
   back, how the answer ended, ended. Unknown links are counted together, not one by one, or a stranger could fill the store.
-- **A link that opens a young person's part** would tell, by its entry, who the guardian is. So Core marks that entry with People's `sensitive` kind
-  for the agreement, and administrators who read the audit see it redacted (0080 §9). **There the recipient is hidden too,** for opening, asking for a
-  code, answering and the end: they read "with a link in an email", and no name. Otherwise 0080 §9 would show who acted, and that would be a list of
-  the guardians. It is a mark: nothing of that kind was shown, and the person's own history says so. The entries of the others may name the guardian:
-  that says only that this person gets the roster.
+- **What says who a guardian is, is protected in the audit,** and administrators without the permission for that see it redacted (0080 §9). There are
+  two cases, and an entry says which it is:
+  - **It was given out.** The email and the page with a guardian's questions say it (§7a). The entry names both people and People's `sensitive` kind
+    for the agreement, because that is what was made available.
+  - **Only the entry would tell it.** A link that opens a young person's dates shows those dates, which are `personal`, and nothing about a guardian.
+    But "with the link sent to Naomi Fields" beside Theo's name says who she is. So Core puts the same kind on the entry **as a mark.** The entry goes
+    on saying what was shown, Theo's dates, and that the mark is about the entry itself. It never claims that something `sensitive` was shown.
+- **In both cases the recipient is hidden too** from a reader who sees it redacted, and whoever else it names: for the emails, opening, asking for a
+  code, answering and the end they read "with a link in an email", and no name. Otherwise 0080 §9 would show who acted, and that would be a list of
+  the guardians. The entries of the others may name the guardian: that says only that this person gets the roster.
+- **In their own history each reads only about themselves** (0155 §8). Naomi reads that it was given out that she answers for a young person, and not
+  for whom. Theo's goes to nobody by itself (0169 §10).
 - **Of two adults at one address an entry names one,** never both. The first page makes one entry for each part, with that part's own person. What
   names others is opened through one part, and that person is named.
 
@@ -380,7 +393,8 @@ because it lets people see something without an Account, and so does allowing ro
 - **For a young person that isn't harmless.** Whoever can read the guardian's mailbox can answer in the guardian's place, the young person included.
   0169 §13 says what is done against it, and that in person is surer.
 - **The email itself can't wait for a code.** The one with a guardian's questions has the young person's first name, the ministry, and that the church
-  needs her answer. Who reads it can guess the rest. It has nothing that was answered, and neither his family name nor his date of birth.
+  needs her answer. Who reads it learns that she answers for him. That is `sensitive`, and is recorded as such before the email leaves (§7a). It has
+  nothing that was answered, and neither his family name nor his date of birth.
 - **Some programs that check emails open pages as a person does,** and [run the scripts on
   them](https://berthub.eu/articles/posts/shifting-cyber-norms-microsoft-post/). They see one person's own dates. They get no other name, and an
   answer takes two taps on a page that says what they mean. A program that taps everything can't be ruled out.
@@ -437,9 +451,11 @@ If the first fails, the design comes back to the maintainer. The secret doesn't 
   each refused, when installed and when they call. A page asked for without the code, with one that is 31 minutes old, and with that of another link:
   no name, no question, and an answer sent all the same isn't saved. People is made to give an answer back with the questions: Core refuses the page.
 - **The guardian's answers are nowhere but in People's sealed record:** the whole database, every log and every error are searched for them, for each
-  combination. For each step there is exactly one entry, and with its entry refused, there is no step. An administrator without the permission for
-  protected entries searches the whole audit: no guardian's name, also not as the one who acted. Roster's calls and database are the same before and
-  after, but for the name.
+  combination. For each step there is exactly one entry, and with its entry refused, there is no step. **The email with the questions and the page
+  that asks them:** each has an entry that names both people and the `sensitive` kind, on disk before the submission and before the first question.
+  With it refused, or with openings stopped, no email leaves and nothing is asked. The entry for opening Theo's dates says that his dates were shown,
+  and nowhere that something `sensitive` was. An administrator without the permission for protected entries searches the whole audit: no guardian's
+  name, also not as the one who acted. Roster's calls and database are the same before and after, but for the name.
 - **On an installation where a condition of 0169 §11 isn't met,** the server refuses to send the link, also without the page.
 - A manifest with a use for a `sensitive` kind, an export or a device is refused. A module without a use can't get a link.
 
