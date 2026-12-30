@@ -747,6 +747,40 @@ describe("restore: the run's own composition, modules and first use", () => {
     }
   });
 
+  it("keeps where a public installation was opened from, for the run that takes it over (ADR 0160 §3)", async () => {
+    const LIVE = { HOSTNAME: "ekklesia.example.org", STORAGE_HOSTNAME: "storage.example.org" };
+    const NAMES = "ekklesia.example.org storage.example.org";
+    for (const [mode, proxy, isPrivate, kept] of [
+      ["takeover", "tunnel", "no", NAMES],
+      ["takeover", "caddy", "no", NAMES],
+      ["takeover", "caddy", "yes", ""],
+      ["takeover", "none", "no", ""],
+      // It never leaves isolation.
+      ["proof", "tunnel", "no", ""],
+    ] as const) {
+      const installation = await Installation.create();
+      await staged(installation);
+      await writeFile(
+        path.join(installation.work, STAGED, "configuration", "etc", "network"),
+        `proxy=${proxy}\nprivate=${isPrivate}\nhostnames=${NAMES}\n`,
+      );
+      const result = await installation.run(
+        [
+          TARGET,
+          `restore_mode=${mode}`,
+          PREPARE,
+          "write_restore_record in-progress",
+          // Kept by every later record, as the one of the install run that takes it over.
+          "restore_public_names=; write_restore_record verified",
+          'echo "KEPT $(recorded_restore public-names)."',
+        ].join("\n"),
+        { answers: { ...HOST_ANSWERS, ...(mode === "proof" ? {} : LIVE) } },
+      );
+      expect(result.code, result.output).toBe(0);
+      expect(result.output).toContain(`KEPT ${kept}.\n`);
+    }
+  });
+
   it("refuses a run without a record of its modules", async () => {
     const installation = await Installation.create();
     await staged(installation);
@@ -820,7 +854,13 @@ describe("restore: the run's files (step 1)", () => {
     expect(result.code, result.output).toBe(0);
     expect(result.output).toContain("STAGED");
     expect(result.output).toContain("an interrupted restore left");
-    const [call] = await installation.lines("docker-calls");
+    // Its image is on the disk before.
+    const [looks, pulls, call] = (await installation.lines("docker-calls")).filter(
+      (line) => !line.startsWith("info "),
+    );
+    expect(`${looks} ${pulls}`).toMatch(
+      /^image inspect restic\/restic:\S+ pull restic\/restic:\S+$/u,
+    );
     expect(call).toMatch(
       /^run --rm -i --pull missing --network none --read-only --cap-drop ALL --cap-add CHOWN --cap-add FOWNER --cap-add DAC_OVERRIDE --volume \S+\/state-root\/\.restore\/restored\.files:\/target --security-opt no-new-privileges /u,
     );
@@ -834,6 +874,33 @@ describe("restore: the run's files (step 1)", () => {
     expect(await installation.read("keys")).toBe(R);
     expect(await installation.exists("state-root/.restore/restored.files/left-behind")).toBe(false);
     expect(await installation.exists("state-root/.restore/restored.files.log")).toBe(false);
+  });
+
+  it("says why restic could not read them, which it says first", async () => {
+    const installation = await Installation.create();
+    const damaged =
+      "ignoring error for /backup/configuration/a: decrypting blob <data/528c4fde> from pack 197d20b6 failed: ciphertext verification failed";
+    const said = [
+      "restoring snapshot 087a6398 of [/backup] to /target",
+      damaged,
+      ...["a", "b"].map(
+        (name) => `ignoring error for /backup/${name}: lchown /target/${name}: no such file`,
+      ),
+      "Summary: Restored 51 / 52 files/dirs (94.156 KiB / 100.897 KiB) in 0:00",
+      "Fatal: There were 3 errors",
+    ];
+    const result = await installation.run(
+      [
+        TARGET,
+        `docker() { cat >/dev/null; printf '%s\\n' ${said.map((line) => `'${line}'`).join(" ")}; return 1; }`,
+        "restore_stage_files",
+      ].join("\n"),
+    );
+    expect(result.code).toBe(1);
+    expect(result.output).toContain(`    ${damaged}\n`);
+    expect(result.output).toContain("    Fatal: There were 3 errors\n");
+    expect(result.output).not.toContain("Summary");
+    expect(result.output).toContain(`run ${RUN}'s files could not be restored and verified`);
   });
 
   it("refuses a files part that holds another number of files than its manifest counted", async () => {

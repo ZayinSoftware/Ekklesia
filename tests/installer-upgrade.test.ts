@@ -90,7 +90,9 @@ const SETUP = [
   // and the build, from the clone it is given, of the commit verified.
   "docker() {",
   '  local file="$WORK/images/${!#}"',
-  '  case "$1 $2" in',
+  '  case "$1 ${2-}" in',
+  // Docker answers: the run asks which images it is without, and which its containers have.
+  '  "version " | "ps --all" | "volume ls") ;;',
   '  "image inspect") [[ -f "$file" ]] || return 1; [[ "$*" == *org.ekklesia.build* ]] && cat "$file" || cut -d " " -f 1 "$file" ;;',
   '  "image rm") contacted "image rm $3"; [[ ! -f "$WORK/image-rm-fails" ]] && rm -f "$file" ;;',
   // Object storage's volume, measured: $WORK/objects KiB (2048 unless it says), the arguments kept.
@@ -156,8 +158,9 @@ async function plan(
   return target.run([SETUP, SNAPSHOT, before, script].join("\n"), { answers: {} });
 }
 
+/** What was asked of anyone, but for which Docker it is that answers (docker_known). */
 async function contacted(target: Installation): Promise<string[]> {
-  return target.lines("contacted");
+  return (await target.lines("contacted")).filter((line) => !line.startsWith("docker info "));
 }
 
 async function leftovers(target: Installation): Promise<string[]> {

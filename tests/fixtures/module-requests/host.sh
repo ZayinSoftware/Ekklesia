@@ -137,6 +137,11 @@ compose() {
     echo 0 >"$WORK/restarts"
     host_api || true
     ;;
+  # The two that a change needs, on a server that had stopped.
+  "up --detach --wait --wait-timeout 300 --no-deps postgres object-storage")
+    [[ ! -e "$WORK/data-does-not-start" ]] || return 1
+    rm -f -- "$WORK/unhealthy-postgres" "$WORK/unhealthy-object-storage"
+    ;;
   # What a quiesced backup stopped, started again.
   "up --detach --wait --wait-timeout 300 --no-deps --no-recreate "*)
     [[ "${@: -1}" != api ]] || echo running >"$WORK/api"

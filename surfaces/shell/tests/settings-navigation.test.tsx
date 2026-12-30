@@ -149,6 +149,7 @@ const SYSTEM = {
   modules: [
     { id: "signage", name: "Signage", restartRequired: false, state: "running", version: "0.3.0" },
   ],
+  setup: false,
   version: "0.2.11",
 };
 

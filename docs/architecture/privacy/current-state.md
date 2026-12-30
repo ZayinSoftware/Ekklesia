@@ -105,8 +105,10 @@ Found in Core and its installer. The proposed register starts from this list.
 | To | For | What it learns | Optional? |
 | --- | --- | --- | --- |
 | GitHub and its package registry | Releases, their proofs, module updates once a day (ADR 0143) | The server's address, which version it asks for | Needed to install and update |
+| Docker's registry and archive | The images; Docker itself, when the setup line installs it (ADR 0135 §2) | The server's address, what it asks for | Needed to install and update |
 | GitHub Pages | The setup page (ADR 0135) | The browser's address during setup | During setup |
-| Let's Encrypt, and the DNS provider | Certificates | The host name | Yes: own certificates or a private authority |
+| Public DNS servers of Cloudflare, Google and OpenDNS | Whether the web address leads to this server yet, during setup (ADR 0135 §6) | The server's address, the web address | Only with the church's own router |
+| Let's Encrypt, and the DNS provider | Certificates, and a try of the router's ports during setup | The host name | Yes: own certificates or a private authority |
 | Cloudflare | The tunnel, where chosen | **All traffic in clear**, at its edge | Yes |
 | The mail provider | Account mail, later all mail | Recipients, subjects and contents | Needed for password resets |
 | Have I Been Pwned, or an own server | Checking a new password (ADR 0101 §6) | Five characters of a hash | Off by default |

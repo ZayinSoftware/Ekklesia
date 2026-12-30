@@ -141,7 +141,7 @@ The maintainer's second message, after approving the screens.
 | | Point | Today | What happens | Slice |
 | --- | --- | --- | --- | --- |
 | R1.1 | Only at church: no domain, no Cloudflare, nothing on the internet | **Change.** Possible with `CERTIFICATES=private-ca`, but the names have to be typed into every device or a DNS server | `church.local`, which the server answers for itself, and a certificate each device trusts once | A2, A5 |
-| R1.2 | Anywhere: Cloudflare, ordinary DNS and a router, or the church's own | **Exists** at the terminal, all of them | Three ways in the page | A5 |
+| R1.2 | Anywhere: Cloudflare, ordinary DNS and a router, or the church's own | **Exists** at the terminal, all of them | Three ways in the page, offered by a development build alone until the release that has the checks for a public address (0160 §3) | A5 |
 | R1.3 | A trial without a domain, its limits said | **Exists** (0125) | In the page, before it starts and at the end | A5 |
 | R1.4 | Ask only what the choice needs | **New** | 0135 §6's table is the list of questions | A5 |
 | R1.5 | What the church runs stays the church's | **Exists** (0104 §10, 0109) | Kept, and compared before and after in every run | A5, A8 |
@@ -257,8 +257,9 @@ is one sitting, after every scenario above has passed.
 
 ## 4. To find out while building
 
-- Whether Cloudflare's prefilled key page can include the tunnel's permission. If it cannot, *Anywhere*
-  takes one more click there.
+- Whether Cloudflare's prefilled key page includes the tunnel's permission, on a real account. The page
+  asks for it by its number, in the form for the keys of one account (0109 §3). If it isn't there,
+  *Anywhere* takes one more click there.
 - Pairing in Firefox, in Safari and on iPhones, first on GitHub's own runners, and at the end on real
   phones. Chromium works (0135 §4).
 - Whether Chrome starts to ask before WebRTC reaches the local network, as it does for other

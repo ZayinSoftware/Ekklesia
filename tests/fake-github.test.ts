@@ -740,6 +740,31 @@ describe("releases", () => {
     ).toBe(400);
   });
 
+  it("leads whoever asks its pages to the newest full release, or to the list while there is none", async () => {
+    const repository = await seedRepository("newest");
+    const releases = `${github.origins.web}/${repository.fullName}/releases`;
+    const latest = async () => {
+      const page = `/${repository.fullName}/releases/latest`;
+      const { headers, status } = await call("HEAD", page, { origin: github.origins.web });
+      expect(status).toBe(302);
+      return headers.get("location");
+    };
+    const publish = (tag: string, prerelease: boolean) =>
+      call("POST", `/repos/${repository.fullName}/releases`, {
+        token: tokens.maintainer,
+        body: { prerelease, tag_name: tag },
+      });
+    expect(await latest()).toBe(releases);
+    await publish("v1.0.0-rc.1", true);
+    expect(await latest()).toBe(releases);
+    await publish("v1.0.0", false);
+    expect(await latest()).toBe(`${releases}/tag/v1.0.0`);
+    // Its front page, for the time that GitHub has.
+    const front = await call("HEAD", "/", { origin: github.origins.web });
+    expect(front.status).toBe(200);
+    expect(Date.parse(front.headers.get("date") ?? "")).toBeGreaterThan(Date.now() - 60_000);
+  });
+
   it("pages long lists with a Link header", async () => {
     const repository = await seedRepository("pagination");
     for (const tag of ["v1.0.0", "v1.0.1", "v1.0.2"]) {

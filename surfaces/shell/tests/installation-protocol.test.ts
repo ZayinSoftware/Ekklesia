@@ -365,6 +365,7 @@ describe("Settings → System (ADR 0130)", () => {
         version: "0.3.0",
       },
     ],
+    setup: false,
     version: "0.2.11",
   };
 
@@ -399,6 +400,7 @@ describe("Settings → System (ADR 0130)", () => {
       null,
       [],
       { ...SYSTEM, extra: true },
+      { ...SYSTEM, setup: "yes" },
       { ...SYSTEM, channel: "nightly" },
       { ...SYSTEM, version: "" },
       { ...SYSTEM, version: "x".repeat(201) },

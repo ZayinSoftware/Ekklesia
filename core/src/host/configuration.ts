@@ -82,6 +82,11 @@ export interface HostConfiguration {
    */
   readonly mailDirectory: string | undefined;
   /**
+   * `EKKLESIA_SETUP_DIR`, raw: where the API asks this server to open the guided setup (ADR 0135 §8).
+   * `undefined` in a manual deployment, which has none.
+   */
+  readonly setupDirectory: string | undefined;
+  /**
    * `EKKLESIA_MODULE_REQUESTS_DIR`, raw: where the API asks this server to install and remove modules
    * (ADR 0143 §3). `undefined` in a manual deployment, which has nothing that listens.
    */
@@ -224,6 +229,7 @@ export function loadHostConfiguration(environment: HostEnvironment): HostConfigu
       username: environment.EKKLESIA_SMTP_USERNAME,
     },
     mailDirectory: environment.EKKLESIA_MAIL_DIR,
+    setupDirectory: environment.EKKLESIA_SETUP_DIR,
     moduleRequestsDirectory: environment.EKKLESIA_MODULE_REQUESTS_DIR,
     moduleSecrets: createEnvironmentModuleSecretSource(environment),
     modulesDirectory: environment.EKKLESIA_MODULES_DIR,

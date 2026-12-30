@@ -127,6 +127,7 @@ up)
   fi
   ;;
 ps) [[ ! -e "$WORK/fake/running-label" ]] || echo c0ffee ;;
+stop) rm -f -- "$WORK/fake/running-label" ;;
 down)
   rm -f -- "$WORK/fake/running-label"
   echo down >>"$WORK/order"
