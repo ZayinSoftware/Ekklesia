@@ -14,6 +14,8 @@
 - Amended by [0156](0156-modules-say-what-they-know-about-people.md) §6, §8 and §10 (2026-12-28), once it is built: the review
   also shows what a module knows about people, what for, and who else gets it, and calls for protected
   information are refused until the door opens.
+- Amended by [0167](0167-changes-reach-the-backup-within-seconds.md) §12 (2026-12-30), once it is built: a change
+  of modules is marked in the copy of changes, so that a restore never lands in the middle of one.
 - Date: 2026-12-26
 - Amends:
   - [0106](0106-dependencies-decide-order-not-a-pull-request-limit.md) rule 9 and ROADMAP §23: when
