@@ -51,7 +51,9 @@ Rules from those documents that every change here must respect:
   which changes those are and which five questions the pull request answers. Convenience is not a reason
   to weaken a promise there.
 - **Branding.** Normal user-facing UI never hard-codes "Ekklesia"; product identity comes from
-  installation branding (ADR 0046). Package names, diagnostics, logs, and developer tooling may.
+  installation branding (ADR 0046). The one exception is ADR 0144's stand-ins, the name and icon the
+  Dashboard shows until the church sets its own, which live in `product-identity.tsx` alone. Package
+  names, diagnostics, logs, and developer tooling may name it.
   Existing hard-coded shell strings are known debt for Stage 1, not a pattern to copy.
 - **Visual direction.** Simple, minimal, and calm; responsive for phone, tablet, and desktop; light,
   dark, and system modes. Normal UI colours come only from the shared design tokens

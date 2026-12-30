@@ -439,7 +439,8 @@ describe("the platform sections", () => {
     expect(history.entries).toEqual(["/settings/branding?return=%2Fsignage"]);
     expect(query("settings-section-branding")).not.toBeNull();
     expect(current()).toEqual(["select-settings-branding"]);
-    expect(titles.at(-1)).toBe("Branding settings");
+    // This installation has no name yet, so the product's stands in for it (ADR 0144).
+    expect(titles.at(-1)).toBe("Branding settings · Ekklesia");
     // Nothing links to it, and it is no section of its own.
     expect(container.querySelector('a[href^="/settings/general"]')).toBeNull();
     expect(query("select-settings-general")).toBeNull();

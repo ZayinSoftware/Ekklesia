@@ -194,13 +194,23 @@ describe("the presentation", () => {
     expect(calls[0]?.init.body).toBeUndefined();
   });
 
-  it("is neutral when nothing is set", () => {
+  it("is neutral until the server answers, and says that it isn't known (ADR 0144)", () => {
     expect(NEUTRAL_PRESENTATION).toEqual({
       compactLogo: null,
       logo: null,
       name: null,
       sidebar: "name",
+      unknown: true,
     });
+    // An answer with nothing set is known: the product may stand in for it.
+    expect(
+      parseInstallationPresentation(config, {
+        compactLogo: null,
+        logo: null,
+        name: null,
+        sidebar: "name",
+      }).unknown,
+    ).toBeUndefined();
     expect(Object.isFrozen(NEUTRAL_PRESENTATION)).toBe(true);
   });
 });

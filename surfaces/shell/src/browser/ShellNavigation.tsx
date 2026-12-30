@@ -20,11 +20,12 @@ import type {
 import type { InstallationPresentation } from "../installation-protocol.js";
 import { moduleDestination, resolveModuleRoute } from "../module-navigation.js";
 import { parseReturnTarget } from "../return-target.js";
-import { sidebarBrand } from "./branding.js";
+import { shownName, sidebarBrand } from "./branding.js";
 import { DashboardLink } from "./DashboardLink.js";
 import type { HostHistory } from "./host-history.js";
 import { EntryIcon, GroupIcon, ModuleIcon } from "./module-icon.js";
 import { useNavTooltip } from "./NavTooltip.js";
+import { ProductIcon } from "./product-identity.js";
 import {
   DISCOVER_VIEW_TITLE,
   hasVisibleSettings,
@@ -63,9 +64,12 @@ export const WIDE_LOGO_RATIO = 2;
  * name or on the collapsed rail, each standing in for the other when it is the only one. The full
  * logo alone may use the row's whole width.
  *
+ * Until the church sets its own, the product's name and icon stand in for them, as `sidebarBrand`
+ * decides (ADR 0144); the icon takes the theme's accent colour.
+ *
  * When there is nothing to show — the choice is `hidden`, or nothing it would show is set — there is
- * no card at all: nothing is rendered, so it takes no space, and the platform puts no mark or name of
- * its own in its place (ADR 0046). On the collapsed rail only a logo fits. The logo is only ever an
+ * no card at all: nothing is rendered, so it takes no space. On the collapsed rail only a logo fits.
+ * The church's logo is only ever an
  * image (ADR 0102 §9), and one that fails to load, because it was replaced since this page read it,
  * is dropped rather than shown broken. It is not a heading; each page's own title is.
  *
@@ -88,7 +92,8 @@ export function ShellBrand(props: {
   const brand = sidebarBrand(props.presentation, props.collapsed);
   const logoUrl = brand?.logoUrl !== brokenLogo ? brand?.logoUrl : undefined;
   const name = brand?.name;
-  if (logoUrl === undefined && name === undefined) {
+  const productIcon = brand?.productIcon === true;
+  if (logoUrl === undefined && name === undefined && !productIcon) {
     return null;
   }
   const testId = (id: string): string | undefined => (props.decorative === true ? undefined : id);
@@ -98,8 +103,10 @@ export function ShellBrand(props: {
   return (
     <Card
       className="ek-shell-brand"
-      data-brand={logoUrl === undefined ? "name" : name === undefined ? "logo" : "both"}
-      data-logo={logoUrl === undefined ? undefined : brand?.logo}
+      data-brand={
+        logoUrl === undefined && !productIcon ? "name" : name === undefined ? "logo" : "both"
+      }
+      data-logo={productIcon ? "product" : logoUrl === undefined ? undefined : brand?.logo}
       data-stacked={stacked ? "true" : undefined}
       data-testid={testId("shell-brand")}
     >
@@ -124,6 +131,15 @@ export function ShellBrand(props: {
           src={logoUrl}
         />
       )}
+      {productIcon ? (
+        <ProductIcon
+          className="ek-shell-brand__product-icon"
+          {...(props.decorative === true || name !== undefined
+            ? {}
+            : { label: shownName(props.presentation) ?? "" })}
+          {...(props.decorative === true ? {} : { testId: "shell-brand-product-icon" })}
+        />
+      ) : undefined}
       {name === undefined ? undefined : (
         <span
           className="ek-shell-brand__name"

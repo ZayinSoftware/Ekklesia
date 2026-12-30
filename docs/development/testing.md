@@ -2391,7 +2391,7 @@ EKKLESIA_EARLIER_CORE_DIST=/tmp/ekklesia-c144ed6/core/dist \
   bash scripts/test-migrations-integration.sh core/tests/earlier-release-0025.integration.ts
 ```
 
-### The church's name and branding (migrations 0025 and 0028)
+### The church's name and branding (migrations 0025, 0028 and 0029)
 
 - **`core/tests/installation-store.integration.ts`**: the seeded rows, which the runtime role can
   change but not add to or remove; the database's own checks on the logo's type, size, and digest
@@ -2400,10 +2400,12 @@ EKKLESIA_EARLIER_CORE_DIST=/tmp/ekklesia-c144ed6/core/dist \
   never a value; and a row written outside the store (an unsafe SVG, a name with a direction
   override) neither shown nor delivered. Each of the five sidebar choices is taken and stored as
   chosen, and a value outside them is refused by the store and by the database's own check (ADR
-  0133); the compact logo has the full logo's checks, revision and audit record, on its own.
-- **`core/tests/installation-sidebar.test.ts`** reads migrations 0025 and 0028 and their snapshots:
+  0133); the compact logo has the full logo's checks, revision and audit record, on its own. Migration
+  0029 (ADR 0144) is applied to a database at 0028 in each state that matters: only an installation with
+  no name, no logo and a choice nobody ever changed moves to *Name and icon*.
+- **`core/tests/installation-sidebar.test.ts`** reads migrations 0025, 0028 and 0029 and their snapshots:
   0025 allows the four choices it shipped with, and 0028 replaces that check with the five, without
-  changing a stored row.
+  changing a stored row; 0029 makes `both` the default.
 - **The checks themselves** are unit tests: `installation-name.test.ts`,
   `installation-logo-png.test.ts`, and `installation-logo-svg.test.ts`. The PNG and SVG suites also
   accept every file in `core/tests/fixtures/installation-logo/`: PNGs written by ImageMagick and
@@ -2426,12 +2428,14 @@ EKKLESIA_EARLIER_CORE_DIST=/tmp/ekklesia-c144ed6/core/dist \
     a name, a full logo and a compact logo (ADR 0133), on the full sidebar, the collapsed rail, and the phone drawer, with no card
     and no space for one when nothing is shown; the sidebar taking its new width at once when
     collapsed or expanded, with no slide; sign-in, recovery, and verification with the name
-    and the logo for **every** choice, `name` and `hidden` included; neutral wording when nothing is
-    set or the presentation can't be read; a presentation request that stalls, which neither keeps
-    sign-in or the Dashboard from starting nor is waited on past its bound, and one that answers
-    late but within it; no choice but Hidden leaving the sidebar blank, and Hidden leaving no top
-    row, with the collapse button above the account area instead; an installation with one logo
-    shown as it was for each of the four earlier choices; the tab title; a logo that fails to load; and the pairing screen.
+    and the logo for **every** choice, `name` and `hidden` included; the product's name
+    and icon standing in until the church sets its own, each giving way on its own (ADR 0144); neutral
+    wording, with nothing standing in, when the presentation can't be read; a presentation request that
+    stalls, which neither keeps sign-in or the Dashboard from starting nor is waited on past its bound,
+    and one that answers late but within it; no choice but Hidden leaving the sidebar blank, and Hidden
+    leaving no top row, with the collapse button above the account area instead; an installation with one
+    logo shown as it was for each of the four earlier choices; the tab title; a logo that fails to load;
+    and the pairing screen.
   - `identity-settings.test.tsx`: Settings → Branding and the sidebar choice at the top of Settings →
     Navigation (ADR 0134) through the real `HostApp`: the church's name
     saved once it is complete, when its field is left or Enter is pressed, never while it is typed,

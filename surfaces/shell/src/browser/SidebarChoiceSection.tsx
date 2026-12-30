@@ -15,7 +15,8 @@ import { SidebarPreview, type SidebarPreviewModule, sidebarChoiceNote } from "./
 
 /**
  * What the top of the sidebar shows, at the top of Settings → Navigation (ADR 0134): the church's
- * name only (the default), its logo only, both, or nothing at all (ADR 0102 §9, DESIGN.md §4.2).
+ * name only, its logo or icon only, its name and icon (the default, ADR 0144), or nothing at all
+ * (ADR 0102 §9, ADR 0133, DESIGN.md §4.2).
  *
  * One picture of the sidebar, drawn by the sidebar's own parts with this church's name and logo,
  * shows the choice picked; the choices sit beside it as pills, or beneath it where the page is

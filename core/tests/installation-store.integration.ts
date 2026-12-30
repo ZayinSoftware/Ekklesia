@@ -35,7 +35,9 @@ import {
  * field's revision stops a stale change without blocking another field's; concurrent changes from
  * the same revision commit one; each change and its audit record commit together and never carry a
  * value; and a row written outside the store is checked before it is shown or delivered. The compact
- * logo (ADR 0133, migration 0028) sits beside the full one with its own revision and record.
+ * logo (ADR 0133, migration 0028) sits beside the full one with its own revision and record. A new
+ * installation's sidebar starts with the name and the icon, and an upgrade never changes what a church
+ * chose or set (ADR 0144, migration 0029).
  */
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -43,7 +45,8 @@ const fixtures = path.join(here, "fixtures", "installation-logo");
 const tracked = new Set<string>();
 const actor = { id: "user-owner", kind: "account" } as const;
 
-async function migrate(database: RestrictedDatabase): Promise<void> {
+/** Every migration, or, with `through`, those up to and including that one. */
+async function migrate(database: RestrictedDatabase, through?: string): Promise<void> {
   const modules = await mkdtemp(path.join(tmpdir(), "ekklesia-installation-no-modules-"));
   try {
     const aggregate = await discoverAllMigrations({
@@ -58,8 +61,13 @@ async function migrate(database: RestrictedDatabase): Promise<void> {
     expect(aggregate.migrations.map((migration) => migration.identity)).toContain(
       "core:0025_installation_identity_branding",
     );
+    const end =
+      through === undefined
+        ? aggregate.migrations.length
+        : aggregate.migrations.findIndex((migration) => migration.identity === through) + 1;
+    expect(end, through).toBeGreaterThan(0);
     await applyModuleMigrations({
-      aggregate,
+      aggregate: { ...aggregate, migrations: aggregate.migrations.slice(0, end) },
       database: createPostgresMigrationDatabase(database.ownerUrl),
       privileges: migrationPrivileges(database),
     });
@@ -151,7 +159,7 @@ describe.sequential("live installation store", () => {
         database.runtimeUrl,
         "SELECT id, logo_media_type, logo_digest, sidebar FROM ekklesia_core_installation_branding",
       ),
-    ).toEqual([{ id: "singleton", logo_digest: null, logo_media_type: null, sidebar: "name" }]);
+    ).toEqual([{ id: "singleton", logo_digest: null, logo_media_type: null, sidebar: "both" }]);
     const runtime = database.runtimeUrl;
     expect(
       await attempt(runtime, "INSERT INTO ekklesia_core_installation_identity (id) VALUES ('x')"),
@@ -161,7 +169,7 @@ describe.sequential("live installation store", () => {
     expect(await attempt(runtime, "TRUNCATE ekklesia_core_installation_branding")).toBe("42501");
   });
 
-  it("starts with no name, no logo, and the name in the sidebar", async () => {
+  it("starts with no name, no logo, and the name and icon in the sidebar (ADR 0144)", async () => {
     settings = await store.readSettings();
     expect(settings).toEqual({
       compactLogo: null,
@@ -170,14 +178,14 @@ describe.sequential("live installation store", () => {
       logoRevision: 0,
       name: null,
       nameRevision: 0,
-      sidebar: "name",
+      sidebar: "both",
       sidebarRevision: 0,
     });
     expect(await store.readPresentation()).toEqual({
       compactLogo: null,
       logo: null,
       name: null,
-      sidebar: "name",
+      sidebar: "both",
     });
     expect(await readName()).toEqual({ state: "not-configured" });
   });
@@ -212,15 +220,15 @@ describe.sequential("live installation store", () => {
   });
 
   it("keeps each field's revision its own: a name change never blocks a sidebar or logo change", async () => {
-    settings = await store.setSidebar({ actor, expectedRevision: 0, sidebar: "both" });
-    expect(settings).toMatchObject({ nameRevision: 1, sidebar: "both", sidebarRevision: 1 });
+    settings = await store.setSidebar({ actor, expectedRevision: 0, sidebar: "logo" });
+    expect(settings).toMatchObject({ nameRevision: 1, sidebar: "logo", sidebarRevision: 1 });
     const bytes = await png();
     settings = await store.setLogo({ actor, bytes, expectedRevision: 0, mediaType: "image/png" });
     expect(settings).toMatchObject({
       logo: { digest: installationLogoDigest(bytes), mediaType: "image/png" },
       logoRevision: 1,
       name: "Église Saint-Jean",
-      sidebar: "both",
+      sidebar: "logo",
     });
     expect((await identityRecords(database.runtimeUrl)).map((record) => record.metadata)).toEqual([
       { change: "set", field: "name" },
@@ -309,7 +317,7 @@ describe.sequential("live installation store", () => {
 
   it("hides the sidebar's branding, and keeps the name and logo for everything else", async () => {
     const before = await store.readSettings();
-    expect(before.sidebar).toBe("both");
+    expect(before.sidebar).toBe("logo");
     const logo = before.logo;
     expect(logo).not.toBeNull();
     const recorded = (await identityRecords(database.runtimeUrl)).length;
@@ -570,5 +578,64 @@ describe.sequential("live installation store", () => {
       );
       await close();
     }
+  });
+});
+
+/** Each installation as it was before migration 0029, and the sidebar it has after it. */
+const SIDEBAR_UPGRADES = [
+  { after: "both", change: undefined, was: "nothing set and nothing chosen" },
+  {
+    after: "name",
+    change:
+      "UPDATE ekklesia_core_installation_identity SET name = 'Grace Church', name_revision = 1",
+    was: "a name, and the sidebar never chosen",
+  },
+  {
+    after: "name",
+    change: `UPDATE ekklesia_core_installation_branding
+                SET logo_media_type = 'image/png', logo_bytes = '\\x01',
+                    logo_digest = encode(sha256('\\x01'), 'hex'), logo_revision = 1`,
+    was: "a logo, and the sidebar never chosen",
+  },
+  {
+    after: "name",
+    change: `UPDATE ekklesia_core_installation_branding
+                SET compact_logo_media_type = 'image/png', compact_logo_bytes = '\\x01',
+                    compact_logo_digest = encode(sha256('\\x01'), 'hex'), compact_logo_revision = 1`,
+    was: "an icon, and the sidebar never chosen",
+  },
+  {
+    after: "name",
+    change: "UPDATE ekklesia_core_installation_branding SET sidebar_revision = 2",
+    was: "nothing set, and Name chosen",
+  },
+  {
+    after: "hidden",
+    change:
+      "UPDATE ekklesia_core_installation_branding SET sidebar = 'hidden', sidebar_revision = 1",
+    was: "nothing set, and Hidden chosen",
+  },
+] as const;
+
+describe("migration 0029 on an installation that already runs (ADR 0144)", () => {
+  it.each(SIDEBAR_UPGRADES)("$was: the sidebar shows $after", async ({ after, change }) => {
+    const name = `ekk_inst29_${process.pid}_${randomBytes(4).toString("hex")}`;
+    tracked.add(name);
+    const upgraded = await createRestrictedDatabase(name);
+    await migrate(upgraded, "core:0028_installation_compact_logo");
+    if (change !== undefined) {
+      await query(upgraded.runtimeUrl, change);
+    }
+    const row = () =>
+      query<Record<string, unknown>>(
+        upgraded.runtimeUrl,
+        "SELECT to_jsonb(b) - 'sidebar' AS rest, sidebar FROM ekklesia_core_installation_branding AS b",
+      );
+    const [before] = await row();
+
+    await migrate(upgraded);
+
+    // The choice alone may change: never its revision, a logo, or anything else in the row.
+    expect(await row()).toEqual([{ rest: before?.rest, sidebar: after }]);
   });
 });

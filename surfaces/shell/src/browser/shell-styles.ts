@@ -184,6 +184,23 @@ export const SHELL_STYLESHEET = `
   max-height: ${FULL_LOGO_HEIGHT};
 }
 
+/* The product's icon, standing in for the church's (ADR 0144): in the accent colour of the theme. */
+.ek-shell-product-icon {
+  color: ${designToken("accent.strong")};
+  display: block;
+  flex: 0 0 auto;
+}
+
+.ek-shell-brand__product-icon {
+  height: ${designToken("control.height-sm")};
+  width: ${designToken("control.height-sm")};
+}
+
+.ek-shell-logo-tile__product-icon {
+  height: 100%;
+  max-width: 100%;
+}
+
 /* A long name wraps onto a second line and stops there; the whole name is its tooltip. */
 .ek-shell-brand__name {
   -webkit-box-orient: vertical;

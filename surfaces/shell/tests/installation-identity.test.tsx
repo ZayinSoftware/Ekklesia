@@ -7,8 +7,8 @@ import { createMemoryHostHistory } from "../src/browser/host-history.js";
 import { createMemoryHostViewport } from "../src/browser/host-viewport.js";
 import { ShellBrand, WIDE_LOGO_RATIO } from "../src/browser/ShellNavigation.js";
 import { SHELL_STYLESHEET } from "../src/browser/shell-styles.js";
-import { SidebarPreview, sidebarChoiceNote } from "../src/browser/sidebar-preview.js";
 import { createMemorySidebarPreference } from "../src/browser/sidebar-preference.js";
+import { SidebarPreview, sidebarChoiceNote } from "../src/browser/sidebar-preview.js";
 import { PairingScreen } from "../src/display/PairingScreen.js";
 import { NO_SETTINGS_ACCESS } from "../src/host-protocol.js";
 import {
@@ -36,7 +36,9 @@ declare global {
  *
  * The rule these tests hold (the maintainer's decision, 2026-12-05): the sidebar choice is the
  * sidebar's alone. Sign-in shows the configured name and logo for every choice, `name` and `hidden`
- * included, and with nothing configured every screen is neutral, never the product's name.
+ * included. Until the church sets its own, the product's name and icon stand in for them on the
+ * Dashboard, its sign-in pages and the browser tab, and nowhere else (ADR 0144); when the server
+ * hasn't said what the church set, every screen is neutral.
  */
 
 const apiBaseUrl = "https://api.example.test";
@@ -118,9 +120,14 @@ function readable(): string {
   return copy.textContent ?? "";
 }
 
-/** The logo is only ever an image, by its own address: never markup put into the page. */
+/** The logo is only ever an image, by its own address: never markup put into the page. The product's
+ * own icon is the one drawing there (ADR 0144). */
 function expectImageOnly(scope: Element, url: string = LOGO_URL): void {
-  expect(scope.querySelector("svg, object, embed, iframe, use, foreignObject")).toBeNull();
+  expect(
+    scope.querySelector(
+      "svg:not(.ek-shell-product-icon), object, embed, iframe, use, foreignObject",
+    ),
+  ).toBeNull();
   for (const image of scope.querySelectorAll("img")) {
     expect(image.getAttribute("src")).toBe(url);
   }
@@ -135,25 +142,57 @@ describe("the sidebar's identity card, for each of the five choices", () => {
     readonly logo: boolean;
     readonly expanded: "name" | "logo" | "both" | "none";
     readonly collapsed: "logo" | "none";
+    /** The product's icon stands in for the logo (ADR 0144). */
+    readonly product?: true;
   }[] = [
     { collapsed: "none", expanded: "name", logo: true, name: true, sidebar: "name" },
     { collapsed: "none", expanded: "name", logo: false, name: true, sidebar: "name" },
     { collapsed: "none", expanded: "none", logo: true, name: false, sidebar: "name" },
-    { collapsed: "none", expanded: "none", logo: false, name: false, sidebar: "name" },
+    // Nothing set: the product stands in, as the choice asks.
+    { collapsed: "none", expanded: "name", logo: false, name: false, sidebar: "name" },
     // Compact logo only, with only the full logo: the full logo stands in for it.
     { collapsed: "logo", expanded: "logo", logo: true, name: true, sidebar: "compact-logo" },
     { collapsed: "none", expanded: "name", logo: false, name: true, sidebar: "compact-logo" },
     { collapsed: "logo", expanded: "logo", logo: true, name: false, sidebar: "compact-logo" },
-    { collapsed: "none", expanded: "none", logo: false, name: false, sidebar: "compact-logo" },
+    {
+      collapsed: "logo",
+      expanded: "logo",
+      logo: false,
+      name: false,
+      product: true,
+      sidebar: "compact-logo",
+    },
     { collapsed: "logo", expanded: "logo", logo: true, name: true, sidebar: "logo" },
     // Until there is a logo, "Full logo only" shows the name.
     { collapsed: "none", expanded: "name", logo: false, name: true, sidebar: "logo" },
     { collapsed: "logo", expanded: "logo", logo: true, name: false, sidebar: "logo" },
-    { collapsed: "none", expanded: "none", logo: false, name: false, sidebar: "logo" },
+    {
+      collapsed: "logo",
+      expanded: "both",
+      logo: false,
+      name: false,
+      product: true,
+      sidebar: "logo",
+    },
     { collapsed: "logo", expanded: "both", logo: true, name: true, sidebar: "both" },
-    { collapsed: "none", expanded: "name", logo: false, name: true, sidebar: "both" },
+    // The one place the product's icon sits with the church's name.
+    {
+      collapsed: "logo",
+      expanded: "both",
+      logo: false,
+      name: true,
+      product: true,
+      sidebar: "both",
+    },
     { collapsed: "logo", expanded: "logo", logo: true, name: false, sidebar: "both" },
-    { collapsed: "none", expanded: "none", logo: false, name: false, sidebar: "both" },
+    {
+      collapsed: "logo",
+      expanded: "both",
+      logo: false,
+      name: false,
+      product: true,
+      sidebar: "both",
+    },
     { collapsed: "none", expanded: "none", logo: true, name: true, sidebar: "hidden" },
     { collapsed: "none", expanded: "none", logo: false, name: true, sidebar: "hidden" },
     { collapsed: "none", expanded: "none", logo: true, name: false, sidebar: "hidden" },
@@ -180,9 +219,22 @@ describe("the sidebar's identity card, for each of the five choices", () => {
         const brand = required("shell-brand");
         expect(brand.dataset.brand).toBe(item.expanded);
         expect(query("shell-brand-name")?.textContent).toBe(
-          item.expanded === "logo" ? undefined : NAME,
+          item.expanded === "logo" ? undefined : item.name ? NAME : "Ekklesia",
         );
-        expect(query("shell-brand-logo") !== null).toBe(item.expanded !== "name");
+        const productIcon = query("shell-brand-product-icon");
+        expect(productIcon !== null).toBe(item.product === true);
+        expect(query("shell-brand-logo") !== null).toBe(
+          item.expanded !== "name" && item.product !== true,
+        );
+        if (productIcon !== null) {
+          // Beside the name it adds no words; alone it is named.
+          expect(productIcon.getAttribute("aria-hidden")).toBe(
+            item.expanded === "both" ? "true" : null,
+          );
+          expect(productIcon.getAttribute("aria-label")).toBe(
+            item.expanded === "both" ? null : "Ekklesia",
+          );
+        }
         expect(brand.querySelector("h1, h2, h3")).toBeNull();
         expectImageOnly(brand);
       }
@@ -190,6 +242,12 @@ describe("the sidebar's identity card, for each of the five choices", () => {
       await show(<ShellBrand collapsed presentation={shown} />);
       if (item.collapsed === "none") {
         expect(query("shell-brand")).toBeNull();
+      } else if (item.product === true) {
+        expect(query("shell-brand-logo")).toBeNull();
+        expect(required("shell-brand-product-icon").getAttribute("aria-label")).toBe(
+          item.name ? NAME : "Ekklesia",
+        );
+        expect(query("shell-brand-name")).toBeNull();
       } else {
         expect(query("shell-brand-logo")?.getAttribute("src")).toBe(LOGO_URL);
         expect(query("shell-brand-name")).toBeNull();
@@ -395,9 +453,10 @@ describe("the Dashboard's sidebar, for each of the five choices", () => {
     });
   }
 
-  it("is empty with nothing configured, and when the identity can't be read", async () => {
-    await renderHost({});
-    expect(query("shell-brand")).toBeNull();
+  it("shows the product's name and icon with nothing configured, and nothing when the identity can't be read (ADR 0144)", async () => {
+    await renderHost({ sidebar: "both" });
+    expect(required("shell-brand-name").textContent).toBe("Ekklesia");
+    expect(query("shell-brand-product-icon")).not.toBeNull();
     expect(query("host-sidebar")).not.toBeNull();
 
     await act(async () => {
@@ -439,6 +498,7 @@ describe("sign-in and recovery show the name and the logo, whatever the sidebar'
   it("shows the name alone when there is no logo, and the logo alone when there is no name", async () => {
     await renderHost({ name: NAME, sidebar: "logo" }, { signedIn: false });
     expect(required("host-login").querySelector("h1")?.textContent).toBe(`Sign in to ${NAME}`);
+    // Never the product's icon with the church's name on sign-in, which everyone sees (ADR 0144).
     expect(query("auth-identity")).toBeNull();
 
     await act(async () => {
@@ -451,20 +511,30 @@ describe("sign-in and recovery show the name and the logo, whatever the sidebar'
     expect(titles.at(-1)).toBe("Sign in");
   });
 
-  it("is neutral with nothing configured, and when the identity can't be read", async () => {
-    for (const identity of [{}, "fails"] as const) {
-      await act(async () => {
-        root.unmount();
-      });
-      root = createRoot(container);
-      const { titles } = await renderHost(identity, { signedIn: false });
+  it("shows the product's name and icon with nothing configured (ADR 0144)", async () => {
+    const { titles } = await renderHost({}, { signedIn: false });
 
-      expect(required("host-login").querySelector("h1")?.textContent).toBe("Sign in");
-      expect(query("auth-identity")).toBeNull();
-      expect(container.querySelector("img")).toBeNull();
-      expect(readable()).not.toMatch(/ekklesia/iu);
-      expect(titles.at(-1)).toBe("Sign in");
-    }
+    expect(required("host-login").querySelector("h1")?.textContent).toBe("Sign in to Ekklesia");
+    expect(required("auth-identity-product-icon").getAttribute("aria-hidden")).toBe("true");
+    expect(query("auth-identity-name")).toBeNull();
+    expect(container.querySelector("img")).toBeNull();
+    expect(titles.at(-1)).toBe("Sign in · Ekklesia");
+
+    await act(async () => {
+      required("login-forgot-password").click();
+    });
+    expect(required("auth-identity-name").textContent).toBe("Ekklesia");
+    expect(query("auth-identity-product-icon")).not.toBeNull();
+  });
+
+  it("is neutral when the identity can't be read: a church's own is never shown as the product's", async () => {
+    const { titles } = await renderHost("fails", { signedIn: false });
+
+    expect(required("host-login").querySelector("h1")?.textContent).toBe("Sign in");
+    expect(query("auth-identity")).toBeNull();
+    expect(container.querySelector("img")).toBeNull();
+    expect(readable()).not.toMatch(/ekklesia/iu);
+    expect(titles.at(-1)).toBe("Sign in");
   });
 });
 
@@ -525,7 +595,9 @@ describe("the browser tab", () => {
     }
   });
 
-  it("names the page alone when there is no name", async () => {
+  it("names the product with nothing configured, and the page alone with a logo and no name", async () => {
+    expect(titleWithName("Overview", presentation("both", {}))).toBe("Overview · Ekklesia");
+
     const { titles } = await renderHost({ logo: true, sidebar: "both" });
     expect(titles.at(-1)).toBe("Overview");
     expect(titleWithName("Overview", NEUTRAL_PRESENTATION)).toBe("Overview");
@@ -569,7 +641,7 @@ describe("a display's pairing screen", () => {
     expect(required("display-pairing-code").textContent).toBe("482913");
   });
 
-  it("is neutral when no name is set, or it can't be read", async () => {
+  it("is neutral when no name is set, or it can't be read: the product never stands in here (ADR 0144)", async () => {
     for (const answer of [
       () => Response.json({ compactLogo: null, logo: null, name: null, sidebar: "name" }),
       () => Response.json({ code: "INSTALLATION_READ_FAILED" }, { status: 503 }),
@@ -645,7 +717,7 @@ describe("Settings → Navigation's picture draws the sidebar's own card", () =>
       expect(brand?.getAttribute("data-brand") ?? undefined).toBe(
         expected === undefined
           ? undefined
-          : expected.logoUrl === undefined
+          : expected.logoUrl === undefined && expected.productIcon === undefined
             ? "name"
             : expected.name === undefined
               ? "logo"
@@ -700,7 +772,7 @@ describe("Settings → Navigation's picture draws the sidebar's own card", () =>
 });
 
 describe("two logos: each place shows the one its choice names (ADR 0133)", () => {
-  type Shown = "full" | "compact" | "name" | "nothing";
+  type Shown = "full" | "compact" | "product" | "name" | "nothing";
   // Every choice against every combination of the two logos, with a name:
   // [full, compact] -> [expanded logo, collapsed logo] for each choice.
   const cases: readonly {
@@ -746,7 +818,7 @@ describe("two logos: each place shows the one its choice names (ADR 0133)", () =
     { collapsed: "compact", compact: true, expanded: "compact", full: true, sidebar: "both" },
     { collapsed: "full", compact: false, expanded: "full", full: true, sidebar: "both" },
     { collapsed: "compact", compact: true, expanded: "compact", full: false, sidebar: "both" },
-    { collapsed: "nothing", compact: false, expanded: "name", full: false, sidebar: "both" },
+    { collapsed: "product", compact: false, expanded: "product", full: false, sidebar: "both" },
     // Hidden: nothing, wherever.
     { collapsed: "nothing", compact: true, expanded: "nothing", full: true, sidebar: "hidden" },
     { collapsed: "nothing", compact: true, expanded: "nothing", full: false, sidebar: "hidden" },
@@ -792,6 +864,7 @@ describe("two logos: each place shows the one its choice names (ADR 0133)", () =
       if (item.collapsed === "nothing") {
         expect(query("shell-brand")).toBeNull();
       } else {
+        expect(query("shell-brand-product-icon") !== null).toBe(item.collapsed === "product");
         expect(query("shell-brand-logo")?.getAttribute("src")).toBe(urlOf(item.collapsed));
         expect(query("shell-brand-name")).toBeNull();
       }

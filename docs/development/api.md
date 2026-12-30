@@ -1139,7 +1139,7 @@ two have the same rules, and each its own upload, removal and revision; the full
 
 | Route | Answers |
 | --- | --- |
-| `GET /api/v1/installation/presentation` | `{compactLogo, logo, name, sidebar}`: the name or `null` (the shell then uses neutral wording), the sidebar's choice (`name`, `compact-logo`, `logo`, `both` or `hidden`: Name only, Compact logo only, Full logo only, Name and logo, Hidden), and `{url, mediaType}` for the full logo (`logo`) and for the compact logo (`compactLogo`), each or `null`. `url` is root-relative, resolved against the API's origin as a module UI's is. `hidden` hides both in the sidebar only, so the name and the logos are still given. `Cache-Control: no-cache` with a strong `ETag` over the exact bytes sent: an unchanged presentation answers `If-None-Match` with `304`. A failed read is `503 INSTALLATION_READ_FAILED`, `no-store`. |
+| `GET /api/v1/installation/presentation` | `{compactLogo, logo, name, sidebar}`: the name or `null`, never the product's name (the shell alone decides what stands in, ADR 0144), the sidebar's choice (`name`, `compact-logo`, `logo`, `both` or `hidden`: Name only, Compact logo only, Full logo only, Name and logo, Hidden), and `{url, mediaType}` for the full logo (`logo`) and for the compact logo (`compactLogo`), each or `null`. `url` is root-relative, resolved against the API's origin as a module UI's is. `hidden` hides both in the sidebar only, so the name and the logos are still given. `Cache-Control: no-cache` with a strong `ETag` over the exact bytes sent: an unchanged presentation answers `If-None-Match` with `304`. A failed read is `503 INSTALLATION_READ_FAILED`, `no-store`. |
 | `GET /api/v1/installation/logo/<digest>` | A current logo's bytes, full or compact, when `<digest>` (the lowercase hex SHA-256 of its bytes) is one of the current ones' and the bytes pass their check again: `Content-Type` `image/png` or `image/svg+xml`, `Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; sandbox`, `X-Content-Type-Options: nosniff`, `Cache-Control: public, max-age=31536000, immutable`, and `ETag: "<digest>"` (`304` on a match, with the same headers). Any other digest, an old logo's included, is the ordinary `404 {"code":"NOT_FOUND"}`, `no-store`. The shell shows it only as an image, never inline. |
 
 In the split-origin topology a trusted Dashboard origin reads the presentation through the platform's
@@ -1189,16 +1189,24 @@ without a restart:
 - the sidebar's identity card, as the sidebar choice says (`sidebarBrand`, ADR 0133): the name; the
   compact logo alone; the full logo alone, as wide as the sidebar allows; or the compact logo beside
   the name. A choice whose logo isn't set uses the other logo, then the name, so the card is never
-  blank. `hidden` has no card and no row for one, and the collapse button sits above the account
-  area instead. The collapsed rail shows the compact logo (else the full one) for every choice that
-  shows a logo, and nothing for Name and Hidden;
+  blank. Until the church sets its own, the product's name and icon stand in (below). `hidden` has no
+  card and no row for one, and the collapse button sits above the account area instead. The collapsed
+  rail shows the compact logo (else the full one) for every choice that shows a logo, and nothing for
+  Name and Hidden;
 - sign-in as "Sign in to *name*" with the full logo above it (the compact logo when it is the
   only one), and recovery and verification with both above their headings, **for every sidebar
   choice**: the choice is the sidebar's alone;
 - the browser tab as "*page* · *name*", and a display's pairing screen with the name as its heading.
 
-A presentation that can't be read is neutral wording, as no name is. The logo is only ever an
-`<img>`. Settings → Branding (`BrandingSettingsPage.tsx`) changes the name once it is complete,
+**Until the church sets its own** ([ADR 0144](../architecture/decisions/0144-product-name-and-icon-until-the-church-sets-its-own.md)),
+the product's name and icon stand in for them. Both show in the sidebar, on sign-in, recovery and
+verification, and in the tab while the church has set nothing at all; the icon alone stays beside the
+church's name in the sidebar's *Name and icon* (`both`, a new installation's choice) until there is a logo
+of either kind. `product-identity.tsx` holds them, only `branding.ts` decides where the name shows, and the
+API and the database never carry either. The pairing screen never shows them.
+
+A presentation that can't be read is neutral wording, with no name and no logo of any kind. The church's
+logo is only ever an `<img>`. Settings → Branding (`BrandingSettingsPage.tsx`) changes the name once it is complete,
 when the owner leaves its field or presses Enter, and the two logos (ADR 0129, ADR 0133); the top of Settings →
 Navigation (`SidebarChoiceSection.tsx`, shown to the owner only) changes the sidebar choice as it is
 picked (ADR 0134, issue #296). The tab that saved a change shows it at once; other tabs and displays see it on their

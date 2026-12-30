@@ -27,6 +27,10 @@
     one), from Wide and Square, Logo and Emblem, and Wordmark and Symbol.
   - **2026-12-25 00:16 UTC:** the sidebar choice moves to Settings → Navigation
     ([0134](0134-sidebar-choice-moves-to-settings-navigation.md)).
+
+  Amended by [0144](0144-product-name-and-icon-until-the-church-sets-its-own.md): §2's default is *Name
+  and icon*, and §3's fallbacks may end with the product's own name and icon until the church sets its
+  own.
 - Date: 2026-12-21; the names and the page, 2026-12-25
 - **Amends [0046](0046-installation-owned-branding.md)** (*Deferred*: "compact logos", "One logo
   comes with ADR 0102"), **[0102](0102-stage-2-5a-installation-and-operational-setup.md) §9** (one

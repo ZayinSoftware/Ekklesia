@@ -6,11 +6,21 @@ import {
   readInstallationPresentation,
   type SidebarChoice,
 } from "../installation-protocol.js";
+import { PRODUCT_NAME } from "./product-identity.js";
 
 /**
  * Where the church's name and logos appear in the shell, and what shows when none is set (ADR 0102
- * §9, ADR 0133, DESIGN.md §2.1, §4.2). The platform has no name or mark of its own to put in their
- * place (ADR 0046): with nothing set, every screen uses neutral wording and shows no logo.
+ * §9, ADR 0133, ADR 0144, DESIGN.md §2.1, §4.2).
+ *
+ * Until the church sets its own, the product's name and icon stand in for them in the Dashboard, on
+ * its sign-in pages and in the browser tab (ADR 0144):
+ *
+ * - **Both**, while the church has set nothing: no name and no logo.
+ * - **The icon alone, beside the church's name**, in the sidebar's *Name and icon*, until the church has
+ *   a logo of either kind. Nowhere else does the product's icon sit with the church's name.
+ *
+ * Whatever the church sets always comes first. When the server hasn't said what the church set
+ * (`unknown`), nothing stands in: every screen uses neutral wording and shows no logo.
  *
  * The church has up to two logos (ADR 0133), neither ranked above the other: its full logo or
  * wordmark, which the UI calls its Logo, and a compact one, a smaller emblem, which the UI calls its
@@ -33,6 +43,28 @@ export interface SidebarBrand {
   readonly logoUrl?: string;
   /** Which of the two logos `logoUrl` is. */
   readonly logo?: LogoKind;
+  /** The product's icon, standing in for the church's. Never with `logoUrl`. */
+  readonly productIcon?: true;
+}
+
+function hasLogo(presentation: InstallationPresentation): boolean {
+  return presentation.logo !== null || presentation.compactLogo !== null;
+}
+
+/** Whether the church has set nothing of its own, so the product's name and icon stand in for it. */
+export function showsProduct(presentation: InstallationPresentation): boolean {
+  return presentation.unknown !== true && presentation.name === null && !hasLogo(presentation);
+}
+
+/** Whether the product's icon stands in for the church's Icon on Settings → Branding: until there is a
+ * logo of either kind, since either one shows wherever an icon does. */
+export function showsProductIcon(presentation: InstallationPresentation): boolean {
+  return presentation.unknown !== true && !hasLogo(presentation);
+}
+
+/** The name to show: the church's, or the product's while the church has set nothing. */
+export function shownName(presentation: InstallationPresentation): string | null {
+  return showsProduct(presentation) ? PRODUCT_NAME : presentation.name;
 }
 
 /** A logo, the one wanted first: its URL and which one it is, or `undefined` when neither is set. */
@@ -61,7 +93,7 @@ function preferred(
 }
 
 /**
- * The sidebar's identity card for this presentation (ADR 0133 §3).
+ * The sidebar's identity card for this presentation (ADR 0133 §3, ADR 0144 §2).
  *
  * Expanded:
  * - `name`: the name.
@@ -75,23 +107,35 @@ function preferred(
  *
  * Collapsed, only a small square fits: the compact logo, or the full logo when it is the only one,
  * for both logo choices and `both`. Nothing for `name` and `hidden`.
+ *
+ * The product's icon stands in for a logo in `both` until there is one, and in both logo choices
+ * while the church has set nothing at all: once it has a name, that comes first there. `logo` with
+ * nothing set shows the product's name beside its icon.
  */
 export function sidebarBrand(
   presentation: InstallationPresentation,
   collapsed: boolean,
 ): SidebarBrand | undefined {
-  const { name, sidebar } = presentation;
+  const { sidebar } = presentation;
+  const name = shownName(presentation);
   if (sidebar === "hidden") {
     return undefined;
   }
-  if (collapsed) {
-    return sidebar === "name" ? undefined : preferred(presentation, "compact");
-  }
   if (sidebar === "name") {
-    return name === null ? undefined : { name };
+    return collapsed || name === null ? undefined : { name };
   }
-  const logo = preferred(presentation, sidebar === "logo" ? "full" : "compact");
-  const showsName = name !== null && (sidebar === "both" || logo === undefined);
+  const nothingSet = showsProduct(presentation);
+  const productIcon =
+    nothingSet || (sidebar === "both" && showsProductIcon(presentation))
+      ? ({ productIcon: true } as const)
+      : undefined;
+  if (collapsed) {
+    return preferred(presentation, "compact") ?? productIcon;
+  }
+  const logo = preferred(presentation, sidebar === "logo" ? "full" : "compact") ?? productIcon;
+  const showsName =
+    name !== null &&
+    (sidebar === "both" || logo === undefined || (nothingSet && sidebar === "logo"));
   if (logo === undefined && !showsName) {
     return undefined;
   }
@@ -106,9 +150,10 @@ export function identityLogoUrl(presentation: InstallationPresentation): string 
   return preferred(presentation, "full")?.logoUrl ?? null;
 }
 
-/** The browser tab: "page · name", or the page alone when no name is set. */
+/** The browser tab: "page · name", or the page alone when there is no name to show. */
 export function titleWithName(title: string, presentation: InstallationPresentation): string {
-  return presentation.name === null ? title : `${title} · ${presentation.name}`;
+  const name = shownName(presentation);
+  return name === null ? title : `${title} · ${name}`;
 }
 
 /** How each sidebar choice is named in Settings → Navigation (ADR 0134). */

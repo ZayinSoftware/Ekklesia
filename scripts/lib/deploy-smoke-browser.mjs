@@ -799,14 +799,18 @@ check(
       input.dispatchEvent(new Event("input", { bubbles: true }));
       input.blur();
     })()`);
-  // Picking a choice saves it: there is no Save button (issue #296).
+  // Picking a choice saves it: there is no Save button (issue #296). One already picked is not saved
+  // again, so then only what the sidebar shows is waited for.
   const chooseSidebar = async (choice, shown, description) => {
     await waitFor(`${selector("sidebar-choice")}?.disabled === false`, `the sidebar choice`);
-    await evaluate(
-      `document.querySelector('[data-testid="sidebar-choice-${choice}"] input').click()`,
-    );
+    const picked = await evaluate(`(() => {
+      const input = document.querySelector('[data-testid="sidebar-choice-${choice}"] input');
+      const picked = input.checked;
+      input.click();
+      return picked;
+    })()`);
     return waitFor(
-      `${selector("sidebar-choice-saved")} && document.querySelector('[data-testid="sidebar-choice-${choice}"] input')?.checked && ${shown}`,
+      `${picked ? "true" : selector("sidebar-choice-saved")} && document.querySelector('[data-testid="sidebar-choice-${choice}"] input')?.checked && ${shown}`,
       description,
     );
   };
@@ -815,6 +819,13 @@ check(
   await waitFor(
     `location.pathname === "/settings/branding" && ${selector("branding-name")}?.disabled === false`,
     "Settings → Branding",
+  );
+  // With nothing set, a new installation shows the product's name and icon in the church's place
+  // (ADR 0144).
+  const standIn = `${brand}?.dataset.brand === "both" && ${selector("shell-brand-product-icon")} && ${selector("shell-brand-name")}?.textContent === "Ekklesia" && document.title.endsWith(" · Ekklesia")`;
+  check(
+    await waitFor(standIn, "the product's name and icon in the sidebar and the tab"),
+    "with no name and no logo, the sidebar shows the product's name and icon, and the tab its name",
   );
   // While the name is typed, its field keeps one width and shows the words from their start: it
   // never grows key by key, which left a browser scrolling the first letters out of view.
@@ -871,11 +882,19 @@ check(
   );
   check(
     await chooseSidebar(
+      "name",
+      `${brand}?.dataset.brand === "name" && !${selector("shell-brand-logo")}`,
+      "the name alone in the sidebar",
+    ),
+    "with Name, the sidebar shows the name and not the logo",
+  );
+  check(
+    await chooseSidebar(
       "both",
       `${brand}?.dataset.brand === "both" && ${loaded(selector("shell-brand-logo"))} && ${selector("shell-brand-name")}?.textContent === ${JSON.stringify(churchName)}`,
       "the name and the logo in the sidebar",
     ),
-    "with Name and logo, the sidebar shows both at once",
+    "with Name and icon, the sidebar shows both at once",
   );
   check(
     responses.some(
@@ -946,14 +965,14 @@ check(
   await cdp.send("Target.closeTarget", { targetId: guest.targetId });
   await cdp.send("Target.disposeBrowserContext", { browserContextId });
 
-  // Back as it was: the sidebar's first choice, no logo, and no name.
+  // Back as it was: a new installation's sidebar choice, no logo, and no name.
   check(
     await chooseSidebar(
-      "name",
-      `${brand}?.dataset.brand === "name" && !${selector("shell-brand-logo")}`,
-      "the name alone in the sidebar",
+      "both",
+      `${brand}?.dataset.brand === "both" && ${loaded(selector("shell-brand-logo"))}`,
+      "the name and the logo in the sidebar again",
     ),
-    "with Name, the sidebar shows the name and not the logo",
+    "with Name and icon again, the sidebar brings back its row with both",
   );
   await evaluate(`${selector("select-settings-branding")}.click()`);
   await waitFor(
@@ -976,10 +995,10 @@ check(
   await setName("");
   check(
     await waitFor(
-      `${selector("branding-name-saved")} && ${selector("branding-name")}?.value === "" && !${brand} && !document.title.includes(" · ")`,
-      "no name anywhere",
+      `${selector("branding-name-saved")} && ${selector("branding-name")}?.value === "" && ${standIn}`,
+      "the product's name and icon again",
     ),
-    "clearing the name leaves the sidebar with no card and the tab with no name",
+    "clearing the name, with no logo, brings back the product's name and icon",
   );
 }
 

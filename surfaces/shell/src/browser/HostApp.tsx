@@ -70,6 +70,8 @@ import {
   reconcileIdentity,
   type ShellIdentity,
   shellIdentity,
+  shownName,
+  showsProduct,
   startPresentationRead,
   titleWithName,
 } from "./branding.js";
@@ -1066,7 +1068,8 @@ export function HostApp(props: HostAppProps): ReactElement {
   // one when it is the only one (ADR 0133).
   const identity: AuthIdentity = {
     logoUrl: identityLogoUrl(presentation),
-    name: presentation.name,
+    name: shownName(presentation),
+    productIcon: showsProduct(presentation),
   };
 
   useEffect(() => {

@@ -1,6 +1,7 @@
 import { designToken } from "@ekklesia/design-tokens";
 import { type FormEvent, type ReactElement, useEffect, useRef, useState } from "react";
 import { HostAuthError } from "../auth-protocol.js";
+import { ProductIcon } from "./product-identity.js";
 
 /**
  * The shared visual language of every host-owned auth screen.
@@ -79,6 +80,12 @@ export const authStyles = {
     objectPosition: "left center",
     width: "auto",
   },
+  productIcon: {
+    color: designToken("accent.strong"),
+    display: "block",
+    height: "3rem",
+    width: "3rem",
+  },
   secondaryAction: {
     background: "transparent",
     border: "none",
@@ -95,11 +102,13 @@ export const authStyles = {
 /**
  * The church's name and logo on these cards (ADR 0102 §9), each `null` when none is set. They show
  * whenever they are set, whatever the sidebar's choice: that choice is the sidebar's alone (the
- * maintainer's decision, 2026-12-05). With neither, a card shows neutral wording and nothing else.
+ * maintainer's decision, 2026-12-05). Until the church sets either, `name` is the product's and
+ * `productIcon` its icon (ADR 0144). With none of them, a card shows neutral wording and nothing else.
  */
 export interface AuthIdentity {
   readonly name: string | null;
   readonly logoUrl: string | null;
+  readonly productIcon?: boolean;
 }
 
 export interface AuthCardProps {
@@ -123,7 +132,8 @@ function AuthIdentityHeader(props: {
   const [brokenLogo, setBrokenLogo] = useState<string | undefined>(undefined);
   const logoUrl = props.identity?.logoUrl !== brokenLogo ? (props.identity?.logoUrl ?? null) : null;
   const name = props.nameInHeading ? null : (props.identity?.name ?? null);
-  if (logoUrl === null && name === null) {
+  const productIcon = props.identity?.productIcon === true;
+  if (logoUrl === null && name === null && !productIcon) {
     return null;
   }
   return (
@@ -139,6 +149,9 @@ function AuthIdentityHeader(props: {
           style={authStyles.logo}
         />
       )}
+      {productIcon ? (
+        <ProductIcon style={authStyles.productIcon} testId="auth-identity-product-icon" />
+      ) : undefined}
       {name === null ? undefined : (
         <p data-testid="auth-identity-name" style={authStyles.identityName}>
           {name}
