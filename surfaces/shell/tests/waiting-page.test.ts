@@ -48,10 +48,12 @@ describe("what the installer says", () => {
     expect(told.trimEnd().split("\n").map(parseWaitingState)).toEqual([
       { name: "updating", stage: "backup", ...ready },
       { name: "updating", stage: "installing", ...ready },
+      { name: "updated", ...ready },
       { name: "updating", stage: "checking", ...ready },
       { name: "undoing", stage: "stopping" },
       { name: "undoing", stage: "putting-back" },
       { name: "undoing", stage: "checking" },
+      { name: "undone" },
       { name: "stuck" },
       { name: "restarting", ...ready },
       { name: "updating", stage: "backup", readyAt: null },
@@ -120,6 +122,20 @@ describe("the waiting page", () => {
     );
   });
 
+  it("says how an update ended while the server isn't back yet, with nothing to press", () => {
+    const updated = (now: number) =>
+      text(waitingCard({ name: "updated", readyAt: began + 60_000 }, now));
+    expect(updated(began)).toBe(
+      "All done Back in a moment. Making a backup : Done Installing : Done Checking : Done",
+    );
+    expect(updated(began + 60_000)).toContain("All done This is taking longer than usual.");
+    const undone = waitingCard({ name: "undone" }, began);
+    expect(text(undone)).toBe(
+      "The update didn’t work The old version is back. Everything saved is still there.",
+    );
+    expect(undone).not.toContain("<button");
+  });
+
   it("says what an owner can do when the old version isn't back either", () => {
     const words = text(waitingCard({ name: "stuck" }, began));
     expect(words).toContain("The server needs help");
@@ -164,6 +180,8 @@ describe("the waiting page", () => {
       at("backup"),
       { name: "undoing", stage: "checking" },
       { name: "stuck" },
+      { name: "updated", readyAt: null },
+      { name: "undone" },
       WAITING_STATE_UNKNOWN,
     ];
     for (const state of states) {
