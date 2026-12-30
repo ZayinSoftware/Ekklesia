@@ -14,6 +14,7 @@ export default defineConfig({
     "./src/audit/schema.ts",
     "./src/events/log-schema.ts",
     "./src/installation/schema.ts",
+    "./src/encryption/schema.ts",
   ],
   out: "./drizzle",
   migrations: {
