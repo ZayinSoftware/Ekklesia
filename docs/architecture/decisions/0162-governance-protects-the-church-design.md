@@ -277,22 +277,27 @@ managers](https://developers.google.com/identity/passkeys/supported-environments
 - Numbered from 1. Each entry: number, the digest of the one before, who is on it with which public keys, and the yeses that made it. Number
   1 has a yes from everybody on it. **Checking it** needs nothing but the list itself.
 - **What two keyholders decided** is an entry of the same kind: the change, its digest, its yeses.
-- **One row of numbers in each place.** Everything written there has the next number: a change, its completion mark, an end, a place that is
+- **One row of numbers in each place.** Everything written there has the next number: a change, its decision mark, an end, a place that is
   taken out, and a restore that takes over (§6). **A place gives each number once:** writing one that is there already is refused by the place
   itself, in one step, also when two write at the same moment. Setting up a place tries that with two writers, as it tries to delete (0155
   §11). One that can't do it may keep the history, and isn't one of the places meant here.
-- **Order of a change:**
+- **Order of a change.** It has four states. The page names them, and never says one for another:
   1. **Announced:** checked, written into every place that is set up, one after the other in the order of the list, and read back from each.
-  2. **Completed:** a transaction under the lock on the head checks everything again and signs a **completion mark.** The mark goes into every
-     place in the same order, and is read back from each. **It is the one point that decides:** a change with a mark counts, for this server
-     and for every restore, and nothing makes it void any more.
-  3. **Carried out:** once every place has the mark, a second transaction under the same lock carries the change out in the database. Only now
-     it is called done.
+  2. **Decided:** a transaction under the lock on the head checks everything again and signs a **decision mark.** The mark goes into every
+     place in the same order. **It is the one point that decides:** from here on nothing makes the change void, on this server or in a restore,
+     but for a place that is given up (§6).
+  3. **Kept everywhere:** the mark was read back from every place. Only then a second transaction under the same lock carries the change out in
+     the database.
+  4. **In effect:** a look into every place that began after that transaction shows that no other server has taken over (§6, "The fence"). Only
+     now a check goes by the change, and only now it is called done. Until then every check goes by what held before.
+
+  **Nobody gets anything by a change before the fourth.** A mark in one place proves the second and no more: not that the other places have it,
+  and not that the change was carried out.
 
   If a place refuses a number, the process reads what stands there first. If the server stops in between, it goes on from what the places have.
   **Without its mark a change counts nowhere,** however many places have it and however recent they are. It is the same for all seven things,
   the list of the keyholders included.
-- **The history is what is settled,** and nothing else: completion marks, ends, and what each generation begins with (§6). Each of these is
+- **The history is what is settled,** and nothing else: decision marks, ends, and what each generation begins with (§6). Each of these is
   signed with its generation's key, the first of which stands in the first list, and names the digest of **the settled entry before it,** not
   of whatever stands before it in that place. A mark also names the digest of its change. An end also names the change that it makes void, if
   one was only announced. So two places can differ in what was only announced and still show the same history, digest by digest. Nothing in a
@@ -307,7 +312,10 @@ managers](https://developers.google.com/identity/passkeys/supported-environments
   any other, in all of them, itself included, and from then on it shows nothing. If it is gone, more than half of the keyholders, and at least
   two, agree to go on without it. That counts after 30 days, and only if it hasn't answered until then. Any keyholder can stop it until then.
   The request says what it means if the place is only out of sight (0162 §10). More than half, because two such groups always share somebody: a
-  second installation can go on only if that person says yes twice. If it answers later, it gets the entry first.
+  second installation can go on only if that person says yes twice. **If the list itself is being changed just then,** announced or decided, it
+  takes more than half of the list before that change and more than half of the one after it, so that this holds also where one side knows of
+  the change and the other doesn't. Who is on both counts in both, with whichever of their keys. With three keyholders the two who stay are
+  enough. With two it takes everybody on both lists. If the place answers later, it gets the entry first.
 - **What takes authority away has another order:** an administrator's end or pause, a key on hold, the key of a keyholder whom two others
   replace, and giving up one's own administration, which needs nobody's yes (0162 §3). Whoever leaves and agrees to who comes next keeps their
   key until that one counts. Where a request does both, the end is an entry of its own and comes first.
@@ -322,12 +330,13 @@ managers](https://developers.google.com/identity/passkeys/supported-environments
   - **Without a mark** it is void. No mark is ever signed for it, because the signing takes the same lock and sees the end. A write of it that
     was held up may arrive in a place late, even after the end. It is an announcement without a mark, and counts for nothing. Whoever still
     wants it asks again once the end is safe for a restore, with new yeses.
-  - **With a mark** it was complete before the end: every place had it, and both yeses held. So it comes first, in every place and in each
+  - **With a mark** it was decided before the end: every place had it, and both yeses held. So it comes first, in every place and in each
     restore, and the end follows on it. It is carried out only once the end is safe for a restore, in one transaction with what the end took,
-    so it brings nothing back. If a key was put on hold that had agreed to it, everybody on the list is told which change that was.
+    so it brings nothing back. If it was carried out already and isn't in effect yet, it waits for the same. If a key was put on hold that had
+    agreed to it, everybody on the list is told which change that was.
 - **An end is never void.** One place that has it is enough for it to hold in a restore, and the others get it from there.
-- **If a newer generation has taken the places meanwhile,** the old installation can't bring its ends there. It shows them as in effect here
-  only, and says that they have to be asked for again in the new one.
+- **If a newer generation has taken the places meanwhile,** the old installation can't bring its ends there any more, and it closes (§6).
+  Doctor on that server names them as in effect there only. They are asked for again in the new one, which asks everybody on the list anyway.
 - After each change of the list every keyholder gets it by mail, with its signatures.
 
 **The state** (0162 §7) is worked out each time, from what is proved:
@@ -343,7 +352,7 @@ check-in is a signature over "check-in", never over a change, so it can't be mis
 
 | What is known | Who counts |
 | --- | --- |
-| A place off the server is **complete** (below) | Everybody on the newest list that is settled there (§5), whatever the backup says. A change that stands there without its mark counts for nothing |
+| A place off the server is **complete** (below) | Everybody on the newest list that is settled there (§5), whatever the backup says. A change that stands there without its mark counts for nothing. What they can agree to before the restore has every place is below |
 | Two places contradict each other, and one is complete | Who is on the last list on which they agree, and whom no later entry of any place ends. Two of them say which is right |
 | Every place that can be read has been silent for 30 days or more, or the present time can't be confirmed | Nobody. An entry that ended somebody may be missing |
 | No place can be read | Nobody, also when all on the restored list confirm with the right keys and pages, and however long they wait |
@@ -367,9 +376,11 @@ it. The restored one can't know of it, so it says from when on something can be 
 - **Everybody on the list is told at once and asked.** An end is asked for again in the usual way. One key alone agrees to nothing.
 - **An administrator's authority over the church rests** until two keyholders who count confirm the administrators, once and all together.
   Everyday work goes on.
-- **Only a proof of the end makes that unnecessary** (0177): a planned stop, whose last line is in every place, or the very disk that the
-  server ran on last. Recorders that fell silent in the same minute are no proof, and nobody's word is.
-- **What a recorder in the building, or that disk, shows** is taken over, because it only takes away. Neither ever shows who is a keyholder.
+- **Only a proof of the end makes that unnecessary,** and 0177 says what one is: a planned stop, whose last line is in every place, the very
+  disk that the server ran on last, or a counter in the server that shows nothing later than the places do. Places that fell silent in the same
+  minute are no proof, and nobody's word is.
+- **What that disk or a drive in the server shows** is taken over, because it only takes away. Neither is a place (0155 §11), and neither ever
+  shows who is a keyholder.
 
 ### Taking over
 
@@ -379,34 +390,17 @@ which number it has read in that place. Every later entry is signed with the key
 1. **One place after the other, in the order in which the list names them,** the restore reads to the end and writes its entry as the next
    number. If the old installation was faster, it reads what came and takes the number after that. If another restore was, it stops there. This
    entry only takes the number. It isn't settled yet.
-2. **What is settled before the restore's entry is included,** from every place: completed changes whose two yeses are right, and ends, also
+2. **What is settled before the restore's entry is included,** from every place: decided changes whose two yeses are right, and ends, also
    one that only a single place has. **A change without its mark isn't,** also if every place has it. The old installation can't complete it
    any more, because the first place that was taken refuses the mark its number. Whoever asked for it is told and asks again. An entry of an
    older generation after a newer one has begun is ignored and shown as a finding.
 3. **It is complete when its entry is in every place that is set up.** Then it writes one more into each, the same everywhere, which says what
    it begins with: the list, everything that was included, what never counted, and the digest of the history up to here. The next entry follows
-   on this one, so all places go on from the same digest, whatever was left over in one of them. From there on it can carry out protected
-   changes, and only it.
-4. **Until then** it shows who counts, from a place that is complete in the sense above, and everyday work goes on. No protected change is
-   carried out, except to go on without a place that is gone (§5): more than half of the keyholders, and 30 days without an answer from it.
+   on this one, so all places go on from the same digest, whatever was left over in one of them. With it a change whose mark only one place had
+   is kept everywhere too. The restore carries such changes out in its own database, looks once more (§5), and they are in effect. From there
+   on it can carry out protected changes, and only it.
+4. **Until then** everyday work goes on, and nothing of §2 is carried out or comes into effect.
 
-- **What one place shows is exact about what was carried out,** because that needs the mark in every place. If the mark is there, the change
-  counts. If only the announcement is there, the change was carried out nowhere, also if a place that can't be read has the mark: then the list
-  and everything else from before it count, until that place is read or given up. Nothing protected changes in the meantime.
-- **The boundary between the two servers is the mark's number in a place that both can reach.** The lock on the head can't reach that far.
-  - **The restore's entry was first there:** the old one's mark is refused. So it never has the mark in every place, and carries out nothing.
-  - **The mark was first there:** the change is part of what the new generation begins with. The old one may have read its mark back from every
-    place and stood still before its transaction. Directly before that transaction it reads the newest number in every place again, and carries
-    out nothing if another generation has begun. If it stands still after that look too, it can still write this one change, which the new one
-    has as well. It can write nothing that the new one didn't begin with, and no second one. At its next look, within a minute, it knows that
-    it was taken over.
-  - **Without a place that both can reach** there is no such boundary. That is the limit of 0162 §10, after a place was given up, and it exists
-    nowhere else.
-- **If a place is given up as gone** (§5), the mark decides there too: a change whose mark is in one of the others counts, and one without is
-  void. The request names it.
-- **The old installation,** if it still runs, is refused the next number in the first place that was taken. It can't finish the change it was
-  in the middle of, nor begin another. It reads why, says "taken over on …", and carries out nothing protected from then on. It can't go on
-  without that place either: the place answers.
 - **Two restores at once.** They meet at the first place both can reach, and the second one stops. Whoever still wants it begins a new
   generation, which ends the other one's in the same way, for everybody to see. A running installation can do that too, with the kit, if a
   restore was begun by mistake. If they can't reach a common place, neither is complete. **This is the limit of 0162 §10:** people aren't a
@@ -417,16 +411,78 @@ which number it has read in that place. Every later entry is signed with the key
 - 26c-3 makes taking over possible by itself, from any computer with the kit. A church that waits for a new server does it first and keeps
   within the 30 days.
 
+### With only some of the places
+
+A restore that reads only some places can't know what the others have. So it says what it knows, and gives nobody anything by it:
+
+| In the place that can be read | What that proves | What it doesn't prove |
+| --- | --- | --- |
+| Nothing is on its way | This is the list. Nothing later was in effect anywhere, because that takes this place too | Whether another place has an announcement, or an end that this one doesn't |
+| A change, announced | It was in effect nowhere, because that takes its mark here too | Whether it is decided: another place may have the mark |
+| A change with its mark | It is decided. Nothing can take it back | Whether the other places have the mark, and whether it was carried out or in effect on the old server |
+
+- **In all three nothing of §2 is carried out or comes into effect,** whoever says yes and whichever list they are on: no administrator is
+  confirmed or added, no keyholder replaced, nothing renamed, lowered or destroyed. A yes to such a thing is refused, not kept for later.
+  Whomever an announced or decided change names is shown as just that, and has nothing by it yet. What takes authority away goes on as always
+  (§5).
+- **The one thing a list can be used for is to go on without the place that can't be read,** which the maintainer agreed to (0162 §10): more
+  than half, of both lists if the list itself is on its way (§5), and 30 days without an answer. So whomever only an announced or decided
+  change names can never decide it without more than half of the list from before.
+- **As soon as the other place is read, or given up,** the restore takes over to the end. Then there is one list in effect, and it can confirm
+  the administrators.
+- **If a place is given up as gone,** a change whose mark is in one of the others stays decided. One without is void, also if the lost place
+  has the mark and turns up later. It was in effect nowhere. The request names it.
+
+### The fence
+
+The lock on the head can't reach from one server to another. What separates them is the number in a place, and a fence around
+the one that was replaced.
+
+- **The number decides which changes belong to both.** The restore's entry was there first: the old one's mark is refused, so it never has it
+  in every place, and carries out nothing. The mark was there first: the change is part of what the new generation begins with.
+- **The permit.** With the sign of life that every place gets each minute (0155 §11), a server reads the newest number there. If a place
+  answers, and none shows a newer generation, the server has a permit for 5 minutes, counted from before it began to read, by the longer of its
+  clocks (0155 §11). The permit is looked at where 0155 §11 looks at its limit: when something is asked for, directly before it is handed on or
+  written, and for each piece of an answer. If it has run out, the server reads the places first.
+- **As soon as one place shows a newer generation, the server closes.** Nobody signs in, nothing about people is opened or written, nothing is
+  sent, and nothing of §2 is carried out or comes into effect. It says "Another server has replaced this one since 3 March, 14:20". Signs,
+  screens and what else has nothing about people go on. It can't give that place up, because the place answers. Only taking over anew opens it
+  again, with the kit.
+- **The restore waits.** Between its entry in the last place that it can reach and the first person it lets in, or the first message it sends,
+  lie 10 minutes. By then no permit is left from before that entry. It has enough to do meanwhile. After a planned stop, whose last line is in
+  every place, it needn't wait. 5 and 10 minutes are first numbers. The second is always at least twice the first.
+- **So as long as the old server gets an answer from any place that the restore has taken, the two are never open at the same time.** What the
+  new one takes away afterwards can't be used on the old one either, because nothing can.
+- **A step that was held up on the old server does nothing:**
+  - *a change, before its transaction:* the old one can still write it into its own database, hours later. It isn't in effect there. The look
+    after it finds the newer generation, no check ever goes by it, and the server closes;
+  - *a change, after that look:* then it was in the old database before the restore began. It is like everything else that held there, and the
+    permit has run out;
+  - *somebody's request,* allowed before the restore and held up until the new one has ended that very permission: the permit is looked at
+    again before each piece is handed on or written. It has run out, the place shows the newer generation, and nothing is handed on, written or
+    sent.
+- **What the fence can't do** (0162 §10 says it too):
+  - **A server that gets no answer from any place that the restore has taken** doesn't learn that it was replaced. To itself it is a server
+    whose storage is silent. Nothing of §2 happens there, and nothing comes into effect that wasn't. But everyday work goes on with the
+    permissions that held there, also if the new one has ended one of them since. People's information can be opened there for at most 72 hours
+    (0155 §11). Closing at once would let every internet failure close a church. So a restore first asks whether the old server is switched
+    off, and the Overview names it until somebody has confirmed that.
+  - **A virtual machine that was stopped as a whole** and goes on later can't always tell how long it stood still. It may go on for what was
+    left of its permit, 5 minutes at most. Nothing new comes into effect in that time, because that takes a look.
+  - **One piece of an answer** that had passed its last check can arrive late, like a letter in the post.
+
+### Where nobody counts, and what is applied again
+
 **Where nobody counts,** there is temporary administration (0162 §9) and everyday work. Nobody becomes a permanent administrator, no protected
 change is possible, and access to people's information that the copy can't show waits (0155 §11). A keyholder, an administrator or a right to
 give that only the backup shows can't confirm it. It ends when a complete place can be read after all. New keyholders are named only in a new
 installation (0162 §6a, §10): this one offers no way to it, whoever asks.
 
-**Applied again before anybody can sign in,** from the copy, in its order: ended and new administrators, keyholders, keys and pages; the
-rights to give; the count of deletions; marks and pauses; the name; the seven things' settings; destroyed keys; ended accounts and sign-ins
-of administrators and protected accounts; accounts whose access rests (§1c). Each table that holds one of these is on 0167 §11's list, and a
-test fails for one that isn't.
-**Without a complete place** an administrator from the backup starts without authority over the church, and does everyday work.
+**Applied again before anybody can sign in,** from the copy, in its order, and what gives only once it is kept everywhere: ended and new
+administrators, keyholders, keys and pages; the rights to give; the count of deletions; marks and pauses; the name; the seven things' settings;
+destroyed keys; ended accounts and sign-ins of administrators and protected accounts; accounts whose access rests (§1c). Each table that holds
+one of these is on 0167 §11's list, and a test fails for one that isn't. **Without a complete place** an administrator from the backup starts
+without authority over the church, and does everyday work.
 
 **The recovery tests of task 21a,** each run after a restore, each with one person who counts and one who doesn't, expecting "not two":
 
@@ -447,20 +503,25 @@ test fails for one that isn't.
    - **each kind of end while a place can't be reached:** refused here from its commit on, in open sessions too, and shown as not safe for a
      restore. Nothing that gives, lowers or destroys goes through for anybody, and a second end does. The place answers again: the ends are the
      first thing in it, in their order. The server is lost before that: the restored one names the time, asks everybody on the list, and the
-     administrators' authority rests until two keyholders confirm them. With the recorder of 0177 at hand the end is in effect again without a
+     administrators' authority rests until two keyholders confirm them. With the drive of 0177 at hand the end is in effect again without a
      question;
    - **a change that was only announced,** in one place, in some, in all: it counts in no restore, also not with a single place that is whole
-     and a minute old. With its mark in one place it counts, and the others get the mark;
+     and a minute old. With its mark in one place it is shown as decided, and nobody has anything by it. Once every place is read the others
+     get the mark, and it comes into effect;
    - **the list itself, changed halfway:** a keyholder is replaced, with three and with two on the list. The server stops at each point below,
      with and without a hold right after it that no place has yet, and is restored from each place alone, with the others out of reach, and
-     from all. Each time exactly one list counts, and it is the new one if and only if a place that can be read has the mark. No restore finds
-     a list that differs from what was called done, and none has fewer than two who count because of it;
+     from all. **From one place alone** the page names the state as the table above has it, and these are refused, with yeses from the list
+     before, from the one after, and from both together: confirming the administrators, making one, replacing a keyholder, the name, lowering,
+     destroying. The new keyholder's yes counts for none of them. Going on without the others is refused with more than half of only one of the
+     two lists, and before the 30 days are over. **After that, or with all places read,** exactly one list is in effect, the new one if and
+     only if a place that was read has the mark. No restore finds a list that differs from what was called done, and none has fewer than two
+     who count because of it;
    - **an end in the middle of a change:** somebody is to become an administrator. At each point (announced in the first of one, two and three
-     places, announced in all, mark signed and nowhere yet, mark in the first, mark in all, carried out) a key that agreed to it is put on
-     hold, or whoever asked for it is ended, or somebody quite different is. Without a mark the person never becomes one. With it they do once
-     the end is safe, not before, and the end still holds. The same with the church's name and with a lowered protection. Then the server
-     stops, and is restored from each place alone and from all: what has no mark takes effect nowhere, and nothing comes back whose end was
-     safe;
+     places, announced in all, mark signed and nowhere yet, mark in the first, mark in all, carried out, in effect) a key that agreed to it is
+     put on hold, or whoever asked for it is ended, or somebody quite different is. Without a mark the person never becomes one. With it they
+     do. If the end came before the change was in effect, that is only once the end is safe. The end holds in any case. The same with the
+     church's name and with a lowered protection. Then the server stops, and is restored from each place alone and from all: what has no mark
+     takes effect nowhere, and nothing comes back whose end was safe;
    - **a write that arrives late:** the announcement is held up and arrives after the end took effect, after the end is in that place, and
      after the next change is done. Nothing counts by it. A mark that is held up is in that place before the end is, or the end isn't written
      there;
@@ -469,16 +530,23 @@ test fails for one that isn't.
    - **the next entry after such a leftover:** one place has the announcement and another one doesn't. The end, the next change and a restore's
      beginning name the same digest in both, and the verifier shows one history and the leftovers beside it;
    - **taking over in the middle of a change:** the old installation is stopped, and continued, at each of the same points, while a restore
-     takes over between any two of them. Each time the change has its mark and is in the new generation, or it is void on both sides. **In the
-     interval after the mark was read back from every place and before the transaction:** the restore takes over, completes and changes more,
-     and the old one goes on. It looks, and carries out nothing. Stopped once more between that look and the transaction, it writes this one
-     change, which the new one has, and nothing after it. The same with a key put on hold in place of the change, which stays in effect on the
-     old one;
+     takes over between any two of them. Each time the change has its mark and is in the new generation, or it is void on both sides. The same
+     with a key put on hold in place of the change, which stays in effect on the old one;
+   - **the old server goes on after it was replaced:** somebody is to become an administrator, and may open people's information besides. The
+     old one is held up before the transaction, inside it, between it and the look, during the look, and after it. The restore takes over,
+     completes, lets people in, and **ends both** for this person. Then the old one goes on. The change is in effect there at no time, or was
+     before the restore began. This person's requests, held up on the old one after they were asked, after they were allowed, and between two
+     pieces of an answer, open nothing, write nothing and send nothing. The first look closes the server. Nobody was let in on the new one
+     while the old one had a permit;
+   - the same with **every place that the restore has taken out of the old one's reach:** the change that was held up never comes into effect,
+     nothing of §2 happens, and people's information closes at the 72 hours. The same with **the whole virtual machine stopped** and continued
+     a day later: nothing new comes into effect, and it is closed 5 minutes later at the latest;
    - **two restores at once,** from the same backup, with every order in which they reach two and three places: exactly one is complete. With
      each reaching only a place the other can't: neither is, and after 30 days only the one to which more than half agreed;
-   - **two overlapping groups of more than half, one on each side, with one person in both:** the request on each side names the limit, one keyholder
-     who stops it on a side ends it there, and a yes is refused where the same person's yes to the other side is known. With nobody stopping it
-     both go on, as 0162 §10 says. Once the places meet, neither changes anything protected, both histories stay, and nothing is merged by itself;
+   - **two overlapping groups of more than half, one on each side, with one person in both:** the request on each side names the limit, one
+     keyholder who stops it on a side ends it there, and a yes is refused where the same person's yes to the other side is known. With nobody
+     stopping it both go on, as 0162 §10 says. Once the places meet, neither changes anything protected, both histories stay, and nothing is
+     merged by itself;
    - when one breaks off after its first place: nothing protected changes in it, and a new one can take over;
    - a place that gives a number twice: refused at setup;
    - a trial of a restore: no place has a new entry, and nobody counts in it;
@@ -553,7 +621,7 @@ and to any such tool later:
 | 26b-4 | Protected accounts, and lowering a protection, on every way of §1 | 0.2.19 |
 | 26c-1 | Bringing back an administrator, and the pause | 0.2.20 |
 | 26c-2 | A lost phone, replacing, check-ins, the state, mails | 0.2.20 |
-| 26c-3 | Restores, with the copy off the server (0155 §11 is built in the same release), and their first step by itself | 0.2.20 |
+| 26c-3 | Restores, with the copy off the server (0155 §11 is built in the same release), the fence (§6), and their first step by itself | 0.2.20 |
 | 26c-4 | Making accounts active and inactive in Settings | 0.2.20 |
 | 27a, 27b | The state as part of the readiness | 0.2.20, 0.2.21 |
 | 23, 24 | The right to give, as a row of its own, in place of "holds what one gives". So 0162 has to be accepted before these two are built | 0.2.17 |

@@ -12,9 +12,11 @@
   - **20:50:** where a place for the history is gone for good, more than half of the keyholders may go on without it, with the limit that §10
     names;
   - **20:54,** in the review of 0157: what is taken away takes effect on the server at once, Ekklesia never says that a restore would keep it
-    when that isn't sure (§10), and nobody, a keyholder neither, removes or rewrites the history (§2).
+    when that isn't sure (§10), and nobody, a keyholder neither, removes or rewrites the history (§2);
+  - **22:42,** in the second review of 0157: wherever a backup of people's information is kept, a place for the history is kept too, and where
+    all of them are lost, people's information stays closed (§10).
 - Stricter since 06:45, on the independent review of the same day, so that 0154 §5 and 0160 §4 hold as they were accepted: a sign-in that
-  somebody else changed (§3c), and who counts after a restore (§10)
+  somebody else changed (§3c), who counts after a restore, and what a server does that was replaced (§10)
 - Design companion: [0162-governance-protects-the-church-design.md](0162-governance-protects-the-church-design.md) (the authorization
   matrix, threats, how a yes is checked, restores, tests, order of the work)
 - Tracking: issue [#40](https://github.com/ZayinSoftware/Ekklesia/issues/40); the Stage 2 plan's task 21a and
@@ -118,8 +120,8 @@ With the permission for it, and nothing else:
   about somebody than how to reach them, such as a number left for a recovery group, stays `sensitive` (0156).
 - **The other class shortens no history.** Entries about contact details are kept **like those about `sensitive` information** (0155 §10), as
   they would have been. The class says how something is protected and who may see it. How long its history stays is a decision of its own, and
-  only the maintainer makes it. The same holds whenever a class is lowered, or values move to another kind. An entry that names several kinds
-  stays for the longest of their periods.
+  only the maintainer makes it. The same holds whenever a class is lowered, or values move to another kind. An entry has one period. What one
+  step opens under several becomes an entry for each of them (0157), so that a short one doesn't show through a longer one.
 - **Nor does it open the history wider.** Administrators who read the audit see entries about contact details redacted, as 0080 §9 has it
   for `sensitive` ones.
 
@@ -374,34 +376,46 @@ Settings → Keyholders, the Overview and Doctor show one of three states. It sa
   - its history is whole, and fits every other place, every anchor and every signed list that is known;
   - its last sign of life is **less than 30 days old when the restore takes it over,** by a time that something outside the server confirms
     (0155 §11).
-- **What gives authority, lowers a protection or destroys counts only once it is in every place that is set up,** read back, and marked there
-  as complete. While one can't be reached, nothing of that kind happens.
+- **What gives authority, lowers a protection or destroys takes every place that is set up.** It is *announced* there, then *decided* by a
+  signed mark, and **in effect only once every place was read back with that mark** and none shows another server. The page names which of
+  these it is, and only the last one gives anybody anything. While a place can't be reached, nothing of that kind comes into effect, in a
+  restore neither: a mark that it finds in one place alone shows that the change is decided, not that it was ever in effect.
 - **What takes authority away is *in effect here* at once:** an administrator's end or pause, a key on hold, the key of a keyholder whom two
   others replace, and giving up one's own administration. From that second nobody can do anything with it on this server, whether a place can
   be reached or not. **It is done only when it is *safe for a restore*,** which is when every place has it. Until then the page says that it
   isn't yet, and why, and nothing else of §2 is carried out, except to take more away. That exception holds wherever this section says that
-  nothing protected changes. A change that wasn't marked as complete at that moment is void. One that was comes before the end, and is carried
-  out only once the end is safe.
+  nothing protected changes. A change that wasn't decided at that moment is void. One that was comes before the end, and comes into effect only
+  once the end is safe.
 - **Why that proves it.** Whatever was reported as done is in the place. When the old server stopped doesn't matter, and nobody's word for it
   counts.
 - **What can be missing** is an end that was in effect here and not safe for a restore when the server was lost. Whoever asked for it was told
   so. After the restore everybody on the list is told from when on something can be missing, and is asked. One key alone agrees to nothing. An
   administrator's authority over the church rests until two keyholders who count confirm the administrators, once and all together. Only a
-  proof of the end makes that unnecessary: the server was stopped as planned, or the very disk that it ran on last is read (0177). 0177 also
-  has the rule for every other kind of withdrawal, an administrator's own new password among them.
+  proof of the end makes that unnecessary, such as a planned stop, the very disk that the server ran on last, or a counter in it that shows
+  nothing later than the places do (0177). 0177 also has the rule for every other kind of withdrawal, an administrator's own new password among
+  them.
 - **A place is taken out** by an entry in the place itself. If it is gone, more than half of the keyholders agree to go on without it (with
-  three that is two, and never fewer than two), and that counts after 30 days.
-- **Only one installation can go on from there, as long as the places can be reached.** A restore takes over by writing the next number into
-  each place, and a place gives each number once. A change is included if the old installation had marked it as complete before that, which it
-  does only once every place has it. Otherwise it is void on both sides, wherever it stands. What takes authority away stays in effect in the
-  old one. If two restores begin at once, the one that comes second stops. **Until a restore has every place that is set up, nothing protected
-  changes in it.** A trial of a restore only reads. It takes nothing over, and nobody counts in it.
-- **A place that is gone for good is the one exception** *(decided by the maintainer, 2026-12-30, 20:50 UTC)*, for a restore and for a server
-  that runs on after its storage broke. More than half of the keyholders agree to go on without it, as above. Everyone on the list is told, and
-  any one of them can stop it during the 30 days. **Its limit, said plainly:** if the place isn't gone but only out of sight, somebody could
-  run a second copy of the installation on it. If a keyholder then says yes on both sides, both can go on. Nobody gets any authority by that
-  without two real keyholders. But what was changed on one side meanwhile isn't undone by itself on the other. When the places meet it shows,
-  nothing protected changes on either side any more, and two of those on the last list they share say which one is right.
+  three that is two, and never fewer than two), and that counts after 30 days. If the list itself was being changed just then, it takes more
+  than half of the list before and of the one after.
+- **Only one installation can go on from there.** A restore takes over by writing the next number into each place, and a place gives each
+  number once. A change is included if its mark was there before that. Otherwise it is void on both sides, wherever it stands. If two restores
+  begin at once, the one that comes second stops. **Until a restore has every place that is set up, nothing protected changes in it.** A trial
+  of a restore only reads. It takes nothing over, and nobody counts in it.
+- **A server that was replaced closes.** Every minute each server asks the places whether it is still the one. As soon as one of them says no,
+  nobody signs in there any more, nothing about people is opened, nothing is sent, and nothing protected changes. A step that was held up
+  halfway does nothing there, however late it goes on. The restore lets nobody in before the last answer has expired that the old one can have
+  had. So what the new one takes away can't be used on the old one either (companion §6, "The fence").
+- **The fence has a limit, said plainly:** a server that can reach none of the places that the restore has taken doesn't learn that it was
+  replaced. Nothing protected changes there. But everyday work goes on with the permissions that held there, also for somebody whose permission
+  has ended in the new one, and people's information can be opened there for up to 72 hours (0155 §11). Closing at once would let every
+  internet failure close a church. So a restore asks first whether the old server is switched off, and the Overview names it until somebody has
+  confirmed that. A virtual machine that was stopped as a whole can need five minutes to notice.
+- **A place that is gone for good is the one exception to a single history** *(decided by the maintainer, 2026-12-30, 20:50 UTC)*, for a
+  restore and for a server that runs on after its storage broke. More than half of the keyholders agree to go on without it, as above. Everyone
+  on the list is told, and any one of them can stop it during the 30 days. **Its limit, said plainly:** if the place isn't gone but only out of
+  sight, somebody could run a second copy of the installation on it. If a keyholder then says yes on both sides, both can go on. Nobody gets
+  any authority by that without two real keyholders. But what was changed on one side meanwhile isn't undone by itself on the other. When the
+  places meet it shows, nothing protected changes on either side any more, and two of those on the last list they share say which one is right.
 - **What nobody can show doesn't count, and nothing stands in for it.** If there is no such place, or the time can't be confirmed, nobody is a
   keyholder: not by the backup's list, however genuine it is, not when everybody on it confirms with the right key or page, and not after any
   wait. All of them may have been replaced since. A newer signed list out of somebody's mail shows that the backup's is old. It doesn't show
@@ -412,13 +426,15 @@ Settings → Keyholders, the Overview and Doctor show one of three states. It sa
 - **Naming keyholders again** is the ceremony that 0160 §4 asks for. Where two are shown to count, it is §6. Where they aren't, it is §5 in a
   new installation, under §6a's rules. Its authority doesn't come from the recovery, because nothing of the old installation comes with it.
   **In the restored one nobody can start it.** Otherwise making the copies unreadable would be a way around the keyholders.
-- **So wherever a backup is kept, a place for the history belongs too,** outside the building as well. Then whatever brings the backup back
-  brings the keyholders back. The Overview and Doctor name a church that keeps a backup outside and no history there.
+- **So wherever a backup of people's information is kept, a place for the history is kept too,** outside the building as well if a backup is
+  there *(the maintainer, 2026-12-30, 22:42 UTC, in the review of 0157)*. Then whatever brings the backup back brings the keyholders back. The
+  Overview and Doctor name a church where one is missing.
 - Requests that were open lapse.
 
 ### 11. Before real people's information
 
 - At least two keyholders are named, and the state isn't "Not ready" (0164). A church that only runs screens needs none.
+- A place for the history is kept wherever a backup is (§10).
 - §3c holds for every way in which somebody's sign-in can be changed. A way without it isn't offered.
 - Production has no switch that lowers any of this. A development composition uses made-up keys, says so on every page, and can't become a
   production one.
@@ -487,10 +503,10 @@ only.
     them, nobody can show who the keyholders are, however well they all are. Everyday work without people's information goes on from the
     backup. **People's information stays closed for good, though a whole backup and the kit are there,** and protected changes need a new
     installation (§6a). 0155 §11 only says that access waits until it is confirmed anew. That nobody can be named for it in the restored
-    installation is this decision's own choice. A place for the history beside each backup prevents it (§10), and the page says all this before
-    keyholders are named.
-    **Whether that stays so is open:** the maintainer decides it with 0157, together with whether a place outside the building becomes a condition
-    before real people's information.
+    installation is this decision's own choice, which the maintainer approved with the review of 0157 (2026-12-30, 22:42 UTC). A place for the
+    history beside each backup prevents it (§10), and the page says all this before keyholders are named.
+  - A server that was replaced and can't reach the places doesn't know it, and lets people work as before, with people's information for up to
+    72 hours (§10). Switching it off is the remedy.
   - After a place was given up as gone, two installations could go on side by side, if somebody hid the place and a keyholder agreed twice (§10).
     The strict way would be never to go on without it. Then one broken storage would end every protected change for good.
   - Whoever confirms somebody can be deceived about who they are. The person is told, and it is in the history who confirmed them and how.
