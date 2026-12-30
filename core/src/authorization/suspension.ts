@@ -41,7 +41,7 @@ export interface SuspensionTransaction {
  * same owner (ADR 0090 §2), so an active permission that implies a suspended one counts as that one:
  * granting it would hand on the suspended one at recovery. A permission with no record is not
  * suspended; whether it may be used at all is the caller's rule. A module's relationship grant asks the
- * same question inside its database function (migration 0029), and a test holds the two equal.
+ * same question inside its database function (migration 0030), and a test holds the two equal.
  */
 export async function suspendedAmong(
   tx: SuspensionTransaction,

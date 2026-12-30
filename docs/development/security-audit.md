@@ -116,7 +116,7 @@ task 12's `audit.restore.detected`, `audit.gap.acknowledge`, `audit.signing-key.
 | `module.change.result` | the API that runs after the change | `system` | Once for each request, under its id. `failed` with the server's reason, such as `not-started`. A request without one was never finished. |
 | `module.look` | the API, before it asks the server to look for releases | the Account | Changes nothing. |
 | `module.configuration.change` | the configuration store | the Account | **One record per changed key**, `key` and `change` (`set` or `cleared`), never a value (the envelope's metadata holds scalars only). An unchanged save records nothing. |
-| `settings.identity.update` | the installation store (ADR 0102 §9) | the Account (the platform owner, in Settings) | **One record per changed field**, `field` (`name`, `logo`, or `sidebar`) and `change` (`set` or `cleared`), never the name, a logo's bytes, digest, or type. Target `installation`, with no id. An unchanged save records nothing; a change from a stale view is refused and records nothing. |
+| `settings.identity.update` | the installation store (ADR 0102 §9) | the Account (the platform owner, in Settings) | **One record per changed field**, `field` (`name`, `logo`, `sidebar`, or `time-zone`) and `change` (`set` or `cleared`), never the name, the place, or a logo's bytes, digest, or type. Target `installation`, with no id. An unchanged save records nothing; a change from a stale view is refused and records nothing. |
 | `migrations.apply` | the migration runner, after the run's last migration, in the run's transaction, for an **operator's run** (`pnpm migrations:apply`, the reference deployment's `migrations` service); other callers of the runner (tests, tooling) record nothing | `operator` | **One record per applied migration**, `moduleId` and `migration` (its identity), with the run's correlation id. A run that rolls back records nothing; a record that cannot be written rolls the run back (`MIGRATION_AUDIT_FAILED`). Appended as the migration role (the owner under split roles, who owns the append function). A run that creates the audit store records itself once the store exists. |
 
 Every device and module record outlives the Account that acted: deleting an Account clears the device
@@ -1055,6 +1055,14 @@ every audited change, sign-ins included, because restore detection cannot run.
     declaration, and a grant at a type no installed module owns counts again under it. It never
     writes the new action itself. Assess scoped authorization and the module inventory before
     rolling back (`deploy/README.md`, *Rolling back*).
+- **Migration `core:0029_installation_time_zone`** (ADR 0142) is additive: two columns on the church's
+  identity row, under the privileges the row already has. No function, no trigger, no capture, and no
+  digest: a change is described by its service record, `settings.identity.update` with the field
+  `time-zone`, in the same transaction.
+  - **Shown with the earlier release's own code** (pre-PR `main`, `0ad5369`) by
+    `core/tests/earlier-release-0029.integration.ts`: it runs, reads and saves the church's name, seals
+    and verifies this release's records, passes its role checks, and leaves the time zone alone. It
+    cannot migrate (`MIGRATION_UNKNOWN_APPLIED`). Rolling forward applies nothing new and loses nothing.
 - **Migration `core:0025_installation_identity_branding`** (ADR 0102 §9, slice S4a) is additive: two
   tables for the church's name and branding, each seeded with one row, and their privileges (the
   runtime role reads and updates them, and can't insert, delete, or truncate). No function, no
@@ -1098,7 +1106,7 @@ every audited change, sign-ins included, because restore detection cannot run.
     - **It cannot migrate:** `MIGRATION_UNKNOWN_APPLIED`.
     - **Rolling forward** applies nothing new. Every check passes, every record is sealed, and the
       capture finding has retired.
-- **Migration `core:0029_module_transaction_functions`** (ADR 0153 §4) is additive: one table of the
+- **Migration `core:0030_module_transaction_functions`** (ADR 0153 §4) is additive: one table of the
   scope types that installed modules declare, which the API writes when it starts, and fourteen
   functions, Core's part of a module's transaction, with their digests
   (`EXPECTED_MODULE_FUNCTIONS`). A relationship grant is written and recorded by them instead of by

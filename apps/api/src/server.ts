@@ -50,6 +50,7 @@ import {
   type PasswordBreachChecker,
   PasswordBreachCheckSettingError,
   passwordListStatus,
+  switchOffIdentityTelemetry,
 } from "@ekklesia/core/identity";
 import { createInstallationStore, readInstallationName } from "@ekklesia/core/installation";
 import {
@@ -108,7 +109,7 @@ import {
   createModuleRequestAuthorization,
   modulePermissionScopeTypes,
 } from "./module-request-authorization.js";
-import { composeModuleServices } from "./module-services.js";
+import { composeModuleServices, createModuleInstallation } from "./module-services.js";
 import { prepareStartupModuleInventory, readPlatformVersion } from "./platform-permissions.js";
 import {
   createScopeDirectoryAccess,
@@ -732,7 +733,11 @@ export async function startApi(
   // Relationship grants (ADR 0096): one writer, bound per module, for modules on the Database ABI,
   // whose transactions Core's work joins. A legacy module has no ABI transaction and gets none.
   const relationshipGrantWriter = createRelationshipGrantWriter();
+  // The church's name, branding and time zone (ADR 0102 §9, ADR 0142), read and changed at run time:
+  // one store, for the platform's own routes and for the time zone every module can read.
+  const installationStore = createInstallationStore(databaseHandle.installation);
   const services = composeModuleServices(eligibility.eligibleModules, {
+    installation: createModuleInstallation(installationStore),
     legacyDatabase: databaseHandle.module,
     moduleExecutor: (moduleId) => databaseHandle.moduleExecutor(moduleId),
     relationshipGrants: (moduleId) =>
@@ -963,8 +968,7 @@ export async function startApi(
       dashboard: createDashboardStore(databaseHandle.dashboard),
       // The same pool again: a person's own account summary and preferences (ADR 0062).
       account: createAccountStore(databaseHandle.account),
-      // The church's name and branding (ADR 0102 §9), read and changed at run time.
-      installation: createInstallationStore(databaseHandle.installation),
+      installation: installationStore,
       // Settings → System (ADR 0130): this build, and the installer's report read afresh each time.
       system: {
         build: buildIdentity(platformVersion, options.buildRevision),
@@ -1261,6 +1265,7 @@ export function readConfigFromEnvironment(processEnvironment: HostEnvironment): 
 }
 
 export async function main(): Promise<void> {
+  switchOffIdentityTelemetry(process.env);
   // Before anything is written: no line of the API's log, whoever writes it, carries an encrypted
   // value (ADR 0081 §12).
   guardLogStream(process.stdout);

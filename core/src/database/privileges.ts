@@ -306,7 +306,7 @@ export const CORE_FUNCTION_MANIFEST: Readonly<Record<string, CoreFunctionManifes
     // PostgreSQL fires it for every insert, whoever inserts.
     "ekklesia_core_account_identifier_creation_rule()": fn(false),
     "ekklesia_core_event_refuse_truncate()": fn(false),
-    // Core's part of a module's transaction (ADR 0153 §4; migration 0029). The `_as` forms take the
+    // Core's part of a module's transaction (ADR 0153 §4; migration 0030). The `_as` forms take the
     // module's id: the runtime role calls them while modules share it. The others take the module from
     // the login that opened the session, and no role may call them until modules have logins.
     "ekklesia_core_module_account_status(text[])": definer(),

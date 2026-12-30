@@ -115,3 +115,107 @@ describe("the Dashboard while the server starts again", () => {
     expect(strip()).toBeUndefined();
   });
 });
+
+describe("the Dashboard opened while the server starts again", () => {
+  const PRINCIPAL = "/api/v1/principal";
+  const NAVIGATION = "/api/v1/dashboard/navigation";
+  const answers: Readonly<Record<string, unknown>> = {
+    [NAVIGATION]: { groups: [], ungrouped: [entry("signage", "Signage")] },
+    [PRINCIPAL]: { kind: "authenticated", userId: "user-1" },
+    "/api/v1/dashboard/settings": { modules: [], sections: [] },
+    "/api/v1/installation/presentation": { logo: null, name: null, sidebar: "name" },
+  };
+  const error = () => container.querySelector('[data-testid="host-error"]');
+  const wait = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+
+  /** Opens it with a server that answers `missing` for these paths until it is `back`. */
+  async function openWithout(
+    paths: readonly string[],
+    missing: (signal: AbortSignal | null | undefined) => Promise<Response>,
+    presenceToo = false,
+  ) {
+    const server = { asked: 0, back: false };
+    const send = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const { pathname } = new URL(String(input));
+      if (pathname === PRINCIPAL) server.asked += 1;
+      if (!server.back && paths.includes(pathname)) return missing(init?.signal);
+      return pathname in answers
+        ? Response.json(answers[pathname])
+        : Response.json({ code: "NOT_FOUND" }, { status: 404 });
+    });
+    const config = {
+      apiBaseUrl: "https://dashboard.example.test",
+      fetch: send as unknown as typeof fetch,
+    };
+    const presence = presenceToo ? createServerPresence(config) : undefined;
+    await act(async () => {
+      root.render(
+        <HostApp
+          config={presence?.config ?? config}
+          history={createMemoryHostHistory("/")}
+          {...(presence === undefined ? {} : { presence })}
+        />,
+      );
+    });
+    return server;
+  }
+  const unreachable = async () => Promise.reject(new TypeError("network down"));
+  const badGateway = async () => new Response("", { status: 502 });
+
+  it("opens by itself once the server is back, and asks less often the longer that takes", async () => {
+    const server = await openWithout([PRINCIPAL], unreachable);
+    expect(error()?.textContent).toContain("Still trying.");
+    await wait(60_000);
+    const inTheFirstMinute = server.asked;
+    expect(inTheFirstMinute).toBeGreaterThanOrEqual(5);
+    expect(inTheFirstMinute).toBeLessThanOrEqual(9);
+    await wait(60_000);
+    expect(server.asked - inTheFirstMinute).toBeLessThanOrEqual(4);
+    // It says one thing all that time, and the console one line.
+    expect(error()).not.toBeNull();
+    expect(consoleError).toHaveBeenCalledTimes(1);
+
+    server.back = true;
+    await wait(30_000);
+    expect(error()).toBeNull();
+    expect(sidebar()).toContain("Signage");
+    // One that is open is not opened again.
+    const { asked } = server;
+    await wait(120_000);
+    expect(server.asked).toBe(asked);
+  });
+
+  it("opens as soon as the server is seen to be back", async () => {
+    const everything = [...Object.keys(answers)];
+    const server = await openWithout(everything, badGateway, true);
+    await wait(100_000);
+    expect(error()).not.toBeNull();
+    server.back = true;
+    // Far sooner than the next try of its own would be.
+    await wait(1_600);
+    expect(sidebar()).toContain("Signage");
+  });
+
+  it("doesn't wait for an answer that never comes", async () => {
+    const never = (signal: AbortSignal | null | undefined) =>
+      new Promise<Response>((_, reject) => {
+        signal?.addEventListener("abort", () => reject(signal.reason));
+      });
+    const server = await openWithout([NAVIGATION], never);
+    await wait(29_000);
+    expect(container.querySelector('[data-testid="host-loading"]')).not.toBeNull();
+    await wait(1_500);
+    expect(error()).not.toBeNull();
+    server.back = true;
+    await wait(2_500);
+    expect(sidebar()).toContain("Signage");
+  });
+
+  it("asks for nothing more once the page is closed", async () => {
+    const server = await openWithout([PRINCIPAL], unreachable);
+    await act(async () => root.render(null));
+    const { asked } = server;
+    await wait(120_000);
+    expect(server.asked).toBe(asked);
+  });
+});

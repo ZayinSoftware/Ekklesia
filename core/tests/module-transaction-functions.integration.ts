@@ -46,7 +46,7 @@ import { createModuleLogin, type ModuleLogin } from "./support/module-login.js";
 import { adminUrlFor } from "./support/restricted-database.js";
 
 /**
- * Core's part of a module's transaction, as database functions (ADR 0153 §4, migration 0029), on real
+ * Core's part of a module's transaction, as database functions (ADR 0153 §4, migration 0030), on real
  * PostgreSQL. `relationship-grants.integration.ts` and the dispatcher's suites hold what these functions
  * do through Core; this suite holds what only the functions decide:
  *

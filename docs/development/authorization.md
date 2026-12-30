@@ -1123,7 +1123,7 @@ The module's side is in [Module development](../module-development/README.md#rel
   while no statement of the module's is in flight through the scope, and only if the transaction
   **is** `read committed` read-write: Core reads `transaction_isolation` and `transaction_read_only`
   in its savepoint, whatever `BEGIN` said, since a module can change them in SQL afterwards. The grant, its record, and the module's row commit, or roll back, together.
-- **One database function for each change** (migration `core:0029_module_transaction_functions`,
+- **One database function for each change** (migration `core:0030_module_transaction_functions`,
   [ADR 0153](../architecture/decisions/0153-a-database-user-for-each-module.md) §4). Every lock, check,
   write, and record below is in `ekklesia_core_module_grant_create_as` or `_revoke_as`, so the
   module's connection needs no right on Core's tables for it. The function checks the module's

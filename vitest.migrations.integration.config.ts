@@ -43,6 +43,7 @@ export default defineConfig({
       "core/tests/earlier-release-0023.integration.ts",
       "core/tests/earlier-release-0024.integration.ts",
       "core/tests/earlier-release-0025.integration.ts",
+      "core/tests/earlier-release-0029.integration.ts",
       "core/tests/earlier-release-account-reads.integration.ts",
       "core/tests/earlier-release-management-restored.integration.ts",
       "core/tests/security-audit-integrity.integration.ts",

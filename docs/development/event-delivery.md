@@ -311,7 +311,7 @@ ownership is enforced between modules. Track M1 (per-module database roles) remo
 only track M2 changes that. These limits are tested, not assumed away
 (`event-delivery-transitions.integration.ts`).
 
-### For a module's own login (migration 0029, ADR 0153 §4)
+### For a module's own login (migration 0030, ADR 0153 §4)
 
 The steps that commit with the module's own work each have a form that takes the module from the login
 that opened the session, never from an argument, and answers `E1N01` for another module's consumer:

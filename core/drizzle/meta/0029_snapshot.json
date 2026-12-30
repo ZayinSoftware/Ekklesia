@@ -1,5 +1,5 @@
 {
-  "id": "8975353a-611d-42ea-be59-f8cbafbd9b66",
+  "id": "68afc5ff-0e31-4171-a16c-b073558a5bd0",
   "prevId": "cec1d771-3a6a-4a54-b185-00263ffde63e",
   "version": "7",
   "dialect": "postgresql",
@@ -595,30 +595,6 @@
         "ekklesia_core_grant_revoked_actor_type_check": {
           "name": "ekklesia_core_grant_revoked_actor_type_check",
           "value": "\"ekklesia_core_grant\".\"revoked_by_actor_type\" is null or \"ekklesia_core_grant\".\"revoked_by_actor_type\" in ('user', 'system', 'module')"
-        }
-      },
-      "isRLSEnabled": false
-    },
-    "public.ekklesia_core_installed_scope_type": {
-      "name": "ekklesia_core_installed_scope_type",
-      "schema": "",
-      "columns": {
-        "scope_type": {
-          "name": "scope_type",
-          "type": "text",
-          "primaryKey": true,
-          "notNull": true
-        }
-      },
-      "indexes": {},
-      "foreignKeys": {},
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {
-        "ekklesia_core_installed_scope_type_check": {
-          "name": "ekklesia_core_installed_scope_type_check",
-          "value": "length(\"ekklesia_core_installed_scope_type\".\"scope_type\") between 3 and 96"
         }
       },
       "isRLSEnabled": false
@@ -3503,6 +3479,19 @@
           "notNull": true,
           "default": 0
         },
+        "time_zone": {
+          "name": "time_zone",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "time_zone_revision": {
+          "name": "time_zone_revision",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
         "updated_at": {
           "name": "updated_at",
           "type": "timestamp with time zone",
@@ -3528,6 +3517,14 @@
         "ekklesia_core_installation_identity_revision_check": {
           "name": "ekklesia_core_installation_identity_revision_check",
           "value": "\"ekklesia_core_installation_identity\".\"name_revision\" >= 0"
+        },
+        "ekklesia_core_installation_identity_time_zone_check": {
+          "name": "ekklesia_core_installation_identity_time_zone_check",
+          "value": "\"ekklesia_core_installation_identity\".\"time_zone\" is null or char_length(\"ekklesia_core_installation_identity\".\"time_zone\") between 1 and 64"
+        },
+        "ekklesia_core_installation_identity_time_zone_revision_check": {
+          "name": "ekklesia_core_installation_identity_time_zone_revision_check",
+          "value": "\"ekklesia_core_installation_identity\".\"time_zone_revision\" >= 0"
         }
       },
       "isRLSEnabled": false

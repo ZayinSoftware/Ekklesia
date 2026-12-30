@@ -80,6 +80,7 @@ const suites: Readonly<Record<string, Classification>> = {
   "core/tests/earlier-release-0023.integration.ts": runtime,
   "core/tests/earlier-release-0024.integration.ts": runtime,
   "core/tests/earlier-release-0025.integration.ts": runtime,
+  "core/tests/earlier-release-0029.integration.ts": runtime,
   "core/tests/earlier-release-account-reads.integration.ts": runtime,
   "core/tests/earlier-release-management-restored.integration.ts": runtime,
   "core/tests/security-audit-integrity.integration.ts": runtime,

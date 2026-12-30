@@ -19,6 +19,7 @@ import {
   parseInstallationName,
 } from "./name.js";
 import { ekklesiaCoreInstallationBranding, ekklesiaCoreInstallationIdentity } from "./schema.js";
+import { isInstallationTimeZone } from "./time-zone.js";
 
 /**
  * How the sidebar shows the church (ADR 0102 §9): its name (the default), its logo, both, or
@@ -68,6 +69,15 @@ export interface InstallationSettings extends InstallationPresentation {
   readonly sidebarRevision: number;
 }
 
+/**
+ * The church's time zone with its revision (ADR 0142): an IANA name, or `null` when none is set. Kept
+ * apart from {@link InstallationSettings}, which is what Branding shows and saves.
+ */
+export interface InstallationTimeZone {
+  readonly timeZone: string | null;
+  readonly revision: number;
+}
+
 /** A logo to deliver: its bytes, checked again for this delivery. */
 export interface InstallationLogo extends InstallationLogoReference {
   readonly bytes: Buffer;
@@ -80,6 +90,7 @@ export type InstallationStoreErrorCode =
   | "INSTALLATION_READ_FAILED"
   | "INSTALLATION_REVISION_INVALID"
   | "INSTALLATION_SIDEBAR_INVALID"
+  | "INSTALLATION_TIME_ZONE_INVALID"
   | "INSTALLATION_WRITE_FAILED";
 
 const installationStoreMessages: Readonly<Record<InstallationStoreErrorCode, string>> =
@@ -92,6 +103,7 @@ const installationStoreMessages: Readonly<Record<InstallationStoreErrorCode, str
     INSTALLATION_REVISION_INVALID:
       "The change could not be matched to the settings it was made from.",
     INSTALLATION_SIDEBAR_INVALID: "Choose name only, logo only, name and logo, or hidden.",
+    INSTALLATION_TIME_ZONE_INVALID: "The time zone isn't one this server knows.",
     INSTALLATION_WRITE_FAILED: "The church's settings could not be saved.",
   });
 
@@ -154,6 +166,11 @@ export interface SetInstallationSidebarInput extends ChangeInput {
   readonly sidebar: string;
 }
 
+export interface SetInstallationTimeZoneInput extends ChangeInput {
+  /** An IANA name of a place (`America/Denver`), or `null` for none. */
+  readonly timeZone: string | null;
+}
+
 export interface InstallationStore {
   /** What any screen may show; public. A stored logo that fails its check is left out. */
   readPresentation(): Promise<InstallationPresentation>;
@@ -168,6 +185,12 @@ export interface InstallationStore {
   setLogo(input: SetInstallationLogoInput): Promise<InstallationSettings>;
   removeLogo(input: RemoveInstallationLogoInput): Promise<InstallationSettings>;
   setSidebar(input: SetInstallationSidebarInput): Promise<InstallationSettings>;
+  /**
+   * The church's time zone, read from the database on every call, so a change is seen at once and
+   * without a restart. A stored name this server can't calculate with is `null`, never passed on.
+   */
+  readTimeZone(): Promise<InstallationTimeZone>;
+  setTimeZone(input: SetInstallationTimeZoneInput): Promise<InstallationTimeZone>;
 }
 
 /** The checks' verdicts this process has reached, by the logo's type and digest. A digest is the
@@ -356,6 +379,31 @@ export function createInstallationStore(db: InstallationDrizzleDatabase): Instal
     }
   }
 
+  /** The stored time zone as it is, and as it may be given out. */
+  async function readStoredTimeZone(
+    executor: Pick<InstallationDrizzleDatabase, "select">,
+    lock: boolean,
+  ): Promise<{ readonly stored: string | null; readonly view: InstallationTimeZone }> {
+    const read = executor
+      .select({
+        revision: ekklesiaCoreInstallationIdentity.timeZoneRevision,
+        timeZone: ekklesiaCoreInstallationIdentity.timeZone,
+      })
+      .from(ekklesiaCoreInstallationIdentity)
+      .where(eq(ekklesiaCoreInstallationIdentity.id, "singleton"));
+    const row = (await (lock ? read.for("update") : read))[0];
+    if (row === undefined) {
+      throw new InstallationStoreError("INSTALLATION_READ_FAILED");
+    }
+    return {
+      stored: row.timeZone,
+      view: Object.freeze({
+        revision: row.revision,
+        timeZone: isInstallationTimeZone(row.timeZone) ? row.timeZone : null,
+      }),
+    };
+  }
+
   return Object.freeze({
     async readPresentation(): Promise<InstallationPresentation> {
       try {
@@ -498,6 +546,50 @@ export function createInstallationStore(db: InstallationDrizzleDatabase): Instal
             .where(eq(ekklesiaCoreInstallationBranding.id, "singleton")),
         "set",
       );
+    },
+
+    async readTimeZone(): Promise<InstallationTimeZone> {
+      try {
+        return (await readStoredTimeZone(db, false)).view;
+      } catch (error) {
+        rethrowAsStoreError(error, "INSTALLATION_READ_FAILED");
+      }
+    },
+
+    async setTimeZone(input: SetInstallationTimeZoneInput): Promise<InstallationTimeZone> {
+      const { timeZone } = input;
+      if (timeZone !== null && !isInstallationTimeZone(timeZone)) {
+        throw new InstallationStoreError("INSTALLATION_TIME_ZONE_INVALID");
+      }
+      assertRevision(input.expectedRevision);
+      try {
+        return await db.transaction(async (tx) => {
+          const { stored, view } = await readStoredTimeZone(tx, true);
+          if (stored === timeZone) {
+            return view;
+          }
+          if (view.revision !== input.expectedRevision) {
+            throw new InstallationStoreError("INSTALLATION_CHANGED");
+          }
+          await tx
+            .update(ekklesiaCoreInstallationIdentity)
+            .set({
+              timeZone,
+              timeZoneRevision: sql`${ekklesiaCoreInstallationIdentity.timeZoneRevision} + 1`,
+              updatedAt: sql`now()`,
+            })
+            .where(eq(ekklesiaCoreInstallationIdentity.id, "singleton"));
+          await appendSecurityAuditRecord(tx, {
+            action: "settings.identity.update",
+            actor: input.actor,
+            ...securityAuditContextFields(input.audit),
+            metadata: { change: timeZone === null ? "cleared" : "set", field: "time-zone" },
+          });
+          return (await readStoredTimeZone(tx, false)).view;
+        });
+      } catch (error) {
+        rethrowAsStoreError(error, "INSTALLATION_WRITE_FAILED");
+      }
     },
   });
 }
