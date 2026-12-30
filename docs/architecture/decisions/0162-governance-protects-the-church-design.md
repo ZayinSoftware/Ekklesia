@@ -278,8 +278,9 @@ managers](https://developers.google.com/identity/passkeys/supported-environments
   out, and the process reads what stands there first. If the server dies in between, it goes on from what the places have.
 - **While one place can't be reached** nothing protected can change. It is taken out by an entry in all of them, itself included, and from then
   on it shows nothing. If it is gone, more than half of the keyholders, and at least two, agree to go on without it. That counts after 30 days,
-  and only if it hasn't answered until then. More than half, because two such groups always share somebody, so it can't be agreed on both sides
-  of a church whose places don't see each other. If it answers later, it gets the entry first.
+  and only if it hasn't answered until then. Any keyholder can stop it until then. The request says what it means if the place is only out of
+  sight (0162 §10). More than half, because two such groups always share somebody: a second installation can go on only if that person says yes
+  twice. If it answers later, it gets the entry first.
 - **A key on hold** has the same order. It is reported as on hold only once every place has it. Until then the page says "not on hold yet", and
   nothing protected is carried out for anybody. So a hold that took effect is always in the copy, also when the server dies a second later.
 - After each change of the list every keyholder gets it by mail, with its signatures.
@@ -338,9 +339,10 @@ which number it has read. Every later entry is signed with the key of its genera
   without that place either: the place answers.
 - **Two restores at once.** They meet at the first place both can reach, and the second one stops. Whoever still wants it begins a new
   generation, which ends the other one's in the same way, for everybody to see. A running installation can do that too, with the kit, if a
-  restore was begun by mistake. If they can't reach a common place, neither is complete, and more than half of the keyholders can agree to one
-  of them only, unless somebody says yes to both. If that happens it shows as soon as the places meet, with that person's two signatures, and
-  the row above about places that contradict each other holds.
+  restore was begun by mistake. If they can't reach a common place, neither is complete. **This is the limit of 0162 §10:** people aren't a
+  place that gives a number once. If more than half agree on each side, somebody said yes twice, nobody stopped either within 30 days, and both
+  go on. It shows as soon as the places meet, with that person's two signatures. Then neither side carries out anything protected, and the row
+  above about places that contradict each other holds.
 - **A trial** (0102 §15's proof, 0155 §11's drill) reads and writes no entry. Nobody counts in it.
 - 26c-3 makes taking over possible by itself, from any computer with the kit. A church that waits for a new server does it first and keeps
   within the 30 days.
@@ -377,8 +379,11 @@ test fails for one that isn't.
      the change is in the new generation, or it takes effect nowhere, and the old one carries out nothing afterwards. The same with a key
      put on hold in place of the change;
    - **two restores at once,** from the same backup, with every order in which they reach two and three places: exactly one is complete. With
-     each reaching only a place the other can't: neither is, and after 30 days only the one to which more than half agreed. When one breaks
-     off after its first place: nothing protected changes in it, and a new one can take over;
+     each reaching only a place the other can't: neither is, and after 30 days only the one to which more than half agreed;
+   - **two overlapping groups of more than half, one on each side, with one person in both:** the request on each side names the limit, one keyholder
+     who stops it on a side ends it there, and a yes is refused where the same person's yes to the other side is known. With nobody stopping it
+     both go on, as 0162 §10 says. Once the places meet, neither changes anything protected, both histories stay, and nothing is merged by itself;
+   - when one breaks off after its first place: nothing protected changes in it, and a new one can take over;
    - a place that gives a number twice: refused at setup;
    - a trial of a restore: no place has a new entry, and nobody counts in it;
 5. somebody whom only a disputed part names;

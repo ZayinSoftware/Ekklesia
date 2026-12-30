@@ -218,7 +218,7 @@ Telling the person doesn't prevent it, and neither does a wait. So the two are p
 - **Who would gain by it doesn't count:** nobody agrees to their own administration, or for somebody they are linked to. Who gives up
   something of their own may count.
 - **No answer isn't a yes,** however long it takes. Until both have agreed everything stays as it was. A request ends after 7 days.
-- **One keyholder alone can only stop:** put their own key on hold, stop a wait (§6), end a recovery at the server (§9).
+- **One keyholder alone can only stop:** put their own key on hold, stop a wait (§6, §10), end a recovery at the server (§9).
 - Who agrees to bringing in code is 0163's.
 
 ### 5. Naming them
@@ -370,12 +370,16 @@ Settings → Keyholders, the Overview and Doctor show one of three states. It sa
   can't be reached, nothing of that kind takes effect. A place is taken out by an entry in the place itself. If it is gone, more than half of
   the keyholders agree to go on without it (with three that is two, and never fewer than two), and that counts after 30 days. So whatever ended
   somebody is in the place, or it never took effect. When the old server stopped doesn't matter, and nobody's word for it counts.
-- **Only one installation can go on from there.** A restore takes over by writing the next number into each place, and a place gives each
-  number once. What the old installation had brought into every place before that is included. What it hadn't can't take effect any more. If
-  two restores begin at once, the one that comes second stops. **Until a restore has every place that is set up, nothing protected changes in
-  it.** If one of them is gone, more than half of the keyholders agree to go on without it, as above, so two restores that can't see each other
-  can't both do it unless somebody says yes twice, and that shows. A trial of a restore only reads. It takes nothing over, and nobody counts in
-  it.
+- **Only one installation can go on from there, as long as the places can be reached.** A restore takes over by writing the next number into
+  each place, and a place gives each number once. What the old installation had brought into every place before that is included. What it
+  hadn't can't take effect any more. If two restores begin at once, the one that comes second stops. **Until a restore has every place that is
+  set up, nothing protected changes in it.** A trial of a restore only reads. It takes nothing over, and nobody counts in it.
+- **A place that is gone for good is the one exception,** for a restore and for a server that runs on after its storage broke. More than half
+  of the keyholders agree to go on without it, as above. Everyone on the list is told, and any one of them can stop it during the 30 days.
+  **Its limit, said plainly:** if the place isn't gone but only out of sight, somebody could run a second copy of the installation on it. If a
+  keyholder then says yes on both sides, both can go on. Nobody gets any authority by that without two real keyholders. But what was changed on
+  one side meanwhile isn't undone by itself on the other. When the places meet it shows, nothing protected changes on either side any more, and
+  two of those on the last list they share say which one is right.
 - **What nobody can show doesn't count, and nothing stands in for it.** If there is no such place, or the time can't be confirmed, nobody is a
   keyholder: not by the backup's list, however genuine it is, not when everybody on it confirms with the right key or page, and not after any
   wait. All of them may have been replaced since. A newer signed list out of somebody's mail shows that the backup's is old. It doesn't show
@@ -463,6 +467,8 @@ only.
     installation (§6a). 0155 §11 only says that access waits until it is confirmed anew. That nobody can be named for it in the restored
     installation is this decision's own choice. A place for the history beside each backup prevents it (§10), and the page says all this before
     keyholders are named.
+  - After a place was given up as gone, two installations could go on side by side, if somebody hid the place and a keyholder agreed twice (§10).
+    The strict way would be never to go on without it. Then one broken storage would end every protected change for good.
   - Whoever confirms somebody can be deceived about who they are. The person is told, and it is in the history who confirmed them and how.
   - If too many keys and pages are gone, no protected change is possible any more. That is the price of nobody having a way around it, and a
     new installation isn't one either (§6a).
