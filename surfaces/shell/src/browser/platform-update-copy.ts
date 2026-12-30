@@ -1,7 +1,12 @@
 import type { EkklesiaStatusTone } from "@ekklesia/ui";
-import type { PastPlatformUpdate, PlatformUpdateView } from "../platform-update-protocol.js";
+import type {
+  NewAccess,
+  PastPlatformUpdate,
+  PlatformUpdateView,
+} from "../platform-update-protocol.js";
+import type { NamedModule } from "../protocol-values.js";
 import { calendarDate } from "./display-time.js";
-import { daysAgo, NEEDS_HELP, timeOfDay, together, whose } from "./module-installer-copy.js";
+import { accessLine, daysAgo, NEEDS_HELP, timeOfDay, together } from "./module-installer-copy.js";
 import type { ShellIconName } from "./shell-icons.js";
 import { placeOf } from "./time-zones.js";
 import { clocksDiffer, isTonight, timeThere } from "./tonight.js";
@@ -32,8 +37,11 @@ export function othersLine(others: number): string {
     : `${others} others are using it. They get 2 minutes to finish.`;
 }
 
-export const noWayBackTo = (installed: string): string =>
-  `You can’t go back to ${installed} after this update.`;
+/** `installed`: the version there is; none when the modules' versions go with it. */
+export const noWayBackTo = (installed: string | undefined): string =>
+  installed === undefined
+    ? "You can’t go back to the old versions after this."
+    : `You can’t go back to ${installed} after this update.`;
 
 /** "Tonight at 3 AM", in the church's time, and with the place when it isn't the time here. */
 export function nightLine(
@@ -64,31 +72,40 @@ export function ago(then: Date, now: Date, locale?: string): string {
     : `${days === 1 ? "yesterday" : "today"} at ${timeOfDay(then, locale)}`;
 }
 
-/** Why it can't be updated to yet. `hasUpdate`: whether that module has an update of its own to install. */
-function blockedLine(
-  { modules, reason }: PlatformUpdateView["blockedBy"][number],
-  hasUpdate: (moduleId: string) => boolean,
-): Pick<UpdateCard, "text" | "action"> {
+const doesNotWork = (modules: readonly NamedModule[]): string =>
+  `${together(modules)} ${modules.length === 1 ? "doesn’t" : "don’t"} work with`;
+
+/** Which modules have no version for it. */
+export const notYet = (modules: readonly NamedModule[], version: string): string =>
+  `${doesNotWork(modules)} ${version} yet.`;
+
+/** What a module's new version can do that it couldn't. */
+export const newAccessLine = (access: NewAccess): string =>
+  access.kind === "other" ? "Do something it couldn’t before" : accessLine(access).text;
+
+/** Until when they are off. */
+export const offUntil = (modules: readonly NamedModule[]): string =>
+  modules.length === 1
+    ? `${together(modules)} turns off until it has its own update.`
+    : `${together(modules)} turn off until they have their own updates.`;
+
+export const nothingLost = (modules: readonly NamedModule[]): string =>
+  `Nothing in ${modules.length === 1 ? "it" : "them"} is lost.`;
+
+/** Why it can't be updated to yet. */
+function blockedLine({
+  modules,
+  reason,
+}: PlatformUpdateView["blockedBy"][number]): Pick<UpdateCard, "text" | "action"> {
   switch (reason) {
-    case "MODULE": {
-      const updates = modules.filter(({ id }) => hasUpdate(id));
-      const waits = modules.filter(({ id }) => !hasUpdate(id));
-      if (waits.length > 0 || updates.length === 0) {
-        return modules.length === 0
-          ? { text: "A module doesn’t work with it yet" }
-          : {
-              text: `${together(waits)} ${waits.length === 1 ? "doesn’t" : "don’t"} work with it yet`,
-            };
-      }
-      const one = updates.length === 1;
+    case "MODULE":
       return {
-        action: {
-          kind: "modules",
-          label: one ? `See ${whose(together(updates))} update` : "See their updates",
-        },
-        text: `${together(updates)} ${one ? "needs its update" : "need their updates"} first`,
+        action: CHECK_AGAIN,
+        text:
+          modules.length === 0
+            ? "A module doesn’t work with it yet"
+            : `${doesNotWork(modules)} it yet`,
       };
-    }
     case "NO_SPACE":
       return { action: CHECK_AGAIN, text: "The server needs more free space" };
     case "NO_BACKUPS":
@@ -170,7 +187,7 @@ export interface UpdateCard {
   readonly text?: string;
   /** One button at most. */
   readonly action?: {
-    readonly kind: "ask" | "cancel" | "look" | "modules";
+    readonly kind: "ask" | "cancel" | "look" | "warn";
     readonly label: string;
   };
 }
@@ -186,7 +203,6 @@ export function updateCard(
   now: Date,
   options: {
     readonly timeZone: string | undefined;
-    readonly hasUpdate: (moduleId: string) => boolean;
     /** This page asked for it now, and the server went off to do it before it could say so. */
     readonly leaving?: boolean;
     readonly locale?: string;
@@ -247,35 +263,56 @@ export function updateCard(
     return { icon: "busy", title: `Updating to ${version}` };
   }
   const ended = last?.version === version ? last : null;
-  const ready = view.state === "ready";
+  const { updates = [], without = [] } = view.offer ?? {};
+  const ask = view.state !== "ready" ? "look" : without.length > 0 ? "warn" : "ask";
   if (ended?.result === "undone" && view.state !== "blocked") {
     return {
       ...(view.state === "preparing"
         ? {}
-        : { action: { kind: ready ? "ask" : "look", label: "Try again" } as const }),
+        : {
+            action: { kind: ask, label: ask === "warn" ? "Update anyway" : "Try again" } as const,
+          }),
       attention: true,
       icon: "warning",
-      text: `${view.installed === null ? "" : `You’re on ${view.installed}. `}Everything saved is still there.`,
+      text: `${
+        ended.modules.length > 0
+          ? `${together(ended.modules)} didn’t work with ${version}. `
+          : view.installed === null
+            ? ""
+            : `You’re on ${view.installed}. `
+      }Everything saved is still there.`,
       title: `${lastNight(new Date(ended.at), now) ? "Last night’s update" : "The update"} didn’t work`,
     };
   }
   switch (view.state) {
-    case "ready":
-      return {
-        action: { kind: "ask", label: "Update" },
-        icon: "update",
-        ...(ended?.result === "missed"
+    case "ready": {
+      const missed =
+        ended?.result === "missed"
           ? {
               text: `It didn’t run${lastNight(new Date(ended.at), now) ? " last night" : ""}. ${missedBecause(ended.reason)}`,
             }
-          : {}),
-        title: `Version ${version} is ready`,
-      };
+          : {};
+      return without.length > 0
+        ? {
+            action: { kind: "warn", label: "Update anyway" },
+            icon: "update",
+            text: `${doesNotWork(without)} it yet`,
+            ...missed,
+            title: `Version ${version} is available`,
+          }
+        : {
+            action: { kind: "ask", label: updates.length > 0 ? "Update all" : "Update" },
+            icon: "update",
+            ...(updates.length > 0 ? { text: `With updates for ${together(updates)}` } : {}),
+            ...missed,
+            title: `Version ${version} is ready`,
+          };
+    }
     case "blocked":
       return {
         icon: "update",
         title: `Version ${version} is available`,
-        ...blockedLine(view.blockedBy[0] ?? { modules: [], reason: "FAILED" }, options.hasUpdate),
+        ...blockedLine(view.blockedBy[0] ?? { modules: [], reason: "FAILED" }),
       };
     case "preparing":
       return { icon: "busy", text: "Getting it ready", title: `Version ${version} is available` };

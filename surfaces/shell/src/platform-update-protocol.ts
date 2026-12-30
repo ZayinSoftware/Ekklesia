@@ -1,5 +1,6 @@
 import type { EkklesiaHostConfig } from "./host-protocol.js";
 import { exact, invalid, request } from "./installation-protocol.js";
+import { type ModuleAccess, parseAccess } from "./module-installer-protocol.js";
 import {
   count,
   flag,
@@ -25,14 +26,38 @@ import {
 export const PLATFORM_UPDATE_PATH = "/api/v1/platform-update";
 export const SERVER_NOTICE_PATH = "/api/v1/server-notice";
 
-export interface PlatformUpdateOffer {
-  /** What an owner approves: exactly this offer. */
+/** What an owner approves: exactly this offer. */
+export interface OfferedPlatformUpdate {
   readonly digest: string;
   readonly migrations: number;
   /** About how many seconds the Dashboard would be away. */
   readonly seconds: number;
+}
+
+export interface PlatformUpdateOffer extends OfferedPlatformUpdate {
   /** Where its releases are, a web address. */
   readonly repository: string;
+  /** The modules that are updated along. */
+  readonly updates: readonly UpdatedAlong[];
+  /** Those that have no version for it: they turn off until they have. */
+  readonly without: readonly LeftOutModule[];
+}
+
+export interface UpdatedAlong extends NamedModule {
+  readonly icon: string | undefined;
+  readonly version: string;
+  readonly repository: string;
+  readonly sha256: string;
+  /** What it can do that it couldn't. */
+  readonly newAccess: readonly NewAccess[];
+}
+
+/** `other`: something this version of the Dashboard has no words for. */
+export type NewAccess = ModuleAccess | { readonly kind: "other" };
+
+export interface LeftOutModule extends NamedModule {
+  /** Whether it shows its own page on screens. */
+  readonly screens: boolean;
 }
 
 export type PlatformUpdateResult = "installed" | "undone" | "missed";
@@ -61,6 +86,8 @@ export interface PlatformUpdateView {
     readonly modules: readonly NamedModule[];
   }[];
   readonly offer: PlatformUpdateOffer | null;
+  /** The same version with every module as it is, where that can be chosen instead. */
+  readonly only: OfferedPlatformUpdate | null;
   readonly plan: { readonly id: string; readonly version: string; readonly at: string } | null;
   readonly running: {
     readonly version: string;
@@ -71,6 +98,8 @@ export interface PlatformUpdateView {
     readonly version: string;
     readonly result: PlatformUpdateResult;
     readonly reason: string | null;
+    /** The modules that didn't work with it. */
+    readonly modules: readonly NamedModule[];
     readonly at: string;
   } | null;
   /** The newest first. */
@@ -97,13 +126,45 @@ export interface ServerNotice {
 
 const RESULTS = ["installed", "undone", "missed"] as const;
 
-function parseOffer(value: unknown): PlatformUpdateOffer {
-  const given = exact(value, ["digest", "migrations", "repository", "seconds"]);
-  return Object.freeze({
+const OFFERED = ["digest", "migrations", "seconds"] as const;
+
+function offered(given: Record<string, unknown>): OfferedPlatformUpdate {
+  return {
     digest: text(given.digest),
     migrations: count(given.migrations),
-    repository: webAddress(given.repository),
     seconds: count(given.seconds),
+  };
+}
+
+const KNOWN = ["accounts", "files", "module", "names", "screens", "sign-up"];
+
+function parseUpdated(value: unknown): UpdatedAlong {
+  const { icon, ...given } = value as Record<string, unknown>;
+  const module = exact(given, ["id", "name", "newAccess", "repository", "sha256", "version"]);
+  return Object.freeze({
+    icon: icon === undefined ? undefined : text(icon),
+    id: text(module.id),
+    name: text(module.name),
+    newAccess: list((entry): NewAccess => {
+      const kind = text((entry as { readonly kind?: unknown } | null)?.kind);
+      return KNOWN.includes(kind) ? parseAccess(entry) : Object.freeze({ kind: "other" });
+    }, module.newAccess),
+    repository: webAddress(module.repository),
+    sha256: text(module.sha256),
+    version: text(module.version),
+  });
+}
+
+function parseOffer(value: unknown): PlatformUpdateOffer {
+  const given = exact(value, [...OFFERED, "repository", "updates", "without"]);
+  return Object.freeze({
+    ...offered(given),
+    repository: webAddress(given.repository),
+    updates: list(parseUpdated, given.updates),
+    without: list((entry) => {
+      const { id, name, screens } = exact(entry, ["id", "name", "screens"]);
+      return Object.freeze({ id: text(id), name: text(name), screens: flag(screens) });
+    }, given.without),
   });
 }
 
@@ -129,6 +190,7 @@ export function parsePlatformUpdate(value: unknown): PlatformUpdateView {
     "lookedAt",
     "offer",
     "oldProxy",
+    "only",
     "others",
     "plan",
     "running",
@@ -145,9 +207,10 @@ export function parsePlatformUpdate(value: unknown): PlatformUpdateView {
     history: list(parsePast, given.history),
     installed: orNull(text, given.installed),
     last: orNull((entry) => {
-      const last = exact(entry, ["at", "reason", "result", "version"]);
+      const last = exact(entry, ["at", "modules", "reason", "result", "version"]);
       return Object.freeze({
         at: time(last.at),
+        modules: list(parseNamed, last.modules),
         reason: orNull(text, last.reason),
         result: oneOf(RESULTS, last.result),
         version: text(last.version),
@@ -156,6 +219,7 @@ export function parsePlatformUpdate(value: unknown): PlatformUpdateView {
     lookedAt: orNull(time, given.lookedAt),
     offer: orNull(parseOffer, given.offer),
     oldProxy: flag(given.oldProxy),
+    only: orNull((entry) => Object.freeze(offered(exact(entry, OFFERED))), given.only),
     others: count(given.others),
     plan: orNull((entry) => {
       const plan = exact(entry, ["at", "id", "version"]);

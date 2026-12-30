@@ -781,7 +781,7 @@ describe("an upgrade's plan builds the target's image and checks with it (ADR 01
     );
     expect(result.code).toBe(1);
     for (const line of [
-      "  ✗ Release 0.9.11 refuses an installed module, and would not start with it. An upgrade changes Core only: stay on release 0.9.0 until that module has a version release 0.9.11 accepts. Its check said:\n      Module validation failed: example 0.1.0 needs a platform from 0.8.0 to 0.9.5\n",
+      "  ✗ Release 0.9.11 refuses an installed module, and would not start with it. An attended upgrade changes Core only: stay on release 0.9.0 until that module has a version release 0.9.11 accepts, or remove it first, which keeps its data. Its check said:\n      Module validation failed: example 0.1.0 needs a platform from 0.8.0 to 0.9.5\n",
       "  ✗ Release 0.9.11's migration plan has 1 migration(s) that need approval, which an upgrade never gives:\n      Migration plan (24 applied, 1 pending, 1 approval-blocked):\n      - [pending] core:0024-next sha256=bb\n      - [approval-blocked] example:0002-drop sha256=cc\n",
       "  ✗ The backup service is not running as installed, or does not reach the backup repositories, and the restore point needs it: ekklesia-install status says what is wrong.",
       "Not ready to upgrade: do what is marked ✗ above first, then plan again.",

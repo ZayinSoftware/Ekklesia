@@ -38,6 +38,9 @@ export type UpdateTime =
   /** In the church's time zone. `isNew`: it has none yet, and this is the one that was chosen here. */
   | { readonly kind: "tonight"; readonly timeZone: string; readonly isNew: boolean };
 
+/** `warn`: it advises against leaving a module behind, before `ask`. */
+export type UpdateDialog = "ask" | "warn" | "history";
+
 export interface PlatformUpdateTiming {
   /** Between two reads of something that was asked. */
   readonly askMs: number;
@@ -54,7 +57,7 @@ const NEAR_MS = 16 * 60_000;
 
 export interface PlatformUpdateControls {
   readonly state: PlatformUpdateState;
-  readonly dialog: "ask" | "history" | undefined;
+  readonly dialog: UpdateDialog | undefined;
   /** Something was asked, and the server hasn't taken it yet. */
   readonly asking: boolean;
   /** This page asked for "now", and goes to the page that says how far it is. */
@@ -62,9 +65,10 @@ export interface PlatformUpdateControls {
   /** Why the last thing that was asked didn't happen: a code, for `askProblem`. */
   readonly problem: string | undefined;
   readonly look: "idle" | "looking" | "failed" | "too-soon";
-  readonly open: (dialog: "ask" | "history") => void;
+  readonly open: (dialog: UpdateDialog) => void;
   readonly close: () => void;
-  readonly update: (time: UpdateTime) => void;
+  /** To exactly the offer that was shown, by its digest. */
+  readonly update: (digest: string, time: UpdateTime) => void;
   readonly cancel: () => void;
   readonly lookAgain: () => void;
   readonly reload: () => void;
@@ -291,13 +295,9 @@ export function usePlatformUpdate(options: {
       }
     };
 
-    const update = (view: PlatformUpdateView, time: UpdateTime): Promise<void> =>
+    const update = (view: PlatformUpdateView, digest: string, time: UpdateTime): Promise<void> =>
       once(async () => {
-        const { offer } = view;
         const running = signal();
-        if (offer === null) {
-          return;
-        }
         let failed: string | undefined;
         if (time.kind === "tonight" && time.isNew) {
           failed = await zoneSet(time.timeZone);
@@ -307,7 +307,7 @@ export function usePlatformUpdate(options: {
           failed = await ask(() =>
             askToUpdatePlatform(
               config,
-              offer.digest,
+              digest,
               time.kind === "now"
                 ? { at: null, notice: view.others > 0 }
                 : { at: comingNight(now(), time.timeZone) },
@@ -420,9 +420,9 @@ export function usePlatformUpdate(options: {
       void work.load();
     }, [work]),
     state,
-    update: (time) => {
+    update: (digest, time) => {
       if (view !== undefined) {
-        void work.update(view, time);
+        void work.update(view, digest, time);
       }
     },
   };

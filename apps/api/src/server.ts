@@ -1343,7 +1343,8 @@ const START_FAILURE_ISSUES_SHOWN = 20;
  *   - the id is printed only if it is a valid module id, and the code and phase are fixed values;
  *   - the issue's message is never printed: it can echo module-supplied values, such as the id
  *     or version its runtime declared. Doctor never loads module code, so this is where an
- *     operator learns which module stopped the API, and why.
+ *     operator learns which module stopped the API, and why. So does an update of the platform, which
+ *     reads exactly these lines (`update_modules_not_started` in deploy/ekklesia-install).
  * - **Anything else:** one fixed line.
  */
 export function startFailureLines(error: unknown): readonly string[] {

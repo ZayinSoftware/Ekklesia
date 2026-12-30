@@ -464,7 +464,6 @@ function SettingsPageView(props: {
         <SystemSettingsPage
           back={settingsBack(history, returnTo)}
           config={config}
-          onOpenModules={() => history.push(dashboardPath({ kind: "discover", view: "installed" }))}
           onTimeZone={props.onTimeZone}
           onUpdatesChanged={props.onModulesChanged}
           revision={props.serverReturns}

@@ -7,8 +7,12 @@ import type {
   ReportedUpdate,
 } from "@ekklesia/core/diagnostics";
 import type { EkklesiaIdentityRuntime } from "@ekklesia/core/identity";
+import type { DiscoveredModule } from "@ekklesia/core/modules";
 import {
   newPlatformUpdateRequestId,
+  type OfferedAccess,
+  type OfferedModule,
+  type OfferedPlatformUpdate,
   PLATFORM_UPDATE_AHEAD_MS,
   type PlatformUpdate,
   type PlatformUpdateReason,
@@ -23,6 +27,7 @@ import { type Context, Hono } from "hono";
 import { getAuthorizedPrincipal, requireTrustedOrigin } from "./authorization-middleware.js";
 import { CORE_MUTATION_MAX_BODY_BYTES, platformBodyLimit } from "./body-limits.js";
 import { refuseCrossSite } from "./fetch-metadata.js";
+import { type ModuleAccessView, newAccess } from "./module-installer-routes.js";
 import { createTurns } from "./one-at-a-time.js";
 import type { PeopleAtWork } from "./people-at-work.js";
 import { requirePlatformOwner } from "./platform-owner-gate.js";
@@ -46,6 +51,30 @@ import { serviceAuditContext } from "./request-audit-context.js";
 
 export const PLATFORM_UPDATE_PATH = "/api/v1/platform-update";
 
+interface OfferedView {
+  readonly digest: string;
+  readonly migrations: number;
+  /** About how many seconds the Dashboard would be away. */
+  readonly seconds: number;
+}
+
+/** What a module can do, as with modules (`ModuleAccessView`), or something this version has no words for. */
+type OfferedAccessView = ModuleAccessView | Extract<OfferedAccess, { readonly kind: "other" }>;
+
+export interface UpdatedAlongView
+  extends Pick<OfferedModule, "icon" | "name" | "repository" | "sha256" | "version"> {
+  readonly id: string;
+  /** What it can do that it couldn't. */
+  readonly newAccess: readonly OfferedAccessView[];
+}
+
+export interface LeftOutView {
+  readonly id: string;
+  readonly name: string;
+  /** Whether it shows its own page on screens, which then don't have it. */
+  readonly screens: boolean;
+}
+
 export interface PlatformUpdateResponse {
   /** Whether this server listens at all; if not, everything else is empty but `history`. */
   readonly available: boolean;
@@ -62,19 +91,27 @@ export interface PlatformUpdateResponse {
     readonly modules: readonly { readonly id: string; readonly name: string }[];
   }[];
   /** What an owner approves: exactly this offer. */
-  readonly offer: {
-    readonly digest: string;
-    readonly migrations: number;
-    /** About how many seconds the Dashboard would be away. */
-    readonly seconds: number;
-    /** Where its releases are, a web address. */
-    readonly repository: string;
-  } | null;
+  readonly offer:
+    | (OfferedView & {
+        /** Where its releases are, a web address. */
+        readonly repository: string;
+        /** The modules that are updated along with it. */
+        readonly updates: readonly UpdatedAlongView[];
+        /** Those that have no version for it, and are off until they have (ADR 0176). */
+        readonly without: readonly LeftOutView[];
+      })
+    | null;
+  /** The same version with every module as it is, where that can be chosen instead. */
+  readonly only: OfferedView | null;
   readonly plan: { readonly id: string; readonly version: string; readonly at: string } | null;
   readonly running: RunningPlatformUpdate | null;
   /** How the last one ended, or that it didn't begin. */
   readonly last:
-    | (Pick<ReportedUpdate, "at" | "reason" | "result"> & { readonly version: string })
+    | (Pick<ReportedUpdate, "at" | "reason" | "result"> & {
+        readonly version: string;
+        /** The modules that it was undone over, by name. */
+        readonly modules: readonly { readonly id: string; readonly name: string }[];
+      })
     | null;
   /** The last updates, the newest first, also those made at a terminal. */
   readonly history: readonly ReportedUpdate[];
@@ -101,8 +138,8 @@ export interface CreatePlatformUpdateRoutesOptions {
   readonly now?: () => Date;
   readonly platformOwners: AuthorizationPlatformOwnerPort;
   readonly platformUpdate: PlatformUpdateOptions;
-  /** The installed modules' names. */
-  readonly moduleNames: ReadonlyMap<string, string>;
+  /** The installed modules, as this API runs with them. */
+  readonly modules: readonly Pick<DiscoveredModule, "manifest">[];
   readonly people: PeopleAtWork;
   readonly runtime: EkklesiaIdentityRuntime;
   readonly trustedOrigins: ReadonlySet<string>;
@@ -174,6 +211,33 @@ export function createPlatformUpdateRoutes(options: CreatePlatformUpdateRoutesOp
     c.header("Vary", "Origin, Cookie");
   });
 
+  const manifests = new Map<string, DiscoveredModule["manifest"]>(
+    options.modules.map(({ manifest }) => [manifest.id, manifest]),
+  );
+  const nameOf = (id: string) => manifests.get(id)?.name ?? id;
+  const viewOfOffered = ({ digest, offer, seconds }: OfferedPlatformUpdate): OfferedView => ({
+    digest,
+    migrations: offer.migrations.length,
+    seconds,
+  });
+  const viewOfUpdate = (id: string, to: OfferedModule): UpdatedAlongView => {
+    const manifest = manifests.get(id);
+    const isNew = manifest === undefined ? () => true : newAccess(manifest);
+    return {
+      ...(to.icon === undefined ? {} : { icon: to.icon }),
+      newAccess: to.access
+        .filter((access) => access.kind === "other" || isNew(access))
+        .map((access) =>
+          access.kind === "module" ? { ...access, name: nameOf(access.module) } : access,
+        ),
+      id,
+      name: to.name,
+      repository: to.repository,
+      sha256: to.sha256,
+      version: to.version,
+    };
+  };
+
   const viewOf = (
     state: PlatformUpdate | undefined,
     reported: InstallationReport["updates"],
@@ -181,7 +245,7 @@ export function createPlatformUpdateRoutes(options: CreatePlatformUpdateRoutesOp
   ): PlatformUpdateResponse => ({
     available: state !== undefined,
     blockedBy: (state?.blockedBy ?? []).map(({ modules, reason }) => ({
-      modules: modules.map((id) => ({ id, name: options.moduleNames.get(id) ?? id })),
+      modules: modules.map((id) => ({ id, name: nameOf(id) })),
       reason,
     })),
     completeAt: state?.completeAt ?? null,
@@ -192,6 +256,7 @@ export function createPlatformUpdateRoutes(options: CreatePlatformUpdateRoutesOp
         ? null
         : {
             at: state.last.at,
+            modules: state.last.modules.map((id) => ({ id, name: nameOf(id) })),
             reason: state.last.reason,
             result: state.last.result,
             version: state.last.version,
@@ -201,11 +266,20 @@ export function createPlatformUpdateRoutes(options: CreatePlatformUpdateRoutesOp
       state === undefined || state.offer === null
         ? null
         : {
-            digest: state.offer.digest,
-            migrations: state.offer.offer.migrations.length,
+            ...viewOfOffered(state.offer),
             repository: state.offer.repository,
-            seconds: state.offer.seconds,
+            updates: state.offer.offer.modules.flatMap(({ id, to }) =>
+              to === null ? [] : viewOfUpdate(id, to),
+            ),
+            without: state.offer.offer.modules
+              .filter(({ change }) => change === "without")
+              .map(({ id }) => ({
+                id,
+                name: nameOf(id),
+                screens: manifests.get(id)?.entrypoints.display !== undefined,
+              })),
           },
+    only: state === undefined || state.only === null ? null : viewOfOffered(state.only),
     oldProxy: reported?.oldProxy ?? false,
     others: options.people.others(accountId),
     plan:
@@ -256,7 +330,7 @@ export function createPlatformUpdateRoutes(options: CreatePlatformUpdateRoutesOp
       | string
       | {
           readonly request: PlatformUpdateRequest;
-          readonly metadata?: Readonly<Record<string, string>>;
+          readonly metadata?: Readonly<Record<string, number | string>>;
         },
   ): Promise<Response> =>
     inTurn(async () => {
@@ -307,17 +381,23 @@ export function createPlatformUpdateRoutes(options: CreatePlatformUpdateRoutesOp
         return "UPDATE_PLANNED";
       }
       const { digest } = plan;
-      if (state.offer === null || state.offer.digest !== digest) {
+      const chosen = [state.offer, state.only].find((offered) => offered?.digest === digest);
+      if (chosen === undefined || chosen === null) {
         return "OFFER_CHANGED";
       }
       const ahead = plan.at === null ? 0 : plan.at.getTime() - now().getTime();
       if (ahead < 0 || ahead > PLATFORM_UPDATE_AHEAD_MS) {
         return "TIME";
       }
+      const howMany = (change: "update" | "without") =>
+        chosen.offer.modules.filter((module) => module.change === change).length;
+      const [modulesUpdated, modulesLeftOut] = [howMany("update"), howMany("without")];
       const approved = {
+        ...(modulesLeftOut === 0 ? {} : { modulesLeftOut }),
+        ...(modulesUpdated === 0 ? {} : { modulesUpdated }),
         offerSha256: digest,
         planId: id,
-        version: state.offer.offer.to.version,
+        version: chosen.offer.to.version,
       };
       return plan.at === null
         ? {

@@ -175,8 +175,6 @@ export function SystemSettingsPage(props: {
   readonly onTimeZone?: ((timeZone: string | null) => void) | undefined;
   /** An update was planned, taken back or found: the navigation says how many there are. Stable, too. */
   readonly onUpdatesChanged?: (() => Promise<void>) | undefined;
-  /** Opens Installed, where a module's own update is. */
-  readonly onOpenModules?: (() => void) | undefined;
   /** Changes when the server was away and is back. */
   readonly revision?: number;
   /** For tests: the clock "last backup" is measured against. */
@@ -267,13 +265,7 @@ export function SystemSettingsPage(props: {
       ) : undefined}
       {state.kind === "ready" ? (
         <>
-          {shown === undefined ? undefined : (
-            <PlatformUpdateCard
-              {...shown}
-              config={config}
-              onOpenModules={props.onOpenModules ?? (() => undefined)}
-            />
-          )}
+          {shown === undefined ? undefined : <PlatformUpdateCard {...shown} />}
           <div className="ek-shell-overview ek-shell-overview--compact">
             <FactCard
               fact={

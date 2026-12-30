@@ -143,7 +143,7 @@ function introduced(
   };
 }
 
-function parseAccess(value: unknown): ModuleAccess {
+export function parseAccess(value: unknown): ModuleAccess {
   if ((value as { kind?: unknown } | null)?.kind === "module") {
     const { module, name, required } = exact(value, ["kind", "module", "name", "required"]);
     return Object.freeze({

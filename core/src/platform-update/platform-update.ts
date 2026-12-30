@@ -1,3 +1,4 @@
+import { isModuleNavigationIcon, type ModuleNavigationIcon } from "@ekklesia/contracts";
 import {
   digest,
   flag,
@@ -15,7 +16,9 @@ import {
   requestId,
   unreadable,
   version,
+  words,
 } from "../host/told-document.js";
+import type { ModuleAccess } from "../modules/module-offer.js";
 
 /**
  * What this server found when it looked for a newer version of the platform, what it prepared, and what it
@@ -23,11 +26,13 @@ import {
  * Dashboard's API reads it.
  *
  * An **offer** is one release, verified, built and checked for this installation as it is now, before anyone
- * is asked about it. The installer keeps the offer's own bytes, and their SHA-256 is what the owner approves:
- * the migrations included, and nothing else. Right before the update starts, the installer makes the offer
- * again, and starts only when it is still that one.
+ * is asked about it. It says what becomes of each installed module with it, too: which one is updated along, and
+ * which one has no version that fits (ADR 0176). The installer keeps the offer's own bytes, and their SHA-256 is
+ * what the owner approves: the migrations included, and nothing else. Right before the update starts, the installer
+ * makes the offer again, and starts only when it is still that one.
  *
- * **Strict,** as what is told of modules is. Nothing here holds a path, a log, or a cause.
+ * **Strict,** as what is told of modules is. Nothing here holds a path, a log, or a cause. Only what a module's
+ * newer version says of itself is read less strictly (`OfferedModule`): the new release wrote that.
  */
 export const PLATFORM_UPDATE_FORMAT = 1;
 export const PLATFORM_UPDATE_MAX_BYTES = 256 * 1024;
@@ -51,7 +56,7 @@ export const PLATFORM_UPDATE_STATES = Object.freeze([
  * What stands in the way of an update, or why one that was planned didn't start. Each has plain words in the
  * Dashboard; the server's own log has the rest.
  *
- * - `MODULE`: the new version doesn't accept an installed module as it is (`modules`);
+ * - `MODULE`: the new version accepts neither an installed module nor the installation without it (`modules`);
  * - `NO_SPACE`: the server's disk is too full for the image, the restore point or the copy;
  * - `NO_BACKUPS`: backups aren't set up;
  * - `BACKUP`: the backup place doesn't answer, or the last backup isn't a good one;
@@ -127,6 +132,43 @@ export interface PlatformRelease {
   readonly manifest: string;
 }
 
+/** What a module's newer version can do: a kind of `ModuleAccess`, or one that this version of the platform has no
+ * words for, `other`. */
+export type OfferedAccess = ModuleAccess | { readonly kind: "other" };
+
+/**
+ * The version of an installed module that comes along. The **new** release's image described it, in its own format of
+ * a module's offer (`ModuleOffer`), which may say more than this release's. So what isn't known here isn't refused:
+ * that would hide the whole update. It is left out, and an access of an unknown kind is told as one.
+ */
+export interface OfferedModule {
+  readonly name: string;
+  readonly icon?: ModuleNavigationIcon;
+  readonly version: string;
+  /** Where its releases are, a web address. */
+  readonly repository: string;
+  readonly sha256: string;
+  readonly access: readonly OfferedAccess[];
+}
+
+/**
+ * What becomes of an installed module with the new release (ADR 0176):
+ *
+ * - `keep`: it stays as it is;
+ * - `update`: `to` takes its place;
+ * - `without`: it doesn't fit, and has no version that does, or needs a module that has none. It is taken out, as an
+ *   owner would (ADR 0143 §8): its data, files and settings stay.
+ */
+export interface PlatformUpdateModule {
+  readonly id: string;
+  /** As it is installed. */
+  readonly version: string;
+  readonly sha256: string;
+  readonly change: "keep" | "update" | "without";
+  /** Exactly for an `update`. */
+  readonly to: OfferedModule | null;
+}
+
 export interface PlatformUpdateOffer {
   readonly format: typeof PLATFORM_UPDATE_FORMAT;
   readonly from: PlatformRelease;
@@ -134,13 +176,9 @@ export interface PlatformUpdateOffer {
   readonly prerelease: boolean;
   /** Every image it runs: the platform's own, as it was built here, and those it names by digest. */
   readonly images: readonly string[];
-  /** Every installed module it was checked with, and its package. */
-  readonly modules: readonly {
-    readonly id: string;
-    readonly version: string;
-    readonly sha256: string;
-  }[];
-  /** The migrations it applies. */
+  /** Every installed module, its package, and what becomes of it. */
+  readonly modules: readonly PlatformUpdateModule[];
+  /** The migrations it applies: the platform's own, and those of the modules that are updated along. */
   readonly migrations: readonly OfferedMigration[];
 }
 
@@ -170,6 +208,9 @@ export interface EndedPlatformUpdate {
   readonly version: string;
   readonly result: PlatformUpdateResult;
   readonly reason: PlatformUpdateReason | PlatformUpdateUndoneReason | null;
+  /** The modules that it was undone over, by id: they didn't start with it, or their data couldn't be changed for it. The
+   * next one to the same release doesn't try the same versions of them again. */
+  readonly modules: readonly string[];
   readonly at: string;
 }
 
@@ -202,6 +243,15 @@ export interface PlatformUpdateEnd {
   readonly at: string;
 }
 
+export interface OfferedPlatformUpdate {
+  readonly digest: string;
+  readonly offer: PlatformUpdateOffer;
+  /** About how many seconds nobody would be answered: an estimate, and no part of what is approved. */
+  readonly seconds: number;
+  /** Where its releases are, a web address: what is new in it is said there. */
+  readonly repository: string;
+}
+
 export interface PlatformUpdate {
   readonly format: typeof PLATFORM_UPDATE_FORMAT;
   /** The version that was installed when this was told. */
@@ -213,15 +263,10 @@ export interface PlatformUpdate {
   /** The version this is about; `null` when there is nothing newer. */
   readonly version: string | null;
   readonly blockedBy: readonly PlatformUpdateBlock[];
-  /** Exactly while it is `ready`. */
-  readonly offer: {
-    readonly digest: string;
-    readonly offer: PlatformUpdateOffer;
-    /** About how many seconds nobody would be answered: an estimate, and no part of what is approved. */
-    readonly seconds: number;
-    /** Where its releases are, a web address: what is new in it is said there. */
-    readonly repository: string;
-  } | null;
+  /** Exactly while it is `ready`: with every module's update that fits. */
+  readonly offer: OfferedPlatformUpdate | null;
+  /** The same release with every module as it is, when `offer` brings updates along and each module also fits as it is. */
+  readonly only: OfferedPlatformUpdate | null;
   readonly plan: PlannedPlatformUpdate | null;
   readonly running: RunningPlatformUpdate | null;
   /** The last one that ended, or didn't begin. */
@@ -306,6 +351,60 @@ const readRelease: Read<PlatformRelease> = (value) => {
   };
 };
 
+/** What of an object is known here, whatever else is in it. */
+function fields(value: unknown): Readonly<Record<string, unknown>> {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    ? (value as Readonly<Record<string, unknown>>)
+    : unreadable();
+}
+
+const readAccess: Read<OfferedAccess> = (value) => {
+  const { kind, module, required } = fields(value);
+  switch (kind) {
+    case "files":
+    case "names":
+    case "accounts":
+    case "sign-up":
+    case "screens":
+      return { kind };
+    case "module":
+      return { kind, module: moduleId(module), required: flag(required) };
+    default:
+      return typeof kind === "string" ? { kind: "other" } : unreadable();
+  }
+};
+
+const readOffered: Read<OfferedModule & { readonly id: string }> = (value) => {
+  const given = fields(value);
+  const module = fields(given.module);
+  return {
+    id: moduleId(module.id),
+    name: words(120)(module.name),
+    ...(isModuleNavigationIcon(module.icon) ? { icon: module.icon } : {}),
+    version: version(module.version),
+    repository: matching(REPOSITORY)(given.repository),
+    sha256: digest(given.sha256),
+    access: listOf(readAccess)(module.access),
+  };
+};
+
+const readModule: Read<PlatformUpdateModule> = (value) => {
+  const given = record(value, ["id", "version", "sha256", "change", "to"]);
+  const change = oneOf(["keep", "update", "without"])(given.change);
+  const offered = nullable(readOffered)(given.to);
+  if ((change === "update") !== (offered !== null) || (offered?.id ?? given.id) !== given.id) {
+    unreadable();
+  }
+  const { id: _id, ...to } = offered ?? { id: undefined };
+  return {
+    id: moduleId(given.id),
+    version: version(given.version),
+    sha256: digest(given.sha256),
+    change,
+    to: offered === null ? null : (to as OfferedModule),
+  };
+};
+
 const readOffer: Read<PlatformUpdateOffer> = (value) => {
   const given = record(value, [
     "format",
@@ -322,15 +421,18 @@ const readOffer: Read<PlatformUpdateOffer> = (value) => {
     to: readRelease(given.to),
     prerelease: flag(given.prerelease),
     images: listOf(matching(IMAGE))(given.images),
-    modules: listOf((entry) => {
-      const module = record(entry, ["id", "version", "sha256"]);
-      return {
-        id: moduleId(module.id),
-        version: version(module.version),
-        sha256: digest(module.sha256),
-      };
-    })(given.modules),
+    modules: listOf(readModule)(given.modules),
     migrations: listOf(offeredMigration)(given.migrations),
+  };
+};
+
+const readOfferedUpdate: Read<OfferedPlatformUpdate> = (value) => {
+  const given = record(value, ["digest", "offer", "seconds", "repository"]);
+  return {
+    digest: digest(given.digest),
+    offer: readOffer(given.offer),
+    repository: matching(REPOSITORY)(given.repository),
+    seconds: whole(given.seconds),
   };
 };
 
@@ -362,13 +464,18 @@ const readRunning: Read<RunningPlatformUpdate> = (value) => {
 };
 
 const readEnded: Read<EndedPlatformUpdate> = (value) => {
-  const given = record(value, ["id", "version", "result", "reason", "at"]);
+  const given = record(value, ["id", "version", "result", "reason", "modules", "at"]);
   const result = oneOf(PLATFORM_UPDATE_RESULTS)(given.result);
+  const modules = listOf(moduleId)(given.modules);
+  if (modules.length > 0 && result !== "undone") {
+    unreadable();
+  }
   return {
     id: nullable(requestId)(given.id),
     version: version(given.version),
     result,
     reason: WHY[result](given.reason),
+    modules,
     at: instant(given.at),
   };
 };
@@ -385,6 +492,17 @@ const readEnd: Read<PlatformUpdateEnd> = (value) => {
   };
 };
 
+/** Whether `only` is the release that `all` goes to, with every module as it is, while `all` updates one and leaves
+ * none behind. */
+function isOnly(only: PlatformUpdateOffer, all: PlatformUpdateOffer): boolean {
+  return (
+    only.to.version === all.to.version &&
+    only.modules.every(({ change }) => change === "keep") &&
+    all.modules.some(({ change }) => change === "update") &&
+    all.modules.every(({ change }) => change !== "without")
+  );
+}
+
 /** What this server tells of updating the platform; `undefined` when the document isn't whole and valid, or
  * contradicts itself. */
 export function parsePlatformUpdate(text: string): PlatformUpdate | undefined {
@@ -398,6 +516,7 @@ export function parsePlatformUpdate(text: string): PlatformUpdate | undefined {
       "version",
       "blockedBy",
       "offer",
+      "only",
       "plan",
       "running",
       "last",
@@ -406,20 +525,14 @@ export function parsePlatformUpdate(text: string): PlatformUpdate | undefined {
     const state = oneOf(PLATFORM_UPDATE_STATES)(given.state);
     const found = nullable(version)(given.version);
     const blockedBy = listOf(readBlock)(given.blockedBy);
-    const offer = nullable((entry) => {
-      const given = record(entry, ["digest", "offer", "seconds", "repository"]);
-      return {
-        digest: digest(given.digest),
-        offer: readOffer(given.offer),
-        repository: matching(REPOSITORY)(given.repository),
-        seconds: whole(given.seconds),
-      };
-    })(given.offer);
+    const offer = nullable(readOfferedUpdate)(given.offer);
+    const only = nullable(readOfferedUpdate)(given.only);
     if (
       (state === "current") !== (found === null) ||
       (state === "ready") !== (offer !== null) ||
       (state === "blocked") !== blockedBy.length > 0 ||
-      (offer !== null && offer.offer.to.version !== found)
+      (offer !== null && offer.offer.to.version !== found) ||
+      (only !== null && (offer === null || !isOnly(only.offer, offer.offer)))
     ) {
       unreadable();
     }
@@ -432,6 +545,7 @@ export function parsePlatformUpdate(text: string): PlatformUpdate | undefined {
       version: found,
       blockedBy,
       offer,
+      only,
       plan: nullable(readPlan)(given.plan),
       running: nullable(readRunning)(given.running),
       last: nullable(readEnded)(given.last),

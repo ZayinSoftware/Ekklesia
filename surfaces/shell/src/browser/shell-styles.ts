@@ -3025,6 +3025,45 @@ html:has(.ek-shell-mobile-bar) {
   transform: rotate(90deg);
 }
 
+.ek-shell-update-all {
+  border: ${designToken("border.width")} solid ${designToken("border.base")};
+  border-radius: ${designToken("radius.md")};
+  list-style: none;
+  margin: 0;
+  padding: 0 ${designToken("spacing.md")};
+}
+
+.ek-shell-update-all li {
+  align-items: center;
+  display: grid;
+  font-weight: ${designToken("typography.weight-medium")};
+  gap: ${designToken("spacing.md")};
+  grid-template-columns: 1.5rem minmax(0, 1fr) auto;
+  padding-block: ${designToken("spacing.md")};
+}
+
+.ek-shell-update-all li + li {
+  border-top: ${designToken("border.width")} solid ${designToken("border.divider")};
+}
+
+.ek-shell-update-all svg {
+  color: ${designToken("accent.strong")};
+}
+
+.ek-shell-update-all small {
+  align-items: center;
+  display: flex;
+  font-size: ${designToken("typography.size-sm")};
+  font-weight: ${designToken("typography.weight-regular")};
+  gap: ${designToken("spacing.sm")};
+  grid-column: 2 / -1;
+  margin-top: calc(-1 * ${designToken("spacing.xs")});
+}
+
+.ek-shell-update-only {
+  margin-inline-end: auto;
+}
+
 .ek-shell-update-history {
   list-style: none;
   margin: 0;

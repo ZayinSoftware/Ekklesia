@@ -212,6 +212,16 @@ function introduce(module: IntroducedModuleView): IntroducedModuleView {
   };
 }
 
+/** Whether something is new to an installed module: what its newer version can do, and it can't. */
+export function newAccess(
+  manifest: DiscoveredModule["manifest"],
+): (access: ModuleAccess) => boolean {
+  const key = (access: ModuleAccess) =>
+    access.kind === "module" ? `module ${access.module}` : access.kind;
+  const now = new Set(moduleAccess(manifest).map(key));
+  return (access) => !now.has(key(access));
+}
+
 function requiredModules(access: readonly ModuleAccess[]): readonly string[] {
   return access.flatMap((entry) => (entry.kind === "module" && entry.required ? entry.module : []));
 }
@@ -327,14 +337,12 @@ export function createModuleInstallerRoutes(options: CreateModuleInstallerRoutes
     manifest: DiscoveredModule["manifest"],
     named: (id: string) => NamedModuleView,
   ): ModuleUpdateView => {
-    const key = (access: ModuleAccess) =>
-      access.kind === "module" ? `module ${access.module}` : access.kind;
-    const now = new Set(moduleAccess(manifest).map(key));
+    const isNew = newAccess(manifest);
     return {
       ...viewOfPackage(finding),
       access: finding.offer.module.access.map((access) => ({
         ...viewOfAccess(access, named),
-        isNew: !now.has(key(access)),
+        isNew: isNew(access),
       })),
       version: finding.offer.module.version,
     };
