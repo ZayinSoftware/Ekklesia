@@ -199,6 +199,8 @@ day.
   email, and from there a new link goes to the address that People has.
 - **Narrower is always possible. Wider only where a link had narrowed it,** and for what a guardian answers (0169 §5). What staff have limited says
   "Set by the church" and can't be changed there (0169 §3). A guardian's page doesn't say that.
+- **At an address that several people use** each has a part of their own. Somebody whom staff have limited has none there, because the others would
+  read it. Staff ask them.
 - **A guardian's questions come in an email of their own,** never with another part. So no value has to hide that two parts belong together.
 - **It is saved like every answer:** with the ticket, with its entry in the same transaction, or not at all. Where a name goes away, it is gone from
   every page at the next tap.

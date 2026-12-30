@@ -324,6 +324,8 @@ The guardian can see, correct and have deleted what they agreed to. 0157 says ho
   numbers (0156 §3). What is promised is that no roster, email, page, printout or module says it. **One hint stays.** Whoever reads their own history
   can see "Opened with the link sent to Naomi Fields" (0171 §8). If she serves nowhere, they may guess why she gets the roster. It can't be left out,
   because the history must not say something untrue, and she is told before she agrees.
+- **The name of a position can say it.** "Junior helper" says "young" beside any name, and Ekklesia can't recognise that. The page *Young volunteers*
+  says so, and asks the office to look at the ministries it is about.
 - **It doesn't check that two adults are there, or anybody's background check.** Roster can't, because it doesn't know who is young. The church's own
   rules for that go on until the safeguarding design is taken up, and the page *Young volunteers* says so.
 - **What was printed or sent stays where it is.**
