@@ -247,6 +247,12 @@ same thing is asked for once and gets no new key meanwhile. Once the keys are go
 row was changed, or its key is damaged, nobody can say whose keys must go: then nothing encrypted is
 read (`key-corrupt`).
 
+**PostgreSQL's own statistics hold none of it.** `ANALYZE` copies sample values of each column into a
+table that only a superuser can clear, and a copy of the database's files contains it. So a column with
+a wrapped key, a sealed value, a token, or whose key it is has `SET STATISTICS 0` from the migration that
+creates it or brings destruction. A new column of that kind needs it too: a test looks for `sealed_…`
+and `wrapped_…`, and for the `token` beside one.
+
 A subject's destruction covers that subject's keys **in one domain**: a deletion asks once for each
 domain that holds data about them. Another API process may keep a destroyed key in its memory for up to
 five minutes.

@@ -263,6 +263,51 @@ describe.sequential("destroying the keys of what was deleted", () => {
     }
   });
 
+  it("leaves none of it in PostgreSQL's own statistics, which a copy of its files would hold", async () => {
+    // ANALYZE runs while the keys are there, and while a deletion waits.
+    const waiting = await runningService(site);
+    const ids = Array.from({ length: 3 }, () => `person-${randomUUID()}`);
+    for (const id of ids) {
+      await keep(site, `record-${randomUUID()}`, { kind: "record", subject: person(id) });
+      await deletePerson(site, id, waiting);
+    }
+    const kept = () =>
+      query<{ column: string }>(
+        site.database.adminUrl,
+        `SELECT tablename || '.' || attname AS column FROM pg_stats
+          WHERE tablename IN ('ekklesia_core_key', 'ekklesia_core_key_destruction')`,
+      ).then((rows) => rows.map(({ column }) => column));
+    await query(site.database.adminUrl, "ANALYZE ekklesia_core_key, ekklesia_core_key_destruction");
+    expect(await kept()).toEqual(
+      expect.arrayContaining(["ekklesia_core_key.domain", "ekklesia_core_key_destruction.id"]),
+    );
+    for (const column of [
+      "ekklesia_core_key.wrapped_key",
+      "ekklesia_core_key.check_value",
+      "ekklesia_core_key.subject_id",
+      "ekklesia_core_key.record_id",
+      "ekklesia_core_key_destruction.token",
+      "ekklesia_core_key_destruction.sealed_target",
+    ]) {
+      expect(await kept()).not.toContain(column);
+    }
+    // And no Core table, of today or later, has a wrapped key, a sealed value, or the token of one that
+    // ANALYZE samples.
+    expect(
+      await query(
+        site.database.adminUrl,
+        `WITH texts AS (
+           SELECT c.relname, a.attname, a.attstattarget, a.attname ~ '^(sealed|wrapped)_' AS secret
+             FROM pg_attribute AS a JOIN pg_class AS c ON c.oid = a.attrelid
+            WHERE c.relkind = 'r' AND c.relname LIKE 'ekklesia_core_%' AND a.atttypid = 'text'::regtype)
+         SELECT relname || '.' || attname AS column FROM texts AS t
+          WHERE t.attstattarget IS DISTINCT FROM 0 AND (t.secret OR (t.attname = 'token'
+            AND EXISTS (SELECT 1 FROM texts AS s WHERE s.relname = t.relname AND s.secret)))`,
+      ),
+    ).toEqual([]);
+    await waiting.completeDestructions();
+  });
+
   it("destroys one record's key, or one object's, by itself", async () => {
     const [record, object, other] = [
       await keep(site, "r1", { kind: "record" }),
