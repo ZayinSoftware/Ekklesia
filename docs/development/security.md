@@ -838,10 +838,11 @@ repair of a leak.
 - **The developer's schema generator** (`identity:schema:generate` and `identity:schema:validate`) does
   the same in its configuration, `core/identity-schema-generator.config.ts`. Better Auth's command-line
   tool also reports by itself, and it loads that file first.
-- **Tests hold both.** `core/tests/identity-telemetry.test.ts` runs Core's identity runtime as in
+- **Tests hold all of it.** `core/tests/identity-telemetry.test.ts` runs Core's identity runtime as in
   production with those variables set, and nothing leaves the process, while an instance that is told to
-  report does. It runs the schema generator the same way, beside one without the guard. It also finds any new instance or executable that lacks its half, and an upgrade whose
-  instances report without being asked fails it.
+  report does. It runs the schema generator the same way, beside one without the guard. It also finds
+  any new instance or executable that lacks its half, and an upgrade whose instances report without
+  being asked fails it.
 
 ### Outbound email is host-owned, and cannot be turned into a relay
 
