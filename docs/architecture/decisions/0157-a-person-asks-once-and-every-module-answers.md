@@ -20,6 +20,7 @@
   | [0155](0155-every-opening-is-recorded-and-people-can-see-it.md) §4 | An Account can be whom an entry is about (§3). The way to a person goes when the last record about them has gone, not before (§5) |
   | [0155](0155-every-opening-is-recorded-and-people-can-see-it.md) §11, *After a restore* | No. 2: erasures are repeated **first**, and then the newest directories are taken over (§9) |
   | [0155](0155-every-opening-is-recorded-and-people-can-see-it.md) §10, [0080](0080-security-audit.md) §2, §6 and §8 | When its period is over, an entry stays and the names in it end. No church sets a period any more. The form of an entry has a part that stays and a part that ends ([the history](#12-the-history-entries-stay-names-end)) |
+  | [0065](0065-display-setup-phone-forms-and-drawer-scroll-lock.md), [0076](0076-roles-grants-and-effective-authorization.md), [0087](0087-role-and-permission-record-storage.md) §1 | A row about a permission or a display that is over isn't kept for ever as history. It goes with the names of the entry that says the same, and who created or gave something is emptied then (§12) |
   | [0156](0156-modules-say-what-they-know-about-people.md) §2, §3 | A fourth kind of subject, columns that only name an Account, from when a period counts, which tasks are optional, and which fields are never about somebody else too (§3) |
 
 - The API's login gets `MAINTAIN` on every one of Core's tables that can be about a person, and not only on the two of
@@ -447,7 +448,7 @@ For keys 0167 has the answer. For what stands readable, this decision says which
   disk is encrypted (0102 §16), and a backup that Ekklesia doesn't know of can't be proven either. The page says both.
 - **A server that dies in the middle of it** leaves a half-written file behind, and every later copy takes it along (0167 §10, condition 4). Doctor
   names it, and erasures stay *pending* until it is gone.
-- **Not the audit.** It is large, everything waits for it, and its entries hold no names. How a month's entries leave the disk is part of task 43.
+- **Not the audit's entries,** which stay. Where it is written who did something and to whom, that is written anew when the names end (§12).
 
 A table can't be used while it is written anew. A million rows took one second, 150,000 a quarter of one (below). At night nobody notices.
 
@@ -605,7 +606,7 @@ whole entry end by a schedule (0155 §10, 0080 §8). No person could have remove
 | | What is in it | How long |
 | --- | --- | --- |
 | **What happened** | What was done, when, by which module, of which kind and class, how it ended, about how many people, which period the entry has, and one digest over the other part | For good |
-| **Who** | Who acted, in which role, from which session and network. Whom it was about. Every Account, person or other id that leads to somebody, every free text such as a reason, the number that all entries of one request share, the pointer to the entry this one followed from, and a random value of its own | Until its period ends, then all of it at once |
+| **Who** | Who acted, in which role, from which session and network. Whom it was about. Every Account, person or other id that leads to somebody, every free text such as a reason, the number that all entries of one request share, the pointer to the entry this one followed from (all but one kind, which names nobody), and a random value of its own | Until its period ends, then all of it at once |
 
 **The three conditions, and how each is met:**
 
@@ -631,10 +632,23 @@ whole entry end by a schedule (0155 §10, 0080 §8). No person could have remove
    - The random value goes with the names. Otherwise each member could be tried against the digest until one fits. **After that nobody can show who it
      was,** not the church, not an authority, and not the one who did it.
 
-**Gone means gone from the disk too.** *Who* stands in tables of its own, one part for each group, and that part is emptied as a whole. Set to nothing
-in the entry's own row, or deleted from one common table, the names would stay in PostgreSQL's files until the whole table was written anew. What a
-hold covers is carried over first. PostgreSQL keeps samples of values for its planner, and these outlast even that, so none are taken of these
-columns. The change log and the backups have the names for as long as those are kept (§8).
+**The exact form** is in [a document of its own](../privacy/history-form.md): each field and its side, the digest, the tables, and what the verifier
+says. It is proposed with this decision, because it can't be changed for entries that are written.
+
+**Gone means gone from the disk too.** *Who* stands in tables of its own, one part for each period. Core deletes what is due, and at night it writes
+that one part anew, as it does with the tables of keys (0167 §10). Until then the names count as *pending*, like an erasure (§8). What a hold covers
+isn't deleted. PostgreSQL keeps samples of values for its planner, and these outlast even that, so none are taken of these columns. The change log and
+the backups have the names for as long as those are kept (§8).
+
+**Core's own rows say who did it too.** Who created a role, gave a permission or approved a device stands beside it, with the same moment as the entry
+and without any period. Through that an entry without names would still lead to somebody. So:
+
+- **The same run empties such a column** once the names of the entry that says the same have ended. A hold on the entry keeps both.
+- **A row about something that is over,** a permission taken back or a display removed, goes then. It was kept as history (0065, 0076, 0087), and the
+  history has it for good.
+- **What still counts keeps whom it is for.** That is no history. And whoever gave somebody a right to give stays known for as long as that right
+  lasts, because Core compares with it (0162 §3a).
+- **Core's own list** (48a-2) has every column of its tables that names an Account, with when it ends. A test fails for one that isn't on it.
 
 **What this changes besides:**
 
@@ -683,7 +697,7 @@ On 2026-12-30, at 20:54 UTC about the first version, and at 21:37 UTC about the 
 - **The rules for lists** (§10), which become a condition for People's import.
 - **What follows from the decision on the history** (§12): a church can't set any period any more, also not a longer one. The audit that runs today
   gets the new form first, before any opening is recorded. Where no period is decided, names stay. And for some years the entry next to one without
-  names can still tell who it was.
+  names can still tell who it was. Who created or gave something ends in Core's own rows at the same time.
 - 0177's [four choices](0177-a-withdrawal-outlives-the-server.md#for-the-maintainer).
 
 ## Order
@@ -790,7 +804,7 @@ Through the API, PostgreSQL with its roles, and real module packages. People are
   the names of one entry, one person or one month early, for an administrator or for two keyholders.
 - The server's clock is set ten years ahead: no name ends. One request writes an entry for 3 years and one for 10: after 3 years nothing in the first
   points to the second. The names that ended are searched for in every file of the database, its statistics included: none is there, and what a hold
-  covers still is. Meanwhile somebody opens something, and it is recorded.
+  covers still is. Meanwhile somebody opens something, and it is recorded. Whoever created a role eight years ago is nowhere in Core's own tables.
 - Somebody without the code asks after their erasure. The answer is that nothing can be found, and it is the same for somebody who was never there.
 
 ## Privacy
@@ -861,9 +875,10 @@ sign in. A login with the module's rights. One person's id in 4,000 of the rows.
   ended early, ended under a hold, exchanged, or put in afterwards; an event or a number altered, an entry taken out, and the whole chain made anew.
   Without the random value none of 420 guesses could be checked, and with it the right one was found. An entry in today's form doesn't verify any more
   once the Account's id is taken out.
-- **Where *who* can stand** (§12), on the same image, by the thread that builds the entries. Set to nothing in the entry's row, or deleted from one
-  common table: the names were still in the files, after `VACUUM` too. Writing such a table anew, 570 MB for ten years of a thousand entries a day, took
-  3.1 s in which nothing can be recorded. With a part for each group, emptied inside the function: gone at once, and while that was held open for four
-  seconds an entry was recorded in 96 ms. The planner's samples still had names afterwards, until they were switched off for these columns.
+- **Where *who* can stand** (§12), on the same image, by the thread that builds the entries. Set to nothing in the entry's row, or deleted from a common
+  table: the names were still in the files, after `VACUUM` too. In a part of its own for each period, with 3.65 million entries of ten years: one month
+  ended in 0.7 s, writing the part anew took 2.2 s, and then they were in no file. Entries with another period were recorded meanwhile, and one with the
+  same waited 1.7 s. The planner's samples still had names, until they were switched off for these columns. PostgreSQL and TypeScript computed the same
+  digest for 2,000 invented entries and for every character that can occur.
 - **Not tried yet:** the closed file's format on Windows, macOS, iOS and Android without installing anything. The first part of 48a-3 does that before
   it chooses.
