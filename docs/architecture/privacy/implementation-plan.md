@@ -71,6 +71,7 @@ and 53 is built in five slices. The others get a part of this.
 | **53c** Entries | References, who acted and in which role, the entry before anything is given, the list beneath a record | 1.3 |
 | **53d** The calls | With a task and a person, who is covered by an answer, one module asking another, and the test kit that fails what forgets somebody. **The first release with any call has 53c too** | 1.1, 1.5 |
 | **53e** Core's search | Hits recorded before they are given, keys fetched together, and 0155 §1's rules for anything faster. Before People | 1.4 |
+| **54** Encrypted buckets | A file about people belongs to a record, and Core compares before it delivers (0156 §3). Refused until then | 1.2 |
 | **21a**, **24**, **26b** Keyholders and granting | Nobody gives themselves access alone: the comparison before and after a change, who agrees, the 72 announced hours that end with the first keyholder, the mark that a module has held information | 2.6 |
 | **25** Recovery | Gives nobody access to people's information. A restored installation is never new | 2.6 |
 | **27** The cutover | The owner no longer passes every check | 2.5 |
@@ -103,7 +104,7 @@ gate below gets easier because of that.
 | --- | --- | --- |
 | 0.1 This design, `PRINCIPLES.md` §17B and the pointers to it | Done | #413, and the pull request that accepts 0154 and 0155 |
 | 0.2 **Task 56a:** shorten the network address and browser text kept with a sign-in, and delete expired sign-ins daily | Approved for 0.2.15 | Core, its own pull request, under way in its own thread |
-| 0.3 **A check that the sign-in library's telemetry stays off** | Approved for 0.2.15 | Core, its own pull request, the same |
+| 0.3 **A check that the sign-in library's telemetry stays off** | Built, for 0.2.15 | `core/tests/identity-telemetry.test.ts` |
 | 0.4 The register of outside connections, with its tests | 0154 | Core |
 | 0.5 A test that looks for forbidden words (0154 §12) in the product's texts | 0154 | Core |
 | 0.6 Module repositories point to §17B in their `CLAUDE.md` | 0154 | One small pull request each |
@@ -118,7 +119,7 @@ This is the step that **gets more expensive if it waits**: after it, modules are
 | Step | Needs |
 | --- | --- |
 | 1.1 `open` and `disclose` ask for a task and a person, and save the entry before anything is given. `seal` takes the transaction. The guard refuses an answer unless a saved entry covers everyone in it. A module's own guests have references too. A module that another one asks gets protection for that call (0155 §1 to §6) | 0155, accepted. The calls go into 53, the entries into the pull request after it |
-| 1.2 Kinds of information, tasks, purposes, what routes give out, what outside services get, and the map of records, in the manifest (0156) | 0156 written and accepted. Joins the manifest version that brings `data` |
+| 1.2 Kinds of information, tasks, purposes, what routes give out, what outside services get, and the map of records, in the manifest ([0156](../decisions/0156-modules-say-what-they-know-about-people.md)) | 0156, **accepted**. Joins the manifest version that brings `data` |
 | 1.3 References instead of person ids, who acted in which role, the list beneath a record, the random value | 1.1. A Core migration |
 | 1.4 Core's search over a declared field, recorded before the hits are given, and keys fetched together instead of one by one (0155 §1). Before People, not before the rest | 0155, with its exception to 0081 §12 |
 | 1.5 The test kit fails modules that break this (design §6) | 1.1, 1.2 |
@@ -213,7 +214,7 @@ server dies.
 | --- | --- |
 | 0.2, 0.3 | Approved. Under way |
 | 0.4 to 0.6, 2.6 | 0154. **Accepted** |
-| 1, 2.3 | 0155, **accepted**, and 0156 for 1.2 and 1.5 |
+| 1, 2.3 | 0155, and 0156 for 1.2 and 1.5. **Both accepted** |
 | 2.1, 2.4, 2.7, 2.8 | 0157 |
 | 4.1 | #202 |
 | 5.3 on | 0158 |
