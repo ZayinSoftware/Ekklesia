@@ -448,6 +448,29 @@ describe("restore in place: setting the installation's data aside", () => {
       `DOCKER run --rm --network none --read-only --user 0 --cap-drop ALL --cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add FOWNER --cap-add FSETID --security-opt no-new-privileges --label org.ekklesia.install.instance=main --mount type=volume,source=${LIVE_VOLUME},target=/from,volume-nocopy,readonly --mount type=volume,source=${KEPT_VOLUME},target=/to,volume-nocopy --entrypoint sh postgres:pinned -ec true`,
     ]);
   });
+
+  it("calls a volume copied only once the copy is on the disk and both hold the same, and never one that could not be read", async () => {
+    // Emptying the original is the next step: a copy that a power cut could still take would be the last one.
+    const copy = async (digests: string) => {
+      const installation = await Installation.create();
+      const outcome = await installation.run(
+        [
+          `in_place_volume_shell() { printf '%s\\n' "\${1%%$'\\n'*} \${*:2}" >>"$WORK/calls"; [[ "$1" == cp* ]] || printf '%s\\n' ${digests}; }`,
+          `in_place_volume_copy "${LIVE_VOLUME}" "${KEPT_VOLUME}" && echo "copied $volume_copied" || echo refused`,
+        ].join("\n"),
+      );
+      return { calls: await installation.lines("calls"), output: outcome.output.trim() };
+    };
+    const [one, other] = ["a".repeat(64), "b".repeat(64)];
+    const copied = await copy(`${one} ${one}`);
+    expect(copied.output).toBe(`copied ${one}`);
+    expect(copied.calls[0]).toBe(
+      `cp -a /from/. /to/; sync -f /to ${LIVE_VOLUME}:/from:ro ${KEPT_VOLUME}:/to`,
+    );
+    expect(copied.calls[1]).toContain(`${LIVE_VOLUME}:/from:ro ${KEPT_VOLUME}:/to:ro`);
+    expect((await copy(`${one} ${other}`)).output).toBe("refused");
+    expect((await copy(one)).output).toBe("refused");
+  });
 });
 
 describe("restore in place: the check reads the host's own checkpoint file", () => {

@@ -257,8 +257,10 @@ jobs:
   # instance it uses; `managed`, a tunnel the installer makes, talks only to a fake of Cloudflare's
   # API that it starts itself. A seventh leg, `upgrade`, is the upgrade proved on its runner itself,
   # as root (scripts/test-upgrade-host.sh, slice S9-2b): it needs real systemd and a real backup
-  # share, which the suite's harness container has neither of. `installer`, below, is the required
-  # check that stands for all of them.
+  # share, which the suite's harness container has neither of. Before it, the same leg pulls the plug on
+  # the part of an update that touches the database, on disks of its own
+  # (scripts/test-update-power-cuts.sh, ADR 0152 §7). `installer`, below, is the required check that
+  # stands for all of them.
   installer-part:
     needs: queue-reuse
     if: ${{ !cancelled() }}
@@ -332,7 +334,7 @@ jobs:
         run: bash scripts/test-installer.sh
 
       # From Ubuntu's own archive alone, as `storage-part` installs it (#204).
-      - name: Install the backup share's client (upgrade)
+      - name: Install the backup share's client, and what makes the test disks (upgrade)
         if: matrix.part == 'upgrade' && needs.queue-reuse.outputs.reuse != 'true'
         run: |
           ubuntu_only="$(mktemp -d)"
@@ -341,7 +343,12 @@ jobs:
           cp /etc/apt/sources.list.d/ubuntu.sources "$ubuntu_only/"
           apt_sources=(-o "Dir::Etc::sourcelist=/dev/null" -o "Dir::Etc::sourceparts=${ubuntu_only}")
           sudo apt-get "${apt_sources[@]}" update -qq
-          sudo apt-get "${apt_sources[@]}" install -y -qq --no-install-recommends cifs-utils
+          sudo apt-get "${apt_sources[@]}" install -y -qq --no-install-recommends cifs-utils xfsprogs
+
+      # As root: it mounts disks of its own. First, as it takes about two minutes and says most.
+      - name: Pull the plug on an update at every stage of it (upgrade)
+        if: matrix.part == 'upgrade' && needs.queue-reuse.outputs.reuse != 'true'
+        run: sudo bash scripts/test-update-power-cuts.sh
 
       # As root on this disposable runner: it writes systemd units and mounts a share. Its stacks are
       # named as this job's (scripts/lib/ci-project.sh), so the sweep below finds them too.

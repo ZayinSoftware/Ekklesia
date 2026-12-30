@@ -2214,6 +2214,16 @@ These need Docker and build images locally; nothing is pushed or published.
   names, until it ends: the newer release runs with its migration applied, Doctor passes, and the
   upgrade leaves nothing behind. It runs as root and changes the machine's systemd units, mounts and
   Docker, so it runs only on a disposable machine.
+- `sudo bash scripts/test-update-power-cuts.sh [<cuts>]` (CI `installer-part (upgrade)`, before the
+  script above) pulls the plug on the part of a platform update that touches the database (ADR 0152 §7).
+  It runs the installer's own functions with a real PostgreSQL on a disk of its own, ext4 and XFS, for an
+  update that is undone and one that stays. `scripts/lib/power-cuts.py` serves that disk and logs every
+  write and every flush. Then it makes the disk again as 25 power cuts in each run leave it: everything up
+  to the last flush, and none, half, most or all of what was written since, at random. The server must
+  end with exactly the files and settings from before, or with the new ones and everything entered since
+  the decision. Once more without syncing anything, some must come out damaged, or the test could not
+  tell. Run it with a larger number after any change to `update_copy_make`, `update_go_back`, or the
+  functions they use.
 - `sudo bash scripts/test-storage-encryption-host.sh` (CI `storage-part (proof)`, judged with the
   backup share's suite by `storage-encryption`, a required check: `CI / storage-encryption
   (pull_request)` in `main`'s branch protection) proves the

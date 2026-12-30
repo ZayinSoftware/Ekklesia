@@ -19341,6 +19341,8 @@ backup_ready() {
 
 readonly QUIESCE_STOP_SECONDS=60
 readonly QUIESCE_STOP_ATTEMPTS=3
+# PostgreSQL writes everything it holds in memory as it shuts down.
+readonly UPDATE_POSTGRES_STOP_SECONDS=300
 readonly QUIESCE_SETTLE_SECONDS=2
 readonly ONE_SHOT_SERVICES=(migrate migrations provision)
 quiesced_file() { printf '%s/quiesced' "$state_directory"; }
@@ -24202,10 +24204,13 @@ without_compose_file() {
 
 # in_place_room: `<KiB held> <KiB free>`: object storage's volume, measured through a container,
 # read-only and without a network, and what is free on the filesystem Docker keeps it on.
-in_place_room() {
+in_place_room() { volume_room "${project}_object-storage-data"; }
+
+# volume_room <volume>: the KiB in it, and the KiB free on the filesystem Docker keeps its volumes on.
+volume_room() {
   # shellcheck disable=SC2016
-  in_place_volume_shell 'du -sk /volume | cut -f 1; df -Pk /volume | awk "NR == 2 { print \$4 }"' \
-    "${project}_object-storage-data:/volume:ro" | paste -sd ' ' -
+  in_place_volume_shell 'du -sk /volume | cut -f 1; df -Pk /volume | awk "NR == 2 { print \$4 }"' "${1}:/volume:ro" |
+    paste -sd ' ' -
 }
 
 # in_place_room_check: room for the copy of object storage's volume the restore keeps aside, with
@@ -24237,21 +24242,40 @@ in_place_volume_shell() {
     "${mounts[@]}" --entrypoint sh "$image" -ec "$script" 2>/dev/null
 }
 
-# in_place_volume_digest <volume>: one digest of everything in it but its own directory: each entry's
-# name, type, size, mode and owner, and each file's bytes. What a copy is compared with.
+# One digest of the given entries of the directory it runs in, and of everything in them: each one's name,
+# type, owner and mode, and each file's size and bytes, and each link's target. What a copy is compared
+# with. Not a directory's size: ext4 never makes a directory smaller again, so an exact copy can differ
+# in it. For sh, on this host and in a container. It fails when anything could not be read.
+# shellcheck disable=SC2016
+readonly TREE_DIGEST='entries="$(find "$@" -type d -exec stat -c "%n %F %a %u:%g" {} + &&
+    find "$@" ! -type d -exec stat -c "%n %F %s %a %u:%g" {} + &&
+    find "$@" -type l -exec stat -c "%N" {} + && find "$@" -type f -exec sha256sum {} +)" || exit 1
+  printf "%s\n" "$entries" | LC_ALL=C sort | sha256sum | cut -d " " -f 1'
+
+# tree_digest <directory> [<entry>...]: TREE_DIGEST of those entries of it, or of the whole of it.
+tree_digest() {
+  local directory="$1"
+  shift
+  (($# > 0)) || set -- .
+  (cd -- "$directory" && sh -c "$TREE_DIGEST" tree-digest "$@")
+}
+
+# in_place_volume_digest <volume>: TREE_DIGEST of the whole of it.
 in_place_volume_digest() {
-  in_place_volume_shell 'cd /volume
-    { find . -mindepth 1 -exec stat -c "%n %F %s %a %u %g" {} + | LC_ALL=C sort
-      find . -mindepth 1 -type f -exec sha256sum {} + | LC_ALL=C sort; } | sha256sum | cut -d " " -f 1' "${1}:/volume:ro"
+  in_place_volume_shell "cd /volume; set -- .; ${TREE_DIGEST}" "${1}:/volume:ro"
 }
 
 # in_place_volume_copy <from> <to>: every entry of one volume into another, which must be empty, with
-# its owner, mode and times, then compared whole.
+# its owner, mode and times, then on the disk, then compared whole. `volume_copied` is then their digest.
+volume_copied=""
 in_place_volume_copy() {
-  local from to
-  in_place_volume_shell 'cp -a /from/. /to/' "${1}:/from:ro" "${2}:/to" || return 1
-  from="$(in_place_volume_digest "$1")" && to="$(in_place_volume_digest "$2")" &&
-    [[ "$from" =~ ^[0-9a-f]{64}$ && "$from" == "$to" ]]
+  local digests
+  volume_copied=""
+  in_place_volume_shell 'cp -a /from/. /to/; sync -f /to' "${1}:/from:ro" "${2}:/to" || return 1
+  digests="$(in_place_volume_shell "digest() { cd \"\$1\"; set -- .; ${TREE_DIGEST}; }
+    (digest /from) & (digest /to) & wait" "${1}:/from:ro" "${2}:/to:ro")" || return 1
+  [[ "$digests" =~ ^([0-9a-f]{64})$'\n'([0-9a-f]{64})$ && "${BASH_REMATCH[1]}" == "${BASH_REMATCH[2]}" ]] || return 1
+  volume_copied="${BASH_REMATCH[1]}"
 }
 
 # in_place_volume_empty <volume>: everything in it removed, its own directory kept.
@@ -27550,6 +27574,252 @@ upgrade_finish() {
   say "Its installer is now release ${to}'s, checked out at $(kept_release_directory "$to"):"
   say "  sudo $(kept_release_directory "$to")/deploy/ekklesia-install status --instance ${instance}"
   report_readiness
+}
+
+# --- The way back from an update: the local copy (ADR 0152 §7) ----------------------------------------
+# Beside the off-host restore point, which stays what protects the church's data, an update keeps a copy
+# on this host for as long as it can still be undone, so that undoing it needs nobody and no recovery key:
+#   - the whole PostgreSQL volume, shut down cleanly: data, roles, passwords, settings and migration
+#     history alike. It goes into a volume of its own, through a container that has no network;
+#   - the installation's configuration and records (<ETC_ROOT>/<instance>, and <STATE_ROOT>/<instance> but
+#     for UPDATE_STAYS), in <STATE_ROOT>/<instance>/upgrade-copy, root's alone.
+# Both are compared with what they were copied from and are on the disk before one line of the upgrade's
+# journal says that the copy is good (`step=trial`, with their digests). A copy without that line is an
+# unfinished one, whatever is in it: nothing reads it, and only the one the journal names is removed.
+#
+# The copy is only read, never worked on, so putting it back can begin again from the start however often
+# it is cut off. PostgreSQL's container is removed, not only stopped, while its volume is copied or put
+# back: Docker starts a stopped one again after a restart of the host, on half a volume.
+
+# What of <STATE_ROOT>/<instance> an update never copies and going back never touches: what is written
+# without the installation's lock, as the claims and the managed proxy's own record are; what is asked of
+# this server and answered; and the working places, logs and journals of the installer itself, the running
+# one's checkout among them. Everything else there goes back, also what this release has no name for.
+# tests/installer-update-copy.test.ts holds every name the installer uses there to one or the other.
+readonly -a UPDATE_STAYS=(upgrade upgrade.answers upgrade-copy releases logs quiesced backup-status
+  backup-staging backup-check backup-prune backup-keys anchors-staging anchors.lock build-context build-dns
+  module-staging module-packages module-offers module-requests setup claims claims-server claims-waiting
+  claims.lock start maintenance managed-proxy)
+
+# What an update may add to the database before it is decided is taken to be at most the database again: a
+# migration that rewrites every table. And this much stays free (KiB).
+readonly UPDATE_COPY_SPARE=1048576
+
+update_copy_volume() { printf '%s_postgres-data-before-%s' "$project" "$(recorded_upgrade copy)"; }
+update_copy_directory() { printf '%s/upgrade-copy' "$state_directory"; }
+
+# update_settings_of <directory>: the names of what goes back, of a state directory, one a line.
+update_settings_of() {
+  local entry
+  for entry in "$1"/* "$1"/.[!.]* "$1"/..?*; do
+    [[ -e "$entry" || -L "$entry" ]] || continue
+    entry="${entry##*/}"
+    [[ "$entry" != *[[:space:]]* ]] || return 1
+    # What a write that was cut off left beside its file (write_file) is nobody's.
+    [[ " ${UPDATE_STAYS[*]} " == *" ${entry} "* || "$entry" == *.next ]] || printf '%s\n' "$entry"
+  done
+}
+
+# update_settings_digest <configuration> <records>: one digest of both, of what goes back alone.
+update_settings_digest() {
+  local names=() configuration records list
+  list="$(update_settings_of "$2")" && [[ -n "$list" ]] && mapfile -t names <<<"$list" &&
+    configuration="$(tree_digest "$1")" && records="$(tree_digest "$2" "${names[@]}")" || return 1
+  printf '%s %s' "$configuration" "$records" | digest_of
+}
+
+# update_volume_free <volume>: no container has it: each that does is this installation's, and goes.
+update_volume_free() {
+  local id ids labels
+  ids="$(docker ps --all --quiet --no-trunc --filter "volume=$1")" || return 1
+  for id in $ids; do
+    labels="$(docker inspect --format "{{index .Config.Labels \"${COMPOSE_PROJECT_LABEL}\"}} {{index .Config.Labels \"${INSTANCE_LABEL}\"}}" "$id" 2>/dev/null)" ||
+      continue
+    [[ "$labels" == "${project} "* || "$labels" == *" ${instance}" ]] || {
+      note "container ${id:0:12}, which is not this installation's, uses the volume ${1}; it was left as it is."
+      return 1
+    }
+    docker rm --force "$id" >/dev/null 2>&1 || true
+  done
+  ids="$(docker ps --all --quiet --filter "volume=$1")" && [[ -z "$ids" ]]
+}
+
+# update_cluster <volume>: `<system identifier> <timeline> <last checkpoint>` of the PostgreSQL cluster in
+# it. Fails unless it was shut down cleanly.
+update_cluster() {
+  local control
+  # shellcheck disable=SC2016
+  control="$(in_place_volume_shell 'LC_ALL=C pg_controldata -D "$PGDATA"' "${1}:/var/lib/postgresql:ro")" || return 1
+  awk -F ':  *' '
+    $1 == "Database cluster state" { state = $2 }
+    $1 == "Database system identifier" { identifier = $2 }
+    $1 == "Latest checkpoint location" { checkpoint = $2 }
+    $1 == "Latest checkpoint'"'"'s TimeLineID" { timeline = $2 }
+    END {
+      if (state != "shut down" || identifier == "" || checkpoint == "" || timeline == "") exit 1
+      print identifier, timeline, checkpoint
+    }' <<<"$control"
+}
+
+# update_copy_room: whether this host has room for the copy, and for what the update adds meanwhile. Says
+# why not, and fails.
+update_copy_room() {
+  local sizes held free settings beside need
+  sizes="$(volume_room "${project}_postgres-data")" && read -r held free <<<"$sizes" &&
+    [[ "$held" =~ ^[0-9]+$ && "$free" =~ ^[0-9]+$ ]] &&
+    settings="$(du -sk -- "$etc_directory" "$state_directory/modules" 2>/dev/null | awk '{ kib += $1 } END { print kib + 0 }')" &&
+    beside="$(df -Pk -- "$state_directory" 2>/dev/null | awk 'NR == 2 { print $4 }')" && [[ "$beside" =~ ^[0-9]+$ ]] || {
+    printf 'how much room the copy of the database needs, or how much Docker has for it, could not be measured'
+    return 1
+  }
+  need=$((2 * held + settings + UPDATE_COPY_SPARE))
+  if ((free < need)); then
+    printf 'the filesystem Docker keeps its volumes on has %s free, and an update keeps a copy of the database (%s) there while it can still be undone: free %s there' \
+      "$(size_words "$free")" "$(size_words "$held")" "$(size_words $((need - free)))"
+    return 1
+  fi
+  if ((beside < settings + UPDATE_COPY_SPARE)); then
+    printf '%s has %s free, and an update keeps a copy of the configuration (%s) there while it can still be undone: free %s there' \
+      "$state_directory" "$(size_words "$beside")" "$(size_words "$settings")" "$(size_words $((settings + UPDATE_COPY_SPARE - beside)))"
+    return 1
+  fi
+}
+
+# update_copy_make: the copy, made once every writer has stopped and the restore point is good. PostgreSQL
+# is shut down here, and its container removed.
+update_copy_make() {
+  local live="${project}_postgres-data" volume directory names=() list cluster settings
+  directory="$(update_copy_directory)"
+  # Docker would make a missing one, empty.
+  volume_exists "$live" || die "the volume ${live} is gone, and this installation's data with it, so nothing was copied."
+  update_copy_drop
+  upgrade_journal_set copy "$(openssl rand -hex 4)" step copying
+  fault_point update-copy named
+  volume="$(update_copy_volume)"
+  compose stop --timeout "$UPDATE_POSTGRES_STOP_SECONDS" postgres >/dev/null 2>&1 || true
+  [[ "$(writer_state postgres)" == stopped ]] || die "PostgreSQL could not be stopped, so its data was not copied."
+  update_volume_free "$live" || die "PostgreSQL's container could not be removed, so its data was not copied."
+  cluster="$(update_cluster "$live")" ||
+    die "PostgreSQL did not shut down cleanly, so its data was not copied."
+  fault_point update-copy stopped
+  docker volume create --label "${COMPOSE_PROJECT_LABEL}=${project}" --label "${ID_LABEL}=${install_id}" \
+    --label "${INSTANCE_LABEL}=${instance}" "$volume" >/dev/null ||
+    die "the volume ${volume}, for the copy of the database, could not be made."
+  in_place_volume_copy "$live" "$volume" || die "the database's volume could not be copied whole."
+  fault_point update-copy database
+  install -d -m 700 -o root -g root -- "$directory" "$directory/state"
+  list="$(update_settings_of "$state_directory")" && [[ -n "$list" ]] && mapfile -t names <<<"$list" ||
+    die "what ${state_directory} holds could not be listed, so it was not copied."
+  cp -a -- "$etc_directory" "$directory/etc" && (cd -- "$state_directory" && cp -a -- "${names[@]}" "$directory/state/") &&
+    sync --file-system "$directory" ||
+    die "the installation's configuration and records could not be copied whole."
+  settings="$(update_settings_digest "$etc_directory" "$state_directory")" &&
+    [[ "$settings" == "$(update_settings_digest "$directory/etc" "$directory/state")" ]] ||
+    die "the copy of the installation's configuration and records is not what it was copied from."
+  fault_point update-copy copied
+  upgrade_journal_set copy-database "$volume_copied" copy-cluster "$cluster" copy-settings "$settings" step trial
+  fault_point update-copy good
+}
+
+# update_copy_put_back: the database's volume, and the configuration and records, exactly as they were
+# copied. Nothing of the copy is changed by it, so it can be done again from the start.
+update_copy_put_back() {
+  local live="${project}_postgres-data" volume directory
+  volume="$(update_copy_volume)" directory="$(update_copy_directory)"
+  upgrade_journal_set step undoing
+  fault_point update-undo begun
+  # The copy first: what is there now is emptied only for one that is whole.
+  volume_exists "$volume" && update_volume_free "$volume" &&
+    [[ "$(in_place_volume_digest "$volume")" == "$(recorded_upgrade copy-database)" ]] ||
+    die "the copy of the database (${volume}) is not what it was when it was made, so nothing was put back from it."
+  [[ "$(update_settings_digest "$directory/etc" "$directory/state")" == "$(recorded_upgrade copy-settings)" ]] ||
+    die "the copy of the configuration and records (${directory}) is not what it was when it was made, so nothing was put back from it."
+  update_volume_free "$live" || die "PostgreSQL's container could not be removed, so its data was not put back."
+  volume_exists "$live" ||
+    docker volume create --label "${COMPOSE_PROJECT_LABEL}=${project}" --label com.docker.compose.volume=postgres-data \
+      --label "${ID_LABEL}=${install_id}" --label "${INSTANCE_LABEL}=${instance}" "$live" >/dev/null ||
+    die "the volume ${live} is gone and could not be made again."
+  in_place_volume_empty "$live" || die "the database's volume could not be emptied to put its copy back."
+  fault_point update-undo emptied
+  in_place_volume_copy "$volume" "$live" && [[ "$volume_copied" == "$(recorded_upgrade copy-database)" ]] &&
+    [[ "$(update_cluster "$live")" == "$(recorded_upgrade copy-cluster)" ]] ||
+    die "the database's volume could not be put back whole."
+  fault_point update-undo database
+  update_settings_put_back "$directory/etc" "$etc_directory" "$directory/state" "$state_directory" ||
+    die "the installation's configuration and records could not be put back whole."
+  fault_point update-undo settings
+  upgrade_journal_set step restored
+  fault_point update-undo restored
+}
+
+# update_settings_put_back <configuration's copy> <configuration> <records' copy> <records>
+update_settings_put_back() {
+  local names=() list name
+  update_put_back "$1" "$2" || return 1
+  list="$(update_settings_of "$4")" && mapfile -t names <<<"$list" || return 1
+  for name in "${names[@]}"; do
+    [[ -z "$name" || -e "$3/$name" || -L "$3/$name" ]] || rm -rf -- "${4:?}/$name" || return 1
+  done
+  list="$(update_settings_of "$3")" && mapfile -t names <<<"$list" || return 1
+  for name in "${names[@]}"; do update_put_back "$3/$name" "$4/$name" || return 1; done
+  sync --file-system "$2" "$4" &&
+    [[ "$(update_settings_digest "$2" "$4")" == "$(recorded_upgrade copy-settings)" ]]
+}
+
+# update_put_back <from> <to>: <to> made what <from> is. What is so already is left alone, down to the
+# single file: something that runs may have it open, or mounted.
+update_put_back() {
+  local from="$1" to="$2" name entry
+  if [[ -d "$from" && ! -L "$from" ]]; then
+    if [[ ! -d "$to" || -L "$to" ]]; then
+      rm -rf -- "$to" && mkdir -m 700 -- "$to" || return 1
+    elif [[ "$(tree_digest "$from")" == "$(tree_digest "$to")" ]]; then
+      return 0
+    fi
+    for entry in "$to"/* "$to"/.[!.]* "$to"/..?*; do
+      name="${entry##*/}"
+      [[ ! -e "$entry" && ! -L "$entry" ]] || [[ -e "$from/$name" || -L "$from/$name" ]] || rm -rf -- "$entry" || return 1
+    done
+    for entry in "$from"/* "$from"/.[!.]* "$from"/..?*; do
+      [[ ! -e "$entry" && ! -L "$entry" ]] || update_put_back "$entry" "$to/${entry##*/}" || return 1
+    done
+    chown "$(stat -c '%u:%g' -- "$from")" -- "$to" && chmod "$(stat -c '%a' -- "$from")" -- "$to"
+    return
+  fi
+  if [[ -f "$from" && ! -L "$from" && -f "$to" && ! -L "$to" ]] && cmp -s -- "$from" "$to" &&
+    [[ "$(stat -c '%u:%g %a' -- "$from")" == "$(stat -c '%u:%g %a' -- "$to")" ]]; then
+    return 0
+  fi
+  [[ ! -d "$to" || -L "$to" ]] || rm -rf -- "$to" || return 1
+  rm -rf -- "${to}.next" && cp -a -- "$from" "${to}.next" && mv -fT -- "${to}.next" "$to"
+}
+
+# update_go_back: the database, the configuration and the records as they were before the update, by what
+# its journal says of the copy (ADR 0152 §8). Until it says that the copy is good, nothing has changed
+# them, and only the unfinished copy goes. It can be cut off and done again at any point.
+update_go_back() {
+  case "$(recorded_upgrade step)" in
+  copying) update_copy_drop ;;
+  trial | undoing) update_copy_put_back ;;
+  restored) ;;
+  *) die "the upgrade's journal ($(upgrade_journal_file)) does not say that an update is on trial, so nothing was put back." ;;
+  esac
+}
+
+# update_copy_drop: the copy the journal names, removed: an unfinished one, one that was put back, or one
+# that a decided update no longer needs. Whatever another journal named is not touched.
+update_copy_drop() {
+  local volume directory
+  directory="$(update_copy_directory)"
+  if [[ -n "$(recorded_upgrade copy)" ]]; then
+    volume="$(update_copy_volume)"
+    if volume_exists "$volume"; then
+      update_volume_free "$volume" && docker volume rm "$volume" >/dev/null ||
+        die "the volume ${volume}, a copy of the database an update no longer needs, could not be removed."
+    fi
+  fi
+  rm -rf -- "${directory:?}" || die "${directory}, a copy of the configuration an update no longer needs, could not be removed."
+  sync -- "$state_directory"
 }
 
 # --- Rolling an upgrade back (ADR 0102 §5, slice S9-3) ---------------------------------------------
