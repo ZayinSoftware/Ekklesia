@@ -28,7 +28,8 @@
     header is trusted": the gate in front of the proxy hands on the visitor's address (§6);
   - [0143](0143-modules-are-installed-from-the-dashboard.md) §5 and
     [0152](0152-the-platform-is-updated-from-the-dashboard.md) §5: when the door opens after a change, the public
-    address opens only once what runs then has passed the checks (§6);
+    address opens only once what runs then has passed the checks, and never if the owner had closed it (§6);
+    0152 §9: at the public address the waiting page answers only if that was open (§6);
   - [0135](0135-guided-setup-in-the-browser-and-one-recovery-kit.md) §6 (what *Anywhere* means, and which ways
     it has);
   - [0130](0130-settings-system-reads-the-installation-report.md) §3 (System also says where the installation is
@@ -222,6 +223,25 @@ passed for exactly that: for six hours, or for less if §4 ends sooner. The hour
 the database or the installer stops working, the address closes by itself within six hours. A check that says *no*
 takes the permit away at once.
 
+**A permit never opens what somebody has closed.** Root's own record says what the address is meant to be. No check
+changes that, and no update, undo, module change or restart:
+
+| In the record | Set by | Ended by |
+| --- | --- | --- |
+| **Open** | The owner opening it, with the sign-in asked for again | One of the next three |
+| **Closed by the owner** | *Close*, in System or on the server | Only the owner opening it |
+| **Not opened yet** | The first setup, a restore, a move on the new server | Only the owner opening it |
+| **Removed** | The first step of removing it, whether or not Cloudflare has confirmed the rest (0109 §8) | Only setting it up again |
+
+- **The checks decide only about an address that is meant to be open.** The installer writes a permit, the waiting
+  page's below included, only while the record says *open*. It reads the record in the same step, under the lock
+  that every change of it takes. A record that is missing or can't be read doesn't say *open*.
+- **It doesn't stand in the database,** so an undo that puts the database back can't bring an older answer back. The
+  old server keeps its own record in a move, so a cancelled one (0136) finds there what the owner had chosen.
+- **A *Close* waits for nothing.** The API answers nobody at the public address from that moment. The installer
+  writes it into the record and takes away whichever permit is there, also in the middle of a change. If a change
+  and a *Close* are both asked for, the *Close* is carried out first.
+
 **Two look at it, each by itself:**
 
 - **The gate, the same one for all three ways.** Today 0109 §8's gate stands in front of the tunnel. From now on it
@@ -241,16 +261,25 @@ through the router and through both tunnels. If the gate itself stops, its conne
 the inside address go on. After it opens again, nobody has an old connection back: each new one passes the gate, and
 each request on it the sign-in.
 
-**While what runs is being changed, only the waiting page answers.** That is every time the platform is updated or
-put back, and a module is installed, updated, taken back, turned on or off, or removed:
+**While what runs is being changed, an open address leads to the waiting page, and a closed one stays closed.**
+That is every time the platform is updated or put back, and a module is installed, updated, taken back, turned on
+or off, or removed:
 
-1. Before the API stops, the installer takes the permit away and writes one that leads to 0152's waiting page and to
-   nothing else, for six hours at most: not to the API, and not to the file storage.
-2. The change is made, tried behind its closed door, and decided (0143 §5, 0152 §5).
+1. Before the API stops, the installer replaces the permit, in one step, with one that leads to 0152's waiting page
+   and to nothing else: not to the API, and not to the file storage. **Only an address that is open at that moment
+   gets it:** the record says *open*, and the permit that is replaced still holds. The new one ends when that one
+   would have ended. Without one to replace there is none, whatever the reason: the owner closed or removed the
+   address, a condition isn't met, an entry of §4's list closed it, its permit ended, or it wasn't opened since a
+   restore. Then nobody gets an answer there the whole time, not even the waiting page.
+2. The change is made, tried behind its closed door, and decided (0143 §5, 0152 §5). If the server was switched off
+   in between, the change goes on with the permit that is there, and never writes another one for the waiting page.
 3. What runs now passes every check itself, from inside, also after an undo. The last good reading of §4's list
-   counts, looked up for the versions that run now. Only then does it get a permit of its own. One that was written
-   for what ran before never counts again.
+   counts, looked up for the versions that run now. Only then, and only if the record still says *open*, does it get
+   a permit of its own. One that was written for what ran before never counts again.
 4. If a check says *no*, the change stays as it was decided, the public address stays closed, and System says why.
+
+So a change can end a check's reason, and often that is what it is for: an address that was closed because of a
+finding opens by itself after the update that fixes it. What the owner closed it never opens.
 
 **To open it,** a platform owner opens setup, from the Dashboard with the sign-in asked for again (0165), or with
 the line on the server. The page:
@@ -266,11 +295,12 @@ the line on the server. The page:
 | --- | --- | --- |
 | A condition is no longer met | At once when the check sees it, at most an hour later. What Core itself could change is refused before it happens (§3) | By itself, when every check passes again |
 | The checks couldn't run | Within six hours | By itself, when they run and pass |
-| What runs is being changed | Before it stops. Only the waiting page answers | By itself, when what runs then has passed every check |
+| What runs is being changed | Before it stops. If it was open, only the waiting page answers | By itself, when what runs then has passed every check |
 | The owner pressed *Close* | At once. No password: closing is never the dangerous direction | Only when the owner opens it, with the sign-in asked for again |
 | A restore or a move | It comes back closed. The new server passes every check itself, and the way in is bound to it (0123, 0136) | When the owner opens it in setup, at the names the backup had |
 | It was removed | For good, at Cloudflare too (0109 §8) | Set up again |
 
+- **Several reasons can hold at once.** It opens by itself only when the record says *open* and no other reason is left.
 - **What stays when it is closed:** every setting, the certificate and its renewal, the tunnel at Cloudflare, and
   the inside address with everybody's sign-in there.
 - **What a visitor sees:** Cloudflare's own page that the address doesn't answer, or nothing at all. Nothing says
@@ -278,8 +308,9 @@ the line on the server. The page:
 - **What the owner sees:** System names both addresses, says *Open* or *Closed*, and gives the reason in one
   sentence with what to do. An email says the same when it closes or opens by itself, if mail is set up. Both
   are in the audit history.
-- **While an update runs,** 0152's waiting page answers at both addresses. Inside, the Dashboard comes back when the
-  update is decided. At the public address it comes back a little later, after the checks.
+- **While an update runs,** 0152's waiting page answers at the inside address, and at the public one if that was open.
+  Inside, the Dashboard comes back when the update is decided. At the public address it comes back a little later,
+  after the checks.
 
 ### 7. What the internet may ask without a sign-in
 
@@ -341,9 +372,18 @@ the line on the server. The page:
   one at the inside address goes on.
 - **The permit belongs to what runs:** the API started with another release, another module, another digest of the
   same version, or one module more or less than the permit names answers nobody at the public address. During an
-  update, an undo, and each kind of module change, every path at the public address leads to the waiting page, the
-  file storage's too, until the new checks passed. A check that fails afterwards leaves it closed. The server is
+  update, an undo, and each kind of module change, every path at an open public address leads to the waiting page,
+  the file storage's too, until the new checks passed. A check that fails afterwards leaves it closed. The server is
   switched off at each step, and nothing but the waiting page has answered in between.
+- **What was closed stays closed.** The address is closed by the owner; removed; half removed, with Cloudflare not
+  answering; not opened since a restore; closed by a condition; closed by an entry, with no fix and after its time;
+  and closed because its permit ended. From each of these an update, an undo, each kind of module change and a
+  restart are run on all three ways, and the server is switched off at each step.
+  - During it, every path at the public address, the waiting page's and the file storage's included, answers nobody.
+  - Afterwards all checks pass on purpose. The first four are still closed, and only the owner's own step opens the
+    first and the fourth. The others open if, and only if, their own reason is gone and no other one is left.
+  - A *Close* right before a change, at each step of one, and right before the new permit is written, holds
+    afterwards, also when an undo puts back a database from before it. A record that can't be read opens nothing.
 - **The list:** an entry for the platform, for a module, with a later time, with no fix, and one whose moment passed
   before it was first read. A lower number than one seen, and than the release's. The same number with other content.
   A commit that isn't `main`'s. Half an answer, another repository, an unknown format. An entry that is gone, and one
@@ -368,7 +408,9 @@ the line on the server. The page:
 
 - **Its update to the release that has this** adds the inside address, takes over its names and way as the public
   address, and runs the checks. Where one isn't met the update still finishes, the address is closed, and System
-  says what is missing.
+  says what is missing. A way in that was removed, or whose removal has begun, stays removed (0109 §8). For any
+  other the record starts with *open,* because its owner had opened it. That happens once, and never again without
+  the owner's own step.
 - **One that is public through its own web server** closes (§2). The maintainer said on 2026-12-29 that no public
   installation exists.
 
@@ -393,8 +435,9 @@ Then, each a pull request of its own, or several. The refusal of 0160 §3 is tak
    email say.
 5. The installer's side: a public address beside the inside one, the permit, the hourly check, the list, and how
    visitors are known. This is the largest, because the installer has one way in for each installation today. Its
-   record and the permit hold a list of public names, though there is only one now. A second one, for a page
-   that isn't the Dashboard, takes a decision of its own and stands behind the same gate, checks and list.
+   record and the permit hold a list of public names, each opened and closed by itself, though there is only one
+   now. A second one, for a page that isn't the Dashboard, takes a decision of its own and stands behind the same
+   gate, checks and list.
 6. Setup's pages for adding, opening and closing it, and the owner's *Close* and *Open* in System.
 7. The runs for real, with the maintainer's Cloudflare account and on virtual servers.
 
