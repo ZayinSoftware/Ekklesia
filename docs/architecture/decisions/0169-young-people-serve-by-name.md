@@ -344,12 +344,24 @@ The number opens nothing by itself. Until then everything is built and tried wit
 | **The guardian's address changes** | Nothing about the young person goes to the new one until the office has confirmed it (§5). Until then the guardian "can't be reached" for this |
 | **Another guardian gets the dates from now on** | An email that was prepared before doesn't go to either of them. Staff send again (0150 §3) |
 | **The guardian leaves People** | The agreement has ended with that record. As when it is taken back |
+| **Somebody asks for him to be deleted, and calls it off** (0157 §5) | His record comes back. The agreement doesn't: the guardian answers again. The same when it was her own record. If the office had deleted one of them by mistake and brings it back, the agreement counts as before, but for what was taken back |
 | **They stop serving** | The agreement is deleted when the last month that showed the name has ended, and their record in People with it, if the church keeps nothing else about them |
 
-**After a restore** the old agreement would be there again, and the name with it. 0155 §11 has the rule, and here it means: an agreement that has
-ended since the backup stays ended. Whoever's settings changed since then has the narrowest ones until the office has looked. If the copy of the
-history can't show what changed, every agreement waits for the office. Both, an agreement that ended and a setting that became narrower, are on the
-list of what is taken back again after a restore (0167 §11), from the release that brings them.
+**After a restore** the old agreement would be there again, and the name with it. So an agreement that has ended since the backup stays ended, and a
+setting that became narrower stays narrow. Both are on the list of what is taken back again (0167 §11), from the release that brings them. What else
+follows depends on how much the restore can show. 0155 §11 has the rule, and [0177](https://github.com/ZayinSoftware/Ekklesia/pull/457), still
+proposed, says how a restore finds out by itself which of these it is:
+
+| The restore can show | Agreements and settings |
+| --- | --- |
+| **Everything,** as after an ordinary failure | They count as they did, less what was taken back. Nobody is asked anything |
+| **Everything but a short time,** for example after a fire | What somebody could have taken back in that time by themselves, through a link that worked then, stays off until they say yes again: a guardian's agreement, and the places where a name appears. For what only staff could have entered, the staff answer (0177 §5). Everything else counts |
+| **Not what is missing, or since when** | Every agreement waits. First the office confirms again who the guardian is, and the address (§5), and then the guardian answers. Where a name appears, the narrowest holds until the person has chosen again |
+
+- **While an agreement waits,** the name is shown nowhere and nobody can plan him, as if it had ended. But nothing is deleted, and his dates stay his:
+  whoever plans reads "Covered" there, and "Ask the church office" (§4).
+- **Nobody can shorten the waiting,** and it doesn't say why: an adult whom the restore holds back until they have answered (0177 §5) reads the same.
+- **Until 0177 is built, the last row holds for whatever the history's copy can't show.**
 
 The guardian can see, correct and have deleted what they agreed to. 0157 says how. The link never shows it. If they want to see it, they ask the
 church, and are recognised as everybody is who asks for their own. They don't get what another guardian said.
@@ -378,7 +390,11 @@ church, and are recognised as everybody is who asks for their own. They don't ge
 - Searching the whole church for the exact name finds nobody, with the same words, the same entry and the same "there are more" as for a name that
   doesn't exist. The same with a setting that can't be opened.
 - The guardian's record is deleted: the name is gone from every view, past months included.
-- A backup from before an agreement ended is restored: no view and no email shows the name. The same without the history's copy.
+- A backup from before an agreement ended is restored: no view and no email shows the name. **Each row of §12's table about a restore:** with
+  everything there, nobody is asked, and the other agreements go on. With a short time missing, exactly those wait whose guardian or who themselves
+  had a link then. With nothing to show it, all wait, and an answer counts only after the office has confirmed the guardian and the address again.
+  While one waits, whoever plans reads the same as for an adult whom the restore holds back.
+- A deletion that the guardian asked for is called off: the record is there, and the name isn't, until she has answered again.
 - Another module, which doesn't declare the value, asks for Theo, for an adult who can't be found, and for an id that doesn't exist: the same answer
   three times.
 - Theo is entered a second time: the check says that somebody may be there, and nothing in it differs from an adult who can't be found.

@@ -116,8 +116,11 @@ The link, the code, the page, the settings and the history are Core's. A module 
 - **"Send me a new one"** goes only to the address that People has now, never to one that is typed in, and the page always says the same sentence.
   There is none if the recipient ended it, if the use is off, or if the time is over.
 - The link's own record is deleted 30 days after its end. The entries in the history stay like all others.
-- **What was decided through a link doesn't come back either.** The list of 0167 §11 takes in an agreement that ended, a setting or a choice that
-  became narrower, and the church's limit (§7) when it was lowered, each from the release that brings it.
+- **What was decided through a link stays decided.** The list of 0167 §11 takes in an agreement that ended, a setting or a choice that became
+  narrower, and the church's limit (§7) when it was lowered, each from the release that brings it. What a restore can't show stays off until the
+  person has chosen again (0169 §12).
+- **After a restore staff send the roster again,** because no link works any more. "I can't make it" is an answer to those who plan, and not something
+  that has to hold in spite of a restore: it comes back as far as the backup goes, and 0167 §11 says up to when that is.
 
 ### 5. The code
 
@@ -258,6 +261,10 @@ information. **This one use may go beyond that** *(the maintainer, 2026-12-30, 1
   and the ministries in them. It has no field for an answer, and Core refuses one. So a mistake in People can't show it. The ministries are always
   those that the office asks about, whatever she said before: one that was missing the second time would be an answer. The email that confirms has
   fixed words.
+- **Nor can the page's words or its speed give it away.** 0177 ([proposed](https://github.com/ZayinSoftware/Ekklesia/pull/457)) writes down outside
+  the server what somebody takes back, before it takes effect, and the page then says "In effect here" and, once it is so, "Safe for a restore". For
+  this use Core does that with every answer, also with one that takes nothing back. So whoever reads this mailbox sees the same sentences and waits as
+  long, whatever was answered.
 - **The answers it takes are fixed too:** a choice among those shown, and one date. The ticket (§7) holds them only as a keyed hash, like the code
   (§5), and that goes as soon as the ticket is used or over: whoever also had the key could try every date.
 - **What says that she answers for him is on record before anybody can read it, as what it is.** Two things say so: the email with the questions, in
@@ -454,6 +461,7 @@ If the first fails, the design comes back to the maintainer. The secret doesn't 
 - **The exception (§7a):** another module, a package with the id `people` that People's own release didn't sign, and People with a second such use are
   each refused, when installed and when they call. A page asked for without the code, with one that is 31 minutes old, and with that of another link:
   no name, no question, and an answer sent all the same isn't saved. People is made to give an answer back with the questions: Core refuses the page.
+  Two answers, of which one takes something back, with a place outside that answers late: the same words, after the same wait.
 - **The guardian's answers are nowhere but in People's sealed record:** the whole database, every log and every error are searched for them, for each
   combination. For each step there is exactly one entry, and with its entry refused, there is no step. **The email with the questions and the page
   that asks them:** each has an entry that names both people and the `sensitive` kind, on disk before the submission and before the first question.
