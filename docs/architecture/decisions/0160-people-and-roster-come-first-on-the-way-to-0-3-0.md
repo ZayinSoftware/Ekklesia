@@ -3,6 +3,8 @@
 - Status: Accepted on the maintainer's approval of the pull request that adds it. It records the
   maintainer's decisions of 2026-12-28: the order of the releases up to 0.3.0, and four corrections to
   it. It accepts none of the decisions that §8 lists.
+- Amended by [0167](0167-changes-reach-the-backup-within-seconds.md) (2026-12-30): four releases get a part of the
+  continuous copy, and one condition more comes before real people's information goes in (§11 there).
 - Date: 2026-12-28
 - Amends:
   - [0106](0106-dependencies-decide-order-not-a-pull-request-limit.md), rule 9, and

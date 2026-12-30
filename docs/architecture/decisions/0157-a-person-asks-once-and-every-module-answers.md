@@ -18,9 +18,9 @@
   | [0156](0156-modules-say-what-they-know-about-people.md) §2, §3 | A fourth kind of subject, columns that only name an Account, from when a period counts, which tasks are optional, and which fields are never about somebody else too (§3) |
 
 - The API's login gets `MAINTAIN` on every one of Core's tables that can be about a person, and not only on the two of
-  [0167](https://github.com/ZayinSoftware/Ekklesia/pull/435) §10 (§8).
-- Rests on [0162](https://github.com/ZayinSoftware/Ekklesia/pull/448) for what two keyholders agree to, and on 0167 for the
-  copies of the database. Neither is accepted yet.
+  [0167](0167-changes-reach-the-backup-within-seconds.md) §10 (§8).
+- Rests on [0162](https://github.com/ZayinSoftware/Ekklesia/pull/448) for what two keyholders agree to, which isn't accepted yet,
+  and on 0167 for the copies of the database.
 
 ## Context
 
