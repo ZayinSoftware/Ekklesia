@@ -379,7 +379,8 @@ table) and **runtime** (`running`/`disabled`/`blocked`, observed per boot). `res
 is a pure function of the discovered inventory plus that configuration: a module with no stored
 record is enabled by default, an explicit decision always wins, a disabled module transitively blocks
 every module that *requires* it (module and capability edges alike, with a structured reason naming
-the provider), and an optional dependency never blocks anything. `startApi` starts only the eligible
+the provider), and an optional dependency never blocks anything, also not when it is installed in a
+version outside the declared range: for that module it isn't there (ADR 0176 §5). `startApi` starts only the eligible
 set and builds the UI publication registry from that same list, so routes, artifacts, browser
 inventory, and Dashboard navigation all follow one authoritative set rather than a filter downstream.
 

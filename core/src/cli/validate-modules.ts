@@ -79,6 +79,9 @@ async function main(): Promise<void> {
             : "unclassified";
       console.log(`  permission ${entry.id}: ${described}`);
     }
+    for (const { id, range, version } of discoveredModule.linksOff ?? []) {
+      console.log(`  runs without ${id} ${version}, which does not satisfy ${range}`);
+    }
     for (const contribution of discoveredModule.contributions) {
       const resolved = compatibleContributions.has(
         `${discoveredModule.manifest.id}\u0000${contribution.id}`,

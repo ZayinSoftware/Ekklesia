@@ -404,10 +404,20 @@ describe("composition", () => {
         } as never,
       },
       { manifest: { id: "legacy", manifestVersion: 8 } },
+      {
+        linksOff: [{ id: "sites", kind: "module", range: "^2.0.0", version: "1.0.0" }],
+        manifest: {
+          dependencies: { modules: { optional: { people: "*", sites: "^2.0.0" } } },
+          id: "rooms",
+          manifestVersion: 10,
+        } as never,
+      },
     ]);
     expect(facts).toEqual([
       { dependencies: ["core", "sites"], id: "people", scopeTypes: ["people.team"] },
       { dependencies: [], id: "legacy", scopeTypes: [] },
+      // Of what it doesn't fit it gets nothing, as when that isn't installed.
+      { dependencies: ["people"], id: "rooms", scopeTypes: [] },
     ]);
     expect([...declaredScopeTypesOf(facts)]).toEqual(["people.team"]);
   });
