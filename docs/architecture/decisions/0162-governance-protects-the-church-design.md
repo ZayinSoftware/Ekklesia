@@ -16,7 +16,7 @@ says.
 
 | Operation | | What protects it |
 | --- | --- | --- |
-| See or change a phone number, email, home address, household | P | Encrypted, recorded, with the person's own history (0155). Entries about contact details: 10 years, redacted for whoever reads the audit |
+| See or change a phone number, email, home address, household | P | Encrypted, recorded, with the person's own history (0155). Entries about contact details: as long as those about `sensitive` information, redacted for whoever reads the audit |
 | Open `sensitive` information with a standing permission | P | The same, and a permission of its own for it (0078) |
 | Contact people for the church | P | Recorded where it discloses something |
 | Rosters, announcements, calendar, displays, Signage | P | |
@@ -52,7 +52,7 @@ says.
 | **3. Keyholders** | Naming, replacing, a new key, a new page | None: only the process writes them, and none of its operations takes a list from outside |
 | **4. Protected accounts** | The mark. Making inactive, deleting, a changed sign-in | Making inactive with many others. Deleting the person in People never deletes the Account (0074). Ending its administration: 2 |
 | **5. Governance's own rules** | Setting back a limit that the church had made stricter. "Security keys only" switched off | A setting's import, or a restore. **Not changeable at all:** two people, 72 hours, 0162 §3b's limits upwards, what is protected |
-| **6. Lowering a protection** | Two-step sign-in no longer required. A permission's level (0078 §10). Readable storage, optional or required (0081 §5). A shorter period for what exists. A hold's end without somebody who knows the matter. Safeguarding's rules (#202). A new recovery kit without the old one's code. The last backup place, or the history's last copy, removed, or its lock made shorter | A module's update that lets a kind be read with a lower permission: both permissions are asked for until 2K. A module that needs readable storage: that version waits, the one before goes on |
+| **6. Lowering a protection** | Two-step sign-in no longer required. A permission's level (0078 §10). Readable storage, optional or required (0081 §5). A shorter period for the church's records that exist. A hold's end without somebody who knows the matter. Safeguarding's rules (#202). A new recovery kit without the old one's code. The last backup place, or the last place for the history, removed, or a lock made shorter, each for what comes after. **Not possible at all:** an entry removed, changed or ended before its time | A module's update that lets a kind be read with a lower permission: both permissions are asked for until 2K. A module that needs readable storage: that version waits, the one before goes on |
 | **7. Destroying for good** | What a removed module left. A whole kind of record. A domain key. Going back to an earlier moment on an installation that still runs (0167 §11) | Many single deletions: counted when each becomes final. A period made shorter: 6 |
 
 - **Authority over the church** is the permissions that Core marks as such: whoever has one could give themselves, or somebody else, more
@@ -247,7 +247,8 @@ settings work all along. Where somebody else can confirm, no keyholder is asked.
 4. The yes is stored with its whole answer, so anybody can check it later, a restore too.
 5. With the second yes, one transaction locks the head of the list and the target, does all of 3 again for **both**, brings the entry into
    every place (§5), carries the change out, writes the audit entries, and marks the id as used. If it fails before the last place has the
-   entry, nothing has changed. If it fails after, it is carried out again until it is done.
+   entry, nothing has changed. If it fails after, it is carried out again until it is done. What takes authority away goes the other way round:
+   here first (§5).
 
 - **An administrator's request** carries no yes. **A keyholder's own** is made on the keyholders' page and is the first one.
 - A synced passkey has no counter that means anything. One that goes backwards is recorded and stops nothing.
@@ -284,15 +285,23 @@ managers](https://developers.google.com/identity/passkeys/supported-environments
 - **Order of a change:** checked, written with the next number into every place that is set up, read back from each, and only then carried out in
   the database (§4, step 5). **It counts from the moment the last place has it.** If one place refuses the number, the change isn't carried
   out, and the process reads what stands there first. If the server dies in between, it goes on from what the places have.
-- **While one place can't be reached** nothing protected can change. It is taken out by an entry in all of them, itself included, and from then
-  on it shows nothing. If it is gone, more than half of the keyholders, and at least two, agree to go on without it. That counts after 30 days,
-  and only if it hasn't answered until then. Any keyholder can stop it until then. The request says what it means if the place is only out of
-  sight (0162 §10). More than half, because two such groups always share somebody: a second installation can go on only if that person says yes
-  twice. If it answers later, it gets the entry first.
-- **Somebody who gives up their own administration** needs nobody's yes (0162 §3), but it has the same order. So no end of an administrator can be
-  missing in a complete place.
-- **A key on hold** has the same order, too. It is reported as on hold only once every place has it. Until then the page says "not on hold yet", and
-  nothing protected is carried out for anybody. So a hold that took effect is always in the copy, also when the server dies a second later.
+- **While one place can't be reached** nothing protected changes, except to take authority away (below). A place is taken out by an entry in
+  all of them, itself included, and from then on it shows nothing. If it is gone, more than half of the keyholders, and at least two, agree to
+  go on without it. That counts after 30 days, and only if it hasn't answered until then. Any keyholder can stop it until then. The request
+  says what it means if the place is only out of sight (0162 §10). More than half, because two such groups always share somebody: a second
+  installation can go on only if that person says yes twice. If it answers later, it gets the entry first.
+- **What takes authority away has another order:** an administrator's end or pause, a key on hold, the key of a keyholder who is being
+  replaced, and giving up one's own administration, which needs nobody's yes (0162 §3).
+  1. **In effect here:** one transaction in the database, with the yeses where any are needed. From its commit on, the person or the key is
+     refused in every check, open sessions and open requests included.
+  2. It gets the next number and goes into every place, before anything else does. It is tried again until it is there.
+  3. **Safe for a restore,** and done, once it was read back from every place. Until then the page says "in effect here, not safe for a restore
+     yet: the storage hasn't answered since 14:03", and nothing that gives, lowers or destroys is carried out for anybody. More can be taken
+     away, here and wherever §6 says that nothing protected changes.
+- A change whose number is already in a first place goes on before it: it was agreed before. A yes that isn't in any place yet no longer counts
+  once its key is on hold.
+- **If a newer generation has taken the places meanwhile,** the old installation can't bring its ends there. It shows them as in effect here
+  only, and says that they have to be asked for again in the new one.
 - After each change of the list every keyholder gets it by mail, with its signatures.
 
 **The state** (0162 §7) is worked out each time, from what is proved:
@@ -322,12 +331,17 @@ check-in is a signature over "check-in", never over a change, so it can't be mis
   time counts only when something outside the server confirms it, as in 0155 §11.
 
 **The proof needs no moment at which the old server stopped.** That can't be known: the newest record that survived only shows that it still
-ran then, and what whoever restores says shows nothing. The old installation can't have done anything later than now. If it took effect, a
-removal or a hold had to be in this place too, or the place had to be taken out, and that takes 30 days in which it doesn't answer.
-Those days stand in for nobody's yes. They only make sure that an older place can't be taken for a complete one.
+ran then, and what whoever restores says shows nothing. The old installation can't have done anything later than now. If it was done, a removal
+or a hold had to be in this place too, or the place had to be taken out, and that takes 30 days in which it doesn't answer. Those days stand in
+for nobody's yes. They only make sure that an older place can't be taken for a complete one.
 
-**What can be lost** is a request for a hold that was never confirmed. Whoever asked was told that the key isn't on hold. After a restore
-everybody on the list is told at once, and can ask again. One key alone agrees to nothing.
+**What can be missing** is an end that was in effect on the lost server and not safe for a restore yet. The page said so to whoever asked for
+it. The restored one can't know of it, so it says from when on something can be missing: the place's last sign of life.
+
+- **Everybody on the list is told at once and asked.** An end is asked for again in the usual way. One key alone agrees to nothing.
+- **An administrator's authority over the church rests** until two keyholders who count confirm them by name, once. Everyday work goes on.
+- **Unless it is shown that nothing is missing.** 0177 says how, for every kind of withdrawal. What its recorder in the building or the old
+  server's disk shows is taken over, because it only takes away. Neither ever shows who is a keyholder.
 
 ### Taking over
 
@@ -382,8 +396,13 @@ test fails for one that isn't.
    - the present time can't be confirmed, or the server's clock was set back: nobody counts;
    - a place goes silent, the keyholders agree to go on without it, and somebody is replaced: refused until 30 days are over, also when the
      clock is moved;
-   - **a hold confirmed one second before the server stops:** that person doesn't count, with the key and the page in their hand. A hold asked
-     for while a place can't be reached: shown as not on hold, and no protected change goes through for anybody until it is;
+   - **a hold that was safe for a restore one second before the server stops:** that person doesn't count, with the key and the page in their
+     hand;
+   - **each kind of end while a place can't be reached:** refused here from its commit on, in open sessions too, and shown as not safe for a
+     restore. Nothing that gives, lowers or destroys goes through for anybody, and a second end does. The place answers again: the ends are the
+     first thing in it, in their order. The server is lost before that: the restored one names the time, asks everybody on the list, and the
+     administrators' authority rests until two keyholders confirm them. With the recorder of 0177 at hand the end is in effect again without a
+     question;
    - **taking over in the middle of a change:** the old installation is stopped, and continued, at each step: before its first place, between two
      places, after the last one and before the database, after the database, while a restore takes over between any two of these. Each time
      the change is in the new generation, or it takes effect nowhere, and the old one carries out nothing afterwards. The same with a key

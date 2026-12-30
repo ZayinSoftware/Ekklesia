@@ -10,7 +10,9 @@
   - **06:45:** the answers to these four are approved (§3, §3a, §3b, §4 to §6). A new installation after the keyholders are lost gets around
     no permission, shows nobody what they couldn't see before, and loses no history without saying so (§6a).
   - **20:50:** where a place for the history is gone for good, more than half of the keyholders may go on without it, with the limit that §10
-    names.
+    names;
+  - **20:54,** in the review of 0157: what is taken away takes effect on the server at once, Ekklesia never says that a restore would keep it
+    when that isn't sure (§10), and nobody, a keyholder neither, removes or rewrites the history (§2).
 - Stricter since 06:45, on the independent review of the same day, so that 0154 §5 and 0160 §4 hold as they were accepted: a sign-in that
   somebody else changed (§3c), and who counts after a restore (§10)
 - Design companion: [0162-governance-protects-the-church-design.md](0162-governance-protects-the-church-design.md) (the authorization
@@ -77,13 +79,16 @@ Seven things are protected. The matrix in the companion names each way to them.
 5. **The rules of governance.** A church can make the limits in 7 stricter. Setting them back takes two keyholders, and nobody can loosen
    them further.
 6. **What protects people and the system, when it is lowered:** two-step sign-in no longer required, a permission's level, information that
-   would be stored readable (0081 §5), a shorter period for records that exist already, the end of a legal hold without a second person who
-   knows the matter, a new recovery kit made without the old one, the end of backups or of the history's copy.
+   would be stored readable (0081 §5), a shorter period for the church's records that exist already, the end of a legal hold without a second
+   person who knows the matter, a new recovery kit made without the old one, the end of backups, or of a place that the history is copied to.
 7. **Destroying for good beyond the ordinary:** a module's data, a whole kind of record, more people's information than §3b allows, and
    going back to an earlier moment on an installation that still runs.
 
 - **It counts what a change does, not where it is made.** A role's edit, an import, a restore, a command at the terminal or a module's
   update that has one of these effects is the same as making it directly.
+- **The history is beyond everybody, keyholders too.** No number of them can remove an entry, change it, or end it before its time, and none of
+  the seven is a way to it. About a place they decide only for what comes after: what is there stays, under the lock it has. Without any place
+  nothing about people opens after 72 hours (0155 §11).
 - **Making something safer is always ordinary.** So is stopping something that isn't finished yet.
 - **The list is closed.** A new entry needs a decision like this one. A module can't add its own work to it.
 
@@ -111,10 +116,10 @@ With the permission for it, and nothing else:
 - **Contact details of adults (email, phone, home address) are `personal`, not `sensitive`.** 0078 §1 gave them as an example of
   `sensitive`; 0081 §1 and 0154 §5 have them as `personal`. That contradiction ends here. They stay encrypted and recorded. What says more
   about somebody than how to reach them, such as a number left for a recovery group, stays `sensitive` (0156).
-- **The other class shortens no history.** Entries about contact details stay for **10 years**, as they would have as `sensitive`. The class
-  says how something is protected and who may see it. How long its history stays is a decision of its own, and only the maintainer makes it.
-  The same holds whenever a class is lowered, or values move to another kind. An entry that names several kinds stays for the longest of
-  their periods.
+- **The other class shortens no history.** Entries about contact details stay **as long as those about `sensitive` information** (0155 §10), as
+  they would have. The class says how something is protected and who may see it. How long its history stays is a decision of its own, and only
+  the maintainer makes it. The same holds whenever a class is lowered, or values move to another kind. An entry that names several kinds stays
+  for the longest of their periods.
 - **Nor does it open the history wider.** Administrators who read the audit see entries about contact details redacted, as 0080 §9 has it
   for `sensitive` ones.
 
@@ -360,8 +365,8 @@ Settings → Keyholders, the Overview and Doctor show one of three states. It sa
 
 - **Restoring after a disaster needs no keyholder.** It needs the kit, as today.
 - **A restored backup never brings back an authority that ended.** What two keyholders decided is numbered, signed, and in the copy off the
-  server before it counts as done (0155 §11). Before anybody can sign in, Ekklesia applies again what the backup doesn't know:
-  administrators and keyholders who ended, keys and pages that were replaced, marks, the name, lowered or raised protections, and what was
+  server before it counts as done (0155 §11). Before anybody can sign in, Ekklesia applies again what the backup doesn't know: administrators
+  and keyholders who ended, sign-ins, keys and pages that were replaced, marks, the name, lowered or raised protections, and what was
   destroyed. No new yes is needed for that.
 - **The history only grows.** What came after the backup is added from the copy. It isn't replaced by the older one.
 - **Who counts as a keyholder has to be shown, both ways** (0160 §4): that they were one, and that nothing has ended it since. Only a place
@@ -369,15 +374,26 @@ Settings → Keyholders, the Overview and Doctor show one of three states. It sa
   - its history is whole, and fits every other place, every anchor and every signed list that is known;
   - its last sign of life is **less than 30 days old when the restore takes it over,** by a time that something outside the server confirms
     (0155 §11).
-- **Why that proves it.** A change of §2, a key put on hold, and somebody's giving up their own administration count only once they are in
-  every place that is set up, read back. While one can't be reached, nothing of that kind takes effect. A place is taken out by an entry in the
-  place itself. If it is gone, more than half of the keyholders agree to go on without it (with three that is two, and never fewer than two),
-  and that counts after 30 days. So whatever ended somebody is in the place, or it never took effect. When the old server stopped doesn't
-  matter, and nobody's word for it counts.
+- **What gives authority, lowers a protection or destroys counts only once it is in every place that is set up,** read back. While one can't be
+  reached, nothing of that kind happens.
+- **What takes authority away is *in effect here* at once:** an administrator's end or pause, a key on hold, the key of a keyholder who is
+  being replaced, and giving up one's own administration. From that second nobody can do anything with it on this server, whether a place can
+  be reached or not. **It is done only when it is *safe for a restore*,** which is when every place has it. Until then the page says that it
+  isn't yet, and why, and nothing else of §2 is carried out, except to take more away. That exception holds wherever this section says that
+  nothing protected changes.
+- **Why that proves it.** Whatever was reported as done is in the place. When the old server stopped doesn't matter, and nobody's word for it
+  counts.
+- **What can be missing** is an end that was in effect here and not safe for a restore when the server was lost. Whoever asked for it was told
+  so. After the restore everybody on the list is told from when on something can be missing, and is asked. One key alone agrees to nothing. An
+  administrator's authority over the church rests until two keyholders who count confirm them by name, unless it is shown that nothing is
+  missing. 0177 says for every kind of withdrawal how that is shown, an administrator's own new password among them.
+- **A place is taken out** by an entry in the place itself. If it is gone, more than half of the keyholders agree to go on without it (with
+  three that is two, and never fewer than two), and that counts after 30 days.
 - **Only one installation can go on from there, as long as the places can be reached.** A restore takes over by writing the next number into
   each place, and a place gives each number once. What the old installation had brought into every place before that is included. What it
-  hadn't can't take effect any more. If two restores begin at once, the one that comes second stops. **Until a restore has every place that is
-  set up, nothing protected changes in it.** A trial of a restore only reads. It takes nothing over, and nobody counts in it.
+  hadn't can't take effect any more, except what takes authority away, and that in the old one only. If two restores begin at once, the one
+  that comes second stops. **Until a restore has every place that is set up, nothing protected changes in it.** A trial of a restore only
+  reads. It takes nothing over, and nobody counts in it.
 - **A place that is gone for good is the one exception** *(decided by the maintainer, 2026-12-30, 20:50 UTC)*, for a restore and for a server
   that runs on after its storage broke. More than half of the keyholders agree to go on without it, as above. Everyone on the list is told, and
   any one of them can stop it during the 30 days. **Its limit, said plainly:** if the place isn't gone but only out of sight, somebody could
@@ -428,8 +444,8 @@ and §3c hold as soon as they are built,** with keyholders or without.
 | 0154 §5 | An administrator alone can't change the sign-in of anyone who may agree | They can, so that nobody stays locked out, and then the Account can neither open, give nor agree until it is shown to be the same person (§3c). For administrators and protected accounts two keyholders |
 | 0078 §10 | A custodian agrees to lower a permission's level | Two keyholders, besides the custodian where there is one |
 | 0078 §1, §11 | Contact details are an example of `sensitive` | `personal`, for adults (§3). It changes nothing about how long entries are kept |
-| 0155 §10 | One period for each class | Entries that name contact details: 10 years. The rest of `personal` stays at 3 |
-| 0156 §1 | An entry's period follows from the kind's class | A kind may say that its entries stay for 10 years. Core refuses less than its class has, and an update can't lower it |
+| 0155 §10 | One period for each class | Entries that name contact details stay as long as those about `sensitive` information. The rest of `personal` stays as it is |
+| 0156 §1 | An entry's period follows from the kind's class | A kind may say that its entries stay as long as those about `sensitive` information. Core refuses less than its class has, and an update can't lower it |
 | 0080 §9 | Entries about `personal` information are shown in full to whoever reads the audit | Those about contact details stay redacted |
 | 0081 §5 | One administrator allows information to be stored readable | Two keyholders |
 | 0081 §8 | Where there is one administrator, a legal hold ends after 72 hours. Periods are one administrator's | Two keyholders instead of the 72 hours, and for shortening what exists. A module's data, and more people than §3b allows: two keyholders |
@@ -451,7 +467,7 @@ only.
   reads their addresses, which are encrypted. Keyholders get to open nobody's information.
 - **Where the entry is made:** in the audit, for each request, yes, no and carried-out change. Openings are recorded as 0155 has it.
 - **When it ends:** a former keyholder's address with their role. What they agreed to stays with its signatures, because a restore needs it.
-  Entries about contact details end after 10 years, as before this decision, and the other periods are 0155's.
+  Entries about contact details stay as long as those about `sensitive` information, as before this decision. The periods are 0155's.
 
 ## Consequences
 
@@ -471,6 +487,8 @@ only.
     installation (§6a). 0155 §11 only says that access waits until it is confirmed anew. That nobody can be named for it in the restored
     installation is this decision's own choice. A place for the history beside each backup prevents it (§10), and the page says all this before
     keyholders are named.
+    **Whether that stays so is open:** the maintainer decides it with 0157, together with whether a place outside the building becomes a condition
+    before real people's information.
   - After a place was given up as gone, two installations could go on side by side, if somebody hid the place and a keyholder agreed twice (§10).
     The strict way would be never to go on without it. Then one broken storage would end every protected change for good.
   - Whoever confirms somebody can be deceived about who they are. The person is told, and it is in the history who confirmed them and how.
