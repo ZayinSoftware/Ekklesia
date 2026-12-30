@@ -1,6 +1,9 @@
 # 0076: Roles, scoped grants, and one effective-authorization decision
 
 - Status: Accepted
+- Amended by [0162](0162-governance-protects-the-church.md) (2026-12-30), once it is built, §6: authority over the church is given and ended by two
+  keyholders, never through a role alone. And whoever gives a permission needs the right to give exactly that, named by an
+  administrator, instead of holding it.
 - Date: 2026-11-08
 - Extends: [0013](0013-core-authorization-and-owner-bootstrap.md),
   [0014](0014-module-permission-declarations-and-platform-registry.md),

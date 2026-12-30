@@ -1,0 +1,371 @@
+# Governance protects the church, and never its everyday work: the design
+
+- Status: accepted with [ADR 0162](0162-governance-protects-the-church.md), which holds the decisions. This page shows how they are carried
+  out. Not built.
+- A number like 0154 is an ADR in [this folder](README.md). 0157, 0163, 0164, 0168 and 0169 are reserved and being written, so what is said
+  about them here follows their text once it is accepted.
+- For: tasks 25, 26, 26a, 26b, 26c, 27a and 27b
+
+## 1. The authorization matrix
+
+**P** = the permission alone. **G** = the right to give it (0162 §3a). **P+** = the permission, and the sign-in asked for again (0165).
+**2K** = two keyholders. **Other** = somebody independent, once (0154 §5). Before keyholders are named, 2K is what the earlier decision
+says.
+
+### People and ministry: always P
+
+| Operation | | What protects it |
+| --- | --- | --- |
+| See or change a phone number, email, home address, household | P | Encrypted, recorded, with the person's own history (0155). Entries about contact details: 10 years, redacted for whoever reads the audit |
+| Open `sensitive` information with a standing permission | P | The same, and a permission of its own for it (0078) |
+| Contact people for the church | P | Recorded where it discloses something |
+| Rosters, announcements, calendar, displays, Signage | P | |
+| Minors who serve, on the roster | P | 0169's own limits. Never keyholders |
+| Give an ordinary permission to somebody else, or take it away | G | One person, one step. Holding the permission alone isn't enough, and isn't needed |
+| Give a `sensitive` permission to somebody else | G and P | 0078 §2: both |
+| Give somebody the right to give | Administrator | It names what and where, and can't be passed on |
+| Get a permission to people's information **oneself** | Other | Once. Then standing, without an end. `safeguarding` keeps 0078 §6 |
+| Make an account, make it inactive or active | P | Above 10 in 24 hours keyholders and administrators are told |
+| Remove an ordinary account's second step | P | 0131 §8 |
+| Delete a person or a record, merge duplicates | P | 30 days to bring it back (0081 §8). Final within 0162 §3b's limits |
+| A person's own request to be erased | P | Never counted, never waits. Each says how the person was recognised. More than the limit: keyholders are told |
+| The end of a period, routine replacement of keys, drafts | P | |
+
+### Running the system
+
+| Operation | | |
+| --- | --- | --- |
+| Logo, colours, navigation, an addition to the mail's sender name | P | |
+| Mail server | P+ | 0165 |
+| A public address, added for the first time or opened again | P+ | 0161: nobody can waive its conditions, keyholders neither. It lowers no safeguard, because it opens only where all of them are met |
+| Installing, updating and removing modules and the platform | 0163 | Removing keeps the data, so it is never 2K by itself |
+| Adding a backup place, or a second copy of the history | P+ | Makes it safer |
+| Restoring after a disaster | The kit | §6 |
+| Raising a protection, closing an address, placing a hold, a longer period | P | Making it safer never waits |
+
+### Governance
+
+| Protected | Direct ways | Indirect ways, the same rule |
+| --- | --- | --- |
+| **1. The church's name** | Settings → Branding | A different sender's name in mail. An import or restore that carries another name. The terminal |
+| **2. Authority over the church** | Assigning or ending Administrator. Pausing one. Handing over. Bringing back | A role edited, unarchived or imported so that it yields it. A direct grant. An expiry made longer. A wider scope. An invitation with such a role. A template or module update that adds it. A new password, address or second step for another administrator |
+| **3. Keyholders** | Naming, replacing, a new key, a new page | None: only the process writes them, and none of its operations takes a list from outside |
+| **4. Protected accounts** | The mark. Making inactive, deleting, a changed sign-in | Making inactive with many others. Deleting the person in People never deletes the Account (0074). Ending its administration: 2 |
+| **5. Governance's own rules** | Setting back a limit that the church had made stricter. "Security keys only" switched off | A setting's import, or a restore. **Not changeable at all:** two people, 72 hours, 0162 §3b's limits upwards, what is protected |
+| **6. Lowering a protection** | Two-step sign-in no longer required. A permission's level (0078 §10). Readable storage, optional or required (0081 §5). A shorter period for what exists. A hold's end without somebody who knows the matter. Safeguarding's rules (#202). A new recovery kit without the old one's code. The last backup place, or the history's last copy, removed, or its lock made shorter | A module's update that lets a kind be read with a lower permission: both permissions are asked for until 2K. A module that needs readable storage: that version waits, the one before goes on |
+| **7. Destroying for good** | What a removed module left. A whole kind of record. A domain key. Going back to an earlier moment on an installation that still runs (0167 §11) | Many single deletions: counted when each becomes final. A period made shorter: 6 |
+
+- **Authority over the church** is the permissions that Core marks as such: whoever has one could give themselves, or somebody else, more
+  than an ordinary permission lets them. Today these are 0076's `core.authorization.*` for the whole church, 0077's module access, and
+  0081's three `core.data.*`. Handing on permissions inside one ministry isn't. An **Operations administrator** (0077) has none of them, and
+  stays ordinary.
+- **Many people at once:** 0162 §3b. How it is counted: §1a.
+- **No other operation may be added** without a decision that amends 0162. That keeps governance from growing into everyday work.
+- **Every route that changes something is on Core's list** (0165 §1): ordinary, ordinary with the sign-in, or protected, and why. A new one
+  without an entry fails a test. A second test calls every ordinary one with keyholders named and expects that nothing waits.
+
+## 1a. Counting deletions
+
+**Two windows, both rolling, both for the whole church.** `size` = people in the records for 90 days or longer, who aren't scheduled for
+deletion.
+
+```text
+month = min(25,  max(3, floor(size * 0.05)))     final deletions in the last 30 days
+year  = min(100, max(5, floor(size * 0.10)))     final deletions in the last 365 days
+```
+
+| People | 30 days | 12 months | The first proposal (25, or 5 in 100 if that is more) |
+| --- | --- | --- | --- |
+| 40 | 3 | 5 | 25: more than half the church |
+| 70 | 3 | 7 | 25: more than a third |
+| 200 | 10 | 20 | 25 |
+| 500 | 25 | 50 | 25, every month again: 300 a year |
+| 1,000 | 25 | 100 | 50, every month again |
+| 5,000 | 25 | 100 | 250, every month again |
+
+- **Why two windows.** With one of 30 days, 3 a month are 36 a year, half of a church of 70. With the second it is 7.
+- **Why a lowest number.** 5 in 100 of 40 people are 2. Then a couple who moved away would already need keyholders.
+- **Why a highest number.** In a large church one keyholders' yes for a whole clean-up costs little. Without it 250 people could go in an
+  afternoon.
+- **Where it is counted.** Core has one table of final deletions, with a person's reference, the day, and why. The step that ends "scheduled
+  for deletion" locks it, counts both windows, and goes on, or leaves the deletion where it is. Each module's deletion, a merge's loser, an
+  import and an emptied kind go through this one step. It writes the row in the deletion's own transaction (0083 §1). A person who is in it
+  already for this window isn't counted again.
+- **The order** is the one in which they were deleted. What doesn't fit waits, and is looked at again each night.
+- **A yes** covers a fixed list with its digest. A deletion that comes later isn't on it. After a no the list stays as it is, and can be
+  brought back or asked for again.
+- **What the copy off the server holds** (§5) includes the count, so a restore or a move doesn't empty it. The rows end after 365 days.
+- **A person's own request** has a kind of its own, with how the person was recognised (0157). It isn't in the count. Nobody can relabel a
+  deletion as one. Whose record is waiting can still ask: a new request, which goes ahead at once, and the history shows both.
+- **An import that is taken back:** only people whom that import made, whom nobody has changed or used since. Whoever was there before isn't
+  touched by taking it back.
+- **Accounts** are counted by themselves in the same way, against the number of Accounts.
+- **What it can't do:** stop a module's own code from removing rows in its own tables (0153). The module kit's test refuses a module that
+  does, and the nightly comparison of Core's references with the module's rows shows it.
+
+**Tests:** each of these reaches the limit and then waits, alone and mixed with the others: one administrator, two, a member of staff; two
+modules; an import that leaves people out; one that empties fields; merges of people who differ; the API and the terminal; 3 a month for a
+year; people added first, 89 and 91 days before; a restore and a move in between. And each of these never waits: one person's deletion at
+the click; a person's own request, also with the limit used up, and also for a record that is already waiting; the end of a period; an
+import taken back.
+
+## 1b. The right to give
+
+- **Stored** as a row of its own: who, which permissions or roles in the version they had, which place, until when, from whom. It is never
+  read off what somebody holds.
+- **Given and taken** through 0076's administration service, by an administrator. A right to give doesn't include giving that right.
+- **What `core.authorization.roles.assign` and `grants.manage` mean from here** (0076 §6, 0091, 0095): held without limits they are
+  authority over the church (above), and only administrators have that. Everybody else has rows of this kind, for one ministry or for the
+  whole church, and nothing beyond what the rows name.
+- **What stays from 0076 §6:** the place has to cover the target, nothing is given for longer than the right lasts, and revoking never needs
+  holding.
+- **The comparison** (0154 §5) looks at two sets for the one who makes a change: what they can open, and what they can give. It runs in the
+  change's transaction, for roles, assignments, grants, invitations, imports, restores and updates.
+- **"Owes the right":** the chain from the row back to who gave it. If the one who asks is anywhere in it, that yes doesn't count.
+
+**Tests:** somebody who only opens can't give, agree or make a rule that gives; somebody who only gives can't open; giving to oneself by
+each way of 0154 §5's table; a right to give that grows because a role grew, or because a permission brings another; a helper made for it;
+the 72 hours of 0154 §5 where somebody is there who may no longer agree; two who give each other the right; the same through the API, the
+terminal and an import. And: a ministry leader adds and removes a volunteer in one step, with keyholders named and none of them asked.
+
+## 2. Threats, and what stops each
+
+| Threat | What stops it | What is left |
+| --- | --- | --- |
+| An administrator's Account is taken over | It can ask, never agree. It has no way to anything of §1's last table alone | Everyday work: screens, ordinary accounts. Two keyholders pause it |
+| An administrator turns hostile | The same | What they already know, and what they may open |
+| The API is taken over | Its login can't write what is protected. A request it makes up is shown to a person as it is, and needs their key | It holds the keys that open information (0168), so it can read, and it can refuse to work. It can't show a yes for what it did |
+| A module's code, in the API's process or the Dashboard's page | As the API. A yes from the Dashboard's origin is refused | The same |
+| Somebody calls the process directly | It believes nothing it is told. Each change starts from its own read of the database, and needs a yes for exactly that | |
+| A yes forged, used again, or used for something else | A key on the current list, a digest of the change, an id used once | |
+| Two changes at once | The head of the list is locked for each. The second finds another number and is refused | It is asked again |
+| Destroying in small steps, by several people or in several ways | One count for the church, in two windows (§1a) | The limits themselves |
+| Taking keyholders away until nobody can agree | Never fewer than two. Never by one person | |
+| Somebody spreads access on | Opening never includes giving (§1b) | What the ones with the right to give decide |
+| A thief with a page | A second person's yes, 72 hours, everybody told | |
+| Whoever restores an old backup | §6 | |
+| Tired keyholders who agree without reading | Few requests: §1. Each says in words what changes | |
+| Losing the keyholders on purpose, to begin again in a new installation | 0162 §6a: no permission, no information and no history come over by themselves, and the new one needs two keyholders before anything about people | What somebody may export anyway |
+| Whoever controls the server | Nothing in the product. What was signed and copied stays | Everything. Said in the guide |
+
+## 3. The process
+
+- **Name and place:** `governance`, a container of its own from Ekklesia's image, with its own entry point, no module storage, no Docker
+  socket, no encryption keys except the one for its own columns, and a read-only root.
+- **Database login** `ekklesia_governance`, made like 0084's others.
+
+| Table or column | API's login | Governance's login |
+| --- | --- | --- |
+| Keyholders, keys, the list, yeses, carried-out changes | Read, without email addresses | Read and write |
+| Requests | Add, withdraw its own | Read and write |
+| The church's name | Read | Read and write |
+| **Authority over the church:** one row for each person | Read | Read and write |
+| Whether an account is active, paused or protected | Read | Read and write |
+| The settings of §1's number 6, and the yes for destroying | Read. May only make them stricter, through a function | Read and write |
+| Audit | Adds entries | Adds entries |
+
+- **Authority is a row, not a sum.** The evaluator gives a permission that is marked as authority only to somebody with that row. A role
+  that contains one yields nothing without it. So the indirect ways of number 2 don't have to be found one by one.
+- **Ordinary status changes** go through the same process without a yes. It refuses those for administrators and protected accounts.
+- **What the API must do by itself,** destroying for example, asks for the carried-out change's row with its yeses, **twice**:
+  1. **before the deletion's transaction** (0083 §1), when "scheduled for deletion" ends. Without the row the records stay as they are and
+     can be brought back. This is the check that matters for people: once that transaction has committed the records are gone, and a key
+     that still exists only helps a backup;
+  2. **when the destruction is decided** (0168 §3), beside the holds. So a way that missed the first check still doesn't destroy a key.
+
+  A taken-over API can skip both. Then no such row exists, and the verifier says so.
+- **Its page** is a small one without the shell: own HTML and script, a strict content policy, no third party, can't be framed. It looks
+  like the rest. The name and logo come from the branding as data.
+- **How it is reached from inside:** at a name of its own under the inside address where there is a certificate for it, otherwise at a port
+  of its own.
+- **From outside:** by a second public name, behind 0161's gate and with the same permit. 0161 has one public name today and doesn't cover a
+  port of its own, so this is an amendment, with a part of its own in §9. **Until that is built the page is reached from inside only.**
+  - **It stands beside the Dashboard's name, never below it:** `keyholders.example.org` next to `ekklesia.example.org`. Cloudflare's
+    included certificate covers a domain and the names [one level below
+    it](https://developers.cloudflare.com/ssl/edge-certificates/universal-ssl/limitations/), so `keyholders.ekklesia.example.org` would need
+    a paid one. No church has to buy that.
+  - The owner sees and confirms the exact name before it opens (0104 §6). **It is chosen for good:** once a key was made for it, another
+    name means new keys for everybody.
+  - **The keys belong to this full name, not to the church's domain** (the WebAuthn RP ID). Otherwise the church's website, or the
+    Dashboard, could ask for the same key.
+- **What it answers without a sign-in** is a reviewed list like 0161 §7's, of its own, because the page isn't the API: its own files, the
+  church's name and logo, and a request that somebody with a link opens. Each has a limit for one network and one for all together. It never
+  says who the keyholders are, or whether a request is open, before a key was used.
+- **While the public address is closed** (after a restore, when a condition isn't met): keyholders agree at the church, with their key for
+  the inside address or the page. The mails say which of the two works now.
+
+## 4. How a yes is made
+
+1. The process writes the change down in one canonical form:
+
+   ```text
+   { v: 1, installation, operation, id, about, from, to, listNumber, targetVersion, asks, ends }
+   ```
+
+2. Its SHA-256 is the WebAuthn challenge. The page shows the same fields in words, which the process makes.
+3. The answer is accepted when all of it holds:
+   - the key belongs to a keyholder on the list `listNumber`, not on hold, who doesn't gain by it and isn't linked to who does;
+   - `type` is `webauthn.get`, the origin is exactly the page's own, the hash of its full name (the RP ID) matches;
+   - the person was verified (`UV`), not only present;
+   - the signature is right, and the challenge is this change's digest, made again from the database;
+   - `ends` isn't over.
+4. The yes is stored with its whole answer, so anybody can check it later, a restore too.
+5. With the second yes, one transaction locks the head of the list and the target, does all of 3 again for **both**, carries the change out,
+   writes the audit entries, and marks the id as used. Any failure undoes all of it.
+
+- **An administrator's request** carries no yes. **A keyholder's own** is made on the keyholders' page and is the first one.
+- A synced passkey has no counter that means anything. One that goes backwards is recorded and stops nothing.
+- Attestation isn't asked for: it names the maker of a device and proves nothing about a person.
+- **The page's code:** 32 characters without 0, 1, I and O, 160 bits. HKDF-SHA-256, with the installation's id and the page's number, makes
+  an Ed25519 key in the browser. The server knows the public half only. It signs for one operation, "a new key for this keyholder", which
+  confirming oneself after a restore is as well.
+
+**Tried on 2026-12-30,** in Chromium with a virtual authenticator:
+
+| Tried | Result |
+| --- | --- |
+| A yes on the page's own origin | Signature, origin, verification and digest are right |
+| The same yes for another person's name | Refused: another digest |
+| A yes that a page on the Dashboard's origin asked for, same host name | The signature is right, the origin isn't. Refused |
+| A page's code signs | Right for its operation, refused for another |
+| The address changed | The browser refuses the passkey. The page's code works |
+
+Not tried: Safari, Firefox, a real iPhone or Android phone, a real security key. That comes first in 26b. Without a cloud: Apple keeps
+passkeys on the device and syncs them [if the Passwords app
+does](https://support.apple.com/guide/platform-support/use-passkeys-in-iphone-and-ipad-sup742154734/web); that one can be made with iCloud
+turned off is to be tried on a real iPhone. On Android 14 and later [other password
+managers](https://developers.google.com/identity/passkeys/supported-environments) can keep them too.
+
+## 5. The list, and the state of the keyholders
+
+- Numbered from 1. Each entry: number, the digest of the one before, who is on it with which public keys, and the yeses that made it. Number
+  1 has a yes from everybody on it. **Checking it** needs nothing but the list itself.
+- **What two keyholders decided** is an entry of the same kind: the change, its digest, its yeses.
+- **Order of a change:** checked and prepared, written to the copy off the server and read back (0155 §11), then it counts. While copying is
+  interrupted nothing protected can change. If the server dies in between, the copy has a "prepared" entry: after the restore it counts when
+  its yeses are right.
+- **On hold** holds at once, on this server only, and is shown as "not yet copied" until it is.
+- After each change of the list every keyholder gets it by mail, with its signatures.
+
+**The state** (0162 §7) is worked out each time, from what is proved:
+
+| Counts as somebody who can agree | Doesn't |
+| --- | --- |
+| On the list, not on hold, a key for the inside address, used within 12 months. A missing key for an open public address is *Needs attention* | Never used since it was made, older than 12 months, only a page |
+
+*Ready:* three or more who count. *Needs attention:* two who count, or something from 0162 §7's second row. *Not ready:* fewer than two. A
+check-in is a signature over "check-in", never over a change, so it can't be mistaken for a yes.
+
+## 6. After a restore
+
+| What is known | Who counts |
+| --- | --- |
+| The copy's newest list is right | Everybody on it, whatever the backup says |
+| Two copies contradict each other | Who is on the last list on which they agree, and whom no later entry of any copy ends. Two of them say which is right |
+| No copy can be read | Nobody yet. **All** on the restored list confirm, each with a key or page, and 72 hours |
+| No copy, and somebody shows a newer list from their mail that is right | The newer one takes its place, and all on it confirm |
+| No copy, and not all can confirm | Nobody. Temporary administration only |
+
+**Applied again before anybody can sign in,** from the copy, in its order: ended and new administrators, keyholders, keys and pages; the
+rights to give; the count of deletions; marks and pauses; the name; the seven things' settings; destroyed keys; ended accounts and sign-ins
+of administrators and protected accounts. Each table that holds one of these is on 0167 §11's list, and a test fails for one that isn't.
+**Without a copy** an administrator from the backup starts without authority over the church, and does everyday work, until the keyholders
+count again and two of them confirm the administrators.
+
+**The recovery tests of task 21a,** each run after a restore, each with one person who counts and one who doesn't, expecting "not two":
+
+1. somebody removed after the last anchor, in every copy;
+2. the same, in only one of two copies that contradict each other;
+3. somebody replaced, and somebody put on hold, in the same two ways;
+4. somebody whose removal may be among the lost entries: no copy can be read;
+5. somebody whom only a disputed part names;
+6. a page or key that was replaced after the backup was made;
+7. **an administrator who was ended after the backup:** no authority, with and without a copy;
+8. **a name, a mark and a raised protection from after the backup:** as they were last, not as in the backup;
+9. **the history after the backup:** still there, and longer than before, never shorter;
+10. temporary administration that tries to start the naming, to choose who takes part, and to add a keyholder who then agrees to its
+    permanence;
+11. a release that doesn't know keyholders, started on this database: refused.
+
+**A new installation** (0162 §6a). No tool for it is part of tasks 25 to 27. These tests belong to what exists, exports, imports and setup,
+and to any such tool later:
+
+1. fewer than two keyholders left: nobody can export, open or give more than the day before, neither an administrator nor the server's
+   operator with the kit, in the product;
+2. an export by somebody who may not open a kind of information, or part of a list: that part isn't in it, and what is in it is in the
+   history, person by person;
+3. brought into a new installation: nobody can open it by having brought it in, or by a permission given to oneself at setup;
+4. a file that names roles, permissions, rights to give, protected accounts or keyholders: refused, or those parts are ignored and named;
+5. a new installation without two keyholders: nothing about people comes in;
+6. a class, a level or a period lower than in the old one: refused;
+7. an old history with a gap, with a changed entry, or shorter than its last anchor: taken over with that finding named, never as whole;
+8. a person asks who opened their information: entries of the old and the new installation, or the gap, named;
+9. what a legal hold covers: goes along with its hold, or stays;
+10. `discard` on an old installation that had an Account: refused.
+
+## 7. Mail, and without it
+
+- Told by mail and on the page: a request, a yes, a no, an end, each wait's start and its last day, a recovery at the server, a changed
+  list, an overdue check-in.
+- Mails say what it is about, never why, and never hold a link that agrees to something. They say where to go.
+- **Without working mail** nothing is loosened. The one who agrees sees who couldn't be told, and is asked to call them.
+- A new administrator's link goes by mail, or as a code to scan. It is good for one hour, for one use.
+
+## 8. The plan's fourteen questions
+
+| Question (D7) | Answer |
+| --- | --- |
+| 1. Threats and operations | §1 and §2 |
+| 2. What a keyholder is | A record of its own. A phone or a security key. Mail for telling them |
+| 3. Independent people, and the life of a key | 0162 §5 to §7 |
+| 4. The boundary | §3 and §4 |
+| 5. 0077 §6 | 0162 §5 and §9 |
+| 6. The last administrator, and enough keyholders | Two agree to the first. Never fewer than two of the second |
+| 7. Readiness | Two named, and not "Not ready", before real people's information. None for screens only |
+| 8. The name | Protected account. Information is never called "protected" in the interface |
+| 9. 0078's approvers and custodians | A keyholder is one of those who may agree to somebody's own access. Custodians stay what they are |
+| 10. Asking again | A key with user verification counts as it, for what it signs |
+| 11. Before activation | Reasons from a list |
+| 12. Without mail | §7 |
+| 13. Limits | 0162, Consequences |
+| 14. Development | Made-up keys, marked on every page, refused in production |
+
+## 9. Order of the work
+
+| Part | What | Release |
+| --- | --- | --- |
+| 25 | The host command with the kit's code, and its 24 hours. It asks "was a keyholder ever named?" and knows the answer "can't be shown" | 0.2.18 |
+| 26 | The last administrator | 0.2.18 |
+| 26b-1 | Tables, login, process, its page with nothing on it, the way to it. Real phones and a security key tried first | 0.2.19 |
+| 26b-1b | The second public name behind 0161's gate, its list and limits. It can come later than the rest: until then, from inside only | 0.2.19 or 0.2.20 |
+| 26b-2 | Naming, keys, pages, the list | 0.2.19 |
+| 26b-3 | Requests, yeses, carrying out. Authority as a row. The name | 0.2.19 |
+| 26b-4 | Protected accounts, and lowering a protection, on every way of §1 | 0.2.19 |
+| 26c-1 | Bringing back an administrator, and the pause | 0.2.20 |
+| 26c-2 | A lost phone, replacing, check-ins, the state, mails | 0.2.20 |
+| 26c-3 | Restores, with the copy off the server (0155 §11 is built in the same release) | 0.2.20 |
+| 26c-4 | Making accounts active and inactive in Settings | 0.2.20 |
+| 27a, 27b | The state as part of the readiness | 0.2.20, 0.2.21 |
+| 23, 24 | The right to give, as a row of its own, in place of "holds what one gives". So 0162 has to be accepted before these two are built | 0.2.17 |
+| 48a | Destroying what a module left, and the count of §1a (0157) | with 0157, before People is used for real |
+
+Until 26c-3 nothing two keyholders decided survives a restore, so until then only invented people may be in an installation. That is so
+anyway (0160 §2).
+
+**0.2.19 is the fullest release.** If it has to be split, 26b stays together (except 26b-1b) and something else moves.
+
+## 10. Left open, and decided with the part that builds it
+
+1. **An ordinary Account's second step** is removed by one administrator, who may also change the mail server that the reset goes through.
+   For somebody with a permission to people's information that is a way in. Asking keyholders would be wrong here. Proposed: the person is
+   told at once in every sign-in they still have, and an Account whose sign-in an administrator changed can't agree to that administrator's
+   own access for 30 days. Decided with 26b-4.
+2. **The limits of §1a** are reasoned, not measured. Another number is a decision that amends 0162.
+3. **"Who gives it can't owe their right to the one who asks"** (§1b). In a church with one administrator that leaves only keyholders for
+   the administrator's own access. Intended: 0154 §5 wants somebody independent.
+4. **All on the restored list** (§6) is strict: one who can't be found and whose page is gone blocks it, and a larger group makes that
+   likelier. Anything looser lets former keyholders in.
+5. **A port or a host name** for the page inside. A port needs no second certificate, and some guest networks block it.
+6. **Phones on an installation inside the church only** have to trust its certificate first (#428).
+7. **Going back to an earlier moment** (number 7) is here because it throws away what everybody did since. 0163 decides about the code that
+   comes back with it.

@@ -16,6 +16,8 @@
   - **Amended by [0160](0160-people-and-roster-come-first-on-the-way-to-0-3-0.md) (2026-12-28):**
     until ADR 0161 is built, setup doesn't offer *Anywhere* to a new installation (§6). One that is
     public already keeps its address until then (0160 §3).
+- §7 and §8 amended by [0162](0162-governance-protects-the-church.md) (2026-12-30), once it is built: a new recovery kit takes the old kit's code, or
+  two keyholders. An owner's password alone no longer makes one.
 - Date: 2026-12-25
 - **Amends:**
   - [0102](0102-stage-2-5a-installation-and-operational-setup.md) **§3** (a terminal or an answers

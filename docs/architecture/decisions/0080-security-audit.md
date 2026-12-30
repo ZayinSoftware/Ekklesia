@@ -1,6 +1,8 @@
 # 0080: One security audit: append-only, sealed into a verifiable chain, and honest about its limits
 
 - Status: Accepted
+- Amended by [0162](0162-governance-protects-the-church.md) (2026-12-30), once it is built: §3, new actions for governance. §9, entries about contact
+  details stay redacted for whoever reads the audit.
 - Amended by [0155](0155-every-opening-is-recorded-and-people-can-see-it.md) (2026-12-28), once it is built:
   §2, §4, §6, §8 and §9: entries about people, counts in place of what a link loses when its entry ends,
   periods that never reach back, and people who read the entries about themselves.

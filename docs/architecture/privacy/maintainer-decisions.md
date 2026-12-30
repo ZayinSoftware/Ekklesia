@@ -20,7 +20,7 @@ proposed here. **Later:** settled in the named design. **Open:** needs the maint
 | D1 | What is recorded? | **Resolved** | What is disclosed, not how it is stored. Lists, searches and pickers too, naming everyone in them. No watching of mouse or screen. 0155 §1 | The exact calls: with task 53 |
 | D2 | Who does a person see? | **Resolved**, subject to a lawyer | Name and role of that time. No church-wide switch to roles. A name can be left out for one person's safety. 0155 §5, §8, §9 | A lawyer's answer (5) |
 | D3 | People who have left | **Resolved**, subject to a lawyer | Still known until the entry ends, stored apart and encrypted. 0155 §5 | A lawyer's answer (7) |
-| D4 | How long? | **Resolved**, subject to a lawyer | 3 years, `sensitive` 10. No clearing, no choosing, nothing reaches back. Legal holds come first. 0155 §10 | A lawyer's answer (6). Safeguarding: no end until its design |
+| D4 | How long? | **Resolved**, subject to a lawyer | 3 years, `sensitive` 10. No clearing, no choosing, nothing reaches back. Legal holds come first. 0155 §10. *30 December:* 10 for contact details too, although they are ordinary information. A lower class never shortens a period (0162 §3) | A lawyer's answer (6). Safeguarding: no end until its design |
 | D5 | The copy off the server | **Resolved** | Yes, encrypted, where the server can't delete it, and tried **before** real information goes in. After 72 hours in which no place has everything, openings stop. Several places, by what each verifiably has. 0155 §11 | Later: [what may be opened for somebody's safety then](#still-for-the-maintainer) |
 | D6 | Restricting what is shown | **In principle** | An entry is never deleted or hidden by a label. Two people without a part in it, a ground, an end. 0155 §9 | Later: screens and first confirmation, with #202 |
 | D7 | Check-In without a connection | **In principle** | Yes, with the handing over and each opening recorded. 0155 §7 | Nothing opens on a tablet that can't record it, in an emergency either (21:40 UTC). Later: Check-In's design |
@@ -89,7 +89,7 @@ Nothing now. These come with their own designs:
 | What may be opened for somebody's safety after the limit without a copy? | Few named tasks, one person at a time, only by who may anyway, recorded, and looked at afterwards by somebody independent | Check-In, #202 |
 | Must a church name two people to oversee before it uses safeguarding modules, one of them from outside if need be? | Yes | #202 |
 | Do names in People have to be readable for searching? | No. Core searches encrypted names itself, and keeps them open in its memory meanwhile. That is an exception to 0081 §12, and accepting 0155 accepts it. Asked again only if it turns out too slow | People |
-| How is the first independent person named, and what if all are lost? | Never by one person alone in the product | Task 21a |
+| How is the first independent person named, and what if all are lost? | **Answered on 30 December** by [ADR 0162](../decisions/0162-governance-protects-the-church.md) §5, §6 and §6a: together, each confirming the others, and nobody gets around it when they are lost | Task 21a, done |
 
 ## What came with the maintainer's approval
 
