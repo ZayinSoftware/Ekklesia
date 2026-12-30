@@ -155,6 +155,21 @@ describe("an update of the platform", () => {
     expect(seen).toEqual(["away", "away"]);
   });
 
+  it("is told at once when a page's own request is the first to show it", async () => {
+    let headers: Record<string, string> = {};
+    const { ask, presence } = watched(() => new Response("", { headers, status: 503 }));
+    const told: boolean[] = [];
+    presence.subscribe(() => told.push(presence.updating()));
+    // The web server itself, before anything stands in the server's place.
+    await ask();
+    headers = { "ekklesia-updating": "1" };
+    await ask();
+    expect(told).toEqual([false, true]);
+    await ask();
+    await tries(2);
+    expect(told).toEqual([false, true]);
+  });
+
   it("makes a request that got no answer one that the server didn't answer, only once it is due", async () => {
     const { ask, presence } = watched(lost);
     await ask()?.catch(() => undefined);
