@@ -73,6 +73,12 @@ describe("a setting that saves by itself, when the server goes away", () => {
   /** …and right after the server said who is signed in. */
   let onWho: () => void;
   let field: AutosavedField<string | null>;
+  /** Until when the answer to a save is on its way. */
+  let slow: Promise<void> | undefined;
+  /** What the server doesn't take. */
+  let refused: string | undefined;
+  /** What the shell was given to show, page or no page. */
+  let adopted: (string | null)[];
 
   const gone = () => new Response("Bad gateway", { status: 502 });
   const send = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
@@ -86,11 +92,18 @@ describe("a setting that saves by itself, when the server goes away", () => {
       if (body.revision !== stored.revision) {
         return Response.json({ code: "INSTALLATION_CHANGED" }, { status: 409 });
       }
+      if (body.timeZone === refused) {
+        await slow;
+        return Response.json({ code: "INSTALLATION_TIME_ZONE_INVALID" }, { status: 400 });
+      }
       stored = { revision: stored.revision + 1, timeZone: body.timeZone };
+      const answer = Response.json(stored);
       if (answers === "keeps-it-and-goes") {
         answers = "gone";
         return gone();
       }
+      await slow;
+      return answer;
     } else if (pathname === ZONE) {
       reads += 1;
       const found = Response.json(stored);
@@ -109,7 +122,10 @@ describe("a setting that saves by itself, when the server goes away", () => {
     const [view, setView] = useState<TimeZoneSettings>({ revision: 1, timeZone: null });
     field = useAutosavedField<string | null, TimeZoneSettings>({
       action: "time-zone",
-      adopt: setView,
+      adopt: (settings) => {
+        adopted.push(settings.timeZone);
+        setView(settings);
+      },
       field: (settings) => ({ revision: settings.revision, value: settings.timeZone }),
       notify: (failure) => told.push(failure.title),
       read: () => readTimeZoneSettings(props.config),
@@ -129,6 +145,9 @@ describe("a setting that saves by itself, when the server goes away", () => {
     saves = [];
     told = [];
     reads = 0;
+    slow = undefined;
+    refused = undefined;
+    adopted = [];
     onRead = () => undefined;
     onWho = () => undefined;
     presence = createServerPresence({ apiBaseUrl, fetch: send as unknown as typeof fetch }, TIMING);
@@ -292,6 +311,121 @@ describe("a setting that saves by itself, when the server goes away", () => {
     await pass(0);
     expect(saves[1]).toEqual({ revision: 2, timeZone: "America/Denver" });
     expect(field.status).toMatchObject({ kind: "saved", undo: "America/Chicago" });
+  });
+
+  describe("with a second choice that waits for the first", () => {
+    const FIRST = { revision: 1, timeZone: "America/Chicago" };
+    const SECOND = { revision: 2, timeZone: "America/Denver" };
+    let answerFirst: () => Promise<void>;
+    const chooseBoth = async () => {
+      let end = (): void => undefined;
+      slow = new Promise((resolve) => {
+        end = resolve;
+      });
+      answerFirst = async () => {
+        slow = undefined;
+        await act(async () => end());
+        await pass(0);
+      };
+      await choose(FIRST.timeZone);
+      await choose(SECOND.timeZone);
+      expect(saves).toEqual([FIRST]);
+    };
+    const leave = () => act(async () => root.render(null));
+    /** Away and back, seen by something else on the page. */
+    const goAndComeBack = async () => {
+      answers = "gone";
+      await act(async () => {
+        await presence.config.fetch?.(`${apiBaseUrl}/api/v1/devices`);
+      });
+      expect(presence.state()).toBe("away");
+      await comesBack();
+      expect(presence.state()).toBe("here");
+    };
+
+    it("sends it for the same person, also once the page is left", async () => {
+      await chooseBoth();
+      await leave();
+      await answerFirst();
+      expect(saves).toEqual([FIRST, SECOND]);
+      expect(adopted).toEqual([FIRST.timeZone, SECOND.timeZone]);
+      expect(presence.changes.state()).toBe("none");
+    });
+
+    it.each([
+      ["with the page open", false],
+      ["once the page is left", true],
+    ])("neither sends nor shows any of it for someone else, %s", async (_, left) => {
+      await chooseBoth();
+      if (left) await leave();
+      who = "u_other";
+      await answerFirst();
+      await pass(60_000);
+      expect(saves).toEqual([FIRST]);
+      expect(adopted).toEqual([]);
+      expect(told).toEqual([]);
+      expect(presence.changes.state()).toBe("none");
+      if (!left) {
+        expect(field.value).toBeNull();
+        expect(field.status.kind).toBe("idle");
+      }
+    });
+
+    it("goes on after a refused first one", async () => {
+      refused = FIRST.timeZone;
+      await chooseBoth();
+      await answerFirst();
+      expect(saves).toEqual([FIRST, { ...SECOND, revision: 1 }]);
+      expect(field.status.kind).toBe("saved");
+    });
+
+    it("doesn't go on for someone else after a refused first one", async () => {
+      refused = FIRST.timeZone;
+      await chooseBoth();
+      who = "u_other";
+      await answerFirst();
+      await pass(60_000);
+      expect(saves).toEqual([FIRST]);
+      expect(field.value).toBeNull();
+      expect(field.status.kind).toBe("idle");
+    });
+
+    it("leaves it to the owner when the server was away meanwhile", async () => {
+      await chooseBoth();
+      await goAndComeBack();
+      await answerFirst();
+      await pass(60_000);
+      expect(saves).toEqual([FIRST]);
+      // The first is saved, and the server said so.
+      expect(adopted).toEqual([FIRST.timeZone]);
+      expect(field.value).toBe(SECOND.timeZone);
+      expect(field.status).toEqual(NOT_SAVED);
+      await act(async () => field.retry());
+      await pass(0);
+      expect(saves).toEqual([FIRST, SECOND]);
+      expect(field.status).toMatchObject({ kind: "saved", revision: 3 });
+    });
+
+    it("leaves it to the owner when the server doesn't say who is signed in", async () => {
+      await chooseBoth();
+      onWho = () => {
+        throw new TypeError("Failed to fetch");
+      };
+      await answerFirst();
+      expect(saves).toEqual([FIRST]);
+      expect(field.value).toBe(SECOND.timeZone);
+      expect(field.status).toEqual(NOT_SAVED);
+    });
+
+    it("tells whoever left the page that it may not be saved, when the server was away meanwhile", async () => {
+      await chooseBoth();
+      await leave();
+      await goAndComeBack();
+      await answerFirst();
+      await pass(60_000);
+      expect(saves).toEqual([FIRST]);
+      expect(presence.changes.state()).toBe("unsaved");
+    });
   });
 
   it("finds out as often as the server goes away", async () => {
