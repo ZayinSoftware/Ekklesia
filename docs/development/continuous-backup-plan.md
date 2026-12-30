@@ -172,7 +172,7 @@ and has to fail there.
 | B2 | The newest chain is damaged at its beginning, in the middle, at its end | What can be read up to there is offered, with its time, beside the nightly run | P |
 | B3 | The old server still runs and still copies. Something came after the restored database was checked. That last part can't be read | S6's and S7's rules, through the real page. It is brought up to the end and checked again. If it can't be read, the restore goes on and says since when changes are missing | N |
 | B4 | The restore is cut off at each step | It goes on, or begins again. The storage is as it was | P |
-| B5 | A key was destroyed, and then the newest point is restored, or the point before a change, an older chain, or a nightly run | It stays destroyed, if the copy had it. If the end or the anchor from elsewhere is missing, a person is asked | P ✗ (the ledger from the restored point) |
+| B5 | A key was destroyed, and then the newest point is restored, or the point before a change, an older chain, or a nightly run | It stays destroyed, if the copy had it, also if only the decision was in the copy and not yet the ledger's entry. A hold placed after the chosen moment keeps its key, and one lifted after it stops nothing. An entry that another installation wrote destroys nothing. If the end or the anchor from elsewhere is missing, a person is asked | P ✗ (the ledger, and the holds, from the restored point) |
 | B6 | A key was destroyed, and its table written anew, also while a dump was running, and after `ANALYZE` | It is in no file of the next starting point and its changes, looked for in the raw bytes with values that can't be compressed and `wal_compression` off, and not in `pg_stats` of the restored copy. If an old row was left, the erasure stays pending | P ✗ (without writing anew; with a dump open; with statistics on) |
 | B7 | The key of the stream isn't in the repository | Nothing was ever called backed up | P |
 | B8 | The weekly check finds something wrong | The card and Doctor say so, and a new chain begins | P |
@@ -227,7 +227,7 @@ and has to fail there.
 | G2 | A migration adds a table that nobody put on the list, or a module doesn't say | The test fails. Going back isn't offered while that module is installed | P ✗ |
 | G3 | What came after the moment: openings, audit, deletions | All of it is still in the history | P ✗ |
 | G4 | The copy of the history was interrupted two days ago, and somebody goes back three days | The 72 hours go on where they were | P ✗ |
-| G5 | A moment from before keyholders, before activation, before the owner became an administrator, or before a break-in | It isn't offered, and is refused at the terminal too | P ✗ |
+| G5 | A moment from before keyholders, before activation, before the owner became an administrator, before a break-in, or before the ledger of destroyed keys was started anew | It isn't offered, and is refused at the terminal too | P ✗ |
 | G6 | A moment from before an update | The installed release opens it. None below the oldest allowed one starts | N |
 
 **What a run costs.** The tests on every pull request use one share, one database and small sizes, and get at most ten minutes in a job of their own, beside the others. What needs machines

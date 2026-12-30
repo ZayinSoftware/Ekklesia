@@ -40,8 +40,8 @@
   - **[0155](0155-every-opening-is-recorded-and-people-can-see-it.md).** This is not the protected copy of the
     history of openings (§16).
 - Related: [0106](0106-dependencies-decide-order-not-a-pull-request-limit.md),
-  [0139](0139-large-uploads-in-pieces.md), ADRs 0157, 0161, 0162 and 0163 (not written or not accepted yet),
-  PRINCIPLES §17A and §17B.
+  [0139](0139-large-uploads-in-pieces.md), ADRs 0157, 0161, 0162, 0163 and 0168 (not written or not accepted
+  yet), PRINCIPLES §17A and §17B.
 
 ## Context
 
@@ -329,8 +329,12 @@ taken before the deletion was committed" isn't enough here:
   information is gone from the backups because it is old.
 - **Whatever is restored, the ledger of destroyed keys comes from the newest end that can be read.** Going
   back to just before a change (§12), to an older chain or to a nightly run must not bring back a key that was
-  destroyed after that. So the newest end is read first, and what it says about destroyed keys, waiting
-  deletions and holds is taken along. Core finishes that before it reads anything.
+  destroyed after that. So the newest end is read first, and what it says about destroyed keys, about
+  deletions that wait or are already decided, and about holds is taken along. Core finishes that before it
+  reads anything. **A destruction that was decided goes on,** also if its entry isn't in the ledger yet. For
+  the others the holds of the newest end count, not those of the moment that was chosen.
+- **Core checks every entry itself,** wherever the ledger comes from, and applies none that this installation
+  didn't write. ADR 0168 says how it tells.
 - **The ledger** in the restored database counts as a copy if the changes up to there are whole,
   authenticated, and belong to this installation's claim, **and** it reaches the newest audit anchor that is
   kept **somewhere else than on this storage.** Today's anchors lie on the same one, and putting it back to an
@@ -366,8 +370,9 @@ taken before the deletion was committed" isn't enough here:
   offered while one is installed that doesn't say. Erasure across modules comes after 0.2.20 (tasks 48 and
   48a) and brings its part then.
 - **Some moments are never offered:** from before the owner became an administrator, before the first
-  keyholders were named, before encryption was switched on, and before keys were replaced after a break-in.
-  Otherwise the rules from before would come back (0160 §4).
+  keyholders were named, before encryption was switched on, before keys were replaced after a break-in, and
+  before the ledger of destroyed keys was started anew. Otherwise the rules from before would come back
+  (0160 §4), or Core couldn't check the newest ledger.
 - **The installed release opens an earlier state,** with its own migrations, and never one below the oldest
   that is allowed (0160 §5). Who may go back is decided where that is decided for everything that brings an
   older state (ADRs 0162 and 0163).
