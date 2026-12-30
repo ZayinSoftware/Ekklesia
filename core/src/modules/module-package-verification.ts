@@ -714,6 +714,7 @@ async function validateCandidate(
   scratch: string,
   read: ReadModulePackage,
   platform: ModulePackagePlatform,
+  replaces?: ModuleManifest,
 ): Promise<{
   readonly discovered: Awaited<ReturnType<typeof discoverModules>>[number];
   readonly discoveryOptions: CandidateDiscoveryOptions;
@@ -734,7 +735,7 @@ async function validateCandidate(
     if (discovered === undefined) {
       fail("MODULE_PACKAGE_MODULE_INVALID");
     }
-    await discoverModuleMigrations(discoveryOptions);
+    await discoverModuleMigrations(discoveryOptions, replaces);
     return { discovered, discoveryOptions };
   } catch (error) {
     if (error instanceof ModulePackageVerificationError) {
@@ -848,7 +849,11 @@ function laterManifestIntroduction(raw: unknown): ModuleIntroduction | undefined
  * for another platform version isn't an error here: the module is introduced, and `suits` says so.
  */
 export async function inspectModulePackage(
-  options: Omit<VerifyModulePackageOptions, "loadTimeoutMs">,
+  options: Omit<VerifyModulePackageOptions, "loadTimeoutMs"> & {
+    /** The installed version's manifest, when the package would update it: what the update may not leave
+     * out of the module's map (ADR 0156 §3). */
+    readonly replaces?: ModuleManifest;
+  },
 ): Promise<ModulePackageInspection> {
   const read = await readModulePackage(options);
   const { archive, files, metadata } = read;
@@ -884,7 +889,7 @@ export async function inspectModulePackage(
 
   const scratch = await createExecutionScratch(options.executionScratchDirectory ?? tmpdir());
   try {
-    await validateCandidate(scratch, read, options.platform);
+    await validateCandidate(scratch, read, options.platform, options.replaces);
     if (options.extractTo !== undefined) {
       await extractPackage(options.extractTo, archive);
     }

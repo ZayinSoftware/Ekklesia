@@ -47,6 +47,8 @@ export interface FixtureModuleOptions {
    * lays them out. */
   readonly ekklesiaInstall?: "workspace" | "registry";
   readonly fakePackages?: readonly FakePackage[];
+  /** The tables the newest snapshot says the database has, by column and type; `id` is the primary key. */
+  readonly tables?: Readonly<Record<string, Readonly<Record<string, string>>>>;
   readonly manifest?: (manifest: Record<string, unknown>) => Record<string, unknown>;
 }
 
@@ -198,6 +200,24 @@ export async function fixtureModule(options: FixtureModuleOptions = {}): Promise
       dialect: "postgresql",
       id: "10000000-0000-4000-8000-000000000001",
       prevId: "00000000-0000-0000-0000-000000000000",
+      ...(options.tables === undefined
+        ? {}
+        : {
+            tables: Object.fromEntries(
+              Object.entries(options.tables).map(([name, columns]) => [
+                `public.${name}`,
+                {
+                  name,
+                  columns: Object.fromEntries(
+                    Object.entries(columns).map(([column, type]) => [
+                      column,
+                      { name: column, type, primaryKey: column === "id" },
+                    ]),
+                  ),
+                },
+              ]),
+            ),
+          }),
     }),
   );
 

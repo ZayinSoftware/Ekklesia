@@ -20,6 +20,8 @@ export interface MigrationFixture {
     | { readonly mode: "approval-required"; readonly reason: string };
   readonly snapshotId?: string;
   readonly sql: string | Uint8Array;
+  /** What the snapshot says the database has after it, by table and column with its type. */
+  readonly tables?: Readonly<Record<string, Readonly<Record<string, string>>>>;
   readonly tag: string;
   readonly timestamp?: number;
 }
@@ -62,6 +64,106 @@ export function manifestFor(
       server: "./dist/server/index.js",
       ...(options.schema ? { schema: "./dist/schema/index.js" } : {}),
       ...(options.migrations === false ? {} : { migrations: "./drizzle" }),
+    },
+  };
+}
+
+/** As drizzle-kit writes them: a column called `id` is the primary key. */
+export function snapshotTables(tables: NonNullable<MigrationFixture["tables"]>) {
+  return Object.fromEntries(
+    Object.entries(tables).map(([name, columns]) => [
+      `public.${name}`,
+      {
+        name,
+        schema: "",
+        columns: Object.fromEntries(
+          Object.entries(columns).map(([column, type]) => [
+            column,
+            { name: column, type, primaryKey: column === "id", notNull: true },
+          ]),
+        ),
+        indexes: {},
+        uniqueConstraints: {},
+      },
+    ]),
+  );
+}
+
+/** A module that knows people's phone numbers (manifest version 12), and says so of its one table. */
+export function manifestAboutPeople(id: string): Record<string, unknown> {
+  const table = `${id}_person`;
+  return {
+    manifestVersion: 12,
+    id,
+    name: `${id} module`,
+    version: "0.1.0",
+    compatibility: { platform: ">=0.2.17 <0.3.0", moduleSdk: ">=0.2.17 <0.3.0" },
+    database: { abi: 1 },
+    permissions: [
+      {
+        id: `${id}.contact.view`,
+        label: "Contact details",
+        access: "read",
+        baseline: "restricted",
+        description: "See contact details.",
+        protection: "internal",
+      },
+    ],
+    entrypoints: {
+      server: "./dist/server/index.js",
+      schema: "./dist/schema/index.js",
+      migrations: "./drizzle",
+    },
+    externalConnections: [],
+    dataReadableBy: [],
+    content: [],
+    data: {
+      kinds: [
+        {
+          id: "contact-details",
+          name: "Contact details",
+          dataClass: "personal",
+          purpose: "So that the church can reach you",
+          optional: true,
+          readPermission: `${id}.contact.view`,
+          recordClass: "person",
+        },
+      ],
+      tasks: [
+        {
+          id: "see-contact-details",
+          name: "See contact details",
+          kinds: ["contact-details"],
+          effect: "show",
+        },
+      ],
+      subjects: [{ type: "person", is: "person-in-people" }],
+      recordClasses: [
+        {
+          id: "person",
+          description: "How to reach somebody.",
+          basis: "operational",
+          subjects: "single",
+          children: false,
+          deletionMode: "shred",
+          tables: [
+            {
+              table,
+              recordIdColumn: "id",
+              about: [{ subject: "person", column: "id", kind: "contact-details" }],
+            },
+          ],
+        },
+      ],
+      fields: [
+        {
+          id: "person.phone",
+          name: "Phone number",
+          kind: "contact-details",
+          keyScope: "subject:person",
+          storedIn: [{ table, column: "phone" }],
+        },
+      ],
     },
   };
 }
@@ -161,6 +263,7 @@ export async function createMigrationModule(
             dialect: "postgresql",
             id: idForSnapshot,
             prevId: previousId,
+            ...(migration.tables === undefined ? {} : { tables: snapshotTables(migration.tables) }),
           }),
         ),
       ];

@@ -8,6 +8,7 @@ export * from "./module-configuration.js";
 export * from "./module-contribution.js";
 export * from "./module-data.js";
 export * from "./module-data-rules.js";
+export * from "./module-data-tables.js";
 export * from "./module-database.js";
 export * from "./module-database-abi.js";
 export * from "./module-http.js";

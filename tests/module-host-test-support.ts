@@ -82,6 +82,7 @@ async function moduleDirectory(directory: string, module: FakeModule): Promise<s
   await mkdir(directory, { recursive: true });
   const identity = `${id} ${version} ${target}\n`;
   await writeFile(path.join(directory, "ekklesia.package.json"), identity);
+  await writeFile(path.join(directory, "ekklesia.module.json"), identity);
   await writeFile(
     path.join(directory, "description.json"),
     `${JSON.stringify({

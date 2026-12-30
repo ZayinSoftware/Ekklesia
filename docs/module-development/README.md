@@ -823,6 +823,20 @@ that receives a kind says its `countries` and how long it `keeps` it, or `"unkno
 **Refused until they are built:** files about people (`files`, and a `kind` on a storage bucket), records about
 children, and `device`.
 
+**The map has to fit your migrations.** The packager and every installation compare what `data` says with the tables of
+your newest migration, from its drizzle snapshot and without a database. A church isn't offered a version that fails here.
+
+| Refused with | When |
+| --- | --- |
+| `MODULE_DATA_TABLE_UNACCOUNTED` | A table is neither on the map nor in `aboutNobody` |
+| `MODULE_DATA_TABLE_MISSING`, `MODULE_DATA_COLUMN_MISSING` | The manifest names one that no migration makes |
+| `MODULE_DATA_COLUMN_NOT_TEXT` | A field's column, or its token's, isn't `text` |
+| `MODULE_DATA_RECORD_ID_NOT_UNIQUE` | `recordIdColumn` is neither the primary key nor unique by itself |
+| `MODULE_DATA_MAP_LEAVES_OUT` | An update drops a table or a column from the map that is still in the database, also when it now says that the table is about nobody. Keep it on the map, or remove it with a migration |
+
+The last one needs the version before. Give the packager the manifest of your last release, and you learn it before a church
+does: `--previous-manifest last-release/ekklesia.module.json`.
+
 **What loading means today.** Core checks and keeps all of this. No call opens protected information yet, so declaring a
 kind opens nothing. Each rule is refused with a stable code from `MODULE_DATA_ISSUE_CODES`, and with the place in the
 manifest.
