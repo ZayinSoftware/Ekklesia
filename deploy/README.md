@@ -2392,8 +2392,10 @@ fresh ones.
 through its steps keeps the answers it was given (in its answers file, or typed at a terminal) in
 `<ETC_ROOT>/<instance>/answers`, root's, mode `600`, beside the instance's name and roots. It leaves
 out the answers that hold for one run: `CONFIRM_MIGRATIONS`, `PRERELEASE`, `RELEASE`, a restore's,
-and the credential files a first run reads once (`BACKUP_SHARE_CREDENTIALS`, `TUNNEL_TOKEN_FILE`). A
-default is never kept, so the new release's defaults apply. No answer is a secret. An answers file
+and the credential files a first run reads once (`BACKUP_SHARE_CREDENTIALS`, `TUNNEL_TOKEN_FILE`).
+`PRERELEASE` is asked for again only by what may bring another release: a cancelled move and an in-place
+restore bring back the one that is installed. A default is never kept, so the new release's defaults
+apply. No answer is a secret. An answers file
 given with `--answers` goes over them: each answer in it takes the saved one's place, so give only
 what changes, with `INSTANCE`, `ETC_ROOT` and `STATE_ROOT` if they are not the defaults. An
 installation without saved answers (installed before they were kept) needs its whole answers file,

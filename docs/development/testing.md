@@ -1989,8 +1989,9 @@ These need Docker and build images locally; nothing is pushed or published.
   pull request waits for them: `.github/workflows/setup-servers.yml` runs them on `main` every night, by hand
   on any branch, and when they change themselves, and keeps the screenshots and the servers' journals. Build the page first
   (`pnpm --filter "@ekklesia/setup..." run build`). The servers build the commit that is checked out, so
-  what is not committed is not tested. They reach setup in its development mode, and an installation
-  from anywhere is not in them yet.
+  what is not committed is not tested. `replace` reaches setup in its development mode. `move` starts from
+  a release of the commit, as a church does, with a stand-in for GitHub that signs it as an early version,
+  so it needs the repository's whole history. An installation from anywhere is not in them yet.
 - `sudo bash scripts/test-setup-release.sh` runs what the one line does against GitHub itself: it finds the
   newest release that is published and verifies it. It changes the server it runs on, so it needs one that
   is thrown away; the same workflow runs it.

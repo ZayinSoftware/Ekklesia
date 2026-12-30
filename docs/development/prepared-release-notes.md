@@ -263,6 +263,15 @@ one* in `docs/module-development/releasing.md`. Without it, a release stops befo
 
 No migration, and no API, permission, or module contract changes.
 
+## A move can be cancelled on a release that is an early version
+
+**For operators:** on an installation of 0.2.14, which was published as an early version, *Cancel the
+move* on the setup page and `ekklesia-install move --cancel` or `--back` ended with "installing it needs
+PRERELEASE=yes", and the old server stayed off. Nothing was lost. They now bring the installation back.
+So does `restore --mode in-place`, without `PRERELEASE=yes` in an answers file.
+
+No migration, and no API, permission, or module contract changes.
+
 ## The groundwork for encrypting private records (ADR 0081, Stage 2 plan task 50)
 
 **For operators. Migration `core:0028_encryption_keys` is applied by `pnpm migrations:apply`**, as every
