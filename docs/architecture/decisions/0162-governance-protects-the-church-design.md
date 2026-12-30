@@ -450,7 +450,8 @@ the one that was replaced.
   again, with the kit.
 - **The restore waits.** Between its entry in the last place that it can reach and the first person it lets in, or the first message it sends,
   lie 10 minutes. By then no permit is left from before that entry. It has enough to do meanwhile. After a planned stop, whose last line is in
-  every place, it needn't wait. 5 and 10 minutes are first numbers. The second is always at least twice the first.
+  every place, it needn't wait: a server that wrote such a line opens nothing about people before a place has answered it again. 5 and 10
+  minutes are first numbers. The second is always at least twice the first.
 - **So as long as the old server gets an answer from any place that the restore has taken, the two are never open at the same time.** What the
   new one takes away afterwards can't be used on the old one either, because nothing can.
 - **A step that was held up on the old server does nothing:**
@@ -461,15 +462,28 @@ the one that was replaced.
   - *somebody's request,* allowed before the restore and held up until the new one has ended that very permission: the permit is looked at
     again before each piece is handed on or written. It has run out, the place shows the newer generation, and nothing is handed on, written or
     sent.
-- **What the fence can't do** (0162 §10 says it too):
+- **What the fence can't do:**
   - **A server that gets no answer from any place that the restore has taken** doesn't learn that it was replaced. To itself it is a server
-    whose storage is silent. Nothing of §2 happens there, and nothing comes into effect that wasn't. But everyday work goes on with the
-    permissions that held there, also if the new one has ended one of them since. People's information can be opened there for at most 72 hours
-    (0155 §11). Closing at once would let every internet failure close a church. So a restore first asks whether the old server is switched
-    off, and the Overview names it until somebody has confirmed that.
-  - **A virtual machine that was stopped as a whole** and goes on later can't always tell how long it stood still. It may go on for what was
-    left of its permit, 5 minutes at most. Nothing new comes into effect in that time, because that takes a look.
+    whose storage is silent. Nothing of §2 happens there, and nothing comes into effect that wasn't. But work goes on with the permissions that
+    held there, also if the new one has ended one of them since. People's information can be opened there for 72 hours from the first entry
+    that couldn't be copied (0155 §11).
+  - **A virtual machine that was paused as a whole** can't always tell how long it stood still. It may go on for what was left of its permit, 5
+    minutes at most, and without a place like the one above. Nothing new comes into effect in that time, because that takes a look.
   - **One piece of an answer** that had passed its last check can arrive late, like a letter in the post.
+- **So nothing about people opens on the new server before the old one is out of the way** (0162 §10), for nobody, one's own page included. One
+  of these shows it:
+
+  | What | How it is known |
+  | --- | --- |
+  | The old one was stopped as planned | Its last line is in every place |
+  | Its disk is at hand and shows the end, or the restore runs on the very computer | By 0177's rules for the disk and for the computer's chip. Neither runs the old server any more. Its drive alone shows nothing about that: the server can go on after somebody has pulled it out |
+  | It has closed itself | It leaves a note in the place that told it, under a name of its own, because the numbers belong to the new one |
+  | **None of these: two keyholders confirm that it is switched off or gone** | Each by name, with their key, on the page on which they confirm the administrators. The page says what it means, and that a paused virtual machine isn't off. They count as in §5, on both lists if the list is on its way |
+
+  An administrator can't confirm it, one keyholder alone can't, whoever restores can't by themselves, and no wait stands in for it. Signs,
+  screens, the calendar and whatever has nothing about people start without it, and so does asking to be erased (0177).
+- **What is left is that both are wrong.** Then what the first two points above say is open on two servers. The old one closes as soon as it
+  reaches a place, leaves its note, and has in its own history what was opened there. The new one shows both keyholders' names with it.
 
 ### Where nobody counts, and what is applied again
 
@@ -538,9 +552,14 @@ without authority over the church, and does everyday work.
      before the restore began. This person's requests, held up on the old one after they were asked, after they were allowed, and between two
      pieces of an answer, open nothing, write nothing and send nothing. The first look closes the server. Nobody was let in on the new one
      while the old one had a permit;
-   - the same with **every place that the restore has taken out of the old one's reach:** the change that was held up never comes into effect,
-     nothing of §2 happens, and people's information closes at the 72 hours. The same with **the whole virtual machine stopped** and continued
-     a day later: nothing new comes into effect, and it is closed 5 minutes later at the latest;
+   - the same with **every place that the restore has taken out of the old one's reach,** and with **the whole virtual machine paused** and
+     continued a day later, with and without a place: the change that was held up never comes into effect, and nothing of §2 happens. **On the
+     new one nothing about people opens,** for no role and on nobody's own page, after a yes from one keyholder, from an administrator, from
+     whoever restored, from somebody who doesn't count, and after 90 days. It opens after two keyholders, or once the old one has reached a
+     place and left its note. If the two were wrong, what is open on the old one is what §6 names and no more, and it closes at the 72 hours or
+     at its first look;
+   - a server that was stopped as planned is started again without a place: it opens nothing about people. The drive is pulled out of a server
+     that runs on, and plugged into the new one: that waits for the two keyholders;
    - **two restores at once,** from the same backup, with every order in which they reach two and three places: exactly one is complete. With
      each reaching only a place the other can't: neither is, and after 30 days only the one to which more than half agreed;
    - **two overlapping groups of more than half, one on each side, with one person in both:** the request on each side names the limit, one

@@ -405,11 +405,14 @@ Settings → Keyholders, the Overview and Doctor show one of three states. It sa
   nobody signs in there any more, nothing about people is opened, nothing is sent, and nothing protected changes. A step that was held up
   halfway does nothing there, however late it goes on. The restore lets nobody in before the last answer has expired that the old one can have
   had. So what the new one takes away can't be used on the old one either (companion §6, "The fence").
-- **The fence has a limit, said plainly:** a server that can reach none of the places that the restore has taken doesn't learn that it was
-  replaced. Nothing protected changes there. But everyday work goes on with the permissions that held there, also for somebody whose permission
-  has ended in the new one, and people's information can be opened there for up to 72 hours (0155 §11). Closing at once would let every
-  internet failure close a church. So a restore asks first whether the old server is switched off, and the Overview names it until somebody has
-  confirmed that. A virtual machine that was stopped as a whole can need five minutes to notice.
+- **Nothing about people opens on the new server before the old one is out of the way** *(the maintainer was asked on 2026-12-30, with the two
+  other ways that are under Alternatives)*. A server that can reach none of the places doesn't learn that it was replaced, and a virtual
+  machine that was paused as a whole can need minutes to notice. Work goes on there with the old permissions, though nothing protected changes,
+  and people's information can be opened there for up to 72 hours (0155 §11). So one of these has to show that it is over: a planned stop; its
+  disk or the computer itself, at hand (0177); or a note that it left in a place when it closed. **Where none of them does, two keyholders
+  confirm that it is switched off or gone,** on the page on which they confirm the administrators. Paused isn't off. No administrator, no
+  single keyholder and no wait can stand in for that. Signs, screens and whatever has nothing about people don't wait. **Its limit, said
+  plainly:** both can be wrong. Then somebody whose permission has ended in the new one can go on using it in the old one, for as long as said.
 - **A place that is gone for good is the one exception to a single history** *(decided by the maintainer, 2026-12-30, 20:50 UTC)*, for a
   restore and for a server that runs on after its storage broke. More than half of the keyholders agree to go on without it, as above. Everyone
   on the list is told, and any one of them can stop it during the 30 days. **Its limit, said plainly:** if the place isn't gone but only out of
@@ -506,7 +509,7 @@ only.
     installation is this decision's own choice, which the maintainer approved with the review of 0157 (2026-12-30, 22:42 UTC). A place for the
     history beside each backup prevents it (§10), and the page says all this before keyholders are named.
   - A server that was replaced and can't reach the places doesn't know it, and lets people work as before, with people's information for up to
-    72 hours (§10). Switching it off is the remedy.
+    72 hours. Two keyholders can confirm by mistake that it is off (§10).
   - After a place was given up as gone, two installations could go on side by side, if somebody hid the place and a keyholder agreed twice (§10).
     The strict way would be never to go on without it. Then one broken storage would end every protected change for good.
   - Whoever confirms somebody can be deceived about who they are. The person is told, and it is in the history who confirmed them and how.
@@ -539,5 +542,10 @@ only.
 - **A keyholder and a long wait where the other one is gone.** Refused by the maintainer on 2026-12-28: a wait doesn't stand in for a
   person.
 - **Keyholders as Accounts without permissions.** Whoever can change an Account could then change a keyholder.
+- **An old server that closes by itself whenever no place answers for five minutes** (§10). Then the new one would need nobody's word, and the
+  two would be open together for minutes at most. But each failure of a storage would close people's information after five minutes, instead of
+  after the 72 hours that the maintainer chose with reasons (0155 §11).
+- **Asking whether the old server is off, and opening at once** (§10). The fastest, and an old server that somebody forgot would let people in
+  whose permission has ended since.
 - **Splitting a secret between them (Shamir).** Whoever puts it together holds all of it, and it can't say what was agreed to.
 - **An approval page run by Ekklesia's maker.** An outside service that every church would depend on.
