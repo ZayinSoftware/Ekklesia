@@ -113,6 +113,16 @@ and writes its own tables, needs no change.
 
 No migration.
 
+## Modules you have keep working until 0.3.0 (ADR 0175)
+
+**For platform owners:** a module that runs on this release runs on every later 0.2 release too. Ekklesia can be
+updated without waiting for a new version of a module. Nothing to do.
+
+**For module authors:** your released package stays good until 0.3.0. Every change to Ekklesia is now tried with
+the published Signage and Calendar as they are.
+
+No migration, and no API, permission, or module contract changes.
+
 ## The first backup always starts when the installer says so (#394)
 
 **For operators:** when backups are set up, the installer starts the first one as it ends. When another of
@@ -285,12 +295,23 @@ logs one more line when it starts: "Encryption is not activated, and nothing is 
 
 No HTTP API, permission, or module contract changes.
 
-## Modules you have keep working until 0.3.0 (ADR 0175)
+## The church's time zone (ADR 0142)
 
-**For platform owners:** a module that runs on this release runs on every later 0.2 release too. Ekklesia can be
-updated without waiting for a new version of a module. Nothing to do.
+**For owners:** Settings → System has a Time zone card. Choose the church's time zone once, and every
+module that uses it follows, with no restart. Nothing is chosen for you: until you choose, it says "Not
+set", and each module keeps using what it uses today.
 
-**For module authors:** your released package stays good until 0.3.0. Every change to Ekklesia is now tried with
-the published Signage and Calendar as they are.
+**For operators:**
+- **One Core migration, `0029_installation_time_zone`,** adds two columns and changes no existing value.
+  Until it is applied, the Time zone card can't be loaded and modules are told nothing; everything else
+  works as before.
+- **New audit field:** a `settings.identity.update` record can name the field `time-zone`, never the
+  place.
+- **Rolling back the Core release after applying it:** the earlier release runs, seals and verifies as
+  before, and leaves the time zone alone. Its `migrations:apply` refuses, and its Doctor fails the
+  migration plan. Roll forward to clear both: nothing is applied again.
 
-No migration, and no API, permission, or module contract changes.
+**For module authors:** `services.installation.timeZone()` on the server, and `installation.timeZone` in
+the UI context, both optional members. Once the church's time zone is set, it wins over a `timezone`
+setting of a module's own. No manifest or ABI version changes. See "The church's time zone" in the module
+development guide.
