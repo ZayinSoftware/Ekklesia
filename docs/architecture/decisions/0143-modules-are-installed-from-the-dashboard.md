@@ -14,6 +14,12 @@
 - Amended by [0156](0156-modules-say-what-they-know-about-people.md) §6, §8 and §10 (2026-12-28), once it is built: the review
   also shows what a module knows about people, what for, and who else gets it, and calls for protected
   information are refused until the door opens.
+- Amended by [0165](0165-the-sign-in-is-asked-for-again-before-critical-changes.md) (2026-12-29), once it
+  is built: installing, updating, taking back or removing a module asks for the sign-in again (§3, §4).
+- Amended by [0161](0161-when-the-dashboard-may-have-a-public-address.md) (2026-12-29), once it is built: after a
+  change, a public address opens only once what runs then has passed its checks (§5).
+- Amended by [0167](0167-changes-reach-the-backup-within-seconds.md) §12 (2026-12-30), once it is built: a change
+  of modules is marked in the copy of changes, so that a restore never lands in the middle of one.
 - Amended by [0176](0176-an-update-brings-the-modules-along.md) §1 to §3 (2026-12-30), once it is built: an update
   of the platform can bring modules along, with offers made for the new version, and can take one out that has no
   version for it, which then waits for its own update under Installed (§2, §4, §8).

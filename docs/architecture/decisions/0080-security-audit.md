@@ -44,6 +44,8 @@
   [0099](0099-account-identifiers-in-the-security-audit.md) (Accepted, #267; implemented by PR #290, merged as `c3ded5d`)
   gives the writer's Account identifier fields the Account identifier contract's own rule, keeping
   today's rule for every other identifier field.
+- Cross-reference (2026-12-30): [0167](0167-changes-reach-the-backup-within-seconds.md) §13 adds actions to §3, for a
+  continuous copy that broke, a new one, what was removed from it, a restore from it, and a backup somebody asked for.
 - Date: 2026-11-10
 - Tracking: issue #148 (Stage 2, decision A7)
 - Builds on:

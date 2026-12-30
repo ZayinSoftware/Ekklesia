@@ -212,12 +212,13 @@ function introduce(module: IntroducedModuleView): IntroducedModuleView {
   };
 }
 
-/** Whether something is new to an installed module: what its newer version can do, and it can't. */
+/** Whether something is new to an installed module: what its newer version can do, and it can't. A service that is
+ * called something else, or used for something else, is new too. */
 export function newAccess(
   manifest: DiscoveredModule["manifest"],
 ): (access: ModuleAccess) => boolean {
   const key = (access: ModuleAccess) =>
-    access.kind === "module" ? `module ${access.module}` : access.kind;
+    JSON.stringify(access.kind === "module" ? [access.kind, access.module] : access);
   const now = new Set(moduleAccess(manifest).map(key));
   return (access) => !now.has(key(access));
 }

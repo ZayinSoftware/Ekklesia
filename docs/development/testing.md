@@ -1154,6 +1154,16 @@ suites that share `core/tests/support/event-installation.ts`:
 `core/tests/account-event-registration.test.ts` run in `pnpm verify`. What it guarantees is in
 [event-delivery.md](event-delivery.md).
 
+Core's part of a module's transaction (ADR 0153 §4, migration 0030) is proven in the same run by
+`core/tests/module-transaction-functions.integration.ts`, on logins of the kind modules will have
+(`core/tests/support/module-login.ts`):
+- the functions work there with the module's own change, together or not at all, though the login can
+  read none of Core's tables;
+- they act as the module the login's marker names, and refuse every other session, a superuser's too;
+- another module's consumer is `E1N01`, and the runtime role can't execute these forms;
+- they decide as the code they replaced: the same suspended permission for 280 random cases, the same
+  record, and the same refusals.
+
 The security audit (`core/src/audit/`, Stage 2 plan task 8) is proven by
 `core/tests/security-audit.integration.ts` in the same run, against Core's real migrations, stepping
 every concurrency case on separate connections: a record rolls back with its change and a failed

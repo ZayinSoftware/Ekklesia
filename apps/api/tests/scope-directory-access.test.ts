@@ -393,13 +393,15 @@ describe("labels (ADR 0095 §1, §7)", () => {
 });
 
 describe("composition", () => {
-  it("reads scope types and dependencies from the running modules' manifests", () => {
+  it.each([
+    10, 11,
+  ])("reads scope types and dependencies from the running modules' manifests (version %i)", (manifestVersion) => {
     const facts = scopeDirectoryModules([
       {
         manifest: {
           dependencies: { modules: { optional: { sites: "*" }, required: { core: "*" } } },
           id: "people",
-          manifestVersion: 10,
+          manifestVersion,
           scopeTypes: [{ id: "people.team" }],
         } as never,
       },

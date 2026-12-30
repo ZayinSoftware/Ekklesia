@@ -12,6 +12,7 @@ import {
   EMPTY_MODULE_CONFIGURATION,
   EMPTY_MODULE_STORAGE,
   isAccountEventType,
+  isClassifiedManifest,
   type ModuleAccountEventRegistrar,
   type ModuleAccountStatusLookup,
   type ModuleConfiguration,
@@ -865,7 +866,7 @@ class StagedScopeDirectories {
   createRegistrationStage(module: DiscoveredModule): ScopeDirectoryRegistrationStage {
     const moduleId = module.manifest.id;
     const declared = new Set(
-      module.manifest.manifestVersion === 10
+      isClassifiedManifest(module.manifest)
         ? (module.manifest.scopeTypes as readonly { readonly id: string }[]).map((type) => type.id)
         : [],
     );

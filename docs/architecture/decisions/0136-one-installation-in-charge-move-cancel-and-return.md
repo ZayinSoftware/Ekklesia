@@ -5,6 +5,9 @@
   feature of the product; the old server can take over again when the move fails; and two servers are
   kept from accidentally operating as the same installation, by more than the administrator's answer,
   with the limits of what keeps them apart written down. §8 has the one limit that is a choice.
+- Amended by [0167](0167-changes-reach-the-backup-within-seconds.md) (2026-12-30), once it is built: §4, right
+  after its claim a server that takes over also closes the old one's copy of changes, and looks once more
+  whether something came after what it restored.
 - Date: 2026-12-25
 - **Amends:**
   - [0102](0102-stage-2-5a-installation-and-operational-setup.md) **§15:** `fence` for good is no

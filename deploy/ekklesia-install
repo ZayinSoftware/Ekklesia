@@ -31641,9 +31641,10 @@ newest_module_versions() {
 # release's image may name kinds of access that came after this one (ModuleAccess in Core's module-offer.ts), or say
 # more of one that is known. Only these forms, exactly, can be approved (ADR 0143 §9).
 module_access_known() {
-  local plain='\{"kind":"(files|names|accounts|sign-up|screens)"\}' other access
+  local plain='\{"kind":"(files|names|accounts|sign-up|screens)"\}' words='"([^"\\]|\\.)*"' other service access
   other="\\{\"kind\":\"module\",\"module\":\"${MODULE_ID_WORDS}\",\"required\":(true|false)\\}"
-  access="(${plain}|${other})"
+  service="\\{\"kind\":\"service\",\"service\":\"${MODULE_ID_WORDS}\",\"name\":${words},\"purpose\":${words}\\}"
+  access="(${plain}|${other}|${service})"
   [[ "$1" =~ ,\"access\":\[(${access}(,${access})*)?\], ]]
 }
 

@@ -33,7 +33,7 @@ const they = (modules: readonly NamedModule[], one: string, more: string): strin
 
 const ACCESS: Readonly<
   Record<
-    Exclude<ModuleAccess["kind"], "module">,
+    Exclude<ModuleAccess["kind"], "module" | "service">,
     { readonly icon: ShellIconName; readonly text: string }
   >
 > = Object.freeze({
@@ -45,11 +45,16 @@ const ACCESS: Readonly<
 });
 
 /** What it can do, as the end of "It can …". A module it works with is drawn with that module's icon. */
-export function accessLine(access: ModuleAccess): {
+export function accessLine(access: Exclude<ModuleAccess, { readonly kind: "service" }>): {
   readonly icon?: ShellIconName;
   readonly text: string;
 } {
   return access.kind === "module" ? { text: `Work with ${access.name}` } : ACCESS[access.kind];
+}
+
+/** A service that it newly talks to, where there is one line for it. */
+export function connectsTo(service: Extract<ModuleAccess, { readonly kind: "service" }>): string {
+  return `Connect to ${service.name}: ${service.purpose}`;
 }
 
 /** Why it can't be installed yet. */

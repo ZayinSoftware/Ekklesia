@@ -1118,6 +1118,22 @@ every audited change, sign-ins included, because restore detection cannot run.
     - **It cannot migrate:** `MIGRATION_UNKNOWN_APPLIED`.
     - **Rolling forward** applies nothing new. Every check passes, every record is sealed, and the
       capture finding has retired.
+- **Migration `core:0030_module_transaction_functions`** (ADR 0153 §4) is additive: one table of the
+  scope types that installed modules declare, which the API writes when it starts, and fourteen
+  functions, Core's part of a module's transaction, with their digests
+  (`EXPECTED_MODULE_FUNCTIONS`). A relationship grant is written and recorded by them instead of by
+  SQL from the API; the records are the same. The runtime role may execute three, the forms that take a
+  module's id. No role may execute the forms for modules' own logins yet.
+  - **Apply it before starting this release:** an image started before it runs, but its startup
+    comparison fails, logs, and retries until the migration is applied. Until then modules can't give
+    or take back access, and an event handler that asks for an Account's state fails and is retried.
+  - **Shown with the earlier release's own code** (`main` before this migration, `2a463c0e`; run by
+    hand):
+    - **It runs** and is ready, and every change its start makes is described.
+    - **Its checks.** Its protection check passes, because it checks only what it knows. Its Doctor
+      fails `database.privileges` and `database.owner-rights`, naming the new table and functions.
+    - **It cannot migrate:** `MIGRATION_UNKNOWN_APPLIED`, nothing changed.
+    - **Rolling forward** applies nothing new. Every check passes, and nothing is unattributed.
 - **Migration `core:0023_relationship_grants`** (task 18c, ADR 0096) adds the permission records'
   relationship-grant flag (`approved_relationship_grantable`, false for every existing record, and
   `pending_relationship_grantable`), lets a grant's creating and revoking actor be a `module`, and

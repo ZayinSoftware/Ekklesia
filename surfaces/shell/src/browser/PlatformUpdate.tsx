@@ -4,7 +4,7 @@ import type { PlatformUpdateOffer, PlatformUpdateView } from "../platform-update
 import { PillChoiceGroup } from "./choice-group.js";
 import { Details, Note, WhatsNew } from "./ModuleChangeDialog.js";
 import { ModuleIcon } from "./module-icon.js";
-import { accessLine, lookLine, together } from "./module-installer-copy.js";
+import { accessLine, connectsTo, lookLine, together } from "./module-installer-copy.js";
 import {
   askProblem,
   awayFor,
@@ -119,9 +119,9 @@ function Everything(props: {
           <span>{`${module.name} ${module.version}`}</span>
           <WhatsNew update={module} />
           {module.newAccess.map((access) => (
-            <small key={access.kind === "module" ? access.id : access.kind}>
+            <small key={"id" in access ? `${access.kind} ${access.id}` : access.kind}>
               <Badge tone="warning">New</Badge>
-              {accessLine(access).text}
+              {access.kind === "service" ? connectsTo(access) : accessLine(access).text}
             </small>
           ))}
         </li>
