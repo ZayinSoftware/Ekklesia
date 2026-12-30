@@ -27066,19 +27066,29 @@ upgrade_checks() {
   upgrade_host_checks
 }
 
-# upgrade_ask <service> <arguments...>: a one-off container of the target's image, with the modules as the upgrade would
-# have them: as they are or, when it brings them along, the set that was settled on (update_modules_settle).
-upgrade_ask() {
-  local set="$state_directory/modules" modules_image
+# upgrade_modules: module storage as the upgrade would have it: as it is or, when it brings the modules along, the set
+# that was settled on (update_modules_settle).
+upgrade_modules() {
+  if ((update_along)); then printf '%s' "$(update_modules_directory)/set"; else printf '%s' "$state_directory/modules"; fi
+}
+# upgrade_modules_validate: whether the target accepts it. That loads the modules' code, and nobody has approved what an
+# upgrade would bring yet: closed off, with nothing of the installation (validate_module_set).
+upgrade_modules_validate() {
+  local modules_image
   modules_image="$(upgrade_image_tag)"
-  ((!update_along)) || set="$(update_modules_directory)/set"
-  in_module_set "$set" "$@"
+  validate_module_set "$(upgrade_modules)"
+}
+# upgrade_migrations_planned: the target's migration plan with it, which loads no module's code.
+upgrade_migrations_planned() {
+  local modules_image
+  modules_image="$(upgrade_image_tag)"
+  in_module_set "$(upgrade_modules)" migrations
 }
 
 # upgrade_module_checks: the target's own check of the modules, and its migration plan with them.
 upgrade_module_checks() {
   local output status=0 counts pending blocked shown
-  output="$(upgrade_ask migrate node core/dist/cli/validate-modules.js)" || status=$?
+  output="$(upgrade_modules_validate)" || status=$?
   if ((status == 0)); then
     if ((!update_along)); then upgrade_checked+=("Release ${release_version} accepts every installed module."); fi
   else
@@ -27091,7 +27101,7 @@ upgrade_module_checks() {
     upgrade_check_blocked+=("Release ${release_version} refuses an installed module, and would not start with it. ${blocked} Its check said:"$'\n'"$(printf '%s\n' "$output" | tail -n 20 | sed 's/^/      /')")
   fi
   status=0
-  output="$(upgrade_ask migrations)" || status=$?
+  output="$(upgrade_migrations_planned)" || status=$?
   if ((status == 0)) && counts="$(printf '%s\n' "$output" | plan_counts)"; then
     read -r pending blocked <<<"$counts"
     upgrade_migrations="$(printf '%s\n' "$output" | upgrade_migrations_of)"
@@ -29201,6 +29211,8 @@ update_undone() {
   sync -- "$state_directory"
   update_tell_step
   write_backup_report
+  # What it was undone over isn't tried with that release again, so what comes next is another update.
+  [[ -z "$unfit" ]] || ! update_units_ours || systemctl start --no-block "$(prepare_unit_base).service" || true
   say ""
   say "Instance ${instance} runs release ${from} again, with everything that was saved. The update to release ${to} was undone: $(update_reason_words "$reason")${unfit}."
   say "What was said meanwhile is in ${state_directory}/logs/update.log."
@@ -29535,7 +29547,7 @@ update_modules_settle() {
   update_along=0 update_only=0
   fit="$(update_modules_directory)/fit"
   [[ -n "$(sed -n 's/^pin=//p' "$(modules_file)" 2>/dev/null)" ]] || return 0
-  if upgrade_ask migrate node core/dist/cli/validate-modules.js >/dev/null; then update_only=1; fi
+  if upgrade_modules_validate >/dev/null; then update_only=1; fi
   while read -r id version _; do
     [[ -z "$id" || -z "${modules_unfit["$id $version"]-}" ]] || update_only=0
   done < <(sed -n 's/^pin=//p' "$(modules_file)")
@@ -29635,7 +29647,8 @@ update_modules_report() {
 #   last        how the last one ended, or why it didn't begin
 #   ended       how each one that was asked for ended, until the security audit has it (update_end)
 #   missed      of those that didn't begin, what the history doesn't have yet (update_history_settle)
-#   withdrawn   the release whose update was undone, and when: nothing prepares it again until an owner asks
+#   withdrawn   the release whose update was undone, and when: nothing prepares it again until an owner asks. Not one
+#               that was undone over modules (`unfit`)
 #   unfit       `<release> <module> <version>` a line: over which modules it was undone. That release isn't tried with
 #               the same version of one again (ADR 0176)
 #   looks/      who asked for the look that the next run answers
@@ -30039,8 +30052,9 @@ update_history_settle() {
 }
 
 # update_over <installed|undone> [<why>]: the update the journal holds has ended, whoever asked for it. What was
-# offered and planned is over with it; a release whose update was undone is withdrawn, and the modules' versions that
-# it was undone over aren't tried with it again.
+# offered and planned is over with it, and a release whose update was undone is withdrawn. Not one that was undone over
+# modules: their versions aren't tried with it again (`unfit`), so it is another update that is got ready next, and
+# each version of a module can have the platform away once.
 update_over() {
   local to unfit names="" kept=""
   to="$(recorded_upgrade to)"
@@ -30062,7 +30076,8 @@ update_over() {
   fi
   rm -rf -- "$(update_offer_file modules)"
   if [[ "$1" == undone ]]; then
-    printf 'version=%s\nat=%s\n' "$to" "$(now_moment)" | write_file "$(update_offer_file withdrawn)" 600 root:root
+    [[ -n "$names" ]] ||
+      printf 'version=%s\nat=%s\n' "$to" "$(now_moment)" | write_file "$(update_offer_file withdrawn)" 600 root:root
     update_found_write available "$to"
   fi
   update_plan_unlock

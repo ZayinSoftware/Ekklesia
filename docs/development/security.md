@@ -357,7 +357,8 @@ on the server could change the platform. Now they can also:
   moment of their choosing;
 - plan or cancel an update, and with it some minutes in which nobody is answered;
 - cause such an absence once for each time a release is got ready: one that is undone is withdrawn, and is got
-  ready again at the soonest an hour later.
+  ready again at the soonest an hour later. One that was undone over a module's version is got ready again at once,
+  and that version isn't tried with it again: each version of a module can cause it once.
 
 **They can't** name a version, a file, a command or an option; choose code of their own, an older release or one
 that nobody published; skip a check, the backup or the approval of the migrations, which the offer's digest

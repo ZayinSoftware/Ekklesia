@@ -10,8 +10,9 @@
 - Date: 2026-12-30
 - Amends (each keeps its text and has a cross-reference to this ADR):
   - [0152](0152-the-platform-is-updated-from-the-dashboard.md) §3, "a release that a module stands in
-    the way of is available, and never ready", and §14, which left updating modules along to a later
-    decision;
+    the way of is available, and never ready"; §14, which left updating modules along to a later
+    decision; and §2 and §8, for one that was undone over a module: it is got ready again at once, without
+    that module's version (§4);
   - [0143](0143-modules-are-installed-from-the-dashboard.md) §2, §4 and §8: a module's offer can be made
     for a release that isn't installed yet, and be a part of the platform's; a removal can be a part of an
     update;
@@ -107,6 +108,8 @@ The trial finds that, and everything goes back.
 - **The same version of it isn't tried with the same release again.** What an owner is offered next has
   another version of it: the installed one, when the new one failed, or a newer one. Where there is none, it
   goes without the module, with §3's warning.
+- **That next update is got ready at once.** It isn't the same one again, so 0152 §2's hour isn't waited for. Each
+  version of a module can have the platform away once, and no more.
 - A newer version of the module, or another release, is tried like any other.
 - At a terminal, `upgrade` without `--with-modules` tries every module as it is once more.
 

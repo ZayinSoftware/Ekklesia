@@ -12,8 +12,8 @@
     itself (§11); 0147's unsaved work stays with 0.2.16 (§10); and an update doesn't ask for the
     password again (§2).
 - Amended by [0176](0176-an-update-brings-the-modules-along.md) (2026-12-30), once it is built: a module that the
-  new version doesn't accept no longer stands in the way of it, and an update can bring the modules along (§3,
-  §14).
+  new version doesn't accept no longer stands in the way of it, an update can bring the modules along, and one that
+  was undone over a module is got ready again at once, without that module's version (§2, §3, §8, §14).
 - Date: 2026-12-28
 - Amends (each keeps its text and has a cross-reference to this ADR):
   - [0102](0102-stage-2-5a-installation-and-operational-setup.md) §5: who confirms an upgrade, which

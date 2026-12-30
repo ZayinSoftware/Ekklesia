@@ -31,6 +31,8 @@ const BASE = "b".repeat(40);
 const REPOSITORY = "https://github.com/ZayinSoftware/Ekklesia";
 /** The target's image, beside the installed one's (ekklesia-main:release-<id>). */
 const TAG = `ekklesia-main:release-${INSTALLATION.slice(0, 8)}-upgrade`;
+/** The target's own check of the modules: closed off, with nothing of the installation. */
+const LOOKED_AT_MODULES = `docker run --rm --network none --read-only --tmpfs /tmp:rw,nosuid,nodev,noexec,size=64m --cap-drop ALL --security-opt no-new-privileges -e EKKLESIA_MODULES_DIR=/modules -v state/modules:/modules:ro --entrypoint node ${TAG} core/dist/cli/validate-modules.js`;
 
 /** The installation: release 0.9.0 recorded, every step done, its saved answers and installer. */
 const SETUP = [
@@ -81,15 +83,18 @@ const SETUP = [
   // and $WORK/migrations, exiting $WORK/<name>-status).
   "compose() {",
   '  contacted "compose ${EKKLESIA_IMAGE:+image=$EKKLESIA_IMAGE }$*"',
-  '  local name=doctor; case "$*" in *validate-modules.js) name=modules ;; *"-T migrations") name=migrations ;; esac',
-  '  cat "$WORK/$name" 2>/dev/null || true; return "$(cat "$WORK/$name-status" 2>/dev/null || echo 0)"',
+  '  local name=doctor; case "$*" in *"-T migrations") name=migrations ;; esac',
+  '  said "$name"',
   "}",
+  'said() { cat "$WORK/$1" 2>/dev/null || true; return "$(cat "$WORK/$1-status" 2>/dev/null || echo 0)"; }',
   'printf "Module validation passed (1 module installed).\\n" >"$WORK/modules"',
   'printf "Migration plan (24 applied, 1 pending, 0 approval-blocked):\\n- [applied] core:0023-earlier sha256=aa\\n- [pending] core:0024-next sha256=bb\\nInformational only: this plan is read-only.\\n" >"$WORK/migrations"',
   // Images by tag ($WORK/images/<tag>: their installation, build kind, version and commit labels),
   // and the build, from the clone it is given, of the commit verified.
   "docker() {",
   '  local file="$WORK/images/${!#}"',
+  // The target's check of the modules, closed off.
+  '  if [[ "$*" == *" core/dist/cli/validate-modules.js" ]]; then contacted "docker ${*//"$WORK/"/}"; said modules; return; fi',
   '  case "$1 ${2-}" in',
   // Docker answers: the run asks which images it is without, and which its containers have.
   '  "version " | "ps --all" | "volume ls") ;;',
@@ -226,7 +231,7 @@ describe("an upgrade's plan (ADR 0102 §5, slice S9-1)", () => {
       `history ${commit}`,
       "git clone",
       `build WORK/target ${TAG} WORK/context state/logs/upgrade-image.log from ${commit} as ${commit}`,
-      `compose image=${TAG} run --rm --no-deps -T migrate node core/dist/cli/validate-modules.js`,
+      LOOKED_AT_MODULES,
       `compose image=${TAG} run --rm --no-deps -T migrations`,
       `backup service ${SHARE}`,
       "restic data cat config",
@@ -628,9 +633,7 @@ describe("an upgrade's plan builds the target's image and checks with it (ADR 01
     );
     const calls = await contacted(target);
     expect(calls.filter((call) => /^(build|image rm)/u.test(call))).toEqual([]);
-    expect(calls).toContain(
-      `compose image=${TAG} run --rm --no-deps -T migrate node core/dist/cli/validate-modules.js`,
-    );
+    expect(calls).toContain(LOOKED_AT_MODULES);
   });
 
   it("replaces the image an earlier plan built of another release, and never touches one not its own", async () => {

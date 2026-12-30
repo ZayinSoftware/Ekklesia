@@ -3000,7 +3000,8 @@ database is away. None is given up, however many there are: the oldest 64 are to
 the audit has those. One pass takes 64 requests; what is more stays asked, and systemd starts the next pass for it.
 
 **A release whose update was undone** isn't got ready again by itself, only when an owner asks, and at the soonest
-an hour later.
+an hour later. **One that was undone over a module** is got ready again at once, without that version of it
+([The modules in an update](#the-modules-in-an-update)).
 
 **What is kept** in `<STATE_ROOT>/<instance>/update-offer`, root's: `looked`, `found`, `offer.json`, `only.json`,
 `modules/`, `plan`, `last`, `ended`, `missed` (what the history doesn't have yet), `unfit` and `withdrawn`. An update that is undone doesn't touch it. The Dashboard is told of it in

@@ -719,6 +719,43 @@ describe("the modules, with an update (ADR 0176)", () => {
       ]);
     });
 
+    it("gets the next one ready at once, for each version of a module once", async () => {
+      const host = await hostWith([SIGNAGE, CALENDAR], [NEWER]);
+      const looks = async () =>
+        (await host.calls()).filter(
+          (call) => call === "systemctl start --no-block ekklesia-main-0f3c2a1b-prepare.service",
+        ).length;
+      await host.modules.write("ends", "undone");
+      // Nobody asks, and no hour passes.
+      const undone = async (offer: string, unfit: string) => {
+        await host.modules.write("unfit", `${unfit}\n`);
+        await updated(host, offer);
+        await host.planned();
+        await host.prepare();
+        return becomes((await host.state()).offer);
+      };
+      expect(await undone(await host.ready(), "calendar 0.2.0")).toEqual([
+        "calendar keep",
+        "signage keep",
+      ]);
+      expect(await looks()).toBe(1);
+      expect(await undone(await host.offered(), "calendar 0.1.0")).toEqual([
+        "calendar without",
+        "signage keep",
+      ]);
+      expect(await looks()).toBe(2);
+      // One that is undone over nothing it can name waits for an owner, and for its hour.
+      await rm(host.modules.path("unfit"));
+      await updated(host, await host.offered());
+      await host.planned();
+      expect(await looks()).toBe(2);
+      await host.prepare();
+      expect(await host.state()).toMatchObject({ state: "available", offer: null });
+      const look = await host.ask("platform-look");
+      await host.serve();
+      expect(await host.told(look)).toMatchObject({ state: "failed", reason: "TOO_SOON" });
+    });
+
     it("leaves the version there is when it was the new one", async () => {
       const host = await hostWith([SIGNAGE, CALENDAR], [NEWER]);
       const { state } = await undoneOver(host, "calendar 0.2.0");
