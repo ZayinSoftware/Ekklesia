@@ -21,6 +21,7 @@
   | [0161](0161-when-the-dashboard-may-have-a-public-address.md) §1, §3, §6, §7 | A second public name, for pages without a sign-in. It has conditions of its own, stands behind the same gate with an entry of its own in the record and the permit, and has entries on the list of what answers without a sign-in (§9) |
   | [0156](0156-modules-say-what-they-know-about-people.md) §2, §5, §8 | A module can declare that something is reached by a link. Core gives it out without a permission of the reader's. `personal` information only, and the review shows it (§2). One use of Core's own takes in more, and no manifest can ask for it (§7a) |
   | [0155](0155-every-opening-is-recorded-and-people-can-see-it.md) §5 | A new "who": somebody with the link that was sent to a certain person (§8) |
+  | [0080](0080-security-audit.md) §9 | A redacted reader sees who acted. If it was a guardian's link, or a link that opened a young person's part, they don't see whose it was (§8) |
 
 - [0148](0148-messages-are-delivered-through-core-routes.md) and [0150](0150-what-a-message-is-for-decides-how-it-may-be-sent.md) are still proposed.
   What this needs from them is in §10.
@@ -206,14 +207,17 @@ day.
   no draft and no other month. How much of the roster an email holds goes in steps: one's own dates; who serves with them; their ministries' month;
   the whole roster.
   - **The church sets the most that any roster email may hold,** in Settings → Email, beside that kind of email (0150 §1). It starts at "who serves
-    with them". It counts for whoever sends an email and for whoever chooses.
+    with them". It counts for everybody who serves, whoever sends the email and whatever somebody chose. Letting it hold more has its entry. The one
+    thing beside it is a person whom the sender names by hand, such as a church leader: they get what the sender picks for them, by the sender's
+    permission and nobody's wish.
   - **Somebody gets what they chose, but never more** than the church allows, than whoever sends it may send, or than each name on it allows (0169
     §3). Whoever hasn't chosen gets what the sender picks. The sender reads before sending how many get which.
   - **The page offers only what the church allows.** A request for more, made without the page, is refused, and nothing is saved.
   - **If the church allows less later,** it holds from the next email on, and on the pages behind those already sent. Each larger choice is lowered
     with it and stays there. If the church then allows more again, nobody gets more until they choose it.
   - **People gives the module the step with the handle** (0150 §3), or that nothing was chosen. The module hands it over with each part, and Core
-    refuses a part above the church's limit. Nobody chooses it for a young person, so their part reads like that of everybody who hasn't chosen.
+    refuses a part above the church's limit, unless its person was named by hand. Nobody chooses the step for a young person, so their part reads like
+    that of everybody who hasn't chosen.
 - **What staff have limited stays, whatever is chosen here** (0169 §3), **and the page never says that something is limited.** It shows somebody their
   own choice, not what holds in the end. Whoever reads that mailbox may be the one who shouldn't know. So every such page has the same two sentences,
   whether they apply or not: "If the church has limited something, it stays. Ask the office." And, where somebody chooses for themselves: "If somebody
@@ -248,15 +252,17 @@ maintainer, 2026-12-30, 14:06)*, **and nothing else gets it:**
   mailbox.
 - **The link and the code go only to the address that the office confirmed as hers** (0169 §5). A new address has neither until it is confirmed too.
 - **Nothing that was answered can come back.** What People gives Core for this page is the questions, in one of their fixed versions, with the names
-  and the ministries in them. It has no field for an answer, and Core refuses one. So a mistake in People can't show it. The email that confirms has
+  and the ministries in them. It has no field for an answer, and Core refuses one. So a mistake in People can't show it. The ministries are always
+  those that the office asks about, whatever she said before: one that was missing the second time would be an answer. The email that confirms has
   fixed words.
 - **The answers it takes are fixed too:** a choice among those shown, and one date. The ticket (§7) holds them only as a keyed hash, like the code
-  (§5).
+  (§5), and that goes as soon as the ticket is used or over: whoever also had the key could try every date.
 - **Every step is on record, or it didn't happen.** Agreeing, not agreeing, changing, taking back, ending, and each change of where the name appears:
-  each commits together with its own entry (§7), by a link, in person or by itself. The entry says which of these it was, when, and "with the link
-  sent to Naomi Fields", and never what she answered to the other questions. About the agreement it has the `sensitive` kind (§8). About where the
-  name appears it reads like everybody's. It stays ten years (0169 §10), also when the agreement is long deleted, and goes to the copies off the
-  server like every other.
+  each commits together with its own entry (§7), by a link, in person or by itself. **One answer is one entry,** with the `sensitive` kind (§8). It
+  says what became of the agreement, that where the name appears was changed if it was, when, and "with the link sent to Naomi Fields", and never what
+  she answered to the other questions. There is no second entry beside it that everybody who reads the audit could see: that one would name her with
+  Theo. "Changed" stays that vague, whatever was changed. The entry stays ten years (0169 §10), also when the agreement is long deleted, and goes to
+  the copies off the server like every other.
 - **Being built opens nothing.** Core refuses to send this link until this workflow is ready on that installation, as for everything `sensitive` (0160
   §2, and later 0164): the conditions of 0169 §11 are met and confirmed there. The independent security test looks at this use by name, and what it
   finds is closed first.
@@ -271,8 +277,10 @@ maintainer, 2026-12-30, 14:06)*, **and nothing else gets it:**
 - **Recorded:** made (in the step that saves the hash, after the entry "Sent to" of 0150 §4), opened, code asked for, code refused, answered, taken
   back, how the answer ended, ended. Unknown links are counted together, not one by one, or a stranger could fill the store.
 - **A link that opens a young person's part** would tell, by its entry, who the guardian is. So Core marks that entry with People's `sensitive` kind
-  for the agreement, and administrators who read the audit see it redacted (0080 §9). It is a mark: nothing of that kind was shown, and the person's
-  own history says so. The entries of the others may name the guardian: that says only that this person gets the roster.
+  for the agreement, and administrators who read the audit see it redacted (0080 §9). **There the recipient is hidden too,** for opening, asking for a
+  code, answering and the end: they read "with a link in an email", and no name. Otherwise 0080 §9 would show who acted, and that would be a list of
+  the guardians. It is a mark: nothing of that kind was shown, and the person's own history says so. The entries of the others may name the guardian:
+  that says only that this person gets the roster.
 - **Of two adults at one address an entry names one,** never both. The first page makes one entry for each part, with that part's own person. What
   names others is opened through one part, and that person is named.
 
@@ -426,8 +434,9 @@ If the first fails, the design comes back to the maintainer. The secret doesn't 
   each refused, when installed and when they call. A page asked for without the code, with one that is 31 minutes old, and with that of another link:
   no name, no question, and an answer sent all the same isn't saved. People is made to give an answer back with the questions: Core refuses the page.
 - **The guardian's answers are nowhere but in People's sealed record:** the whole database, every log and every error are searched for them, for each
-  combination. For each step there is exactly one entry, and with its entry refused, there is no step. Roster's calls and database are the same before
-  and after, but for the name.
+  combination. For each step there is exactly one entry, and with its entry refused, there is no step. An administrator without the permission for
+  protected entries searches the whole audit: no guardian's name, also not as the one who acted. Roster's calls and database are the same before and
+  after, but for the name.
 - **On an installation where a condition of 0169 §11 isn't met,** the server refuses to send the link, also without the page.
 - A manifest with a use for a `sensitive` kind, an export or a device is refused. A module without a use can't get a link.
 

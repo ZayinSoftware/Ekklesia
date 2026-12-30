@@ -102,7 +102,8 @@ None of them brings another with it.
 - **What staff have limited, only staff lift.** What somebody chose and what staff have set are kept apart, and the narrower of the two holds. A link
   changes only the first. Otherwise somebody who reads another person's mailbox could show where that person is.
 - **Each change is on record,** for everybody: who or which link, when, and that where the name appears was changed. People keeps beside the settings,
-  sealed like them, what it was and what it became.
+  sealed like them, what it was and what it became, and not by whose link. It ends with the entry about it, and goes with the person. For a young
+  person the entry is the sealed agreement's (0171 §7a), so that no ordinary one names the guardian.
 - **A new way out is "no" until somebody agrees to it,** for everybody who has a limit. That holds when a module or a release adds one.
 - **An update, an import, or a merge of two records never widens a setting.** Where two records differ, the narrower one stays.
 

@@ -7,6 +7,8 @@
 - Amended by [0152](0152-the-platform-is-updated-from-the-dashboard.md) (2026-12-28), once it is
   built, §6: the old version's audit worker makes its last checkpoint before the update's trial begins.
   From then until the update is decided, no audit worker seals, signs or writes a checkpoint.
+- §9 amended by [0171](0171-links-in-emails-without-an-account.md) (2026-12-30), once it is built: where a link to a
+  young person's guardian was used, a redacted reader doesn't see whose link it was.
 - Cross-reference (2026-12-28): [0153](0153-a-database-user-for-each-module.md) §8 adds actions to §3, for what a
   module may ask others, how much it asked, and what the database refused it.
 - Cross-reference (2026-11-30): [0101](0101-password-security-policy.md) (**Accepted**, #271) adds
