@@ -2603,7 +2603,8 @@ once more. A module that never finishes starting isn't named by anything: remove
 
 ADR 0152 §9. While an update, or a change of the modules, has the API stopped or behind the closed door, a small
 page answers in its place: the church's name and logo, what is happening, and since when. It opens the Dashboard
-by itself once that is back, and an open page of the Dashboard is never reloaded.
+by itself once that is back, and an open page of the Dashboard is never reloaded. How an update ended it says only
+when the installer told it, right before the server answers again: that the server is back doesn't say it.
 
 It is a container of its own from the installed release's image, `<project>-waiting-own` or `-waiting-api`, with no
 secret, no database, nothing it can write and no way out. **It has the API's names and its fixed address in turn
@@ -2632,12 +2633,13 @@ They run on during a trial and show the waiting page.
 
 - **While the release is on trial,** its own routing service is started beside the one that runs, as
   `<project>-routing-tried`: at an address of its own on the ingress network, with no published port and no way
-  out, and with the certificates' store read-only. What the readiness check says through both must be the same. If it
-  isn't, the update is undone. With DNS-01, the proxy that is built on this host is built before anything stops.
+  out, and with the certificates' store read-only. It has to become ready, and both have to answer the readiness
+  check, and the same. If they don't, the update is undone. A container of yours with that name is left as it is, and
+  the update doesn't go on. With DNS-01, the proxy that is built on this host is built before anything stops.
 - **After the decision,** once everybody is answered again, the new release's services take the place of the ones
   before. That takes a second or two, in which nobody comes in: the one before gets one second to finish, since a
-  screen or an open Dashboard holds its connection for hours. **If they don't become healthy, or don't answer as
-  those did, the ones before are put back,** with the files they read, and stay: people come first. The update stays
+  screen or an open Dashboard holds its connection for hours. **If they don't become healthy, a tunnel's connector
+  doesn't start, or they don't answer as those did, the ones before are put back,** with the files they read, and stay: people come first. The update stays
   finished. `status`, Doctor (`platform.update`) and the installation report say that the proxy is still the one from
   before the update.
 - The next update replaces it, and so does an install run: `ekklesia-install install`. What is needed to put it back

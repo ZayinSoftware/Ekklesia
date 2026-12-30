@@ -391,11 +391,21 @@ export function PlatformUpdateUnread(props: { readonly onRetry: () => void }): R
   );
 }
 
+/** For how long a look that has begun and hasn't found anything yet is still at it, and not one that failed. */
+const LOOKING_MS = 10 * 60_000;
+
 /** At the foot of the page: when the server last looked, and the updates there were. */
 export function PlatformUpdateFoot(props: Shown): ReactElement | null {
   const { controls, now, view } = props;
   const looking = controls.look === "looking";
-  const line = lookLine("installed", view, controls.look === "failed", now);
+  const { completeAt, lookedAt } = view;
+  const underWay = lookedAt !== null && now.getTime() - Date.parse(lookedAt) < LOOKING_MS;
+  const line = lookLine(
+    "installed",
+    { completeAt, lookedAt: underWay ? completeAt : lookedAt },
+    controls.look === "failed",
+    now,
+  );
   const past = view.history.length > 0 || view.running !== null;
   if (!view.available && !past) {
     return null;
