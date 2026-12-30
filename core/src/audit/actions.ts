@@ -1453,9 +1453,10 @@ export const CORE_SECURITY_AUDIT_ACTIONS = Object.freeze({
     permission: "none",
     metadata: {},
   }),
-  // Platform encryption's keys (ADR 0081 §10; plan task 50). Never a key, a wrapped key, a value, an
-  // envelope, or whose data it is: a domain names a kind of data, such as `core:audit.justification`.
-  // A single decryption is not recorded (§10): who was allowed to read is, elsewhere.
+  // Platform encryption's keys (ADR 0081 §10; plan tasks 50 and 51). Never a key, a wrapped key, a
+  // value, an envelope, or whose data it is: a domain names a kind of data, such as
+  // `core:audit.justification`. A single decryption is not recorded (§10): who was allowed to read is,
+  // elsewhere.
   "encryption.root.create": action({
     action: "encryption.root.create",
     category: "platform",
@@ -1471,9 +1472,10 @@ export const CORE_SECURITY_AUDIT_ACTIONS = Object.freeze({
       fingerprint: { kind: "identifier" },
     },
   }),
-  // A domain's first domain key, or its first data key.
-  "encryption.key.create": action({
-    action: "encryption.key.create",
+  // A new root key in place of the last one: every domain key was wrapped again under it (§9). The
+  // last one is kept, because backups still need it.
+  "encryption.root.rotate": action({
+    action: "encryption.root.rotate",
     category: "platform",
     actionVersion: 1,
     retentionClass: "administrative",
@@ -1481,14 +1483,33 @@ export const CORE_SECURITY_AUDIT_ACTIONS = Object.freeze({
     subjectAccount: "none",
     permission: "none",
     metadata: {
+      version: { kind: "count" },
+      previousVersion: { kind: "count" },
+      provider: { kind: "enum", values: ["local"] },
+      fingerprint: { kind: "identifier" },
+      domainKeys: { kind: "count" },
+    },
+  }),
+  // A domain's first domain key, data key, or a field's lookup key. Version 1 had no lookup key. A
+  // subject's, record's, or object's key is not recorded here, only when it is destroyed.
+  "encryption.key.create": action({
+    action: "encryption.key.create",
+    category: "platform",
+    actionVersion: 2,
+    retentionClass: "administrative",
+    targetKind: "installation",
+    subjectAccount: "none",
+    permission: "none",
+    metadata: {
       keyId: { kind: "identifier" },
-      purpose: { kind: "enum", values: ["domain", "data"] },
+      purpose: { kind: "enum", values: ["domain", "data", "lookup"] },
       domain: { kind: "identifier" },
       dataClass: { kind: "enum", values: ["personal", "sensitive", "safeguarding"] },
       version: { kind: "count" },
     },
   }),
-  // A new data key in place of one that reached its limit of uses, or a year (ADR 0081 §2 and §3).
+  // A new data key in place of one that reached its limit of uses, or a year (ADR 0081 §2 and §3), or
+  // a new domain key in place of one an operator rotated.
   "encryption.key.rotate": action({
     action: "encryption.key.rotate",
     category: "platform",
@@ -1503,6 +1524,145 @@ export const CORE_SECURITY_AUDIT_ACTIONS = Object.freeze({
       domain: { kind: "identifier" },
       dataClass: { kind: "enum", values: ["personal", "sensitive", "safeguarding"] },
       version: { kind: "count" },
+    },
+  }),
+  // A key destroyed for good, and its entry in the destroyed-key ledger, whole, so that the audit is
+  // one of the ledger's copies (ADR 0081 §9, ADR 0083 §1). Never whose key it was, nor for which deletion:
+  // that would join the keys one deletion destroyed.
+  "encryption.key.destroy": action({
+    action: "encryption.key.destroy",
+    category: "platform",
+    actionVersion: 1,
+    retentionClass: "administrative",
+    targetKind: "installation",
+    subjectAccount: "none",
+    permission: "none",
+    metadata: {
+      keyId: { kind: "identifier" },
+      purpose: {
+        kind: "enum",
+        values: ["domain", "data", "subject", "record", "object", "lookup"],
+      },
+      domain: { kind: "identifier" },
+      dataClass: { kind: "enum", values: ["personal", "sensitive", "safeguarding"] },
+      holdCheck: { kind: "enum", values: ["no-hold"] },
+      sequence: { kind: "count" },
+      destroyedAt: { kind: "identifier" },
+      previousHead: { kind: "identifier" },
+      chainHead: { kind: "identifier" },
+      seal: { kind: "identifier" },
+    },
+  }),
+  // Moving one field's stored values to the current keys (ADR 0081 §7 and §9): how many, never which.
+  "encryption.reencrypt.start": action({
+    action: "encryption.reencrypt.start",
+    category: "platform",
+    actionVersion: 1,
+    retentionClass: "administrative",
+    targetKind: "installation",
+    subjectAccount: "none",
+    permission: "none",
+    metadata: {
+      jobId: { kind: "identifier" },
+      domain: { kind: "identifier" },
+      dataClass: { kind: "enum", values: ["personal", "sensitive", "safeguarding"] },
+      field: { kind: "identifier" },
+    },
+  }),
+  "encryption.reencrypt.complete": action({
+    action: "encryption.reencrypt.complete",
+    category: "platform",
+    actionVersion: 1,
+    retentionClass: "administrative",
+    targetKind: "installation",
+    subjectAccount: "none",
+    permission: "none",
+    metadata: {
+      jobId: { kind: "identifier" },
+      domain: { kind: "identifier" },
+      dataClass: { kind: "enum", values: ["personal", "sensitive", "safeguarding"] },
+      field: { kind: "identifier" },
+      examined: { kind: "count" },
+      reencrypted: { kind: "count" },
+    },
+  }),
+  // The ledger's copies did not match and were made to, or a restored backup had brought back keys
+  // that were destroyed, and they were erased again (ADR 0081 §9).
+  "encryption.ledger.reconcile": action({
+    action: "encryption.ledger.reconcile",
+    category: "platform",
+    actionVersion: 1,
+    retentionClass: "administrative",
+    targetKind: "installation",
+    subjectAccount: "none",
+    permission: "none",
+    metadata: {
+      sequence: { kind: "count" },
+      chainHead: { kind: "identifier" },
+      fileRepaired: { kind: "boolean" },
+      databaseRepaired: { kind: "boolean" },
+      keysErased: { kind: "count" },
+    },
+  }),
+  // Critical (ADR 0081 §9). No copy of the ledger can be trusted to hold every destruction, so
+  // encrypted data is unavailable: always `failed`. A boundary record, like the two failures below.
+  "encryption.ledger.rollback": action({
+    action: "encryption.ledger.rollback",
+    category: "platform",
+    actionVersion: 1,
+    retentionClass: "administrative",
+    targetKind: "installation",
+    subjectAccount: "none",
+    permission: "none",
+    metadata: {
+      sequence: { kind: "count" },
+      missingThrough: { kind: "count", optional: true },
+    },
+  }),
+  "encryption.ledger.fork": action({
+    action: "encryption.ledger.fork",
+    category: "platform",
+    actionVersion: 1,
+    retentionClass: "administrative",
+    targetKind: "installation",
+    subjectAccount: "none",
+    permission: "none",
+    metadata: {
+      sequence: { kind: "count" },
+      missingThrough: { kind: "count", optional: true },
+    },
+  }),
+  // Critical (ADR 0168 §2). A copy of the ledger held an entry this installation did not write: which
+  // copy, and the last entry that counts. Always `failed`; nothing was destroyed because of it.
+  "encryption.ledger.altered": action({
+    action: "encryption.ledger.altered",
+    category: "platform",
+    actionVersion: 1,
+    retentionClass: "administrative",
+    targetKind: "installation",
+    subjectAccount: "none",
+    permission: "none",
+    metadata: {
+      copy: { kind: "enum", values: ["primary", "database", "supplied"] },
+      sequence: { kind: "count" },
+    },
+  }),
+  // Critical (ADR 0081 §9). An operator accepted that part of the ledger is lost: the last entry known
+  // before it, and the last one missing, when that is known.
+  "encryption.ledger.gap-accepted": action({
+    action: "encryption.ledger.gap-accepted",
+    category: "platform",
+    actionVersion: 1,
+    retentionClass: "administrative",
+    targetKind: "installation",
+    subjectAccount: "none",
+    permission: "none",
+    metadata: {
+      problem: { kind: "enum", values: ["missing", "behind", "forked", "altered"] },
+      sequenceBefore: { kind: "count" },
+      missingThrough: { kind: "count", optional: true },
+      sequence: { kind: "count" },
+      chainHead: { kind: "identifier" },
     },
   }),
   // Critical (ADR 0081 §10). A key that is recorded and should be usable is not: always `failed`,

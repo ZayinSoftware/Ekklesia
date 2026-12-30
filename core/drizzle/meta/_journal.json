@@ -204,6 +204,13 @@
       "when": 1798328703540,
       "tag": "0028_encryption_keys",
       "breakpoints": true
+    },
+    {
+      "idx": 29,
+      "version": "7",
+      "when": 1798606910062,
+      "tag": "0029_encryption_key_lifecycle",
+      "breakpoints": true
     }
   ]
 }

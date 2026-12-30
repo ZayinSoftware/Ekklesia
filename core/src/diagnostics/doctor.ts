@@ -43,7 +43,7 @@ import {
   describeDatabaseTransport,
 } from "../database/transport.js";
 import { diagnoseEncryption, type EncryptionDiagnosis } from "../encryption/diagnosis.js";
-import { localKeyProviderFor } from "../encryption/local-provider.js";
+import { ledgerFileFor, localKeyProviderFor } from "../encryption/local-provider.js";
 import { type EventLogDiagnosis, readEventLogDiagnosis } from "../events/log.js";
 import type { HostAuditEvidenceInput } from "../host/index.js";
 import {
@@ -611,10 +611,14 @@ async function readEncryptionForRuntime(
   const { close, pool } = createValidatedPostgresPool(connectionString, options);
   try {
     const { rows } = await pool.query(
-      "SELECT to_regclass('public.ekklesia_core_key') IS NOT NULL AS installed",
+      "SELECT to_regclass('public.ekklesia_core_key_destruction') IS NOT NULL AS installed",
     );
     if (rows[0]?.installed !== true) return undefined;
-    return await diagnoseEncryption(pool, localKeyProviderFor(keyDirectory));
+    return await diagnoseEncryption(
+      pool,
+      localKeyProviderFor(keyDirectory),
+      ledgerFileFor(keyDirectory),
+    );
   } finally {
     await close().catch(() => undefined);
   }
@@ -2098,7 +2102,7 @@ export async function diagnoseEkklesia(
     }
   }
 
-  // Platform encryption (ADR 0081; plan task 50), only once PostgreSQL answered. Read-only.
+  // Platform encryption (ADR 0081; plan tasks 50 and 51), only once PostgreSQL answered. Read-only.
   let encryption: EncryptionReading = { kind: "not-read" };
   if (databaseConfigured && postgresConnectionCheck.status === "pass") {
     try {

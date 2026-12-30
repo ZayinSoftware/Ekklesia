@@ -29,7 +29,7 @@ import {
 import { createDashboardStore } from "@ekklesia/core/dashboard";
 import { createDeviceStore } from "@ekklesia/core/devices";
 import { buildIdentity, readInstallationReportFile } from "@ekklesia/core/diagnostics";
-import { guardLogStream } from "@ekklesia/core/encryption";
+import { guardLogStream, startKeyDestructionWorker } from "@ekklesia/core/encryption";
 import {
   BACKUP_CREDENTIAL_IN_API_MESSAGE,
   type HostEnvironment,
@@ -101,7 +101,7 @@ import { loadDashboardHostAssets } from "./dashboard-host-assets.js";
 import { type ApiDatabaseHandle, createApiDatabase } from "./database.js";
 import { withDevicePrincipals } from "./device-principal.js";
 import { loadDisplayHostAssets } from "./display-host-assets.js";
-import { composeEncryption, encryptionStatusLine } from "./encryption.js";
+import { composeEncryption, encryptionStatusLine, keysMayNeedDestroying } from "./encryption.js";
 import { READINESS_DATABASE_TIMEOUT_MS } from "./health-routes.js";
 import { drainHttpServer } from "./http-drain.js";
 import {
@@ -812,9 +812,9 @@ export async function startApi(
   const securityAuditRecorder = databaseHandle.createSecurityAuditBoundaryRecorder();
   passwordRefusalRecorder = securityAuditRecorder;
 
-  // Platform encryption (ADR 0081; plan task 50). Nothing uses it yet: its first users come with
-  // plan tasks 51 to 53. Its keys are checked once below, so that one that should be here and is not,
-  // or is damaged, is recorded and logged at startup, not when someone first needs it.
+  // Platform encryption (ADR 0081; plan tasks 50 and 51). Nothing uses it yet: its first users come
+  // with plan tasks 52 and 53. Its keys are checked once below, so that one that should be here and is
+  // not, or is damaged, is recorded and logged at startup, not when someone first needs it.
   const encryption = composeEncryption({
     connect: databaseHandle.connectEncryptionKeys,
     environment,
@@ -1088,7 +1088,13 @@ export async function startApi(
       : "Security audit sealing runs in the audit worker, as its own database role (ADR 0084 P4); this process does not seal.",
   );
 
-  console.error(encryptionStatusLine(await encryption.checkKeys()));
+  // The first look also reconciles the ledger of destroyed keys, before anything encrypted is read
+  // (ADR 0081 §9).
+  const encryptionKeys = await encryption.checkKeys();
+  console.error(encryptionStatusLine(encryptionKeys));
+  const keyDestructionWorker = keysMayNeedDestroying(encryptionKeys)
+    ? startKeyDestructionWorker({ service: encryption })
+    : undefined;
 
   // Account event delivery (ADR 0075 §3; plan task 11): only to modules running in this process,
   // and only once startup has completed. Any other API process delivers to a consumer only when this
@@ -1146,6 +1152,7 @@ export async function startApi(
         await moduleInventoryReconciliation.stop().catch(() => undefined);
         await moduleRequestResults.stop();
         await permissionRecordReconciliation.stop().catch(() => undefined);
+        await keyDestructionWorker?.stop();
         await securityAuditSealer?.stop().catch(() => undefined);
         await safeCloseDatabase(databaseHandle);
         // Every stage above ran regardless of what the earlier ones did, so a drain timeout or a

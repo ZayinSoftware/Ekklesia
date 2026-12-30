@@ -199,6 +199,7 @@ async function applyCoreMigrations(url: string): Promise<void> {
       "core:0026_security_audit_mail_applied",
       "core:0027_password_reset_stored_hashed",
       "core:0028_encryption_keys",
+      "core:0029_encryption_key_lifecycle",
     ]);
     await applyModuleMigrations({
       aggregate,
@@ -258,12 +259,14 @@ describe.sequential("live Core authorization store", () => {
       "ekklesia_core_authorization_audit",
       "ekklesia_core_dashboard_group",
       "ekklesia_core_dashboard_placement",
+      // Platform encryption's keys, the ledger of those destroyed, the deletions whose keys wait to be
+      // destroyed, and re-encryption jobs (ADR 0081, migrations 0028 and 0029).
+      "ekklesia_core_destroyed_key",
       // Device identity is Core's, and deliberately its own tables rather than rows smuggled into
       // the user or grant tables (ADR 0036).
       "ekklesia_core_device",
       "ekklesia_core_device_pairing_request",
       "ekklesia_core_device_permission",
-      // Platform encryption (ADR 0081, migration 0028).
       "ekklesia_core_encryption_setup",
       "ekklesia_core_event",
       "ekklesia_core_event_consumer",
@@ -278,6 +281,7 @@ describe.sequential("live Core authorization store", () => {
       "ekklesia_core_installation_branding",
       "ekklesia_core_installation_identity",
       "ekklesia_core_key",
+      "ekklesia_core_key_destruction",
       "ekklesia_core_migrations",
       "ekklesia_core_module_configuration",
       // The module inventory the audit's module records compare with (ADR 0086, task 13).
@@ -287,6 +291,7 @@ describe.sequential("live Core authorization store", () => {
       "ekklesia_core_permission_record",
       "ekklesia_core_platform_owner",
       "ekklesia_core_platform_owner_bootstrap",
+      "ekklesia_core_reencryption_job",
       "ekklesia_core_role",
       "ekklesia_core_role_assignment",
       "ekklesia_core_role_permission",

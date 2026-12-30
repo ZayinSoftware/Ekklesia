@@ -32,6 +32,14 @@ export interface EncryptionDomain {
 /** Words no segment of a domain id may be, or start with: they name end-to-end key material. */
 const END_TO_END_NAMES = Object.freeze(["chat", "e2e", "e2ee", "end-to-end", "mls"] as const);
 
+/** Whose data a key protects: exactly one person, household, or Account. The owner declares the types
+ * (People has `person` and `household`; Core has `account`) and chooses the ids, which are opaque. */
+export interface EncryptionSubject {
+  readonly type: string;
+  readonly id: string;
+}
+
+const subjectTypePattern = /^[a-z][a-z0-9-]{0,49}$/u;
 const dottedIdPattern = /^[a-z][a-z0-9-]*(?:\.[a-z][a-z0-9-]*)*$/u;
 const DOTTED_ID_MAX_LENGTH = 100;
 const RECORD_ID_MAX_LENGTH = 200;
@@ -97,8 +105,16 @@ export function assertEncryptionField(field: unknown): asserts field is string {
   dottedId(field);
 }
 
-/** A record id: text the owner chose, bounded, well-formed, without U+0000. It is never trimmed or
- * changed, so the id that sealed a value is exactly the id that opens it. */
+export function assertEncryptionSubject(subject: unknown): asserts subject is EncryptionSubject {
+  const given = subject as Partial<EncryptionSubject> | null | undefined;
+  if (typeof given?.type !== "string" || !subjectTypePattern.test(given.type)) {
+    invalid();
+  }
+  assertEncryptionRecordId(given.id);
+}
+
+/** A record's, object's, or subject's id: text the owner chose, bounded, well-formed, without U+0000.
+ * It is never trimmed or changed, so the id that sealed a value is exactly the id that opens it. */
 export function assertEncryptionRecordId(recordId: unknown): asserts recordId is string {
   if (
     typeof recordId !== "string" ||

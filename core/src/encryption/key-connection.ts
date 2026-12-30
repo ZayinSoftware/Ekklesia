@@ -25,8 +25,9 @@ interface WaitingWork {
  * Never the process's one pool (ADR 0016). A caller may seal a value inside a transaction, which
  * holds a pooled connection; key work waiting for a second one, in enough callers at once, would have
  * them all wait for each other. And never the caller's transaction, whose rollback would return uses
- * already spent. Key work is rare, because keys and reserved uses are kept in memory, so one
- * connection is enough, as for a snapshot reader's claim (ADR 0085).
+ * already spent. Key work is rare, because keys and reserved uses are kept in memory, and whether
+ * somebody was deleted is asked for many values at once. So one connection is enough, as for a snapshot
+ * reader's claim (ADR 0085).
  */
 export function createKeyConnection(connect: ConnectEncryptionKeys): KeyConnection {
   const waiting: WaitingWork[] = [];

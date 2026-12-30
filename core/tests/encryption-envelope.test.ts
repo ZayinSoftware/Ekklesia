@@ -206,9 +206,13 @@ describe("wrapped keys (ADR 0081 §2)", () => {
   const identity: StoredKeyIdentity = {
     dataClass: "personal",
     domain: "person.contact",
+    fieldId: undefined,
     id: "0d7a4c4c-7f8f-4a83-a45f-5f7e6b8a9c01",
     owner: "module:people",
-    purpose: "data",
+    purpose: "record",
+    recordId: "note-1",
+    subjectId: "person-1",
+    subjectType: "person",
     version: 1,
     wrappedBy: keyRef,
   };
@@ -227,6 +231,13 @@ describe("wrapped keys (ADR 0081 §2)", () => {
       { dataClass: "sensitive" },
       { version: 2 },
       { wrappedBy: identity.id },
+      // Another record's, another subject's, or a field's lookup key.
+      { recordId: "note-2" },
+      { recordId: undefined },
+      { subjectId: "person-2" },
+      { subjectType: "household" },
+      { subjectId: undefined, subjectType: undefined },
+      { fieldId: "note-1", recordId: undefined },
     ]) {
       expect(
         thrownBy(() => unwrapKey(wrapping, wrapped, wrappingAad({ ...identity, ...other }))),
@@ -381,6 +392,17 @@ describe("the log guard (ADR 0081 §12)", () => {
         const output = Buffer.concat(bytes).toString("utf8");
         showsNothing(output);
         expect(output).toBe("ekx1[protected] é ekx1[protected]\n");
+      }
+    });
+
+    it("does the same for a lookup token and a wrapped key", () => {
+      for (const kind of ["t", "w"]) {
+        for (const cut of [2, 3, 4, 5, 20]) {
+          const whole = `ek${kind}1.${id}.${sealed}`;
+          const redact = createEnvelopeRedactor();
+          const output = redact(`a ${whole.slice(0, cut)}`) + redact(`${whole.slice(cut)} b`);
+          expect(output).toBe(`a ${cut < 5 ? whole.slice(0, cut) : ""}[protected] b`);
+        }
       }
     });
 

@@ -2,20 +2,28 @@ import {
   type EncryptionEnvironment,
   type EncryptionSetup,
   encryptionActivationFor,
-  NO_ENCRYPTION_SETUP,
   RECOVERY_KIT_COPIES_REQUIRED,
 } from "../encryption/activation.js";
-import type { EncryptionDiagnosis, RootKeyFinding } from "../encryption/diagnosis.js";
+import {
+  type EncryptionDiagnosis,
+  type LedgerDiagnosis,
+  NOTHING_ENCRYPTED,
+  type RootKeyFinding,
+} from "../encryption/diagnosis.js";
 import type { EncryptionUnavailableReason } from "../encryption/errors.js";
+import { formatLedgerHead } from "../encryption/ledger-format.js";
 
 /**
- * `pnpm doctor`'s checks of platform encryption (ADR 0081 §3 and §4; plan task 50):
+ * `pnpm doctor`'s checks of platform encryption (ADR 0081 §3, §4, and §9; plan tasks 50 and
+ * 51):
  *
  * - `security.encryption`: whether encryption is active, from the activation record. Inactive is this
  *   release's expected state in production, not a fault an operator can fix, so it passes.
  * - `encryption.provider`: whether this host holds the root key the database names.
  * - `encryption.keys`: whether every stored key opens, and each domain key's check value verifies. No
  *   one's data is decrypted.
+ * - `encryption.ledger`: whether the copies of the destroyed-key ledger agree, and no deletion's keys
+ *   have waited too long to be destroyed.
  * - `encryption.kit`: whether two copies of the recovery kit are recorded.
  *
  * An installation with no root key has encrypted nothing, so all of them pass there. A failure says
@@ -26,6 +34,7 @@ export type EncryptionCheckId =
   | "security.encryption"
   | "encryption.provider"
   | "encryption.keys"
+  | "encryption.ledger"
   | "encryption.kit";
 
 export interface EncryptionCheck {
@@ -37,7 +46,7 @@ export interface EncryptionCheck {
 
 export type EncryptionReading =
   | { readonly kind: "read"; readonly diagnosis: EncryptionDiagnosis }
-  /** Migration 0028 is not applied yet, so nothing can be encrypted. */
+  /** Migration 0029 is not applied yet, so nothing can be encrypted. */
   | { readonly kind: "not-installed" }
   /** PostgreSQL did not answer, or none is configured. */
   | { readonly kind: "not-read" }
@@ -120,7 +129,7 @@ function keysCheck(diagnosis: EncryptionDiagnosis): EncryptionCheck {
   if (diagnosis.root.state === "none") {
     return check("encryption.keys", "pass", "No encryption keys");
   }
-  const counts = `${countOf(diagnosis.domainKeys, "domain key")}, ${countOf(diagnosis.dataKeys, "data key")}`;
+  const counts = `${countOf(diagnosis.domainKeys, "domain key")}, ${countOf(diagnosis.dataKeys, "other key")}, ${diagnosis.destroyedKeys} destroyed`;
   if (diagnosis.root.state === "unusable") {
     return check("encryption.keys", "skipped", "Encryption keys not checked", [
       `${counts}. They can be checked only with the root key.`,
@@ -133,6 +142,102 @@ function keysCheck(diagnosis: EncryptionDiagnosis): EncryptionCheck {
     ]);
   }
   return check("encryption.keys", "pass", "Encryption keys verified", [counts]);
+}
+
+const LEDGER_PROBLEMS: Readonly<
+  Record<
+    Exclude<LedgerDiagnosis["state"], "none" | "unchecked" | "unreadable" | "verified">,
+    readonly string[]
+  >
+> = Object.freeze({
+  altered: [
+    "The ledger's file holds an entry this installation did not write. No key was destroyed because of it. Find out who could write to the key directory.",
+    "Put back the newest copy: pnpm encryption:ledger -- reconcile --copy <file> --operator <label>.",
+  ],
+  behind: [
+    "A key is known to have been destroyed that no copy of the ledger lists.",
+    "Give a newer copy: pnpm encryption:ledger -- reconcile --copy <file> --operator <label>.",
+  ],
+  forked: [
+    "Two copies of the ledger disagree about what was destroyed.",
+    "Compare them: pnpm encryption:ledger -- show. Then give the right one with reconcile --copy <file>.",
+  ],
+  missing: [
+    "The ledger's file, or the key that seals it, is missing or damaged, so nothing shows whether the database brings back keys that were destroyed.",
+    "Put back the newest copy: pnpm encryption:ledger -- reconcile --copy <file> --operator <label>.",
+  ],
+});
+
+function ledgerCheck(diagnosis: EncryptionDiagnosis): EncryptionCheck {
+  const { destructions, ledger } = diagnosis;
+  if (ledger.state === "none") {
+    return check("encryption.ledger", "pass", "No destroyed-key ledger yet");
+  }
+  if (ledger.state === "unchecked") {
+    return check("encryption.ledger", "skipped", "Destroyed-key ledger not checked", [
+      "It can be checked only with the root key.",
+    ]);
+  }
+  if (ledger.state === "unreadable") {
+    return check("encryption.ledger", "failure", "Destroyed-key ledger unreadable", [
+      `Encrypted data is unavailable${ledger.code === undefined ? "" : ` (${ledger.code})`}. Check the key directory that EKKLESIA_ENCRYPTION_KEY_DIR names.`,
+    ]);
+  }
+  const newest =
+    ledger.head.seq === 0
+      ? "It has no entry yet."
+      : `Its newest entry is ${formatLedgerHead(ledger.head)}.`;
+  if (ledger.state !== "verified") {
+    return check(
+      "encryption.ledger",
+      "failure",
+      "Destroyed-key ledger not trusted: encrypted data unavailable",
+      [
+        ...LEDGER_PROBLEMS[ledger.state],
+        ...(ledger.missingThrough === undefined
+          ? []
+          : [`Entries through ${ledger.missingThrough} are known to have existed.`]),
+        newest,
+        "If no better copy exists, --accept-gap goes on without it, and records that you did.",
+      ],
+    );
+  }
+  const waiting = [
+    ...(ledger.copyAltered
+      ? [
+          "The database's copy holds an entry this installation did not write. No key was destroyed because of it, and the next start replaces the copy. Find out who could write to the database.",
+        ]
+      : ledger.copiesMatch
+        ? []
+        : ["A copy is behind. The next start brings it up to date."]),
+    ...(ledger.unsealedRecords === 0
+      ? []
+      : [
+          `${countOf(ledger.unsealedRecords, "audit record")} of a destroyed key ${ledger.unsealedRecords === 1 ? "was not made by this installation, and counts" : "were not made by this installation, and count"} for nothing. Find out who could write to the database.`,
+        ]),
+    ...(ledger.toDestroyAgain === 0
+      ? []
+      : [
+          `A restored database holds ${countOf(ledger.toDestroyAgain, "key")} that ${ledger.toDestroyAgain === 1 ? "was" : "were"} destroyed. The next start destroys ${ledger.toDestroyAgain === 1 ? "it" : "them"} again.`,
+        ]),
+    ...(destructions.overdue === 0
+      ? []
+      : [
+          `${countOf(destructions.overdue, "deletion")} waited more than an hour for the keys to be destroyed. The API does it while it runs.`,
+        ]),
+  ];
+  const counts = [
+    `${countOf(ledger.destroyedKeys, "destroyed key")} listed. ${newest}`,
+    ...(destructions.held === 0
+      ? []
+      : [`A legal hold keeps the keys of ${countOf(destructions.held, "deletion")}.`]),
+  ];
+  return waiting.length > 0
+    ? check("encryption.ledger", "warning", "Destroyed-key ledger has work waiting", [
+        ...waiting,
+        ...counts,
+      ])
+    : check("encryption.ledger", "pass", "Destroyed-key ledger verified", counts);
 }
 
 function kitCheck(
@@ -152,7 +257,7 @@ function kitCheck(
     : check("encryption.kit", "pass", "Recovery kit recorded", [copies]);
 }
 
-/** All four checks. `protectedLevels` is the line that says whether protected permissions may be
+/** All five checks. `protectedLevels` is the line that says whether protected permissions may be
  * used, which the authorization rules decide. */
 export function encryptionChecks(
   reading: EncryptionReading,
@@ -176,24 +281,18 @@ export function encryptionChecks(
       ),
       check("encryption.provider", "skipped", "Root key not checked", [detail]),
       check("encryption.keys", "skipped", "Encryption keys not checked", [detail]),
+      check("encryption.ledger", "skipped", "Destroyed-key ledger not checked", [detail]),
       check("encryption.kit", "skipped", "Recovery kit not checked", [detail]),
     ]);
   }
   const diagnosis: EncryptionDiagnosis =
-    reading.kind === "read"
-      ? reading.diagnosis
-      : {
-          damagedDomains: [],
-          dataKeys: 0,
-          domainKeys: 0,
-          root: { state: "none" },
-          setup: NO_ENCRYPTION_SETUP,
-        };
+    reading.kind === "read" ? reading.diagnosis : NOTHING_ENCRYPTED;
   const { root, setup } = diagnosis;
   return Object.freeze([
     activationCheck(environment, setup, protectedLevels),
     providerCheck(environment, setup, root),
     keysCheck(diagnosis),
+    ledgerCheck(diagnosis),
     kitCheck(environment, setup, root),
   ]);
 }

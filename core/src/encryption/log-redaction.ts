@@ -1,16 +1,15 @@
 import { PROTECTED_PLACEHOLDER } from "./protected.js";
 
 /**
- * Keeps envelopes out of the API's log (ADR 0081 §12). Core has no logger object: the API and every
- * module write lines with `console`, which reaches the process's two output streams. The guard sits
- * there, so it covers whoever wrote the line. A `Protected` value needs no help: it already prints as
+ * Keeps envelopes, wrapped keys, and lookup tokens out of the API's log (ADR 0081 §12). Core has no
+ * logger object: the API and every module write lines with `console`, which reaches the process's two
+ * output streams. The guard sits there, so it covers whoever wrote the line. A `Protected` value needs no help: it already prints as
  * `[protected]`.
  *
- * It matches the prefix and everything an envelope may hold after it, so a damaged or cut envelope is
- * replaced too.
+ * It matches the prefix and everything that may follow it, so a damaged or cut one is replaced too.
  */
-const PREFIXES: readonly string[] = Object.freeze(["ekx1."]);
-const envelopePattern = /ekx1\.[A-Za-z0-9._-]*/gu;
+const PREFIXES: readonly string[] = Object.freeze(["ekx1.", "ekt1.", "ekw1."]);
+const envelopePattern = /ek[twx]1\.[A-Za-z0-9._-]*/gu;
 /** What may follow the prefix, from the start of a text on. */
 const bodyPattern = /^[A-Za-z0-9._-]*/u;
 

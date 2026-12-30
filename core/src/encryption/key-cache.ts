@@ -12,7 +12,8 @@ export interface KeyCache<Entry> {
   /** The entry, unless it left. It then counts as the most recently used. */
   get(name: string): Entry | undefined;
   set(name: string, entry: Entry): void;
-  delete(name: string): void;
+  /** Drops every entry that `matches`. */
+  deleteWhere(matches: (entry: Entry) => boolean): void;
   readonly size: number;
 }
 
@@ -49,7 +50,9 @@ export function createKeyCache<Entry>(options: {
   };
 
   return Object.freeze({
-    delete: remove,
+    deleteWhere(matches: (entry: Entry) => boolean): void {
+      for (const [name, { entry }] of [...held]) if (matches(entry)) remove(name);
+    },
     get(name: string): Entry | undefined {
       const found = held.get(name);
       if (found === undefined) return undefined;

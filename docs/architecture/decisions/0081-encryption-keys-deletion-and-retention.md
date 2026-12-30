@@ -7,6 +7,9 @@
 - Amended by [0156](0156-modules-say-what-they-know-about-people.md) (2026-12-28), once it is built: §1, §3, §5, §6 and §8: a
   field names its kind of information, which has the class and the permission, a record class says whom its records and files are about, and a
   link that is `sensitive` or `safeguarding` by itself no longer stands readable.
+- Amended by [0168](0168-the-list-of-destroyed-keys-shows-who-wrote-it.md) (2026-12-30): §9: every entry of the
+  destroyed-key ledger carries a seal, only entries this installation wrote count, and the copies are
+  compared again while Core runs.
 - Date: 2026-11-10
 - Tracking: issue #149 (Stage 2, decision A8)
 - Builds on:
@@ -45,7 +48,7 @@
     [0102](0102-stage-2-5a-installation-and-operational-setup.md); its §16 reports whether the host's
     storage is encrypted, which is separate from this ADR's encryption);
   - a hosted Ekklesia service and bring-your-own-key.
-- Implementation: **not started.** The slices are at the end.
+- Implementation: **slices 1 and 2 implemented** (Stage 2 plan tasks 50 and 51), dormant until activation; the others not started. The slices are at the end.
 
 > **Update — see [ADR 0083](0083-two-phase-key-destruction-and-rules-before-activation.md).** §9's
 > *Ordering* is replaced: key destruction is two-phase. The deletion's transaction marks the key

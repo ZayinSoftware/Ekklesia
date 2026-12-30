@@ -175,6 +175,12 @@
       "destructive": {
         "mode": "none"
       }
+    },
+    {
+      "tag": "0029_encryption_key_lifecycle",
+      "destructive": {
+        "mode": "none"
+      }
     }
   ]
 }

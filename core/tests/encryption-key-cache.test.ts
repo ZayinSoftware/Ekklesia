@@ -76,8 +76,10 @@ describe("the key cache", () => {
     const { cache, left } = cacheOf();
     cache.set("a", "old");
     cache.set("a", "new");
-    cache.delete("a");
-    cache.delete("a");
+    cache.set("b", "kept");
+    cache.deleteWhere((entry) => entry === "new");
+    cache.deleteWhere((entry) => entry === "new");
+    expect(cache.get("b")).toBe("kept");
     expect(left).toEqual(["old", "new"]);
   });
 });

@@ -91,6 +91,9 @@ const suites: Readonly<Record<string, Classification>> = {
   "core/tests/account-store.integration.ts": runtime,
   "core/tests/installation-store.integration.ts": runtime,
   "core/tests/encryption-keys.integration.ts": runtime,
+  "core/tests/encryption-rotation.integration.ts": runtime,
+  "core/tests/encryption-destruction.integration.ts": runtime,
+  "core/tests/encryption-ledger.integration.ts": runtime,
   "core/tests/module-lifecycle-store.integration.ts": runtime,
   "core/tests/module-configuration-store.integration.ts": runtime,
   "core/tests/mail-transitions.integration.ts": runtime,
@@ -167,10 +170,10 @@ describe("PostgreSQL integration suites under the owner and runtime roles (ADR 0
     for (const [suite, classification] of Object.entries(suites)) {
       const source = await read(suite);
       if (classification.kind === "runtime") {
-        // Directly, or through the event dispatcher's harness, which itself proves the role.
-        const harness = source.includes("./support/event-installation.js")
-          ? await read("core/tests/support/event-installation.ts")
-          : source;
+        // Directly, or through a shared harness (events, encryption), which itself proves the role.
+        const shared = /\.\/support\/((?:event|encryption)-installation)\.js/u.exec(source)?.[1];
+        const harness =
+          shared === undefined ? source : await read(`core/tests/support/${shared}.ts`);
         expect(harness, suite).toMatch(/\.\/(support\/)?restricted-database\.js/u);
         expect(harness, suite).toMatch(/assertRestrictedRuntime\(/u);
       }

@@ -10,6 +10,7 @@ import {
   coreEncryptionDomain,
   createEncryptionService,
   createLocalKeyProvider,
+  ledgerFileFor,
 } from "../../dist/encryption/index.js";
 
 const [url, directory, prefix, count, limitsJson, hold] = process.argv.slice(2);
@@ -20,6 +21,7 @@ const service = createEncryptionService({
     return client;
   },
   environment: "development",
+  ledger: ledgerFileFor(directory),
   limits: JSON.parse(limitsJson),
   provider: createLocalKeyProvider(directory),
 });

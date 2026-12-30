@@ -42,6 +42,7 @@ const sections: readonly DoctorSection[] = Object.freeze([
     "security.encryption",
     "encryption.provider",
     "encryption.keys",
+    "encryption.ledger",
     "encryption.kit",
     "storage.encryption",
   ]),

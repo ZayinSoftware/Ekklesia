@@ -5,12 +5,15 @@ import {
   type EncryptionKeyCheck,
   type EncryptionService,
   type EncryptionServiceOptions,
+  type EncryptionStatus,
+  ledgerFileFor,
   localKeyProviderFor,
 } from "@ekklesia/core/encryption";
 
 /**
- * Platform encryption in this process (ADR 0081; plan task 50): Core's service over a connection of
- * its own, and the root key's file, when the deployment names its directory. Nothing uses it yet.
+ * Platform encryption in this process (ADR 0081; plan tasks 50 and 51): Core's service over a
+ * connection of its own, with the root key's file and the destroyed-key ledger, when the deployment
+ * names their directory. Nothing uses it yet.
  */
 export function composeEncryption(options: {
   readonly environment: EncryptionEnvironment;
@@ -23,9 +26,19 @@ export function composeEncryption(options: {
   return createEncryptionService({
     connect: options.connect,
     environment: options.environment,
+    ledger: ledgerFileFor(options.keyDirectory),
     provider: localKeyProviderFor(options.keyDirectory),
     recorder: options.recorder,
   });
+}
+
+/** Whether keys may ever have to be destroyed here: not where there are none, which is every production
+ * installation today. */
+export function keysMayNeedDestroying(status: EncryptionStatus): boolean {
+  return (
+    status.state === "available" ||
+    (status.reason !== "not-activated" && status.reason !== "no-root-key")
+  );
 }
 
 /** The one line the API logs about encryption when it starts: fixed text, and a fixed reason or a
@@ -34,7 +47,7 @@ export function encryptionStatusLine(checked: EncryptionKeyCheck): string {
   if (checked.state === "available") {
     const damaged = checked.damagedDomains.length;
     return damaged === 0
-      ? "Encryption is available: the root key is in place, and every domain's key verifies (ADR 0081)."
+      ? "Encryption is available: the root key and the destroyed-key ledger are in place, and every domain's key verifies (ADR 0081)."
       : `[ENCRYPTION_KEY_DAMAGED] The root key is in place, but the keys of ${damaged} encryption domain${damaged === 1 ? "" : "s"} are damaged, and that data cannot be read or written. Everything else works. Run Doctor.`;
   }
   if (checked.reason === "not-activated") {

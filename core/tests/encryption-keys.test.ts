@@ -12,7 +12,7 @@ import {
   missingRootKeyPrerequisites,
   NO_ENCRYPTION_SETUP,
 } from "../src/encryption/activation.js";
-import type { EncryptionDiagnosis } from "../src/encryption/diagnosis.js";
+import { type EncryptionDiagnosis, NOTHING_ENCRYPTED } from "../src/encryption/diagnosis.js";
 import * as encryption from "../src/encryption/index.js";
 import { createLocalKeyProvider } from "../src/encryption/local-provider.js";
 import {
@@ -227,12 +227,18 @@ async function reachableFrom(entry: string): Promise<ReadonlySet<string>> {
 describe("who can make a root key (ADR 0081 §4)", () => {
   const rootKeyModule = path.join(repository, "core", "src", "encryption", "root-key.ts");
 
-  it("only its host command: never the API, Doctor, or the audit worker", async () => {
+  it("only its host command: never the API, Doctor, or another command", async () => {
     const api = await reachableFrom(path.join(repository, "apps", "api", "src", "server.ts"));
     // The walk really covers the API's encryption, or its answer would mean nothing.
     expect(api).toContain(path.join(repository, "core", "src", "encryption", "keyring.ts"));
     expect(api).not.toContain(rootKeyModule);
-    for (const command of ["doctor.ts", "audit-worker.ts", "apply-migrations.ts"]) {
+    for (const command of [
+      "doctor.ts",
+      "audit-worker.ts",
+      "apply-migrations.ts",
+      "encryption-domain-key.ts",
+      "encryption-ledger.ts",
+    ]) {
       expect(
         await reachableFrom(path.join(repository, "core", "src", "cli", command)),
       ).not.toContain(rootKeyModule);
@@ -257,17 +263,19 @@ describe("who can make a root key (ADR 0081 §4)", () => {
 });
 
 describe("Doctor's encryption checks", () => {
-  const nothing: EncryptionDiagnosis = {
-    damagedDomains: [],
-    dataKeys: 0,
-    domainKeys: 0,
-    root: { state: "none" },
-    setup: NO_ENCRYPTION_SETUP,
-  };
   const fingerprint = "ab".repeat(32);
   const held = { fingerprint, state: "held", version: 1 } as const;
+  const whole = {
+    copiesMatch: true,
+    copyAltered: false,
+    destroyedKeys: 2,
+    head: { hash: "cd".repeat(32), seq: 2 },
+    state: "verified",
+    toDestroyAgain: 0,
+    unsealedRecords: 0,
+  } as const;
   const read = (diagnosis: Partial<EncryptionDiagnosis>): EncryptionReading => ({
-    diagnosis: { ...nothing, ...diagnosis },
+    diagnosis: { ...NOTHING_ENCRYPTED, ...diagnosis },
     kind: "read",
   });
   const statuses = (
@@ -286,16 +294,20 @@ describe("Doctor's encryption checks", () => {
       expect(statuses(reading)).toEqual({
         "encryption.keys": "pass: No encryption keys",
         "encryption.kit": "pass: No recovery kit needed",
+        "encryption.ledger": "pass: No destroyed-key ledger yet",
         "encryption.provider": "pass: No root key, and nothing encrypted",
         "security.encryption": "pass: Encryption not activated",
       });
     }
   });
 
-  it("passes with a usable root key, sound keys, and two copies of the kit", () => {
-    expect(statuses(read({ dataKeys: 3, domainKeys: 1, root: held, setup: READY }))).toEqual({
+  it("passes with a usable root key, sound keys, a whole ledger, and two copies of the kit", () => {
+    expect(
+      statuses(read({ dataKeys: 3, domainKeys: 1, ledger: whole, root: held, setup: READY })),
+    ).toEqual({
       "encryption.keys": "pass: Encryption keys verified",
       "encryption.kit": "pass: Recovery kit recorded",
+      "encryption.ledger": "pass: Destroyed-key ledger verified",
       "encryption.provider": "pass: Root key held by this host",
       "security.encryption": "pass: Encryption activated",
     });
@@ -341,6 +353,78 @@ describe("Doctor's encryption checks", () => {
     expect(statuses(read({ root: held }), "development")["encryption.kit"]).toBe(
       "pass: No recovery kit needed",
     );
+  });
+
+  it("fails, with what to do, while the ledger of destroyed keys cannot be trusted", () => {
+    const ledgerCheck = (ledger: EncryptionDiagnosis["ledger"]) =>
+      encryptionChecks(read({ ledger, root: held, setup: READY }), {
+        environment: "production",
+        protectedLevels: "Levels.",
+      }).find((check) => check.id === "encryption.ledger");
+    for (const state of ["missing", "behind", "forked", "altered"] as const) {
+      const check = ledgerCheck({ file: "missing", head: whole.head, missingThrough: 5, state });
+      expect(check).toMatchObject({
+        status: "failure",
+        summary: "Destroyed-key ledger not trusted: encrypted data unavailable",
+      });
+      expect(check?.details.join(" ")).toContain("--copy <file>");
+      expect(check?.details.join(" ")).toContain("Entries through 5 are known to have existed.");
+      expect(check?.details.at(-1)).toContain("--accept-gap");
+    }
+    expect(ledgerCheck({ code: "ENCRYPTION_LEDGER_UNSAFE", state: "unreadable" })).toMatchObject({
+      status: "failure",
+      summary: "Destroyed-key ledger unreadable",
+    });
+  });
+
+  it("warns while keys wait to be destroyed, and only names a legal hold", () => {
+    const of = (diagnosis: Partial<EncryptionDiagnosis>) =>
+      encryptionChecks(read({ ledger: whole, root: held, setup: READY, ...diagnosis }), {
+        environment: "production",
+        protectedLevels: "Levels.",
+      }).find((check) => check.id === "encryption.ledger");
+    expect(of({ ledger: { ...whole, copiesMatch: false } })?.status).toBe("warning");
+    const restored = of({ ledger: { ...whole, toDestroyAgain: 3 } });
+    expect(restored?.status).toBe("warning");
+    expect(restored?.details[0]).toBe(
+      "A restored database holds 3 keys that were destroyed. The next start destroys them again.",
+    );
+    expect(of({ destructions: { held: 0, overdue: 1, pending: 1 } })?.status).toBe("warning");
+    // Asked for a moment ago, or held: neither is anything to act on.
+    expect(of({ destructions: { held: 0, overdue: 0, pending: 1 } })?.status).toBe("pass");
+    const kept = of({ destructions: { held: 2, overdue: 0, pending: 0 } });
+    expect(kept?.status).toBe("pass");
+    expect(kept?.details).toContain("A legal hold keeps the keys of 2 deletions.");
+  });
+
+  it("says when somebody else wrote to the ledger's copies, and that no key was destroyed for it", () => {
+    const of = (ledger: EncryptionDiagnosis["ledger"]) =>
+      encryptionChecks(read({ ledger, root: held, setup: READY }), {
+        environment: "production",
+        protectedLevels: "Levels.",
+      }).find((check) => check.id === "encryption.ledger");
+    const file = of({
+      file: "altered",
+      head: whole.head,
+      missingThrough: undefined,
+      state: "altered",
+    });
+    expect(file?.details[0]).toBe(
+      "The ledger's file holds an entry this installation did not write. No key was destroyed because of it. Find out who could write to the key directory.",
+    );
+    const copy = of({ ...whole, copiesMatch: false, copyAltered: true });
+    expect(copy?.status).toBe("warning");
+    expect(copy?.details[0]).toBe(
+      "The database's copy holds an entry this installation did not write. No key was destroyed because of it, and the next start replaces the copy. Find out who could write to the database.",
+    );
+    expect(copy?.details.join(" ")).not.toContain("A copy is behind");
+    const records = of({ ...whole, unsealedRecords: 2 });
+    expect(records?.status).toBe("warning");
+    expect(records?.details[0]).toBe(
+      "2 audit records of a destroyed key were not made by this installation, and count for nothing. Find out who could write to the database.",
+    );
+    // Without the root key nothing can be told apart, and the check of the root key says so.
+    expect(of({ state: "unchecked" })?.status).toBe("skipped");
   });
 
   it("skips what it could not read, and fails only when the read itself failed", () => {

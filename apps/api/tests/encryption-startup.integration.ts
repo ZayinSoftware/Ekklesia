@@ -9,7 +9,9 @@ import {
   coreEncryptionDomain,
   createEncryptionService,
   createLocalKeyProvider,
+  ledgerFileFor,
   moduleEncryptionDomain,
+  Protected,
 } from "@ekklesia/core/encryption";
 import {
   applyModuleMigrations,
@@ -112,6 +114,9 @@ describe.sequential("starting the API without a usable root key", () => {
     keys = await privateDirectory();
   }, 180_000);
 
+  /** Where the root key's file was put aside. */
+  let aside: string;
+
   /** Starts the API, checks that what needs no encryption works, and returns its log. */
   const startAndUse = async (encryptionKeyDirectory: string | undefined): Promise<string> => {
     const port = await reservePort();
@@ -177,7 +182,7 @@ describe.sequential("starting the API without a usable root key", () => {
     );
     expect(created.code, created.output).toBe(0);
     expect(await startAndUse(keys)).toContain(
-      "Encryption is available: the root key is in place, and every domain's key verifies (ADR 0081).",
+      "Encryption is available: the root key and the destroyed-key ledger are in place, and every domain's key verifies (ADR 0081).",
     );
   });
 
@@ -194,6 +199,7 @@ describe.sequential("starting the API without a usable root key", () => {
         return client;
       },
       environment: "development",
+      ledger: ledgerFileFor(keys),
       provider: createLocalKeyProvider(keys),
     });
     const kept = await service.seal({ ...place, domain: notes, value: "kept" });
@@ -218,17 +224,18 @@ describe.sequential("starting the API without a usable root key", () => {
     expect(log).not.toContain("ENCRYPTION_UNAVAILABLE");
     expect(log).not.toContain("person.contact");
     expect(await unavailableRecords()).toEqual([{ outcome: "failed", reason_code: "key-corrupt" }]);
-    expect((await service.open({ ...place, domain: notes, envelope: kept })).reveal()).toBe("kept");
+    const opened = await service.open({ ...place, domain: notes, envelope: kept });
+    expect(opened instanceof Protected && opened.reveal()).toBe("kept");
   });
 
   it("starts with the key missing, unreadable, or another's, and makes none", async () => {
     const file = path.join(keys, "root-1.key");
-    const kept = path.join(await privateDirectory(), "kept");
-    await rename(file, kept);
+    aside = path.join(await privateDirectory(), "kept");
+    await rename(file, aside);
     expect(await startAndUse(keys)).toContain(
       "[ENCRYPTION_UNAVAILABLE] Encrypted data cannot be read or written (root-missing). Everything else works. Run Doctor.",
     );
-    expect(await readdir(keys)).toEqual([]);
+    expect(await readdir(keys)).toEqual(["destroyed-keys.ledger"]);
 
     expect(await startAndUse(undefined)).toContain("(not-configured)");
 
@@ -260,10 +267,26 @@ describe.sequential("starting the API without a usable root key", () => {
       ),
     ).toEqual([
       { n: 2, purpose: "data" },
-      { n: 2, purpose: "domain" },
+      { n: 3, purpose: "domain" },
+      { n: 1, purpose: "lookup" },
       { n: 1, purpose: "root" },
     ]);
   }, 60_000);
+
+  it("starts with the ledger of destroyed keys lost, and makes none", async () => {
+    const whole = await privateDirectory();
+    await rename(aside, path.join(whole, "root-1.key"));
+    expect(await startAndUse(whole)).toContain(
+      "[ENCRYPTION_UNAVAILABLE] Encrypted data cannot be read or written (ledger-missing). Everything else works. Run Doctor.",
+    );
+    expect(await readdir(whole)).toEqual(["root-1.key"]);
+    expect(
+      await query(
+        url,
+        "SELECT reason_code FROM ekklesia_core_security_audit WHERE action = 'encryption.ledger.rollback'",
+      ),
+    ).toEqual([{ reason_code: "ledger-missing" }]);
+  });
 
   it("keeps an encrypted value out of everything the API's process logs", async () => {
     const envelope = `ekx1.3f8e8f4e-6f0b-4b0e-9a55-0a4f6f1f2d11.${"A".repeat(16)}.${"B".repeat(40)}`;

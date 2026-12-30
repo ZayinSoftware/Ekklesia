@@ -212,6 +212,8 @@ Security
     A successful PostgreSQL connection is required.
   ○ Encryption keys not checked
     A successful PostgreSQL connection is required.
+  ○ Destroyed-key ledger not checked
+    A successful PostgreSQL connection is required.
   ○ Recovery kit not checked
     A successful PostgreSQL connection is required.
 

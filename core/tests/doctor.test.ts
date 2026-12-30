@@ -17,7 +17,7 @@ import {
   type StorageEncryptionLocation,
   storageEncryptionSummary,
 } from "../src/diagnostics/index.js";
-import { type EncryptionDiagnosis, NO_ENCRYPTION_SETUP } from "../src/encryption/index.js";
+import { NOTHING_ENCRYPTED } from "../src/encryption/index.js";
 import type { EventLogDiagnosis } from "../src/events/log.js";
 import {
   type MigrationDatabase,
@@ -172,14 +172,6 @@ const healthyEventLog: EventLogDiagnosis = Object.freeze({
     oldestTransactionSeconds: null,
     consumers: Object.freeze([]),
   }),
-});
-
-const NOTHING_ENCRYPTED: EncryptionDiagnosis = Object.freeze({
-  damagedDomains: Object.freeze([]),
-  dataKeys: 0,
-  domainKeys: 0,
-  root: Object.freeze({ state: "none" as const }),
-  setup: NO_ENCRYPTION_SETUP,
 });
 
 const healthySecurityAudit: SecurityAuditDiagnosis = HEALTHY_SECURITY_AUDIT_DIAGNOSIS;
@@ -405,6 +397,7 @@ describe("Ekklesia Doctor diagnostics", () => {
       "security.encryption",
       "encryption.provider",
       "encryption.keys",
+      "encryption.ledger",
       "encryption.kit",
       "storage.encryption",
       "backup.storage",
@@ -2179,7 +2172,12 @@ describe("Ekklesia Doctor: permission classification and encryption (Stage 2 pla
       expect.objectContaining({ transport: { mode: "verify-full" } }),
       "/not-rendered/keys",
     );
-    for (const id of ["encryption.provider", "encryption.keys", "encryption.kit"] as const) {
+    for (const id of [
+      "encryption.provider",
+      "encryption.keys",
+      "encryption.ledger",
+      "encryption.kit",
+    ] as const) {
       expect(check(report, id).status).toBe("pass");
     }
     expect(JSON.stringify(report)).not.toContain("not-rendered/keys");
