@@ -2928,9 +2928,11 @@ how that update ended.
 
 **What the owner sees.** One card says that a version is ready, what stands in its way, or when it is planned.
 *Tonight* is the next 3 AM in the church's time zone, sent as an exact moment, so that a later change of the time zone
-or the clocks doesn't move it. The page asks once, for exactly the version it shows, with about how long the Dashboard
-will be away. The server works that out from how long its last backup took and how large its database is. The owner
-who asked for *now* is taken to [the waiting page](#the-waiting-page) once that answers, and nobody else is.
+or the clocks doesn't move it. The page asks once, for exactly the version and the moment it shows, with about how long
+the Dashboard will be away. When either has changed by the time the owner answers, nothing is asked of the server: the
+page says so, and the owner looks again first. The server works out how long it will be away from how long its last backup
+took and how large its database is. Meanwhile the card says how far it is, as [the waiting page](#the-waiting-page) does.
+No open page of the Dashboard goes there or reloads by itself, not even that of the owner who asked.
 
 **Who else is working** is told on every page: two minutes ahead for *now*, which starts at once when nobody else has the
 Dashboard open, and 15 minutes ahead for a planned one

@@ -67,12 +67,12 @@ export function clocksDiffer(at: Date, timeZone: string): boolean {
   return wallThere(moment, timeZone) !== moment - at.getTimezoneOffset() * 60_000;
 }
 
-/** Whether that is the night to come, there. */
+/** Whether that is the night to come, there: not the one after a night that is only just too near. */
 export function isTonight(at: Date, now: Date, timeZone: string | undefined): boolean {
   const ahead = at.getTime() - now.getTime();
   const hour =
     timeZone === undefined
       ? at.getHours()
       : new Date(wallThere(at.getTime(), timeZone)).getUTCHours();
-  return ahead <= DAY_MS + AHEAD_MS && hour < 6;
+  return ahead <= DAY_MS && hour < 6;
 }

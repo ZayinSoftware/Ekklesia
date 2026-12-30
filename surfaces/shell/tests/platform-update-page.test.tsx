@@ -10,8 +10,8 @@ declare global {
 }
 
 /**
- * Updating the platform on Settings → System (ADR 0152 §10, §11, §13): from what there is to the page that says
- * how far it is, against a server that answers as the API does (`apps/api/src/platform-update-routes.ts`).
+ * Updating the platform on Settings → System (ADR 0152 §10, §11, §13): from what there is to how it went, against a
+ * server that answers as the API does (`apps/api/src/platform-update-routes.ts`).
  */
 
 const apiBaseUrl = "https://ekklesia.example.test";
@@ -63,16 +63,18 @@ let container: HTMLDivElement;
 let root: Root;
 
 /** The server, as this test has it: what it tells, and what it was asked. */
-let told: PlatformUpdateView | "away" | "failing";
+let told: PlatformUpdateView | "away" | "denied" | "failing";
 let zone: string | null;
-/** The page of the update's own server answers at this origin. */
-let waiting: boolean;
+/** What the waiting page's own server says at this origin, while it is there. */
+let waiting: string | undefined;
 let asked: { readonly path: string; readonly body: unknown }[];
 /** What the server does with a request, and what the API says to it: `undefined` is a refusal to answer. */
 let onAsked: (path: string, body: Record<string, unknown>) => Response | undefined;
 /** How a request ends. */
 let outcome: { readonly state: string; readonly reason: string | null };
 let moduleUpdate: boolean;
+/** Until when an answer about the update is on its way. */
+let slow: Promise<void> | undefined;
 
 const accepted = (id = "r1") => Response.json({ id }, { status: 202 });
 const refused = (code: string, status = 409) => Response.json({ code }, { status });
@@ -80,9 +82,9 @@ const refused = (code: string, status = 409) => Response.json({ code }, { status
 const serve = vi.fn(async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
   const { pathname } = new URL(String(input), window.location.href);
   if (pathname === "/assets/ekklesia-waiting/now") {
-    return waiting
-      ? new Response("<div></div>", { headers: { "ekklesia-waiting": "1" } })
-      : refused("NOT_FOUND", 404);
+    return waiting === undefined
+      ? refused("NOT_FOUND", 404)
+      : new Response("<section></section>", { headers: { "ekklesia-waiting": waiting } });
   }
   if (told === "away") {
     return new Response("<html></html>", { status: 502 });
@@ -91,7 +93,7 @@ const serve = vi.fn(async (input: RequestInfo | URL, init?: RequestInit): Promis
   const update = "/api/v1/platform-update";
   switch (pathname) {
     case "/api/v1/installation/system":
-      return Response.json(SYSTEM);
+      return told === "denied" ? refused("AUTHORIZATION_DENIED", 403) : Response.json(SYSTEM);
     case "/api/v1/installation/settings/time-zone":
       if (init?.method === "PUT") {
         asked.push({ body, path: "time-zone" });
@@ -132,8 +134,16 @@ const serve = vi.fn(async (input: RequestInfo | URL, init?: RequestInit): Promis
         open: null,
         owner: true,
       });
-    case update:
-      return told === "failing" ? refused("PLATFORM_UPDATE_READ_FAILED", 503) : Response.json(told);
+    case update: {
+      const answer =
+        told === "denied"
+          ? refused("AUTHORIZATION_DENIED", 403)
+          : told === "failing"
+            ? refused("PLATFORM_UPDATE_READ_FAILED", 503)
+            : Response.json(told);
+      await slow;
+      return answer;
+    }
     case `${update}/requests/r1`:
       return Response.json({ at: TONIGHT, id: "r1", verb: "platform-now", ...outcome });
     default: {
@@ -151,9 +161,10 @@ const config = { apiBaseUrl, fetch: serve as unknown as typeof fetch };
 const onUpdatesChanged = vi.fn(async () => undefined);
 const onTimeZone = vi.fn();
 const onOpenModules = vi.fn();
-const toWaitingPage = vi.fn();
 const timing = { askMs: 5, nearMs: 5, preparingMs: 5 };
 const clock = vi.fn(() => NOW);
+/** What a page goes elsewhere with. */
+const LEAVING = ["assign", "reload", "replace"] as const;
 
 beforeEach(() => {
   beginSteps();
@@ -163,16 +174,23 @@ beforeEach(() => {
   root = createRoot(container);
   told = READY;
   zone = CHURCH;
-  waiting = false;
+  waiting = undefined;
   asked = [];
   onAsked = () => accepted();
   outcome = { reason: null, state: "done" };
   moduleUpdate = false;
+  slow = undefined;
   vi.clearAllMocks();
+  clock.mockImplementation(() => NOW);
+  for (const way of LEAVING) vi.spyOn(window.location, way).mockImplementation(() => undefined);
 });
 afterEach(async () => {
   await endSteps(() => root.unmount());
   container.remove();
+  // No page ever reloads by itself or goes elsewhere (ADR 0152 §10), whatever the server does.
+  const gone = LEAVING.filter((way) => vi.mocked(window.location[way]).mock.calls.length > 0);
+  vi.restoreAllMocks();
+  expect(gone).toEqual([]);
 });
 
 const query = (testId: string) => document.querySelector<HTMLElement>(`[data-testid="${testId}"]`);
@@ -218,7 +236,6 @@ const paint = (timeZone: string | null | undefined, revision = 0) => {
         revision={revision}
         timeZone={timeZone}
         timing={timing}
-        toWaitingPage={toWaitingPage}
       />,
     );
   });
@@ -413,14 +430,9 @@ describe("now", () => {
     await until(() => expect(card()).toBe("Version 0.2.16 is readyUpdate"));
     expect(asked[1]).toEqual({ body: { id: PLAN }, path: "cancel" });
     expect(onUpdatesChanged).toHaveBeenCalled();
-    // It isn't on its way any more: what another page looks like is none of this one's business.
-    told = "away";
-    waiting = true;
-    await pause(60);
-    expect(toWaitingPage).not.toHaveBeenCalled();
   });
 
-  it("goes to the page that says how far it is, once that one answers and not before", async () => {
+  it("stays where it is for whoever began it, says how far it is, and then how it went", async () => {
     onAsked = () => {
       told = "away";
       return accepted();
@@ -430,13 +442,31 @@ describe("now", () => {
     expect(asked[0]?.body).toEqual({ at: null, digest: DIGEST, notice: false });
     // The server went off to do it before it could say so.
     await until(() => expect(card()).toBe("Updating to 0.2.16"));
+    for (const [says, shows] of [
+      ["updating backup", "Updating to 0.2.16Making a backup"],
+      ["updating installing", "Updating to 0.2.16Installing"],
+      ["updating something-new", "Updating to 0.2.16"],
+      ["undoing putting-back", "Putting the old version backPutting back"],
+      ["stuck", "The server needs helpThe last update didn’t work."],
+      ["undone", "Back in a moment"],
+    ] as const) {
+      waiting = says;
+      await until(() => expect(card()).toContain(shows));
+    }
+    // For a moment neither of the two answers.
+    waiting = undefined;
     await pause(60);
-    expect(toWaitingPage).not.toHaveBeenCalled();
-    waiting = true;
-    await until(() => expect(toWaitingPage).toHaveBeenCalledOnce());
+    expect(card()).toBe("Back in a moment");
+    told = {
+      ...READY,
+      last: { at: "2026-12-30T21:00:40Z", reason: "TIME", result: "undone", version: "0.2.16" },
+      offer: null,
+      state: "available",
+    };
+    await until(() => expect(card()).toMatch(/^The update didn’t work/u));
   });
 
-  it("shows how it went when that page was never seen", async () => {
+  it("shows how it went when nothing said how far it was", async () => {
     onAsked = () => {
       told = "away";
       return accepted();
@@ -451,17 +481,15 @@ describe("now", () => {
       state: "available",
     };
     await until(() => expect(card()).toMatch(/^The update didn’t work/u));
-    expect(toWaitingPage).not.toHaveBeenCalled();
   });
 
-  it("never takes anyone there who only has the page open", async () => {
+  it("says as much to an owner who only has the page open", async () => {
     told = planned("2026-12-30T21:01:00Z");
     await open();
     await until(() => expect(card()).toBe("Version 0.2.16In a minuteCancel"));
     told = "away";
-    waiting = true;
-    await pause(60);
-    expect(toWaitingPage).not.toHaveBeenCalled();
+    waiting = "updating checking";
+    await until(() => expect(card()).toBe("Updating to 0.2.16Checking"));
     // Back, it reads what there is.
     told = { ...READY, installed: "0.2.16", offer: null, state: "current", version: null };
     await paint(CHURCH, 1);
@@ -538,33 +566,190 @@ describe("tonight", () => {
   });
 });
 
-describe("when it can't be", () => {
-  it("asks again about the version there is now, and never updates to one that wasn't shown", async () => {
-    const digest = "e".repeat(64);
-    onAsked = () => {
-      told = {
-        ...READY,
-        offer: { ...(READY.offer as NonNullable<typeof READY.offer>), digest },
-        version: "0.2.17",
-      };
-      return refused("OFFER_CHANGED");
-    };
-    await openDialog();
-    await press("platform-update-confirm");
+describe("what is asked for", () => {
+  const OTHER = "e".repeat(64);
+  const other = (version: string): PlatformUpdateView => ({
+    ...READY,
+    offer: { ...(READY.offer as NonNullable<typeof READY.offer>), digest: OTHER, migrations: 5 },
+    version,
+  });
+  const details = () => required("platform-update-details").textContent;
+  const title = () => required("platform-update-dialog").querySelector("h2")?.textContent;
+  const digests = () => asked.map(({ body }) => (body as { digest: string }).digest);
+
+  it.each([
+    ["another version", "0.2.17"],
+    ["the same version, with something else in it", "0.2.16"],
+  ])("is never %s, which came while the window was open", async (_, version) => {
+    await open();
+    await until(() => expect(query("platform-update-ask")).not.toBeNull());
+    // The window reads what there is as it opens, and by then it is another offer.
+    told = other(version);
+    await press("platform-update-ask");
     await until(() =>
       expect(required("platform-update-problem").textContent).toBe(
         "There’s a newer one now. Look again.",
       ),
     );
-    expect(required("platform-update-dialog").querySelector("h2")?.textContent).toBe(
-      "Update to 0.2.17?",
-    );
-    onAsked = () => accepted();
+    // What was shown stays, and there is nothing to approve it with.
+    expect(title()).toBe("Update to 0.2.16?");
+    expect(details()).toMatch(/Database changes2/u);
+    expect(query("platform-update-confirm")).toBeNull();
+    await press("platform-update-look-anew");
+    expect(title()).toBe(`Update to ${version}?`);
+    expect(details()).toMatch(/Database changes5/u);
+    expect(query("platform-update-problem")).toBeNull();
+    expect(asked).toEqual([]);
     await press("platform-update-confirm");
-    await until(() => expect(asked).toHaveLength(2));
-    expect(asked.map(({ body }) => (body as { digest: string }).digest)).toEqual([DIGEST, digest]);
+    await until(() => expect(asked).toHaveLength(1));
+    expect(digests()).toEqual([OTHER]);
   });
 
+  it("is what was shown when it changes right after, which the server then refuses", async () => {
+    onAsked = () => {
+      told = other("0.2.17");
+      return refused("OFFER_CHANGED");
+    };
+    await openDialog();
+    await press("platform-update-confirm");
+    await until(() => expect(query("platform-update-look-anew")).not.toBeNull());
+    expect(digests()).toEqual([DIGEST]);
+    expect(title()).toBe("Update to 0.2.16?");
+    onAsked = () => accepted();
+    await press("platform-update-look-anew");
+    expect(title()).toBe("Update to 0.2.17?");
+    await press("platform-update-confirm");
+    await until(() => expect(digests()).toEqual([DIGEST, OTHER]));
+  });
+
+  it("is nothing any more once there is no offer", async () => {
+    await open();
+    await until(() => expect(query("platform-update-ask")).not.toBeNull());
+    told = { ...READY, offer: null, state: "available" };
+    await press("platform-update-ask");
+    await until(() => expect(query("platform-update-dialog")).toBeNull());
+    // Nor does it come back by itself with the next one.
+    told = other("0.2.17");
+    await paint(CHURCH, 1);
+    await until(() => expect(card()).toBe("Version 0.2.17 is readyUpdate"));
+    expect(query("platform-update-dialog")).toBeNull();
+  });
+
+  it("is never another night than the one that was shown", async () => {
+    // A quarter to three in the church's time zone, and a few seconds before it.
+    clock.mockImplementation(() => new Date("2026-12-31T08:44:55Z"));
+    await openDialog();
+    const night = () => required("platform-update-when-tonight").textContent;
+    expect(night()).toBe("Tonight at 3 AM");
+    await choose("tonight");
+    clock.mockImplementation(() => new Date("2026-12-31T08:45:05Z"));
+    // Whatever else is read or drawn meanwhile.
+    await paint(CHURCH, 1);
+    await pause(30);
+    expect(night()).toBe("Tonight at 3 AM");
+    await press("platform-update-confirm");
+    expect(asked).toEqual([]);
+    expect(required("platform-update-problem").textContent).toBe(
+      "That moment has passed. Choose again.",
+    );
+    expect(night()).toMatch(/^Friday at 3 AM/u);
+    await press("platform-update-confirm");
+    await until(() => expect(asked).toHaveLength(1));
+    expect(asked[0]?.body).toMatchObject({ at: "2027-01-01T09:00:00Z" });
+  });
+
+  it("is the night that was shown, though it takes a while to save the time zone first", async () => {
+    zone = null;
+    clock.mockImplementation(() => new Date("2026-12-31T08:44:55Z"));
+    await openDialog(null);
+    await choose("tonight");
+    await press("platform-update-zone");
+    const search = required("time-zone-search") as HTMLInputElement;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(
+        search,
+        "chicago",
+      );
+      search.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await press("time-zone-choice");
+    onTimeZone.mockImplementation(() => {
+      clock.mockImplementation(() => new Date("2026-12-31T08:45:05Z"));
+    });
+    await press("platform-update-confirm");
+    await until(() => expect(asked).toHaveLength(2));
+    expect(asked[1]?.body).toMatchObject({ at: TONIGHT });
+  });
+});
+
+describe("someone who isn't an owner any more", () => {
+  it("keeps nothing of it on the page, nor anything to press", async () => {
+    await openDialog();
+    expect(query("platform-update-dialog")).not.toBeNull();
+    told = "denied";
+    await paint(CHURCH, 1);
+    await until(() => expect(card()).toBeUndefined());
+    for (const gone of [
+      "platform-update-dialog",
+      "platform-update-looked",
+      "platform-update-look-again",
+      "platform-update-open-history",
+      "system-version",
+    ]) {
+      expect(query(gone), gone).toBeNull();
+    }
+    expect(container.textContent).toContain("System isn't available to you");
+    // An owner again: what there is, and no window that opens by itself.
+    told = READY;
+    await paint(CHURCH, 2);
+    await until(() => expect(card()).toBe("Version 0.2.16 is readyUpdate"));
+    expect(query("platform-update-dialog")).toBeNull();
+  });
+
+  it("is told so by the server's refusal, and nothing is asked again", async () => {
+    told = planned("2026-12-30T21:02:00Z");
+    await open();
+    await until(() => expect(query("platform-update-cancel")).not.toBeNull());
+    onAsked = () => {
+      told = "denied";
+      return refused("AUTHORIZATION_DENIED", 403);
+    };
+    await press("platform-update-cancel");
+    await until(() => expect(card()).toBeUndefined());
+    await until(() => expect(query("system-version")).toBeNull());
+    const before = serve.mock.calls.length;
+    await pause(60);
+    expect(serve.mock.calls.length).toBe(before);
+  });
+
+  it("gets nothing back from an answer that was on its way before", async () => {
+    await open();
+    await until(() => expect(card()).toBe("Version 0.2.16 is readyUpdate"));
+    let arrives = (): void => undefined;
+    slow = new Promise((resolve) => {
+      arrives = resolve;
+    });
+    await paint(CHURCH, 1);
+    slow = undefined;
+    told = "denied";
+    await paint(CHURCH, 2);
+    await until(() => expect(card()).toBeUndefined());
+    await act(async () => arrives());
+    await pause(30);
+    expect(card()).toBeUndefined();
+  });
+
+  it("keeps what is shown when it only couldn't be read", async () => {
+    await open();
+    await until(() => expect(card()).toBe("Version 0.2.16 is readyUpdate"));
+    told = "failing";
+    await paint(CHURCH, 1);
+    await pause(30);
+    expect(card()).toBe("Version 0.2.16 is readyUpdate");
+  });
+});
+
+describe("when it can't be", () => {
   it("says why the server didn't take it", async () => {
     outcome = { reason: "TIME", state: "failed" };
     await openDialog();

@@ -20,6 +20,51 @@ export const UNDO_STAGES = Object.freeze(["stopping", "putting-back", "checking"
 export type UpdateStage = (typeof UPDATE_STAGES)[number];
 export type UndoStage = (typeof UNDO_STAGES)[number];
 
+/** How far it is, in the words that the waiting page and Settings → System both say it in. */
+export const STAGE_WORDS: Readonly<Record<UndoStage | UpdateStage, string>> = Object.freeze({
+  backup: "Making a backup",
+  checking: "Checking",
+  installing: "Installing",
+  "putting-back": "Putting back",
+  stopping: "Stopping",
+});
+
+/** On what the waiting page says of itself, for an open page of the Dashboard: `updating backup`, or only `stuck`. */
+export const WAITING_NOW_HEADER = "ekklesia-waiting";
+
+export interface WaitingNow {
+  readonly name: WaitingState["name"];
+  readonly stage?: UndoStage | UpdateStage;
+}
+
+export function waitingNow(state: WaitingState): string {
+  return "stage" in state ? `${state.name} ${state.stage}` : state.name;
+}
+
+/** Reads that header. Nothing when it isn't there; what isn't known says only that the server is coming back. */
+export function parseWaitingNow(value: string | null): WaitingNow | undefined {
+  if (value === null) {
+    return undefined;
+  }
+  const [name, stage] = value.split(" ");
+  switch (name) {
+    case "updating": {
+      const at = oneOf(UPDATE_STAGES, stage);
+      return at === undefined ? { name } : { name, stage: at };
+    }
+    case "undoing": {
+      const at = oneOf(UNDO_STAGES, stage);
+      return at === undefined ? { name } : { name, stage: at };
+    }
+    case "stuck":
+    case "updated":
+    case "undone":
+      return { name };
+    default:
+      return { name: "restarting" };
+  }
+}
+
 export type WaitingState =
   /** The platform is being updated. `readyAt` is an estimate, in milliseconds since the epoch. */
   | { readonly name: "updating"; readonly stage: UpdateStage; readonly readyAt: number | null }
