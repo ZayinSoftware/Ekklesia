@@ -177,7 +177,7 @@ whatever was checked before:
 | 5. People says yes, with preferences, consent, and safeguarding as they are now | Yes | Yes, except consent. Not asked for the church's own contact, which is no person | The Account's own email | Doesn't depend on People |
 | 6. The address carries no mark of Core's for this class (§5) | Yes | Yes | Yes | **A mark never stops it** |
 | 7. No limit is reached | Yes | Its own (0151 §3) | Yes | Its own, never those of church mail (0148 §8) |
-| 8. Openings aren't stopped (0155 §11), and this submission's entry is on disk (below) | Yes | Yes, except for the church's own contact | Yes | **This never stops it** |
+| 8. Openings aren't stopped (0155 §11), and this submission's entry is on disk (below) | Yes | Yes, except for the church's own contact | Yes | Goes on for three messages, each with an entry of its own (below). Yes for an invitation |
 
 - **A check can only take a recipient away or hold the message.** It never adds someone, and never changes
   the text. A question without an answer holds it, too.
@@ -201,7 +201,25 @@ Core saves who that is about, and waits until it is on disk, in the order of 015
   the submission (0148 §6), saved before it as well. No entry names a delivery, or says which went together.
 - **If an entry can't be saved, nothing is submitted.** The message waits.
 - **It reads "Sent to", with the service's name** (0155 §7), and never "received". What became of the message is the
-  delivery's state (0148 §6). If it certainly wasn't taken, a second entry says so. A repeat has entries of its own.
+  delivery's state (0148 §6). A repeat has entries of its own.
+- **A second entry says that nothing went out only where that is certain:** Core hadn't yet recorded that the
+  submission begins, or the service answered that it didn't take it. If the process ended after that record and
+  before an answer, nobody knows. Then the state is *We can't tell*, and no entry claims more.
+
+**What goes on while openings are stopped** is what 0155 §11 names: signing in, and one's own Account. For email that
+is a closed list in Core's code, in Core's fixed words: the link that confirms an address, the link to set a new
+password, and the warning about a sign-in.
+
+- **They hold only what belongs to this one Account or registration:** its address, the link and until when it
+  works, when it was asked for, and the church's name. Nothing from People or another module, no other person's
+  name, no text that somebody typed, and nothing `sensitive` or `safeguarding`. Their type has no field for it.
+- **They have an entry too,** under that Account or registration, in the security audit: which of the three, and
+  "Sent to" with the service's name. If it can't be saved, the email doesn't leave.
+- **Core looks again right before it submits one:** the Account or registration is still there and may use this link,
+  the address is still its own, and the link still works.
+- **An invitation is not on this list.** It goes to somebody else, and can hold a personal message and what it offers
+  (0079 §3). While openings are stopped it isn't sent. Whoever invites is told, and sends it later. Nobody is locked
+  out by that.
 
 ### 5. Consent belongs to People, the opt-out mark to Core
 
@@ -333,10 +351,14 @@ design: one email for a shared address, a preview of one person at a time, and w
   preview, every error, and the results read the same. So do an adult and a young person whose guardian gets
   the email.
 - People names a handle of another mailing or another module: Core doesn't use it.
-- Openings are stopped: a schedule and a newsletter wait and leave when they go on, or end at their deadline. A
-  password reset goes.
-- **The entry can't be saved,** at each step and for one part of two: nothing is submitted. The process is ended
-  between the entry and the submission: the entry stays, and a second one says that nothing went out.
+- Openings are stopped: a schedule and a newsletter wait and leave when they go on, or end at their deadline.
+- **The entry can't be saved,** at each step and for one part of two: nothing is submitted.
+- The process is ended after the entry and before Core records that the submission begins: the message still waits,
+  and a second entry says that nothing went out. It is ended at any moment after that record and before an answer:
+  the message is *We can't tell*, and no entry says that nothing went out.
+- While openings are stopped, a new password, a confirmed address, and the warning about a sign-in go out, each with
+  its entry. An invitation doesn't. The three can't be made with a name, a typed text, or a value from a module. If
+  the Account's address changes, or the Account is deleted, right before the submission, nothing leaves.
 - Every email is compared with its cover by 0155's test kit, with invented people who have values of their own. One
   name in it that the cover leaves out fails the module.
 - A handle is used by another module, for another kind, for a second delivery, and after its deadline: each
