@@ -12,7 +12,9 @@
   - **13:27:** a parent can answer for their child through a link in an email that works for about a week, and everybody else can choose for
     themselves in the same way (§3, §5);
   - **14:06:** the revised design is approved, the guardian's answers by link included, with the conditions of 0171 §7a: the mailbox is checked first,
-    answers are never shown again, every step is on record, and the security review and the safeguarding conditions stay (§11).
+    answers are never shown again, every step is on record, and the security review and the safeguarding conditions stay (§11);
+  - **14:41:** the email with a guardian's questions keeps the young person's first name and the ministry, as in the approved picture, before the code
+    (§5).
 - **Amends,** for young people who serve and for nothing else about children, each once the part it belongs to is built:
 
   | Decision | What changes |
