@@ -962,7 +962,8 @@ are on says that a change may not be saved. While it doesn't say, nothing of the
 
 Someone else can still sign in between that look and the change. So every save of these three says whom it is from, in
 `Ekklesia-Account`, and the owner gate takes it only in that account's session (`403 AUTHORIZATION_DENIED` otherwise, also
-in another owner's). It gives no permission: it can only have a request refused.
+in another owner's). Whatever System asks about an update says so too: with the time zone saved first, one press sends more
+than one request. The header gives no permission: it can only have a request refused.
 
 Nothing a module sent is ever sent again by the shell: the module knows whether twice is the same as once
 ([A save that gets no answer](../module-development/README.md#a-save-that-gets-no-answer)). After the server was away, no

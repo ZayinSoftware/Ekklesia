@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import type { EkklesiaHostConfig } from "../host-protocol.js";
 import { readTimeZoneSettings, saveTimeZone } from "../installation-protocol.js";
 import {
@@ -12,6 +12,7 @@ import {
 } from "../platform-update-protocol.js";
 import { parseWaitingNow, WAITING_NOW_HEADER, type WaitingNow } from "../waiting/state.js";
 import { failureOf, UNREACHABLE } from "./module-installer-state.js";
+import { ServerReturnContext } from "./server-return.js";
 import { comingNight } from "./tonight.js";
 
 /**
@@ -124,7 +125,13 @@ export function usePlatformUpdate(options: {
   readonly now: () => Date;
   readonly timing?: PlatformUpdateTiming | undefined;
 }): PlatformUpdateControls {
-  const { away, config, now, onChanged, onTimeZone, revision } = options;
+  const { away, now, onChanged, onTimeZone, revision } = options;
+  const serverReturn = useContext(ServerReturnContext);
+  /** One press can take several requests, with the time zone first. Each is only for whoever opened this page. */
+  const config = useMemo(
+    () => serverReturn?.mine(options.config) ?? options.config,
+    [options.config, serverReturn],
+  );
   const timing = options.timing ?? TIMING;
   const [state, setState] = useState<PlatformUpdateState>({ kind: "loading" });
   const [dialog, setDialog] = useState<PlatformUpdateControls["dialog"]>();
