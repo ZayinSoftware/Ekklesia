@@ -8,7 +8,9 @@
     messages, and being named on a roster stay apart;
   - **07:00:** the design is approved: this decision, which of the conditions for real use apply (§11), real use from 0.2.23 on, and ten years for
     every entry that names people on a roster (§10);
-  - **12:53:** many people look the roster up on their church's website and in its app during the month. That has to stay, and may get better (§6).
+  - **12:53:** many people look the roster up on their church's website and in its app during the month. That has to stay, and may get better (§6);
+  - **13:27:** a parent can answer for their child through a link in an email that works for about a week, and everybody else can choose for
+    themselves in the same way (§3, §5).
 - §3, §5 and §6 amended by [0174](0174-a-published-roster-can-have-a-public-page.md) (2026-12-30), once it is built: a setting *on the website*, and a
   guardian's yes for exactly that.
 - **Amends,** for young people who serve and for nothing else about children, each once the part it belongs to is built:
@@ -52,7 +54,7 @@ None of them brings another with it.
 | Theo … | Who decides | What it doesn't bring |
 | --- | --- | --- |
 | is in People | The church office, with a permission only for this (§5) | Nobody finds him by searching the church. He is in no ministry |
-| is in a ministry | His guardian agrees to that ministry, then its leader adds him | No dates yet |
+| is in a ministry | His guardian agrees to that ministry (§5), then its leader adds him | No dates yet |
 | gets a date | Whoever plans that ministry and may plan young volunteers | No Account, and no message to him |
 | has an Account | **Not part of this.** It waits for the safeguarding design | |
 | gets messages | **Nobody can send him any.** His dates go to his guardian, if she wants them (§9) | The roster never learns that she is his guardian |
@@ -90,8 +92,12 @@ None of them brings another with it.
 | **… on paper,** and in a PDF (0172) | Yes | No |
 
 - **Whoever plans the ministry always sees the name.** Otherwise nobody could plan.
-- **Any adult can have any of these limits,** for a reason or none, such as "please don't print my name". Staff set it in People, and nobody is asked
-  why. This is what keeps a limit from meaning "young". If only young people had limits, a limit would say it.
+- **Any adult can have any of these limits,** for a reason or none, such as "please don't print my name". This is what keeps a limit from meaning
+  "young". If only young people had limits, a limit would say it.
+- **Everybody chooses for themselves where their name appears.** Whoever serves gets one email the first time, with a link to their own choices (0171
+  §7). It works for seven days and needs no Account. Whoever does nothing keeps the usual. Staff can set each limit in People too, and don't ask why.
+- **What staff have limited, only staff lift.** A link can widen only what somebody chose for themselves through a link. Otherwise somebody who reads
+  another person's mailbox could show where that person is.
 - **A new way out is "no" until somebody agrees to it,** for everybody who has a limit. That holds when a module or a release adds one.
 - **An update, an import, or a merge of two records never widens a setting.** Where two records differ, the narrower one stays.
 
@@ -117,26 +123,57 @@ module's word.
   (§3). About everybody else it gets one and the same answer, whatever the reason. People doesn't look into the sealed class for that, and an adult
   with this limit is answered like Theo. Otherwise the difference would say "young".
 
-### 5. What the office records
+### 5. What the office records, and what a guardian answers
 
 A page of People's, *Young volunteers*, with two permissions of level `sensitive`, `people.young-volunteers.read` and `.write`. It is the only place
-that says who is young. In this order:
+that says who is young.
 
-1. **The young person was asked and wants to.** A no counts, and then there is no agreement.
-2. **A guardian agrees, in person.** The page says before that what an agreement means: what is printed or sent can't be called back, which company
-   carries the email, and that others may guess why she gets the roster (§13).
-3. **Two authorities, recorded apart:** agreeing that he serves, and getting his dates. A guardian can have one without the other, and two guardians
-   can have one each. If another guardian says no, the office ends the agreement. Ekklesia doesn't decide who is right.
-4. **Which ministries.**
-5. **"Is there anyone who shouldn't learn when he serves?"** The office has to answer, for each young person. With a yes only those who plan the
-   ministry see the name, everyone else reads "Covered", and the two choices of 6 stay at no. **Who it is, and why, isn't recorded.** It would be
-   information about that person, in their own history too, and needs what isn't built (0155 §9). The page therefore asks the office to make sure
-   itself that this person doesn't plan there.
-6. **Where the name appears:** in the email with its page, and on paper. Each starts at no.
+**The office begins.** It records:
 
-**Who may record it.** Whoever does is neither the guardian nor in the guardian's household. People compares, and refuses. So their Account has to be
-linked to their own record in People, which People can do before the first real agreement (ROADMAP Stage 4). They confirm that they don't live with
-the young person either. This is a rule of the page, not a second approval: no keyholder is asked (0162 §3).
+1. **The young person was asked and wants to.** A no counts, and then nothing is sent and there is no agreement.
+2. **Which ministries** it is about.
+3. **Who the guardian is, and that the address in People is this guardian's own.** That is *confirmed by* whoever records it. Ekklesia can't check
+   either of the two. Nobody can say it about themselves, on a page or through a link.
+
+**Then the guardian answers,** through a link in an email *(the maintainer, 2026-12-30, 13:27)* or in person, and then the office enters it. The
+church can switch the link off (0171 §11). The questions are the same:
+
+| Question | Before the answer |
+| --- | --- |
+| **May Theo serve in Media?** For each ministry | Open. Without a yes there is no agreement, and nobody can plan him |
+| **"Is there anyone who shouldn't learn when Theo serves?"** | Open. Nothing is saved without an answer to it |
+| **Who may see his name?** Everyone who gets the email, with the page it leads to, and the printed roster, each by itself | No |
+
+- **Before the answer the guardian reads what it means:** his dates come to this address; what is printed or sent can't be called back; which company
+  carries the email; and that others may guess why she gets the roster (§13).
+- **Two authorities, recorded apart:** agreeing that he serves, and getting his dates. A guardian can have one without the other, and two guardians
+  can have one each. The office records which. If another guardian says no, the office ends the agreement. Ekklesia doesn't decide who is right.
+- **With a yes to the second question** only those who plan the ministry see the name, and everyone else reads "Covered". The choices of the third
+  stay at no. **Who it is, and why, isn't recorded.** It would be information about that person, in their own history too, and needs what isn't built
+  (0155 §9). So the office is told to call the guardian, and makes sure itself that this person doesn't plan there.
+- **Without an answer** the office sends the link again or asks in person. What it has recorded is deleted 60 days after the last email, and Theo's
+  record in People with it, if the church keeps nothing else about him.
+
+**The link** is a use of 0171 that belongs to People:
+
+- **It works for seven days.** In that time she can answer again. Later, "Change your choices" in every roster email sends a new one, always to the
+  address that People has.
+- **A six-digit code comes before anything about Theo** (0171 §5). The email itself has his first name, the ministry and the question, and not that he
+  is young.
+- **Nothing that was answered is shown again,** not on the page, not in an email. The page says "Your answers are saved", in the same words for every
+  answer, and answering again begins empty. Somebody else may read that mailbox, and it may be the very person who shouldn't learn it.
+- **What she answered she can change,** also what the office entered for her. What the office has limited on its own stays, and the page doesn't say
+  that there is something: it could give the second question's answer away.
+- **A yes to the second question ends only when the office has talked to her.** If another answer comes through a link meanwhile, it is saved, the
+  page says what it always says, and the name stays hidden.
+- **A second email confirms each answer,** always in the same words: that answers were saved, when, and whom to call if that wasn't her.
+- **What is kept,** in the sealed record: the words that were asked, in their version, the answers, when, and whether it was through the link or in
+  person. The history says "with the link sent to Naomi Fields" (0171 §8), and never that Naomi agreed.
+
+**Who may begin it, send it, or enter answers given in person.** Whoever does is neither the guardian nor in the guardian's household. People
+compares, and refuses. So their Account has to be linked to their own record in People, which People can do before the first real agreement (ROADMAP
+Stage 4). They confirm that they don't live with the young person either. This is a rule of the page, not a second approval: no keyholder is asked
+(0162 §3).
 
 **Who may plan them:** whoever holds `people.limited.plan`, "Plan people whom the office has to be asked about", **and** the module's own permission
 to plan that ministry. It is an ordinary permission, it opens nothing on the page above, and an adult can have this limit too. So its name doesn't say
@@ -228,9 +265,12 @@ People records in which ministries somebody may serve. It must not depend on Ros
 - **What an email holds is recorded before it leaves, and the address it goes to in an entry of its own** (0150 §4). So no entry says that Theo's
   dates went to Naomi.
 - **What the guardian can answer** through the link in that email, 0171 says.
+- **The email with the questions of §5** goes the same way, before there is an agreement: People makes the handle for the guardian whom the office has
+  recorded, and sends it itself. Roster learns nothing of it. It is a service message (0150 §1), so a guardian who wants no emails from the church is
+  asked in person. It is always an email of its own, for one young person.
 
 0150 §7 says "nothing about a child". It gets one exception: the name, ministry, duty and time of a young person who serves, for the audience the
-setting allows, and their own dates for the guardian who gets them.
+setting allows, and for the guardian their own dates and the questions of §5.
 
 ### 10. How long, and who sees the history
 
@@ -249,7 +289,7 @@ Gate D of the privacy plan has conditions for "anything about children". For thi
 | Condition | Here | Why |
 | --- | --- | --- |
 | Somebody independent is named (0154 §5) | **Stays** | The sealed class is `sensitive` |
-| Somebody who knows the law of the place has looked first (0166) | **Stays** | The church's insurer or denomination can be that |
+| Somebody who knows the law of the place has looked first (0166) | **Stays** | The church's insurer or denomination can be that. They also say whether a guardian's yes through a link is enough there. If not, the church switches it off and asks in person |
 | Every use of a `sensitive` permission is recorded and shown (tasks 41, 42) | **Stays** | Comes with 0.2.23 |
 | The safeguarding design (#202) is accepted | **This decision instead** | For this case and nothing else |
 | Showing an entry can be restricted (0155 §9) | Not needed | Nothing is recorded about somebody who shouldn't learn it (§5) |
@@ -267,7 +307,7 @@ The number opens nothing by itself. Until then everything is built and tried wit
 
 | What happens | What follows |
 | --- | --- |
-| **The guardian takes it back,** or the young person doesn't want to any more | At once: no roster, page or new email shows the name, past months included. Their next dates open up, and whoever plans sees an open spot. Pages behind links show nothing more at the next tap |
+| **The guardian takes it back,** through a new link or by telling the office, or the young person doesn't want to any more | At once: no roster, page or new email shows the name, past months included. Their next dates open up, and whoever plans sees an open spot. Pages behind links show nothing more at the next tap |
 | **A ministry or a place for the name is taken back** | The same, for that one |
 | **They turn 18** | What the guardian may do has ended: People looks at the date of birth each time it opens the agreement, and no job has to run on a birthday. **The settings stay as they are until the person decides.** A date never makes somebody more visible. The office's page says who has turned 18. The sealed record is deleted once the person has decided, and a year after the birthday at the latest: a guardian's yes about an adult has no purpose any more |
 | **Another guardian gets the dates from now on** | An email that was prepared before doesn't go to either of them. Staff send again (0150 §3) |
@@ -286,10 +326,14 @@ The guardian can see, correct and have deleted what they agreed to. 0157 says ho
   numbers (0156 §3). What is promised is that no roster, email, page, printout or module says it. **One hint stays.** Whoever reads their own history
   can see "Opened with the link sent to Naomi Fields" (0171 §8). If she serves nowhere, they may guess why she gets the roster. It can't be left out,
   because the history must not say something untrue, and she is told before she agrees.
+- **The name of a position can say it.** "Junior helper" says "young" beside any name, and Ekklesia can't recognise that. The page *Young volunteers*
+  says so, and asks the office to look at the ministries it is about.
 - **It doesn't check that two adults are there, or anybody's background check.** Roster can't, because it doesn't know who is young. The church's own
   rules for that go on until the safeguarding design is taken up, and the page *Young volunteers* says so.
 - **What was printed or sent stays where it is.**
-- **That the office answers the question in §5 rightly.** Ekklesia asks. It can't know.
+- **That it was the guardian who answered.** A link shows that somebody could open that mailbox, and that can be the young person too. The code keeps
+  out whoever only has the forwarded email. The email that confirms goes to the same mailbox. Whoever wants to be surer asks in person.
+- **That the question about somebody who shouldn't learn it is answered rightly.** Ekklesia asks. It can't know.
 
 ## What has to be shown
 
@@ -306,7 +350,13 @@ The guardian can see, correct and have deleted what they agreed to. 0157 says ho
 - The clock passes the 18th birthday: the next email doesn't go to the guardian, and nothing else shows the name in more places.
 - A copy of the database, with 0156's test that follows every equal value: it finds nobody who is young, no guardian of anybody, and nobody who has a
   limit. No entry, error or explanation of access names `people.limited.plan` beside a person.
-- The guardian, somebody of the guardian's household, and an Account without a link to a person try to record an agreement: each is refused.
+- The guardian, somebody of the guardian's household, and an Account without a link to a person try to begin an agreement, to send the link, and to
+  enter answers: each is refused.
+- **A guardian answers through the link,** with every combination of answers: the page, its errors and the email that confirms are the same each time.
+  The page is opened again, on another device too, and an answer is given again: nothing shows what was answered before. After a yes to the second
+  question, no answer through a link makes the name appear.
+- Nobody answers: Theo can't be planned, and after 60 days nothing of what the office recorded is left.
+- An adult whose name staff have limited opens their own choices: no request through the link widens it, also one that isn't made by the page.
 - For every refusal of §6 there is a manifest that Core refuses, with a message that names the place. A task with a way out that has no setting is
   refused, for a class with adults only as well.
 - A printed roster, a PDF and an email about people with every combination of the settings, compared with a plain list.
@@ -315,7 +365,8 @@ The guardian can see, correct and have deleted what they agreed to. 0157 says ho
 ## Consequences
 
 - A church can put its real roster into Ekklesia, with everybody who serves, in the first release in which it may.
-- Every church gets something for adults too: somebody can ask that their name isn't printed, and it holds everywhere.
+- Every church gets something for adults too: somebody can choose that their name isn't printed, and it holds everywhere.
+- The office doesn't have to meet every parent. It still has to know who the parent is.
 - Every roster page asks People for the names, and People opens two values for each person instead of one. Both are under the same key.
 - The history keeps more: about ten years of roster openings instead of three. For an ordinary church that was estimated at 7 GB in all.
 - A list of the whole church as a file, or names on a device, needs a setting of its own first, for everybody. Whoever builds it adds that.
@@ -332,8 +383,11 @@ The guardian can see, correct and have deleted what they agreed to. 0157 says ho
 - **Limits only for young people.** Rejected: a limit would then mean "young".
 - **Record who shouldn't learn it, and leave out only that person.** Rejected for now: it is information about them, and needs 0155 §9's restriction.
   It belongs to the safeguarding design's contact restrictions.
-- **Let a parent record the agreement for their own child,** because in a small church the one who plans often is the parent. Rejected: nobody else
-  would then have heard what was agreed to.
+- **Ask every guardian in person.** The first approved design. Changed by the maintainer: a link is easier for everybody. In person stays as the other
+  way.
+- **Let people say themselves whose guardian they are.** Rejected: anybody could then answer for any child.
+- **Let a parent begin or enter the agreement for their own child,** because in a small church the one who plans often is the parent. Rejected:
+  somebody else has to know who the parent is. The parent answers through the link.
 - **Leave the public roster out of this whole plan, or decide it here on the side.** Rejected, both: people rely on it, and on a page that anybody can
   open anybody could read where a child is, and when. It gets a decision of its own before real use (§6).
 - **Send the dates to the young person as well.** Rejected: messages to children wait for their own rules.
