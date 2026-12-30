@@ -476,6 +476,61 @@ describe("module storage scoping", () => {
     expect(lookup.size).toBe(0);
   });
 
+  it("holds what changes an object until it may, and never a read (ADR 0143 §6)", async () => {
+    const shared = fakeProvider();
+    const asked: string[] = [];
+    let allow: () => void = () => undefined;
+    const allowed = new Promise<void>((resolve) => {
+      allow = resolve;
+    });
+    const before = createModuleStorage({
+      bucketPrefix: "ekklesia",
+      logicalBucketIds: ["assets"],
+      moduleId: "announcements",
+      provider: shared,
+    }).bucket("assets");
+    await before.put("slides/old.png", new Uint8Array([1]), { contentType: "image/png" });
+
+    const held = createModuleStorageLookup(
+      shared,
+      "ekklesia",
+      [{ logicalBucketIds: ["assets"], moduleId: "announcements" }],
+      (moduleId) => {
+        asked.push(moduleId);
+        return allowed;
+      },
+    )
+      .get("announcements")
+      ?.bucket("assets");
+    expect(held).toBeDefined();
+    if (held === undefined) {
+      return;
+    }
+    const replaced = held.put("slides/old.png", new Uint8Array([2, 2]), {
+      contentType: "image/png",
+    });
+    const deleted = held.delete("slides/older.png");
+    // A mistake of the module's own is said at once.
+    await expect(held.put("/slides", new Uint8Array([1]))).rejects.toBeInstanceOf(
+      ModuleStorageError,
+    );
+    expect((await held.head("slides/old.png")).contentLength).toBe(1);
+    expect((await held.list()).objects).toHaveLength(1);
+    const changes = () =>
+      shared.calls.filter((call) => call.operation === "put" || call.operation === "delete");
+    expect(changes()).toHaveLength(1);
+
+    allow();
+    await Promise.all([replaced, deleted]);
+    expect(asked).toEqual(["announcements", "announcements"]);
+    expect(changes().map((call) => `${call.operation} ${call.key}`)).toEqual([
+      "put slides/old.png",
+      "put slides/old.png",
+      "delete slides/older.png",
+    ]);
+    expect((await held.head("slides/old.png")).contentLength).toBe(2);
+  });
+
   it.each([
     "__proto__",
     "constructor",

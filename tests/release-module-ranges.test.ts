@@ -620,10 +620,7 @@ describe("it fails closed", () => {
       );
       expect(moduleReleaseRecordsFromFile(text)).toMatchObject({
         problems: [],
-        unreleased: [
-          { module: "announcements", repository: "ZayinSoftware/Announcements" },
-          { module: "calendar", repository: "ZayinSoftware/Calendar" },
-        ],
+        unreleased: [{ module: "announcements", repository: "ZayinSoftware/Announcements" }],
       });
       const file = (entries: unknown, releases: unknown[] = []) =>
         moduleReleaseRecordsFromFile(

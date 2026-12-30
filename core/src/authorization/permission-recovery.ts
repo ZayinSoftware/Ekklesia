@@ -247,6 +247,28 @@ export function planPermissionRecovery(
   );
 }
 
+async function readRecords(client: PermissionRecoveryClient): Promise<readonly PermissionRecord[]> {
+  try {
+    return (await client.query<RecordRow>(readRecordsSql)).rows.map(recordOf);
+  } catch {
+    throw new PermissionRecoveryError("PERMISSION_RECOVERY_FAILED");
+  }
+}
+
+/**
+ * One module's permissions that authorize now, in id order: what the installer keeps right before it
+ * removes the module, and gives back with it and nothing more (ADR 0143 §8). Read-only.
+ */
+export async function readActivePermissions(
+  client: PermissionRecoveryClient,
+  moduleId: string,
+): Promise<readonly string[]> {
+  return (await readRecords(client))
+    .filter((row) => row.moduleId === moduleId && row.state === "active")
+    .map((row) => row.permissionId)
+    .sort();
+}
+
 /**
  * Every record that is not plainly active, as the operator's listing shows it: what recovery would
  * do with each against the current registry. Read-only; no lock is taken and nothing is written.
@@ -255,13 +277,7 @@ export async function describePermissionRecords(
   client: PermissionRecoveryClient,
   observed: readonly ObservedPermission[],
 ): Promise<readonly PermissionReactivationPlan[]> {
-  let rows: RecordRow[];
-  try {
-    rows = (await client.query<RecordRow>(readRecordsSql)).rows;
-  } catch {
-    throw new PermissionRecoveryError("PERMISSION_RECOVERY_FAILED");
-  }
-  const records = rows.map(recordOf);
+  const records = await readRecords(client);
   const ids = records
     .filter((row) => row.state !== "active" || row.pending !== null)
     .map((row) => row.permissionId);

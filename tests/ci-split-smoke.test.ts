@@ -89,10 +89,15 @@ describe("the CI check names branch protection requires", () => {
     expect(env?.EKKLESIA_SMOKE_SCENARIO).toBe("${{ matrix.scenario }}");
   });
 
-  it("lists the long smoke jobs right after verify, ahead of the short jobs that would take their runner slots", async () => {
+  it("lists the long smoke jobs right after verify and its parts, ahead of the short jobs that would take their runner slots", async () => {
     const order = Object.keys(await workflow());
     // `queue-reuse` runs alone first, and every other job waits for it (ADR 0120).
-    expect(order.slice(0, 3)).toEqual(["queue-reuse", "verify", "deploy-smoke-split"]);
+    expect(order.slice(0, 4)).toEqual([
+      "queue-reuse",
+      "verify-part",
+      "verify",
+      "deploy-smoke-split",
+    ]);
   });
 });
 

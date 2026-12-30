@@ -5,8 +5,12 @@
   [ADR 0136](../architecture/decisions/0136-one-installation-in-charge-move-cancel-and-return.md)
   (which server is in charge), and accepted with them. A slice marked **ADR** builds on what they decide,
   and merges after them. The others change nothing they decide.
-- Each slice merges on the maintainer's approval of its own pull request. ROADMAP's *Future installation
-  experience* changes in one of its own.
+- Each slice is reviewed on its own, in a pull request on top of the one it needs. The maintainer approves
+  them in five parts, once every pull request of a part has passed its review, and a part merges on that
+  approval (decided 2026-12-27): (1) the backup states and the one recovery kit; (2) setting up a server;
+  (3) bringing a church back from a backup; (4) moving, cancelling and going back; (5) the Dashboard's side,
+  another address, and the acceptance runs. ROADMAP's *Future installation experience* changes in a pull
+  request of its own.
 
 **The goal:** a church administrator or volunteer installs, keeps, restores and moves Ekklesia alone,
 from the browser. A church never loses access because the person who installed it is away.
@@ -137,7 +141,7 @@ The maintainer's second message, after approving the screens.
 | | Point | Today | What happens | Slice |
 | --- | --- | --- | --- | --- |
 | R1.1 | Only at church: no domain, no Cloudflare, nothing on the internet | **Change.** Possible with `CERTIFICATES=private-ca`, but the names have to be typed into every device or a DNS server | `church.local`, which the server answers for itself, and a certificate each device trusts once | A2, A5 |
-| R1.2 | Anywhere: Cloudflare, ordinary DNS and a router, or the church's own | **Exists** at the terminal, all of them | Three ways in the page | A5 |
+| R1.2 | Anywhere: Cloudflare, ordinary DNS and a router, or the church's own | **Exists** at the terminal, all of them | Three ways in the page, offered by a development build alone until the release that has the checks for a public address (0160 §3) | A5 |
 | R1.3 | A trial without a domain, its limits said | **Exists** (0125) | In the page, before it starts and at the end | A5 |
 | R1.4 | Ask only what the choice needs | **New** | 0135 §6's table is the list of questions | A5 |
 | R1.5 | What the church runs stays the church's | **Exists** (0104 §10, 0109) | Kept, and compared before and after in every run | A5, A8 |
@@ -149,7 +153,7 @@ The maintainer's second message, after approving the screens.
 
 ## 2. The slices
 
-Each is its own pull request with its own tests. A release is useful without the next one.
+Each has its own tests. A release is useful without the next one.
 
 ### Release A: a new church server, from the browser
 
@@ -253,8 +257,9 @@ is one sitting, after every scenario above has passed.
 
 ## 4. To find out while building
 
-- Whether Cloudflare's prefilled key page can include the tunnel's permission. If it cannot, *Anywhere*
-  takes one more click there.
+- Whether Cloudflare's prefilled key page includes the tunnel's permission, on a real account. The page
+  asks for it by its number, in the form for the keys of one account (0109 §3). If it isn't there,
+  *Anywhere* takes one more click there.
 - Pairing in Firefox, in Safari and on iPhones, first on GitHub's own runners, and at the end on real
   phones. Chromium works (0135 §4).
 - Whether Chrome starts to ask before WebRTC reaches the local network, as it does for other

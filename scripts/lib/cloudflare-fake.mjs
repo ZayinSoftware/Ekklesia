@@ -45,7 +45,8 @@ function failure(status, codes) {
 const hex32 = () => randomBytes(16).toString("hex");
 
 /**
- * createCloudflareFake: one fake account world. `accounts` is a list of { id, zones: [{ id, name }] };
+ * createCloudflareFake: one fake account world. `accounts` is a list of { id, zones: [{ id, name,
+ * status }] }, a zone's status active unless it is given;
  * `token` is the one administrative token it accepts.
  */
 export function createCloudflareFake({
@@ -160,15 +161,24 @@ export function createCloudflareFake({
 
   // --- The endpoints ---
 
+  const zoneView = ({ account, id, name, status = "active" }) => ({
+    id,
+    name,
+    status,
+    account: { id: account },
+  });
+
   function route(method, pathname, query, body) {
+    if (pathname === "/zones" && method === "GET") {
+      // Cloudflare refuses a page of more than 50 zones.
+      if (Number(query.get("per_page") ?? 20) > 50) return failure(400, [1003]);
+      return { status: 200, body: page([...zones.values()], query, zoneView, zones.size) };
+    }
     let match = pathname.match(/^\/zones\/([0-9a-f]{32})$/u);
     if (match && method === "GET") {
       const zone = zones.get(match[1]);
       if (!zone) return failure(404, [1001]);
-      return {
-        status: 200,
-        body: envelope({ id: zone.id, name: zone.name, account: { id: zone.account } }),
-      };
+      return { status: 200, body: envelope(zoneView(zone)) };
     }
     match = pathname.match(/^\/accounts\/([0-9a-f]{32})\/cfd_tunnel$/u);
     if (match) {

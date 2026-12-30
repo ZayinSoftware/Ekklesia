@@ -133,6 +133,8 @@ describe("the answers of TUNNEL=managed (ADR 0109 §2)", () => {
         'mkdir -p "$etc_directory"',
         recorded ? `printf '%b\\n' ${JSON.stringify(recorded)} >"$etc_directory/network"` : "",
         "answers[HOSTNAME]=ekklesia.example.org; answers[STORAGE_HOSTNAME]=storage.example.org",
+        // A tunnel is a public path, which only a development build opens (ADR 0160 §3).
+        "composition_kind=development",
         `printf '%s\\n' ${JSON.stringify(ADMIN)} >"$WORK/admin"; chmod 600 "$WORK/admin"`,
         asRoot,
         'require_local_docker() { echo "local docker checked: $*"; }',
@@ -561,11 +563,17 @@ describe("a closed managed tunnel's runs (ADR 0109 §6's table): exit 4, naming 
   });
 
   it("says in status what a closed managed tunnel left at Cloudflare, from the ledger", async () => {
-    const status = (lines: string[], exposure = "closing", bound = true) =>
+    const status = (
+      lines: string[],
+      exposure = "closing",
+      bound = true,
+      composition = "development",
+    ) =>
       withInstaller(
         [
           setup,
           'mkdir -p "$etc_directory/tunnel"; : >"$etc_directory/tunnel/journal"',
+          `echo kind=${composition} >"$etc_directory/composition"`,
           "tunnel_journal_valid() { :; }; fence_present() { :; }",
           `tunnel_binding_matches() { ${bound ? ":" : "return 1"}; }`,
           `journal_get() { case "$1" in kind) echo managed ;; generation) echo 1 ;; exposure) echo ${exposure} ;; esac; }`,
@@ -585,18 +593,21 @@ describe("a closed managed tunnel's runs (ADR 0109 §6's table): exit 4, naming 
     expect(left.output).toBe(
       `${closed}still at Cloudflare, as the tunnel's ledger records (1 of 2 host names published, ingress: closed; not re-read there): ekklesia-install tunnel-remove, with the administrative token, takes it down\n`,
     );
-    const removed = await status(
-      [
-        "tunnel 3f1c2a1b-0000-4000-8000-000000000001: removed",
-        "ingress: closed",
-        "record ekklesia.example.org: not published",
-        "record storage.example.org: not published",
-        "published: 0 of 2 host names",
-      ],
-      "removed",
-    );
+    const gone = [
+      "tunnel 3f1c2a1b-0000-4000-8000-000000000001: removed",
+      "ingress: closed",
+      "record ekklesia.example.org: not published",
+      "record storage.example.org: not published",
+      "published: 0 of 2 host names",
+    ];
+    const removed = await status(gone, "removed");
     expect(removed.output).toBe(
       "managed, generation 1: closed (removed); ekklesia-install tunnel-provision reopens it; removed at Cloudflare, as the tunnel's ledger records (not re-read there)\n",
+    );
+    // An installation of a release never makes it again (ADR 0160 §3), so nothing says that it would.
+    const forGood = await status(gone, "removed", true, "release");
+    expect(forGood.output).toBe(
+      "managed, generation 1: closed (removed); removed at Cloudflare, as the tunnel's ledger records (not re-read there)\n",
     );
     // Restored or cloned here: what the other host's generation published stays until the rebind.
     const elsewhere = await status(
@@ -1906,6 +1917,55 @@ describe("backups and takeovers of a managed tunnel (ADR 0123; Joey's C2-1)", ()
     const existing = await resolve("answers[TUNNEL]=existing");
     expect(existing.code).toBe(1);
     expect(existing.output).toContain("it is taken over with TUNNEL=managed");
+  });
+
+  it("stays at Cloudflare, written down, when the installation gets another web address elsewhere", async () => {
+    const other = "ffeeddccbbaa99887766554433221100";
+    const answered = (script: string) =>
+      withInstaller(
+        [
+          restored,
+          'echo new-address=yes >>"$state_directory/restore"',
+          'rm "$etc_directory/network"',
+          "unset 'answers[CLOUDFLARE_ACCOUNT_ID]' 'answers[CLOUDFLARE_ZONE_ID]' 'answers[TUNNEL]'",
+          "owned_directory() { :; }; sync() { :; }",
+          script,
+        ].join("\n"),
+      );
+    const take = [
+      'echo "${answers[CLOUDFLARE_ZONE_ID]-}"; tunnel_preflight; echo "closed=${tunnel_closed}"',
+      "restored_tunnel_forget; restored_tunnel_forget",
+      '(cd "$etc_directory/tunnel" && find . -type f | sort)',
+      "echo ---",
+      'cat "$(cleanup_record)-old-address"',
+    ].join("\n");
+    // In another zone, or by another way: as if none had come back.
+    for (const way of [
+      `answers[TUNNEL]=managed; answers[CLOUDFLARE_ACCOUNT_ID]=${ACCOUNT}; answers[CLOUDFLARE_ZONE_ID]=${other}; resolve_tunnel_answer`,
+      "answers[TUNNEL]=existing; resolve_tunnel_answer",
+      "answers[PROXY]=caddy",
+    ]) {
+      const left = await answered([way, take].join("\n"));
+      expect(left, `${way}\n${left.output}`).toMatchObject({ code: 0 });
+      const [said, record] = left.output.split("---\n");
+      expect(said).toContain("closed=\n");
+      expect(said).toContain(
+        "What the installation made at Cloudflare stays there, and is recorded in ",
+      );
+      expect(said).not.toContain("./");
+      expect(record).toContain("# Left at Cloudflare by the new web address of instance main");
+      expect(record).toContain(`account ${ACCOUNT}\nzone ${ZONE}\n`);
+    }
+    // A tunnel of the church's own needs its token here: what came back is not one of it.
+    const token = await answered("answers[TUNNEL]=existing; resolve_tunnel_token");
+    expect(token.code).toBe(1);
+    expect(token.output).toContain("TUNNEL_TOKEN_FILE is required");
+    // In the zone it was in, the tunnel is bound here, and its records for the old address go with it.
+    const same = await answered(
+      ["answers[TUNNEL]=managed; resolve_tunnel_answer", take.split("\n---")[0]].join("\n"),
+    );
+    expect(same.output).toContain(`${ZONE}\nclosed=restored\n`);
+    expect(same.output).toContain("./cloudflare/ledger\n");
   });
 
   it("goes on with the tunnel closed in the takeover's runs; a clone still stops, changing nothing", async () => {

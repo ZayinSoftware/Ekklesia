@@ -2,9 +2,12 @@ import {
   ArrowDown,
   ArrowLeft,
   ArrowUp,
+  ArrowUpRight,
   Blocks,
+  Clock,
   Check,
   ChevronRight,
+  CircleAlert,
   CircleUserRound,
   Compass,
   DatabaseBackup,
@@ -15,14 +18,17 @@ import {
   FolderPlus,
   FolderTree,
   GripVertical,
+  Image,
   ImagePlus,
   KeyRound,
   LayoutDashboard,
+  LoaderCircle,
   LockKeyhole,
   LogOut,
   type LucideIcon,
   Mail,
   Menu,
+  MonitorPlay,
   MonitorSmartphone,
   Palette,
   PanelLeftClose,
@@ -30,6 +36,8 @@ import {
   PcCase,
   Pencil,
   Plus,
+  Power,
+  RotateCw,
   Server,
   Settings,
   ShieldCheck,
@@ -37,7 +45,10 @@ import {
   Tag,
   Trash2,
   Tv,
+  Undo2,
   Upload,
+  UserPlus,
+  UserRound,
   UsersRound,
   X,
 } from "lucide-react";
@@ -56,17 +67,31 @@ import type { ReactElement } from "react";
  * module should own.
  */
 export const SHELL_ICONS = Object.freeze({
+  /** What a module can do (ADR 0143 §9): each beside its words, in Install's window. */
+  accessAccounts: UserRound,
+  accessFiles: Image,
+  accessNames: UsersRound,
+  accessScreens: MonitorPlay,
+  accessSignUp: UserPlus,
   account: CircleUserRound,
   /** Settings → Devices: adding a device. */
   addDevice: Plus,
   /** Leaving a module's own navigation for the list of every module. */
   allModules: ArrowLeft,
   appearance: SunMoon,
+  /** Something is wrong, or missing, beside the words that say what. */
+  attention: CircleAlert,
+  /** The Dashboard is away for a moment. */
+  briefly: Clock,
+  /** The server is doing it now. Turns, unless motion is reduced. */
+  busy: LoaderCircle,
   closeNavigation: X,
   collapseSidebar: PanelLeftClose,
   /** A navigation item that opens in place into the pages beneath it: points right while closed,
    * down while open. */
   disclosure: ChevronRight,
+  /** On the Overview: a part of setup that is done. */
+  done: Check,
   /** Grabbing an item to drag it to a new place (Settings → Navigation). */
   dragHandle: GripVertical,
   /** At the end of a row that opens something. */
@@ -98,6 +123,13 @@ export const SHELL_ICONS = Object.freeze({
   nameEdit: Pencil,
   openNavigation: Menu,
   overview: LayoutDashboard,
+  /** A link that leaves the Dashboard, in a tab of its own. */
+  opensElsewhere: ArrowUpRight,
+  /** What an update can't undo; turning a module on or off, and removing it. */
+  noWayBack: Undo2,
+  power: Power,
+  remove: Trash2,
+  restart: RotateCw,
   /** A change stored on the server: beside the word Saved, never instead of it. */
   saved: Check,
   /** The picked pill of a group of choices, before its name (`PillChoiceGroup`). */

@@ -8,6 +8,10 @@
 #
 # writes <directory>/example-<version>-any.tar.gz and its .sha256 line. No image is produced.
 #
+# `--build-arg NEWER_VERSIONS="<version>[+<flag>...] ..."` packages newer versions of it beside it, each
+# made from the module as it is, with those of newer-example-module.mjs's flags: the installer test
+# changes to them.
+#
 # The same pinned Node.js base as deploy/Dockerfile, so the package is built by the runtime it is
 # installed into.
 FROM node:24.18.0-trixie-slim@sha256:ae91dcc111a68c9d2d81ff2a17bda61be126426176fde6fe7d08ab13b7f50573 AS build
@@ -26,6 +30,14 @@ ARG SOURCE_REVISION
 RUN test -n "$SOURCE_REVISION" && \
     node packages/module-pack/bin/ekklesia-pack-module.mjs --module templates/module --target any \
       --out /package --license-file LICENSE --source-revision "$SOURCE_REVISION"
+ARG NEWER_VERSIONS=""
+RUN set -e; cp -a templates/module /module; for newer in $NEWER_VERSIONS; do \
+      rm -rf templates/module; cp -a /module templates/module; \
+      node scripts/lib/newer-example-module.mjs $(echo "$newer" | sed 's/+/ --/g'); \
+      pnpm exec turbo run build --only --filter=@ekklesia/module-template; \
+      node packages/module-pack/bin/ekklesia-pack-module.mjs --module templates/module --target any \
+        --out /package --license-file LICENSE --source-revision "$SOURCE_REVISION"; \
+    done
 
 FROM scratch AS package
 COPY --from=build /package/ /

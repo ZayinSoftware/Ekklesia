@@ -448,6 +448,7 @@ describe("host protocol — bootstrap", () => {
       access: { ...NO_SETTINGS_ACCESS, assignRoles: true, findAccount: true, roles: true },
       modules: [{ available: true, id: "example", name: "Example" }],
       sections: ["access", "devices"],
+      updates: 0,
     });
   });
 
@@ -472,6 +473,7 @@ describe("host protocol — bootstrap", () => {
       access: NO_SETTINGS_ACCESS,
       modules: [],
       sections: ["branding", "system"],
+      updates: 0,
     });
     // The expanded response: every section name is known, and only the shipped ones are kept.
     const everything = {
@@ -497,6 +499,7 @@ describe("host protocol — bootstrap", () => {
           "discover",
           "system",
         ],
+        updates: 2,
       }),
     ).toEqual({
       access: everything,
@@ -512,8 +515,11 @@ describe("host protocol — bootstrap", () => {
         "discover",
         "system",
       ],
+      updates: 2,
     });
     for (const malformed of [
+      { access: everything, modules: [], sections: [], updates: -1 },
+      { access: everything, modules: [], sections: [], updates: "2" },
       null,
       { sections: [] },
       { modules: [], sections: ["billing"] },

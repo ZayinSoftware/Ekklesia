@@ -1,7 +1,9 @@
-import { chmod, mkdir, readdir, rm, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { chmod, mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { INSTALLATION, Installation, removeScratch, SHARE } from "./backup-test-support.js";
+import { kitCode, kitGrouped, kitGroups, kitKeys, kitRecord } from "./recovery-kit-support.js";
 
 /**
  * A restore's plan, `restore --mode proof|takeover|in-place --plan` (ADR 0102 §15; slice S8-1), with
@@ -24,6 +26,9 @@ const RESTORING = [R_TYPED, R_PRIME, "MNOPQRSTUVWXYZ234567ABCDEFGHIJKLMNOPQRST",
 const OTHER_INSTALLATION = "9e8d7c6b-5a49-4382-a716-0f1e2d3c4b5a";
 const REVISION = "0123456789abcdef0123456789abcdef01234567";
 const COMPUTER = "church-server";
+// A recovery kit, whose keys open the same repositories (ADR 0135 §7).
+const KIT = kitCode("ABCDEFGHJKLMNPQRSTUVWXYZ");
+const KIT_KEYS = kitKeys(KIT);
 
 type Part = "database" | "files" | "manifest";
 
@@ -108,6 +113,10 @@ const STUBS = [
   'unexpected() { echo "UNEXPECTED $*" >>"$WORK/unexpected"; return 9; }',
   "docker() {",
   '  local args="$*" repository command key dump',
+  // Docker answers: the run asks which images it is without.
+  '  [[ "$1" != version ]] || return 0',
+  // Which Docker it is stays unknown here, so nothing is said of its work.
+  '  [[ "$1" != info ]] || return 1',
   '  case "$1" in ps | volume | network | image) [[ -z "${DOCKER_LISTING_FAILS-}" ]] || return 1; cat "$WORK/resources" 2>/dev/null; return 0 ;; esac',
   '  [[ "$1" == run ]] || { unexpected "$args"; return 9; }',
   '  echo "$args" >>"$WORK/docker-calls"',
@@ -118,7 +127,7 @@ const STUBS = [
   '    [[ "${BASH_REMATCH[1]}" == "$WORK/state-root/.restore/"* ]] || { unexpected "$args"; return 9; }',
   '    repository="${BASH_REMATCH[2]}"; command="${BASH_REMATCH[3]}"',
   '    key="$(cat)"; echo "$key" >>"$WORK/keys"',
-  `    case "\${repository}:\${key}" in "${COMPUTER}:${R}" | "${COMPUTER}-anchors:${R_PRIME}") ;; *) return 12 ;; esac`,
+  `    case "\${repository}:\${key}" in "${COMPUTER}:${R}" | "${COMPUTER}-anchors:${R_PRIME}" | "${COMPUTER}:${KIT_KEYS.data}" | "${COMPUTER}-anchors:${KIT_KEYS.anchors}") ;; *) return 12 ;; esac`,
   '    case "$command" in',
   // Each repository's config: its identifier, the digest of its name unless the fixture names another.
   `    "cat config") printf '{\\n  "version": 2,\\n  "id": "%s",\\n  "chunker_polynomial": "3c657535c4d6f5"\\n}\\n' "$(cat "$WORK/fixture/$repository.id" 2>/dev/null || printf %s "$repository" | sha256sum | cut -c 1-64)" ;;`,
@@ -275,6 +284,36 @@ async function prepared(
   await writeFile(credentials, "username=reader\npassword=Read-0nly-Passw0rd\n");
   await chmod(credentials, 0o600);
   return { installation, credentials };
+}
+
+/** Recovery kit 1's record on the share, naming its repositories as the fake restic does. */
+async function kitOnShare(
+  installation: Installation,
+  named: Partial<Record<"data" | "anchors", string>> = {},
+): Promise<void> {
+  const id = (name: string) => createHash("sha256").update(name).digest("hex");
+  const kits = path.join(
+    installation.work,
+    "share",
+    "ekklesia-backups",
+    `${COMPUTER}-keys`,
+    "kits",
+  );
+  await mkdir(kits, { recursive: true });
+  await writeFile(
+    path.join(kits, "kit-1"),
+    kitRecord(KIT, {
+      kit: 1,
+      made: "2026-12-05",
+      installation: INSTALLATION,
+      computer: COMPUTER,
+      data: id(COMPUTER),
+      anchors: id(`${COMPUTER}-anchors`),
+      keys: id(`${COMPUTER}-keys`),
+      signingKey: "ab".repeat(32),
+      ...named,
+    }),
+  );
 }
 
 interface Restore {
@@ -658,6 +697,239 @@ describe("restore --plan: the share, read-only, without the backup service", () 
     for (const value of [R, R_PRIME]) expect(result.output).not.toContain(value);
   });
 
+  it("asks for a recovery kit's code alone, once, when the share holds a kit's record, and reads the run with it", async () => {
+    const host = await prepared([{ run: OLDER }], {
+      anchors: [{ id: "a".repeat(64), time: "2026-12-08T01:00:00.123456789Z", through: "41" }],
+    });
+    await kitOnShare(host.installation);
+    // Group 2 typed wrong, then alone.
+    const groups = kitGroups(KIT);
+    const result = await restore(host, {
+      typed: [groups.with(1, "AAAA").join(" "), groups[1] ?? "", "never asked"],
+    });
+    expect(result.code, result.output).toBe(0);
+    expect(result.output).toContain(
+      "Recovery kit 1, made 2026-12-05: its record on the share is this kit's.",
+    );
+    expect(result.output).toContain(`Restore plan: run ${OLDER}`);
+    const terminal = (await host.installation.read("terminal")) ?? "";
+    expect(terminal).toContain("Type the code from the recovery kit (8 groups of 4): ");
+    expect(terminal).toContain("Group 2 is not right (attempt 1 of 3). Type group 2 again: ");
+    expect(terminal).not.toContain("record 1");
+    expect(terminal.split("Type ")).toHaveLength(3);
+    // The keys it gives reached restic's standard input alone; its code reached nothing.
+    expect(new Set(await host.installation.lines("keys"))).toEqual(
+      new Set([KIT_KEYS.data, KIT_KEYS.anchors]),
+    );
+    const calls = (await host.installation.read("docker-calls")) ?? "";
+    for (const value of [KIT, kitGrouped(KIT), ...Object.values(KIT_KEYS)]) {
+      expect(calls).not.toContain(value);
+      expect(result.output).not.toContain(value);
+    }
+    expect(await host.installation.read("unexpected")).toBeUndefined();
+    await unmounted(host.installation);
+  });
+
+  it("refuses a kit that is not this computer's, or whose repositories are not the share's, and unmounts", async () => {
+    const host = await prepared([{ run: OLDER }], {
+      anchors: [{ id: "a".repeat(64), time: "2026-12-08T01:00:00.123456789Z", through: "41" }],
+    });
+    await kitOnShare(host.installation);
+    let result = await restore(host, { typed: [kitCode("ZYXWVUTSRQPNMLKJHGFEDCBA")] });
+    expect(result.code).toBe(1);
+    expect(result.output).toContain(
+      `this recovery kit is not one for the backups of computer ${COMPUTER} on that share.`,
+    );
+    // Only the data repository was tried with it, to tell one that was never finished from another's.
+    expect(await host.installation.lines("keys")).toHaveLength(1);
+    await unmounted(host.installation);
+    for (const repository of ["data", "anchors"] as const) {
+      await kitOnShare(host.installation, { [repository]: "9".repeat(64) });
+      result = await restore(host, { typed: [KIT] });
+      expect(result.code, repository).toBe(1);
+      expect(result.output, repository).toContain(
+        "the repositories on the share are not the ones recovery kit 1 was made for",
+      );
+      await unmounted(host.installation);
+    }
+  });
+
+  /** The kit as the setup page's visitor gave it: a file of root's, and nobody at a terminal. */
+  async function givenKit(host: Prepared, code = KIT): Promise<string> {
+    const file = path.join(host.installation.work, "given-kit");
+    await writeFile(file, `code=${code}\n`, { mode: 0o600 });
+    return `kit_file=${file}`;
+  }
+
+  const NETWORK = [
+    "proxy=caddy",
+    "origins=same",
+    "private=yes",
+    "hostnames=church-files.local church.local",
+    "certificates=private-ca",
+    "listen-address=192.168.1.10",
+    "announce=yes",
+  ];
+
+  it("takes the kit the setup page was given, with nobody at a terminal, and writes what it found", async () => {
+    const host = await prepared([{ run: OLDEST }, { run: OLDER }, { run: NEWEST, entries: 20 }], {
+      anchors: [{ id: "a".repeat(64), time: "2026-12-08T01:00:00.123456789Z", through: "41" }],
+    });
+    await kitOnShare(host.installation);
+    const kit = await givenKit(host);
+    const facts = path.join(host.installation.work, "facts");
+    const etc = path.join(
+      host.installation.work,
+      "fixture",
+      snapshotId(NEWEST, "files"),
+      "backup/configuration/etc",
+    );
+    await mkdir(path.join(etc, "env"), { recursive: true });
+    await writeFile(path.join(etc, "network"), `${NETWORK.join("\n")}\n`);
+    await writeFile(
+      path.join(etc, "env", "ekklesia.env"),
+      'AUTH_SECRET=never-shown\nEKKLESIA_IDENTITY_BASE_URL="https://church.local"\nS3_DELIVERY_ENDPOINT=https://church-files.local\n',
+    );
+    const settings = `${kit}; restore_facts_file=${facts}`;
+    const result = await restore(host, { mode: "takeover", typed: null, settings });
+    expect(result.code, result.output).toBe(0);
+    expect(result.output).toContain(`Restore plan: run ${NEWEST}`);
+    expect((await stat(facts)).mode & 0o777).toBe(0o600);
+    expect((await readFile(facts, "utf8")).trimEnd().split("\n")).toEqual([
+      "old=none",
+      `run=${NEWEST}`,
+      "completed=2026-12-07T02:31:40Z",
+      "composition=release",
+      "version=0.2.11",
+      `revision=${REVISION}`,
+      `installation=${INSTALLATION}`,
+      "anchors=whole",
+      "hostname=church.local",
+      "storage-hostname=church-files.local",
+      ...NETWORK.map((line) => `network-${line}`),
+      `other=${OLDER} 2026-12-07T02:31:40Z`,
+      `other=${OLDEST} 2026-12-07T02:31:40Z`,
+    ]);
+    const calls = (await host.installation.read("docker-calls")) ?? "";
+    for (const value of [KIT, kitGrouped(KIT), ...Object.values(KIT_KEYS)]) {
+      expect(calls).not.toContain(value);
+      expect(result.output).not.toContain(value);
+      expect(await readFile(facts, "utf8")).not.toContain(value);
+    }
+    expect(`${await readFile(facts, "utf8")}${result.output}`).not.toContain("never-shown");
+    await unmounted(host.installation);
+    // Without the record of how it was reached, nothing is written.
+    await rm(facts);
+    await rm(path.join(etc, "network"));
+    const unread = await restore(host, { mode: "takeover", typed: null, settings });
+    expect(unread.code).toBe(1);
+    expect(unread.output).toContain("'s record of how it was reached could not be read");
+    expect(await host.installation.exists("facts")).toBe(false);
+    await unmounted(host.installation);
+  });
+
+  it("refuses a given kit that is not this share's, without asking for anything", async () => {
+    const host = await prepared([{ run: OLDER }], {
+      anchors: [{ id: "a".repeat(64), time: "2026-12-08T01:00:00.123456789Z", through: "41" }],
+    });
+    const kit = await givenKit(host);
+    // A share without any kit's record: at a terminal the signing key's line would be asked for.
+    const unknown = await restore(host, { mode: "takeover", typed: null, settings: kit });
+    expect(unknown.code).toBe(1);
+    expect(unknown.output).toContain(
+      `the share holds no recovery kit's record for the backups of computer ${COMPUTER}.`,
+    );
+    await unmounted(host.installation);
+    await kitOnShare(host.installation);
+    const other = await restore(host, {
+      mode: "takeover",
+      typed: null,
+      settings: await givenKit(host, kitCode("ZYXWVUTSRQPNMLKJHGFEDCBA")),
+    });
+    expect(other.code).toBe(1);
+    expect(other.output).toContain("this recovery kit is not one for the backups of computer");
+    await unmounted(host.installation);
+    // One another person could read, or one with a group that is not right: nothing is mounted.
+    await rm(path.join(host.installation.work, "mount-calls"));
+    const file = path.join(host.installation.work, "given-kit");
+    await chmod(file, 0o644);
+    expect(
+      (await restore(host, { mode: "takeover", typed: null, settings: `kit_file=${file}` })).output,
+    ).toContain("--kit must name a file of root's alone (mode 600), not a link.");
+    const wrong = await givenKit(host, `AAAB${KIT.slice(4)}`);
+    await chmod(file, 0o600);
+    expect(
+      (await restore(host, { mode: "takeover", typed: null, settings: wrong })).output,
+    ).toContain("--kit names a file that holds no recovery kit's code.");
+    expect(await host.installation.exists("mount-calls")).toBe(false);
+  });
+
+  it("restores with a given kit only once the old host is said to be off, by the instance's name", async () => {
+    const host = await prepared([{ run: OLDER }]);
+    const kit = await givenKit(host);
+    const settings = `${kit}; restore_plan=0; restore_host_answers() { :; }; restore_mount() { die MOUNTED; }`;
+    for (const [name, said] of [
+      ["", "--confirm must name the instance, restored"],
+      ["main", "--confirm must name the instance, restored"],
+      ["restored", "MOUNTED"],
+    ]) {
+      const result = await restore(host, {
+        mode: "takeover",
+        typed: null,
+        settings: `${settings}; confirm_name=${name}`,
+      });
+      expect(result.code).toBe(1);
+      expect(result.output, name).toContain(said);
+    }
+  });
+
+  it("takes --kit, --facts and --confirm only where they mean something", async () => {
+    const host = await prepared([{ run: OLDER }]);
+    const answers = path.join(host.installation.work, "given-answers");
+    await writeFile(answers, "INSTANCE=restored\n", { mode: 0o600 });
+    const given = async (options: string) =>
+      (
+        await host.installation.run(
+          `command_restore() { echo "TAKEN $kit_file [$confirm_name] [$restore_facts_file]"; }\nmain restore ${options}`,
+        )
+      ).output;
+    const file = `--answers ${answers} --mode`;
+    expect(await given(`${file} takeover --kit K --confirm restored`)).toContain(
+      "TAKEN K [restored] []",
+    );
+    expect(await given(`${file} takeover --kit K --plan --facts F`)).toContain("TAKEN K [] [F]");
+    for (const refused of [
+      `${file} takeover --kit K`,
+      `${file} takeover --confirm restored`,
+      `${file} takeover --kit K --plan --confirm restored`,
+      `${file} takeover --kit K --facts F --confirm restored`,
+      `${file} takeover --plan --facts F`,
+      `${file} takeover --kit K --plan --compromised-from 2026-12-01T00:00Z`,
+      `${file} proof --kit K --plan`,
+      `${file} in-place --kit K --plan`,
+    ]) {
+      expect(await given(refused), refused).toContain("Usage: ekklesia-install");
+    }
+  });
+
+  it("takes a kit's code where a record's key is asked for, when its record is gone from the share", async () => {
+    const host = await prepared([{ run: OLDER }], {
+      anchors: [{ id: "a".repeat(64), time: "2026-12-08T01:00:00.123456789Z", through: "41" }],
+    });
+    const result = await restore(host, { typed: [KIT] });
+    expect(result.code, result.output).toBe(0);
+    expect(result.output).toContain(`Restore plan: run ${OLDER}`);
+    const terminal = (await host.installation.read("terminal")) ?? "";
+    expect(terminal).toContain("Type R, the data repository's recovery key");
+    expect(terminal).not.toContain("Type R′");
+    // One that opens nothing here is said to be another installation's.
+    const other = await restore(host, { typed: [kitCode("ZYXWVUTSRQPNMLKJHGFEDCBA")] });
+    expect(other.code).toBe(1);
+    expect(other.output).toContain(
+      "this recovery kit does not open the data repository on the share: it is another installation's, or an older one; nothing was changed.",
+    );
+  });
+
   it("reports the anchors repository as it is: none there, no copy yet, or the run's own copy missing", async () => {
     const quiesced: RunFixture = {
       run: OLDER,
@@ -790,7 +1062,7 @@ describe("restore --plan: where it may restore", () => {
     const result = await restore(host, { typed: null });
     expect(result.code).toBe(1);
     expect(result.output).toContain(
-      "a restore is attended: it asks for R and R′ from recovery record 1, which are never kept on a host.",
+      "a restore is attended: it asks for the recovery kit's code, or R and R′ from recovery record 1, which are never kept on a host.",
     );
     expect(await host.installation.read("mount-calls")).toBeUndefined();
   });
@@ -903,7 +1175,7 @@ describe("restore --plan: the mount", () => {
     });
     expect(result.code).toBe(1);
     expect(result.output).toContain(
-      "the terminal could not be opened to ask for R and R′; nothing was read.",
+      "the terminal could not be opened to ask for the recovery kit's code; nothing was read.",
     );
     expect(await host.installation.read("mount-calls")).toBeUndefined();
     await unmounted(host.installation);

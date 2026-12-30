@@ -340,9 +340,11 @@ describe("every other identifier field keeps the shared rule, byte for byte (ADR
     // `account.sessions.end-all` and `account.password.invalidate-all`; 76 since its suspect-key
     // marker (slice S12-2) added `audit.signing-key.suspect`; 79 since ADR 0117
     // added `account.password.operator-reset` and moved `auth.password.changed` and
-    // `auth.password.reset.request` to the writer's list; 84 since ADR 0138 §12 added `device.rename`,
-    // `device.move`, `room.create`, `room.rename`, and `room.archive`.
-    expect(DEFINITIONS.length).toBe(84);
+    // `auth.password.reset.request` to the writer's list; 82 since ADR 0143 §3 added
+    // `module.change.request`, `module.change.result` and `module.look`; 83 since ADR 0135 §8 added
+    // `settings.setup.open`; 88 since ADR 0138 §12 added `device.rename`, `device.move`, `room.create`,
+    // `room.rename`, and `room.archive`.
+    expect(DEFINITIONS.length).toBe(88);
     for (const definition of DEFINITIONS) {
       expect(attempt(minimal(definition)), definition.action).not.toBe("refused");
     }

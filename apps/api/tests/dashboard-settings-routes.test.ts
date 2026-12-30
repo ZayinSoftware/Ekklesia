@@ -26,7 +26,9 @@ import {
   EMPTY_MODULE_REALTIME_REGISTRY,
   type LegacyModuleRuntimeServices,
   type ModuleDatabase,
+  type ModuleFindings,
   type ModuleLifecycleConfiguration,
+  type ModuleRequests,
 } from "@ekklesia/core/modules";
 import { describe, expect, it, vi } from "vitest";
 import type { AccountDirectoryAuthority } from "../src/account-directory-gate.js";
@@ -112,6 +114,8 @@ interface Options {
   readonly reach?: Readonly<Record<string, ManagementReach>>;
   /** Swaps the directory's authority, as task 21 will (ADR 0097 §2). */
   readonly directoryAuthority?: AccountDirectoryAuthority;
+  /** What the server found of modules' releases (ADR 0143). */
+  readonly requests?: Pick<ModuleRequests, "findings" | "listens">;
 }
 
 /** No Roles & Access view. */
@@ -226,6 +230,15 @@ function build(options: Options = {}) {
       ),
       store: createInMemoryModuleLifecycleStore(),
     },
+    ...(options.requests === undefined
+      ? {}
+      : {
+          moduleInstaller: {
+            record: vi.fn(),
+            requests: { all: vi.fn(), ask: vi.fn(), told: vi.fn(), ...options.requests },
+            results: { follow: vi.fn() },
+          },
+        }),
     moduleRealtime: EMPTY_MODULE_REALTIME_REGISTRY,
     moduleRoutes: Object.freeze([]),
     moduleServices: Object.freeze({
@@ -253,7 +266,7 @@ describe("GET /api/v1/dashboard/settings", () => {
 
     expect(response.status).toBe(200);
     expect(response.headers.get("cache-control")).toBe("no-store");
-    expect(body).toEqual({ access: NO_ACCESS, modules: [], sections: [] });
+    expect(body).toEqual({ access: NO_ACCESS, modules: [], sections: [], updates: 0 });
   });
 
   it("refuses an anonymous viewer, like the navigation it sits beside", async () => {
@@ -292,25 +305,69 @@ describe("GET /api/v1/dashboard/settings", () => {
         "discover",
         "system",
       ],
+      updates: 0,
     });
+  });
+
+  it("counts the updates that wait for the owner, and tells nobody else of them", async () => {
+    const offer = (id: string, replaces: string | null) => ({
+      digest: "d".repeat(64),
+      offer: {
+        format: 1,
+        migrations: [],
+        module: {
+          access: [],
+          id,
+          name: id,
+          permissions: [],
+          platform: "*",
+          target: "any",
+          version: "9.0.0",
+        },
+        prerelease: false,
+        replaces,
+        repository: `https://github.com/example-org/${id}`,
+        returns: [],
+        sha256: "5".repeat(64),
+      },
+      state: "ready" as const,
+    });
+    const version = discovered("signage", { name: "Signage", settings: true }).manifest.version;
+    const findings = {
+      completeAt: null,
+      format: 1,
+      lookedAt: "2026-12-27T03:10:00Z",
+      modules: [
+        offer("signage", version),
+        // Found before Calendar was last updated, and one that isn't installed.
+        offer("calendar", "0.0.1"),
+        offer("announcements", null),
+      ],
+    } as unknown as ModuleFindings;
+    const requests = { findings: async () => findings, listens: async () => true };
+    expect((await settings({ owner: true, requests })).body?.updates).toBe(1);
+    const silent = { ...requests, listens: async () => false };
+    expect((await settings({ owner: true, requests: silent })).body?.updates).toBe(0);
+    const grants = [String(CORE_MODULES_LIFECYCLE_MANAGE)];
+    expect((await settings({ grants, requests })).body?.updates).toBe(0);
   });
 
   it("shows Devices exactly to whoever may manage devices", async () => {
     const { body } = await settings({ grants: [String(CORE_DEVICES_MANAGE)] });
 
-    expect(body).toEqual({ access: NO_ACCESS, modules: [], sections: ["devices"] });
+    expect(body).toEqual({ access: NO_ACCESS, modules: [], sections: ["devices"], updates: 0 });
   });
 
   it("shows Navigation exactly to whoever may organize the Dashboard (ADR 0067)", async () => {
     const { body } = await settings({ grants: [String(CORE_DASHBOARD_NAVIGATION_MANAGE)] });
 
-    expect(body).toEqual({ access: NO_ACCESS, modules: [], sections: ["navigation"] });
+    expect(body).toEqual({ access: NO_ACCESS, modules: [], sections: ["navigation"], updates: 0 });
   });
 
   it("shows Discover — module lifecycle — exactly to whoever may manage which modules run", async () => {
     const { body } = await settings({ grants: [String(CORE_MODULES_LIFECYCLE_MANAGE)] });
 
-    expect(body).toEqual({ access: NO_ACCESS, modules: [], sections: ["discover"] });
+    expect(body).toEqual({ access: NO_ACCESS, modules: [], sections: ["discover"], updates: 0 });
   });
 
   it("lists modules' settings exactly to whoever may configure modules, flagging disabled ones", async () => {
@@ -326,6 +383,7 @@ describe("GET /api/v1/dashboard/settings", () => {
         { available: true, id: "signage", name: "Signage" },
       ],
       sections: [],
+      updates: 0,
     });
   });
 

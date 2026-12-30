@@ -3,6 +3,7 @@
 - Status: Accepted
 - Date: 2026-07-12
 - Supersedes: [0005](0005-static-module-manifests.md)
+- Amended by [0153](0153-a-database-user-for-each-module.md) §8: each module receives a capability as its own copy, so Core knows which module asks.
 
 ## Context
 
