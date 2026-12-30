@@ -7,7 +7,7 @@ import {
   failureOf,
   type IdentityAction,
 } from "./identity-settings.js";
-import { type MissedChange, ServerReturnContext } from "./server-return.js";
+import { ServerReturnContext } from "./server-return.js";
 
 /**
  * One church setting that saves as soon as the owner picks it, with no Save button (DESIGN §2.8 and
@@ -29,9 +29,9 @@ import { type MissedChange, ServerReturnContext } from "./server-return.js";
  *   someone else changed the settings first, the pick is dropped and `recover` reads the settings
  *   again (once the page is gone too), and `notify` tells the owner while the page shows.
  * - **The server went away before it answered** (ADR 0152 §10): the pick stays, and once the server is back,
- *   with the same owner signed in, what is stored is read. If the pick is there, it was saved. If nothing changed since
- *   the pick was made, it is sent again, against the same revision: twice is then the same as once. If someone else
- *   changed it meanwhile, it isn't, and the owner is told as for any change of someone else's.
+ *   with the same owner signed in and the page still there, what is stored is read. If the pick is there, it was saved.
+ *   If someone else changed it meanwhile, the owner is told as for any change of someone else's. Otherwise the pick
+ *   stays on screen with Retry, and so does one made meanwhile: only the owner sends anything after that.
  */
 export type AutosaveStatus<Value> =
   | { readonly kind: "idle" }
@@ -39,6 +39,15 @@ export type AutosaveStatus<Value> =
   | { readonly kind: "saved"; readonly revision: number; readonly undo: Value | undefined }
   | { readonly kind: "failed"; readonly copy: FailureCopy }
   | { readonly kind: "refused"; readonly reason: string };
+
+const NOT_SAVED: FailureCopy = {
+  text: "The server went away before this was saved.",
+  title: "Not saved yet",
+};
+const NOT_KNOWN: FailureCopy = {
+  text: "The server went away before it said whether this was saved.",
+  title: "This may not be saved",
+};
 
 export interface AutosavedField<Value> {
   /** What the control shows: the pick while it is on its way or was refused, else what is stored. */
@@ -85,49 +94,42 @@ export function useAutosavedField<Value, View = InstallationSettings>(
   // The newest pick not yet stored; a save under way sends it next.
   const wanted = useRef<Value | undefined>(undefined);
   const sending = useRef(false);
-  const alive = useRef(true);
+  /** Aborted once the page is gone. */
+  const life = useRef<AbortController>(undefined);
   const serverReturn = useContext(ServerReturnContext);
   const latest = useRef({ options, serverReturn, view });
   useEffect(() => {
     latest.current = { options, serverReturn, view };
   });
   useEffect(() => {
-    alive.current = true;
-    return () => {
-      alive.current = false;
-    };
+    const controller = new AbortController();
+    life.current = controller;
+    return () => controller.abort();
   }, []);
 
   const flush = async (): Promise<void> => {
     const { options: current, serverReturn: returns, view: start } = latest.current;
-    if (sending.current || start === undefined) {
+    const left = life.current?.signal;
+    if (sending.current || start === undefined || left === undefined) {
       return;
     }
     sending.current = true;
+    const showing = (next: AutosaveStatus<Value>): void => {
+      if (!left.aborted) {
+        setStatus(next);
+      }
+    };
     let { revision, value: stored } = current.field(start);
     const before = stored;
     // Saves the server made in this run: none, and there is nothing to call Saved.
     let made = 0;
-    // A save of this run that the server didn't answer because it went away.
-    let missed: MissedChange | undefined;
-    /** What is stored now, once the server is back, or nothing when that can't be told for the same person. */
-    const afterReturn = async (change: MissedChange): Promise<View | undefined> => {
-      try {
-        return (await change.back()) ? await current.read() : undefined;
-      } catch {
-        return undefined;
-      }
-    };
     try {
       while (wanted.current !== undefined && wanted.current !== stored) {
         const value = wanted.current;
-        if (alive.current) {
-          setStatus({ kind: "saving" });
-        }
+        showing({ kind: "saving" });
         try {
           const next = await current.save(revision, value);
           made += 1;
-          missed = undefined;
           current.adopt(next);
           ({ revision, value: stored } = current.field(next));
           // Saved, even if the server keeps it spelled another way: never sent again.
@@ -137,40 +139,43 @@ export function useAutosavedField<Value, View = InstallationSettings>(
         } catch (caught) {
           const answer = failureOf(caught);
           let failure = actionFailure(answer, current.action);
-          // The second one's refusal may only mean that the first one got there after all.
-          const lost = failure.uncertain ? returns?.missed(current.request) : missed;
-          if (lost === undefined) {
-            missed?.settled(false);
-          }
-          missed = lost;
-          if (missed !== undefined && (failure.uncertain || failure.reload)) {
-            const now = await afterReturn(missed);
-            if (now !== undefined) {
-              current.adopt(now);
-              const theirs = current.field(now);
-              if (theirs.value === value) {
-                made += 1;
-                ({ revision, value: stored } = theirs);
-                missed.settled(true);
-                missed = undefined;
-                if (wanted.current === value) {
-                  wanted.current = undefined;
-                }
-                continue;
+          // Of a page that is gone, whoever sent it is told at the foot of the one they are on.
+          const missed =
+            failure.uncertain && !left.aborted ? returns?.missed(current.request) : undefined;
+          if (missed !== undefined) {
+            const found = await missed.read(current.read, left);
+            const theirs = found.kind === "read" ? current.field(found.view) : undefined;
+            const kept = theirs?.value === value;
+            missed.settled(kept);
+            if (found.kind === "left" || found.kind === "other") {
+              // Whatever was picked goes with whoever picked it.
+              wanted.current = undefined;
+              if (!left.aborted) {
+                setPick(undefined);
               }
-              if (theirs.revision === revision) {
-                continue;
-              }
-              failure = actionFailure(
-                { code: "INSTALLATION_CHANGED", status: 409 },
-                current.action,
-              );
+              showing({ kind: "idle" });
+              return;
             }
-            missed.settled(false);
+            if (found.kind === "read") {
+              current.adopt(found.view);
+            }
+            if (theirs !== undefined && kept) {
+              made += 1;
+              ({ revision, value: stored } = theirs);
+              if (wanted.current === value) {
+                continue;
+              }
+            }
+            if (theirs === undefined || kept || theirs.revision === revision) {
+              // One picked meanwhile waits for the owner as well.
+              showing({ copy: theirs === undefined ? NOT_KNOWN : NOT_SAVED, kind: "failed" });
+              return;
+            }
+            failure = actionFailure({ code: "INSTALLATION_CHANGED", status: 409 }, current.action);
           }
           if (failure.uncertain || failure.reload) {
             wanted.current = undefined;
-            if (alive.current) {
+            if (!left.aborted) {
               setPick(undefined);
               setStatus({ kind: "idle" });
               current.notify(failure);
@@ -185,18 +190,14 @@ export function useAutosavedField<Value, View = InstallationSettings>(
             continue;
           }
           const reason = current.refusal?.(answer);
-          if (alive.current) {
-            setStatus(
-              reason === undefined
-                ? { copy: failure, kind: "failed" }
-                : { kind: "refused", reason },
-            );
-          }
+          showing(
+            reason === undefined ? { copy: failure, kind: "failed" } : { kind: "refused", reason },
+          );
           return;
         }
       }
       wanted.current = undefined;
-      if (alive.current) {
+      if (!left.aborted) {
         setPick(undefined);
         setStatus(
           made === 0

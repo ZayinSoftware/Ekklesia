@@ -1,4 +1,5 @@
 import { APPEARANCE_CACHE_KEY, parseAppearanceCache } from "../browser/appearance-cache.js";
+import { WAITING_NOW_HEADER } from "./state.js";
 
 /**
  * The waiting page's only script (ADR 0152 §9). It puts this browser's light or dark in place, asks what
@@ -112,7 +113,7 @@ async function ask(path: string): Promise<Response | undefined> {
 async function look(): Promise<void> {
   const now = await ask(NOW_PATH);
   // The page's own server marks its answer. The API, a proxy or a tunnel answers without.
-  if (now?.ok && now.headers.has("ekklesia-waiting")) {
+  if (now?.ok && now.headers.has(WAITING_NOW_HEADER)) {
     show(await now.text());
     seenAt = Date.now();
     return;

@@ -8,7 +8,15 @@ import {
   PageHeader,
   type PageHeaderBack,
 } from "@ekklesia/ui";
-import { type ReactElement, type ReactNode, useCallback, useEffect, useId, useState } from "react";
+import {
+  type ReactElement,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+} from "react";
 import type { EkklesiaHostConfig } from "../host-protocol.js";
 import {
   HostInstallationError,
@@ -154,7 +162,6 @@ function ModulesCard(props: { readonly system: InstallationSystem }): ReactEleme
 
 const systemClock = (): Date => new Date();
 const nothing = async (): Promise<void> => undefined;
-const reloadPage = (): void => window.location.reload();
 
 /**
  * `/settings/system` (ADR 0130): what this installation runs, and whether its backups and
@@ -182,7 +189,6 @@ export function SystemSettingsPage(props: {
   /** For tests: the clock "last backup" is measured against. */
   readonly now?: () => Date;
   /** For tests. */
-  readonly toWaitingPage?: () => void;
   readonly timing?: PlatformUpdateTiming;
 }): ReactElement {
   const { config, onTimeZone, revision = 0 } = props;
@@ -204,12 +210,21 @@ export function SystemSettingsPage(props: {
     ),
     revision,
     timing: props.timing,
-    toWaitingPage: props.toWaitingPage ?? reloadPage,
   });
   const retry = useCallback(() => {
     setState({ kind: "loading" });
     setAttempt((value) => value + 1);
   }, []);
+
+  // An owner who isn't one any more, as an update that is followed finds out first: is the rest still theirs to see?
+  const updateShown = useRef(false);
+  const updateKind = update.state.kind;
+  useEffect(() => {
+    if (updateKind === "denied" && updateShown.current) {
+      setAttempt((value) => value + 1);
+    }
+    updateShown.current = updateKind === "ready";
+  }, [updateKind]);
 
   useEffect(() => {
     void [attempt, revision];
@@ -220,13 +235,10 @@ export function SystemSettingsPage(props: {
       },
       (error: unknown) => {
         if (controller.signal.aborted) return;
-        // What is already shown stays.
+        const denied = error instanceof HostInstallationError && error.failure.status === 403;
+        // What is already shown stays, but not for someone it isn't for any more.
         setState((shown) =>
-          shown.kind === "ready"
-            ? shown
-            : error instanceof HostInstallationError && error.failure.status === 403
-              ? { kind: "denied" }
-              : { kind: "failed" },
+          denied ? { kind: "denied" } : shown.kind === "ready" ? shown : { kind: "failed" },
         );
       },
     );

@@ -182,8 +182,11 @@ export function createServerPresence(
     config: {
       ...config,
       fetch: async (input, init) => {
+        // What `fetch` itself goes by: a `Request` has its own method and signal, and `init` comes before them.
+        const request = input instanceof Request ? input : undefined;
+        const signal = init?.signal === undefined ? request?.signal : init.signal;
         const change = changeRequest(
-          init?.method,
+          init?.method ?? request?.method,
           new URL(input instanceof Request ? input.url : input, config.apiBaseUrl).href,
         );
         if (change !== undefined && !(await maySend())) {
@@ -196,7 +199,7 @@ export function createServerPresence(
           response = await send(input, init);
         } catch (error) {
           // A page that is left gives up its own requests: that says nothing about the server.
-          if (init?.signal?.aborted !== true && (state !== "here" || isDue())) {
+          if (signal?.aborted !== true && (state !== "here" || isDue())) {
             wentAway(change);
           }
           throw error;
@@ -204,8 +207,6 @@ export function createServerPresence(
         if (answeredForTheServer(response)) {
           lookAt(response);
           wentAway(change);
-        } else if (change !== undefined) {
-          changes.answered(change, response.ok);
         }
         return response;
       },

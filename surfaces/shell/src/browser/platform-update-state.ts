@@ -5,10 +5,12 @@ import {
   askToCancelUpdate,
   askToLookForUpdate,
   askToUpdatePlatform,
+  type PlatformUpdateOffer,
   type PlatformUpdateView,
   readPlatformUpdate,
   readPlatformUpdateRequest,
 } from "../platform-update-protocol.js";
+import { parseWaitingNow, WAITING_NOW_HEADER, type WaitingNow } from "../waiting/state.js";
 import { failureOf, UNREACHABLE } from "./module-installer-state.js";
 import { comingNight } from "./tonight.js";
 
@@ -19,13 +21,16 @@ import { comingNight } from "./tonight.js";
  * server says: every few seconds while something is near or under way, and otherwise when it opens or the
  * server was away. Whoever opens it meanwhile, on any device, finds the same.
  *
- * Whoever asked for "now" and still has this page open is taken to the page that says how far it is, once that
- * one answers. Nobody else's page is ever reloaded.
+ * While the server is away this page asks what stands in its place how far it is, and says the same. It never goes
+ * anywhere by itself, not for whoever pressed the button either: what is typed elsewhere in the Dashboard would go
+ * with it (ADR 0152 §10).
+ *
+ * **What is asked for is what the window showed**: that offer by its digest, and that moment. Neither is worked out
+ * again once the button is pressed. When either isn't true any more, the window says so and asks anew.
  */
 
-/** Where that page answers for itself (`waiting/page.ts`), and the header that says it is that one. */
+/** Where the waiting page answers for itself (`waiting/page.ts`). */
 export const WAITING_NOW_PATH = "/assets/ekklesia-waiting/now";
-const WAITING_HEADER = "ekklesia-waiting";
 
 export type PlatformUpdateState =
   | { readonly kind: "loading" }
@@ -34,9 +39,25 @@ export type PlatformUpdateState =
   | { readonly kind: "failed" };
 
 export type UpdateTime =
-  | { readonly kind: "now" }
-  /** In the church's time zone. `isNew`: it has none yet, and this is the one that was chosen here. */
-  | { readonly kind: "tonight"; readonly timeZone: string; readonly isNew: boolean };
+  /** `notice`: the others are given time to finish. */
+  | { readonly kind: "now"; readonly notice: boolean }
+  /** At that moment, 3 AM in the church's time zone. `isNew`: it has none yet, and this is the one that was chosen here. */
+  | {
+      readonly kind: "tonight";
+      readonly at: Date;
+      readonly timeZone: string;
+      readonly isNew: boolean;
+    };
+
+/** What the window that asks shows. */
+export interface UpdateQuestion {
+  /** As it was when the window opened: what there is now takes its place only when the owner asks for that. */
+  readonly view: PlatformUpdateView & { readonly offer: PlatformUpdateOffer };
+  /** The moment by which "tonight" is worked out. */
+  readonly since: Date;
+  /** Another offer has taken its place meanwhile, so nothing can be approved here. */
+  readonly changed: boolean;
+}
 
 export interface PlatformUpdateTiming {
   /** Between two reads of something that was asked. */
@@ -55,13 +76,18 @@ const NEAR_MS = 16 * 60_000;
 export interface PlatformUpdateControls {
   readonly state: PlatformUpdateState;
   readonly dialog: "ask" | "history" | undefined;
+  /** What the window asks about, while it does. */
+  readonly question: UpdateQuestion | undefined;
   /** Something was asked, and the server hasn't taken it yet. */
   readonly asking: boolean;
-  /** This page asked for "now", and goes to the page that says how far it is. */
+  /** This page asked for "now", and the server goes off to do it. */
   readonly leaving: boolean;
+  /** How far it is, as what stands in the server's place says. */
+  readonly meanwhile: WaitingNow | undefined;
   /** Why the last thing that was asked didn't happen: a code, for `askProblem`. */
   readonly problem: string | undefined;
   readonly look: "idle" | "looking" | "failed" | "too-soon";
+  /** `ask`, once more while it is open: about what there is now. */
   readonly open: (dialog: "ask" | "history") => void;
   readonly close: () => void;
   readonly update: (time: UpdateTime) => void;
@@ -94,14 +120,14 @@ export function usePlatformUpdate(options: {
   /** Another value reads everything again: the server was away and is back. */
   readonly revision: number;
   readonly now: () => Date;
-  /** Opens the page that says how far the update is. */
-  readonly toWaitingPage: () => void;
   readonly timing?: PlatformUpdateTiming | undefined;
 }): PlatformUpdateControls {
-  const { config, now, onChanged, onTimeZone, revision, toWaitingPage } = options;
+  const { config, now, onChanged, onTimeZone, revision } = options;
   const timing = options.timing ?? TIMING;
   const [state, setState] = useState<PlatformUpdateState>({ kind: "loading" });
   const [dialog, setDialog] = useState<PlatformUpdateControls["dialog"]>();
+  const [question, setQuestion] = useState<Omit<UpdateQuestion, "changed">>();
+  const [meanwhile, setMeanwhile] = useState<WaitingNow>();
   const [asking, setAsking] = useState(false);
   const [problem, setProblem] = useState<string>();
   const [look, setLook] = useState<PlatformUpdateControls["look"]>("idle");
@@ -112,6 +138,7 @@ export function usePlatformUpdate(options: {
   const [isLeaving, setIsLeaving] = useState(false);
   const following = useRef(false);
   const busy = useRef(false);
+  const reads = useRef({ begun: 0, ended: 0 });
 
   const work = useMemo(() => {
     const signal = (): AbortSignal => (life.current ?? new AbortController()).signal;
@@ -132,29 +159,61 @@ export function usePlatformUpdate(options: {
       setIsLeaving(now_);
     };
 
-    const read = async (): Promise<PlatformUpdateView | undefined> => {
+    /** What there is, nothing when that isn't known just now, or that it isn't for whoever is signed in. */
+    const read = async (): Promise<PlatformUpdateView | "denied" | undefined> => {
       const reading = signal();
+      reads.current.begun += 1;
+      const mine = reads.current.begun;
+      /** Whether nothing newer was read meanwhile: an answer that took longer never replaces a later one. */
+      const isNewest = (): boolean => {
+        const newest = mine > reads.current.ended;
+        reads.current.ended = Math.max(mine, reads.current.ended);
+        return newest;
+      };
       try {
         const view = await readPlatformUpdate(config, reading);
         if (reading.aborted) {
           return undefined;
         }
+        if (!isNewest()) {
+          return view;
+        }
         setState({ kind: "ready", view });
+        setMeanwhile(undefined);
+        if (view.offer === null) {
+          // Nothing to ask about any more, and the page says why.
+          setDialog((open) => (open === "ask" ? undefined : open));
+        }
         return view;
       } catch (error) {
+        const { status } = failureOf(error);
+        const denied = status === 401 || status === 403;
         if (!reading.aborted) {
-          // What is already shown stays: a later read replaces it.
+          if (denied) {
+            isNewest();
+            // Not this person's to see any more, nor to ask for: nothing of it stays on the page.
+            leave(false);
+            setMeanwhile(undefined);
+            setDialog(undefined);
+            setQuestion(undefined);
+            setProblem(undefined);
+            setLook("idle");
+          }
           setState((shown) =>
-            shown.kind === "ready"
-              ? shown
-              : { kind: failureOf(error).status === 403 ? "denied" : "failed" },
+            denied
+              ? { kind: "denied" }
+              : // What is already shown stays: a later read replaces it.
+                shown.kind === "ready"
+                ? shown
+                : { kind: "failed" },
           );
         }
-        return undefined;
+        return denied ? "denied" : undefined;
       }
     };
 
-    const waitingPageAnswers = async (): Promise<boolean> => {
+    /** What stands in the server's place says how far it is; nothing when that isn't there either. */
+    const waitingPageSays = async (): Promise<WaitingNow | undefined> => {
       try {
         const send = config.fetch ?? fetch;
         const answer = await send(new URL(WAITING_NOW_PATH, window.location.href), {
@@ -162,9 +221,9 @@ export function usePlatformUpdate(options: {
           redirect: "error",
           signal: signal(),
         });
-        return answer.ok && answer.headers.has(WAITING_HEADER);
+        return answer.ok ? parseWaitingNow(answer.headers.get(WAITING_NOW_HEADER)) : undefined;
       } catch {
-        return false;
+        return undefined;
       }
     };
 
@@ -190,11 +249,16 @@ export function usePlatformUpdate(options: {
         if (running.aborted) {
           return;
         }
+        if (read_ === "denied") {
+          break;
+        }
         if (read_ === undefined) {
-          if (leaving.current && (await waitingPageAnswers()) && !running.aborted) {
-            toWaitingPage();
+          const says = await waitingPageSays();
+          if (running.aborted) {
             return;
           }
+          // Between the two that answer in turn nobody does for a moment.
+          setMeanwhile((said) => says ?? said);
           continue;
         }
         // It ended, or it doesn't begin: between the two the server says neither for a moment.
@@ -210,9 +274,11 @@ export function usePlatformUpdate(options: {
       following.current = false;
     };
 
-    const load = async (): Promise<PlatformUpdateView | undefined> => {
+    const load = async (): Promise<PlatformUpdateView | "denied" | undefined> => {
       const view = await read();
-      void follow(view);
+      if (view !== "denied") {
+        void follow(view);
+      }
       return view;
     };
 
@@ -291,26 +357,32 @@ export function usePlatformUpdate(options: {
       }
     };
 
-    const update = (view: PlatformUpdateView, time: UpdateTime): Promise<void> =>
+    const startOver = (since: Date): void =>
+      setQuestion((shown) => (shown === undefined ? shown : { ...shown, since }));
+
+    const update = (digest: string, time: UpdateTime): Promise<void> =>
       once(async () => {
-        const { offer } = view;
         const running = signal();
-        if (offer === null) {
-          return;
-        }
         let failed: string | undefined;
-        if (time.kind === "tonight" && time.isNew) {
-          failed = await zoneSet(time.timeZone);
+        if (time.kind === "tonight") {
+          const pressed = now();
+          if (comingNight(pressed, time.timeZone).getTime() !== time.at.getTime()) {
+            // The window was open for so long that this night is over. It says which one is next, and asks again.
+            startOver(pressed);
+            setProblem("TIME");
+            return;
+          }
+          if (time.isNew) {
+            failed = await zoneSet(time.timeZone);
+          }
         }
         if (failed === undefined && !running.aborted) {
           leave(time.kind === "now");
           failed = await ask(() =>
             askToUpdatePlatform(
               config,
-              offer.digest,
-              time.kind === "now"
-                ? { at: null, notice: view.others > 0 }
-                : { at: comingNight(now(), time.timeZone) },
+              digest,
+              time.kind === "now" ? { at: null, notice: time.notice } : { at: time.at },
             ),
           );
         }
@@ -318,7 +390,7 @@ export function usePlatformUpdate(options: {
           return;
         }
         const after = await load();
-        if (running.aborted) {
+        if (running.aborted || after === "denied") {
           return;
         }
         void onChanged();
@@ -331,9 +403,8 @@ export function usePlatformUpdate(options: {
         }
         leave(false);
         setProblem(failed);
-        if (after !== undefined && after.offer === null) {
-          // There is nothing to ask about any more, and the page says why.
-          setDialog(undefined);
+        if (failed === "TIME") {
+          startOver(now());
         }
       });
 
@@ -342,7 +413,7 @@ export function usePlatformUpdate(options: {
         const running = signal();
         const failed = await ask(() => askToCancelUpdate(config, planId));
         const after = await load();
-        if (running.aborted) {
+        if (running.aborted || after === "denied") {
           return;
         }
         void onChanged();
@@ -362,8 +433,8 @@ export function usePlatformUpdate(options: {
       setLook("looking");
       await once(async () => {
         const failed = await ask(() => askToLookForUpdate(config));
-        await load();
-        if (!running.aborted) {
+        const after = await load();
+        if (!running.aborted && after !== "denied") {
           void onChanged();
           setLook(failed === undefined ? "idle" : failed === "TOO_SOON" ? "too-soon" : "failed");
         }
@@ -371,7 +442,7 @@ export function usePlatformUpdate(options: {
     };
 
     return { cancel, load, lookAgain, update };
-  }, [config, now, onChanged, onTimeZone, timing, toWaitingPage]);
+  }, [config, now, onChanged, onTimeZone, timing]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -388,6 +459,7 @@ export function usePlatformUpdate(options: {
   }, [revision, work]);
 
   const view = state.kind === "ready" ? state.view : undefined;
+  const offer = view?.offer;
   return {
     asking,
     cancel: () => {
@@ -403,26 +475,32 @@ export function usePlatformUpdate(options: {
     leaving: isLeaving,
     look,
     lookAgain: useCallback(() => void work.lookAgain(), [work]),
-    open: useCallback(
-      (opened) => {
-        setProblem(undefined);
-        setDialog(opened);
-        if (opened === "ask") {
-          // Who else is there now, and whether this is still the offer.
-          void work.load();
+    meanwhile,
+    open: (opened) => {
+      if (opened === "ask") {
+        if (view === undefined || !offer) {
+          return;
         }
-      },
-      [work],
-    ),
+        setQuestion({ since: now(), view: { ...view, offer } });
+        // Who else is there now, and whether this is still the offer.
+        void work.load();
+      }
+      setProblem(undefined);
+      setDialog(opened);
+    },
     problem,
+    question:
+      dialog === "ask" && question !== undefined
+        ? { ...question, changed: offer?.digest !== question.view.offer.digest }
+        : undefined,
     reload: useCallback(() => {
       setState({ kind: "loading" });
       void work.load();
     }, [work]),
     state,
     update: (time) => {
-      if (view !== undefined) {
-        void work.update(view, time);
+      if (question !== undefined && offer?.digest === question.view.offer.digest) {
+        void work.update(offer.digest, time);
       }
     },
   };

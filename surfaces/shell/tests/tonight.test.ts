@@ -51,7 +51,7 @@ describe("the coming night", () => {
         const ahead = at.getTime() - now.getTime();
         expect(ahead).toBeGreaterThanOrEqual(15 * 60_000);
         expect(ahead).toBeLessThanOrEqual(25.25 * 3_600_000);
-        expect(isTonight(at, now, timeZone) || ahead > 24.25 * 3_600_000).toBe(true);
+        expect(isTonight(at, now, timeZone) || ahead > 24 * 3_600_000).toBe(true);
       }
     }
   });

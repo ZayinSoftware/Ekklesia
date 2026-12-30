@@ -2,26 +2,31 @@
  * Changes this page sent and got no answer to, because the server went away meanwhile (ADR 0152 §10). The server may
  * have kept such a change and only the answer was lost, so it is **not known to be saved**, and the page says so.
  *
- * Kept by method and address, never with anything that was sent. It is settled by an answer to the same request, sent
- * again by the person or by the page that made it, or given up when that page is left. Nothing here sends anything.
+ * Each is one of its own, kept by method and address and never with anything that was sent. So another request to the
+ * same address that is answered later says nothing of it: only the page that made it can, once it has read what is
+ * there. Otherwise it is open until the person has checked, or leaves that page. Nothing here sends anything.
  */
 
 /**
  * - `none`: nothing is open.
  * - `unsaved`: the page still has a change that isn't known to be saved, and nothing is being done about it.
  * - `trying`: the page that made it finds out what became of it, or sends it again.
- * - `saved`: everything that was open is saved now. Until `seen`.
+ * - `saved`: everything that was open is known to be saved now, each of them. Until `seen`.
  */
 export type UnansweredState = "none" | "saved" | "trying" | "unsaved";
+
+/** One change, in the hands of the page that made it. */
+export interface ClaimedChange {
+  /** The page knows whether that one is saved, and says so itself when it isn't. */
+  readonly settle: (saved: boolean) => void;
+}
 
 export interface UnansweredChanges {
   readonly state: () => UnansweredState;
   /** `request` as `changeRequest` names it. */
   readonly unanswered: (request: string) => void;
-  /** The same request got an answer: it was done, or refused, which the page then says itself. */
-  readonly answered: (request: string, done: boolean) => void;
-  /** The page that made it takes care of it from here. False when there is no such change. */
-  readonly claim: (request: string) => boolean;
+  /** The page that made it takes care of it from here: the newest that nobody does. Nothing when there is none. */
+  readonly claim: (request: string) => ClaimedChange | undefined;
   /** The person was told that everything is saved. */
   readonly seen: () => void;
   /** The page was left, or the person was told: whatever nobody takes care of is given up. */
@@ -55,13 +60,14 @@ export function changeRequest(method: string | undefined, url: string): string |
 }
 
 export function createUnansweredChanges(): UnansweredChanges {
-  /** Whether its page takes care of it. */
-  const open = new Map<string, boolean>();
+  const open = new Set<{ readonly request: string; claimed: boolean }>();
   const listeners = new Set<() => void>();
+  /** Whether each one since nothing was open turned out to be saved. */
+  let each = true;
   let saved = false;
   const state = (): UnansweredState =>
     open.size > 0
-      ? [...open.values()].every((claimed) => claimed)
+      ? [...open].every(({ claimed }) => claimed)
         ? "trying"
         : "unsaved"
       : saved
@@ -76,26 +82,32 @@ export function createUnansweredChanges(): UnansweredChanges {
       }
     }
   };
+  const settle = (one: { readonly request: string; claimed: boolean }, isSaved: boolean): void => {
+    if (!open.delete(one)) {
+      return;
+    }
+    each &&= isSaved;
+    if (open.size === 0) {
+      saved = each;
+      each = true;
+    }
+  };
   return {
-    answered: (request, done) =>
-      changing(() => {
-        // Only when nothing else is open does the page say that everything is saved.
-        if (open.delete(request) && open.size === 0) {
-          saved = done;
-        }
-      }),
     claim: (request) => {
-      if (!open.has(request)) {
-        return false;
+      const one = [...open].findLast((other) => other.request === request && !other.claimed);
+      if (one === undefined) {
+        return undefined;
       }
-      changing(() => open.set(request, true));
-      return true;
+      changing(() => {
+        one.claimed = true;
+      });
+      return { settle: (isSaved) => changing(() => settle(one, isSaved)) };
     },
     forget: () =>
       changing(() => {
-        for (const [request, claimed] of [...open]) {
-          if (!claimed) {
-            open.delete(request);
+        for (const one of [...open]) {
+          if (!one.claimed) {
+            settle(one, false);
           }
         }
       }),
@@ -111,7 +123,7 @@ export function createUnansweredChanges(): UnansweredChanges {
     unanswered: (request) =>
       changing(() => {
         saved = false;
-        open.set(request, false);
+        open.add({ claimed: false, request });
       }),
   };
 }

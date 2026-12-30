@@ -17,7 +17,7 @@ import {
   TOO_SOON,
   updateCard,
 } from "./platform-update-copy.js";
-import type { PlatformUpdateControls } from "./platform-update-state.js";
+import type { PlatformUpdateControls, UpdateQuestion } from "./platform-update-state.js";
 import { ShellIcon } from "./shell-icons.js";
 import { TimeZoneDialog } from "./TimeZoneCard.js";
 import { deviceTimeZone, placeOf } from "./time-zones.js";
@@ -55,6 +55,7 @@ export function PlatformUpdateCard(
       modules.kind === "ready" &&
       modules.value.installed.some((module) => module.id === id && module.update !== null),
     leaving: controls.leaving,
+    meanwhile: controls.meanwhile,
     timeZone: props.timeZone ?? undefined,
   });
   if (card === undefined) {
@@ -111,17 +112,23 @@ export function PlatformUpdateCard(
   );
 }
 
-/** What asks: to exactly that version, and when. */
-function AskDialog(props: Shown & { readonly offer: NonNullable<PlatformUpdateView["offer"]> }) {
-  const { controls, now, offer, view } = props;
+/** What asks: to exactly that version, and when. What it shows is what is asked for, and it stays as it is until the
+ * owner looks at what has taken its place. */
+function AskDialog(props: Shown & { readonly question: UpdateQuestion }) {
+  const { controls, now, question } = props;
+  const { changed, since, view } = question;
+  const { offer } = view;
   const version = view.version ?? "";
+  // Who else is there now isn't part of the offer, so that is said as it is.
+  const { others } = props.view;
+  const problem = changed ? "OFFER_CHANGED" : controls.problem;
   const [when, setWhen] = useState<"now" | "tonight">("now");
   const [chosen, setChosen] = useState<string | undefined>(deviceTimeZone);
   const [choosing, setChoosing] = useState(false);
   const zoneLabel = useId();
   const isNew = typeof props.timeZone !== "string";
   const timeZone = props.timeZone ?? chosen;
-  const night = timeZone === undefined ? undefined : comingNight(now, timeZone);
+  const night = timeZone === undefined ? undefined : comingNight(since, timeZone);
   const tonight = when === "tonight";
   if (choosing) {
     return (
@@ -143,20 +150,31 @@ function AskDialog(props: Shown & { readonly offer: NonNullable<PlatformUpdateVi
           <Button data-testid="platform-update-close" onClick={controls.close}>
             Cancel
           </Button>
-          <Button
-            data-testid="platform-update-confirm"
-            disabled={controls.asking || (tonight && timeZone === undefined)}
-            onClick={() =>
-              controls.update(
-                tonight && timeZone !== undefined
-                  ? { isNew, kind: "tonight", timeZone }
-                  : { kind: "now" },
-              )
-            }
-            variant="primary"
-          >
-            Update
-          </Button>
+          {problem === "OFFER_CHANGED" ? (
+            <Button
+              data-testid="platform-update-look-anew"
+              disabled={controls.asking}
+              onClick={() => controls.open("ask")}
+              variant="primary"
+            >
+              Look again
+            </Button>
+          ) : (
+            <Button
+              data-testid="platform-update-confirm"
+              disabled={controls.asking || (tonight && night === undefined)}
+              onClick={() =>
+                controls.update(
+                  tonight && timeZone !== undefined && night !== undefined
+                    ? { at: night, isNew, kind: "tonight", timeZone }
+                    : { kind: "now", notice: others > 0 },
+                )
+              }
+              variant="primary"
+            >
+              Update
+            </Button>
+          )}
         </>
       }
       className="ek-shell-module-dialog"
@@ -165,9 +183,9 @@ function AskDialog(props: Shown & { readonly offer: NonNullable<PlatformUpdateVi
       open
       title={`Update to ${version}?`}
     >
-      {controls.problem === undefined ? undefined : (
-        <InlineNotice tone={controls.problem === "OFFER_CHANGED" ? "info" : "danger"}>
-          <span data-testid="platform-update-problem">{askProblem(controls.problem)}</span>
+      {problem === undefined ? undefined : (
+        <InlineNotice tone={problem === "OFFER_CHANGED" ? "info" : "danger"}>
+          <span data-testid="platform-update-problem">{askProblem(problem)}</span>
         </InlineNotice>
       )}
       <WhatsNew update={{ repository: offer.repository, version }} />
@@ -212,9 +230,9 @@ function AskDialog(props: Shown & { readonly offer: NonNullable<PlatformUpdateVi
           {`That’s ${timeThere(night, timeZone)} in ${placeOf(timeZone)}.`}
         </Note>
       ) : undefined}
-      {!tonight && view.others > 0 ? (
+      {!tonight && others > 0 ? (
         <Note icon="accessNames" testId="platform-update-others">
-          {othersLine(view.others)}
+          {othersLine(others)}
         </Note>
       ) : undefined}
       {view.installed === null ? undefined : (
@@ -272,10 +290,12 @@ function HistoryDialog(props: Shown): ReactElement {
 
 /** The window that is open, if one is. */
 export function PlatformUpdateDialog(props: Shown): ReactElement | null {
-  const { controls, view } = props;
+  const { controls } = props;
   switch (controls.dialog) {
     case "ask":
-      return view.offer === null ? null : <AskDialog {...props} offer={view.offer} />;
+      return controls.question === undefined ? null : (
+        <AskDialog {...props} question={controls.question} />
+      );
     case "history":
       return <HistoryDialog {...props} />;
     case undefined:

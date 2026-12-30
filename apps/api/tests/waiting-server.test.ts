@@ -139,7 +139,8 @@ describe("the waiting page's server", () => {
     const { get } = await serve(NO_LOOK, { name: "undoing", stage: "checking" });
     const response = await get(WAITING_NOW_PATH);
     expect(response.status).toBe(200);
-    expect(response.headers.get("ekklesia-waiting")).toBe("page");
+    // For whoever has the Dashboard open: the same, with no page to read (`parseWaitingNow`).
+    expect(response.headers.get("ekklesia-waiting")).toBe("undoing checking");
     expect(response.headers.get("cache-control")).toBe("no-store");
     expect(await response.text()).toMatch(/^<section class="card" [^>]*data-waiting="undoing"/u);
   });

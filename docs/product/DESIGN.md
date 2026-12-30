@@ -1681,7 +1681,7 @@ The platform's own update takes minutes, not seconds (ADR 0152). Until it is ove
 - It shows the stage the update is really in, and an estimate that is called one. It never shows a made-up percentage.
 - It says it plainly when the old version is being put back, and when the server needs help.
 - Everyone who opens the address sees it, so it shows no version, path, log or reason. Those are in `Settings → System` for the owner.
-- An open Dashboard stays as it is, with everything typed, and says when the server is back. A save that got no answer is never called saved, and is sent again by itself only when repeating it can't do it twice and the same person is still signed in. Otherwise the page keeps what was typed, shows what is there now, and the person decides.
+- An open Dashboard stays as it is, with everything typed, and says when the server is back. A save that got no answer is never called saved, and is sent again by itself only when repeating it can't do it twice and the same person is still signed in. The Dashboard's own pages never do: they keep what was typed, show what is there now, and the person decides.
 
 Displays stay paired and come back by themselves. No page says that they keep playing meanwhile until that is proven with the module that plays.
 

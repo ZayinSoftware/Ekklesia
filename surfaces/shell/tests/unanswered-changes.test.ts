@@ -14,47 +14,66 @@ function changes() {
 }
 
 describe("a change that got no answer", () => {
-  it("isn't known to be saved until the same request is answered", () => {
+  it("isn't known to be saved until its page says so", () => {
     const { store, told } = changes();
-    store.answered(EVENT, true);
-    expect(store.state()).toBe("none");
-    store.unanswered(EVENT);
-    store.unanswered(EVENT);
-    store.answered(NAME, true);
-    expect(store.state()).toBe("unsaved");
-    store.answered(EVENT, true);
+    store.unanswered(NAME);
+    store.claim(NAME)?.settle(true);
     expect(store.state()).toBe("saved");
     store.seen();
-    expect(told).toEqual(["unsaved", "saved", "none"]);
+    expect(told).toEqual(["unsaved", "trying", "saved", "none"]);
   });
 
-  it("is never called saved when it was refused, or while another one is open", () => {
+  it("is one of its own, with others at the same address", () => {
+    const { store } = changes();
+    store.unanswered(NAME);
+    store.unanswered(NAME);
+    const one = store.claim(NAME);
+    expect(store.state()).toBe("unsaved");
+    one?.settle(true);
+    // Twice says no more than once: the other one is still open.
+    one?.settle(true);
+    expect(store.state()).toBe("unsaved");
+    const other = store.claim(NAME);
+    expect(store.claim(NAME)).toBeUndefined();
+    expect(store.state()).toBe("trying");
+    other?.settle(true);
+    expect(store.state()).toBe("saved");
+  });
+
+  it.each([
+    ["the last one", [true, false]],
+    ["the first one", [false, true]],
+  ])("is never called saved when %s isn't", (_, ends) => {
     const { store } = changes();
     store.unanswered(EVENT);
-    store.answered(EVENT, false);
-    expect(store.state()).toBe("none");
-    store.unanswered(EVENT);
     store.unanswered(NAME);
-    store.answered(NAME, true);
-    expect(store.state()).toBe("unsaved");
+    const both = [store.claim(EVENT), store.claim(NAME)];
+    ends.forEach((saved, index) => {
+      expect(store.state()).toBe("trying");
+      both[index]?.settle(saved);
+    });
+    expect(store.state()).toBe("none");
+    // That is over with them.
+    store.unanswered(NAME);
+    store.claim(NAME)?.settle(true);
+    expect(store.state()).toBe("saved");
     // A new one makes "saved" untrue at once.
-    store.answered(EVENT, true);
     store.unanswered(NAME);
     expect(store.state()).toBe("unsaved");
   });
 
   it("is left alone when its page takes care of it, and given up when the page is left", () => {
     const { store } = changes();
-    expect(store.claim(NAME)).toBe(false);
+    expect(store.claim(NAME)).toBeUndefined();
     store.unanswered(NAME);
-    expect(store.claim(NAME)).toBe(true);
-    expect(store.state()).toBe("trying");
+    const name = store.claim(NAME);
     store.unanswered(EVENT);
     expect(store.state()).toBe("unsaved");
     store.forget();
     expect(store.state()).toBe("trying");
-    store.answered(NAME, true);
-    expect(store.state()).toBe("saved");
+    name?.settle(true);
+    // Nobody knows of the one that was given up.
+    expect(store.state()).toBe("none");
   });
 });
 
