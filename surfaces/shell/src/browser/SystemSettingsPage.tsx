@@ -186,6 +186,8 @@ export function SystemSettingsPage(props: {
   readonly onOpenModules?: (() => void) | undefined;
   /** Changes when the server was away and is back. */
   readonly revision?: number;
+  /** The server is away now. */
+  readonly away?: boolean;
   /** For tests: the clock "last backup" is measured against. */
   readonly now?: () => Date;
   /** For tests. */
@@ -198,6 +200,7 @@ export function SystemSettingsPage(props: {
   const [zoneChosen, setZoneChosen] = useState(0);
   const clock = props.now ?? systemClock;
   const update = usePlatformUpdate({
+    away: props.away ?? false,
     config,
     now: clock,
     onChanged: props.onUpdatesChanged ?? nothing,
