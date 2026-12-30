@@ -42,7 +42,7 @@ export interface ActionFailure extends FailureCopy {
   readonly uncertain: boolean;
 }
 
-export type IdentityAction = "name" | "sidebar" | "upload" | "remove-logo";
+export type IdentityAction = "name" | "sidebar" | "upload" | "remove-logo" | "time-zone";
 
 export function failureOf(error: unknown): InstallationFailure {
   return error instanceof HostInstallationError
@@ -71,6 +71,7 @@ const REFUSED_VALUE: Readonly<Record<IdentityAction, readonly string[]>> = Objec
   name: ["400 INSTALLATION_NAME_INVALID"],
   "remove-logo": [],
   sidebar: ["400 INSTALLATION_SIDEBAR_INVALID"],
+  "time-zone": ["400 INSTALLATION_TIME_ZONE_INVALID"],
   upload: ["400 INSTALLATION_LOGO_INVALID", "415 INSTALLATION_LOGO_INVALID"],
 });
 
@@ -88,6 +89,7 @@ const UNKNOWN_TITLE: Readonly<Record<IdentityAction, string>> = Object.freeze({
   name: "It isn't known whether the name was saved",
   "remove-logo": "It isn't known whether the logo was removed",
   sidebar: "It isn't known whether the sidebar choice was saved",
+  "time-zone": "It isn't known whether the time zone was saved",
   upload: "It isn't known whether the logo was saved",
 });
 
@@ -95,6 +97,7 @@ const NOT_DONE: Readonly<Record<IdentityAction, string>> = Object.freeze({
   name: "The name couldn't be saved, so nothing changed. Try again in a moment.",
   "remove-logo": "The logo couldn't be removed, so nothing changed. Try again in a moment.",
   sidebar: "The sidebar choice couldn't be saved, so nothing changed. Try again in a moment.",
+  "time-zone": "The time zone couldn't be saved, so nothing changed. Try again in a moment.",
   upload: "The logo couldn't be saved, so nothing changed. Try again in a moment.",
 });
 

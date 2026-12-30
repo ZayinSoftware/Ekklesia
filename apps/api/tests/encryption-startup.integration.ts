@@ -58,20 +58,21 @@ async function query<T>(url: string, text: string): Promise<T[]> {
   }
 }
 
-/** Runs a Node program with the given environment alone, and returns everything it wrote. */
+/** Runs a Node program with the given environment alone, and returns everything it wrote. Its two streams stay apart:
+ * nothing says in which order what they carry is read (#461). */
 function run(args: readonly string[], env: Readonly<Record<string, string>>) {
-  return new Promise<{ code: number | null; output: string }>((resolve) => {
+  return new Promise<{ code: number | null; stderr: string; stdout: string }>((resolve) => {
     const spawned = spawn(process.execPath, args, {
       env: { PATH: process.env.PATH ?? "", ...env },
       stdio: ["ignore", "pipe", "pipe"],
     });
-    let output = "";
-    for (const stream of [spawned.stdout, spawned.stderr]) {
-      stream.on("data", (chunk) => {
-        output += chunk;
+    const written = { stderr: "", stdout: "" };
+    for (const name of ["stderr", "stdout"] as const) {
+      spawned[name].on("data", (chunk) => {
+        written[name] += chunk;
       });
     }
-    spawned.on("close", (code) => resolve({ code, output }));
+    spawned.on("close", (code) => resolve({ code, ...written }));
   });
 }
 
@@ -175,7 +176,7 @@ describe.sequential("starting the API without a usable root key", () => {
       ],
       { DATABASE_URL: url, EKKLESIA_ENCRYPTION_KEY_DIR: keys, NODE_ENV: "development" },
     );
-    expect(created.code, created.output).toBe(0);
+    expect(created.code, created.stdout + created.stderr).toBe(0);
     expect(await startAndUse(keys)).toContain(
       "Encryption is available: the root key is in place, and every domain's key verifies (ADR 0081).",
     );
@@ -275,17 +276,22 @@ describe.sequential("starting the API without a usable root key", () => {
       await main().then(() => process.exit(3), () => undefined);
       console.log("out ${envelope}");
       console.error(new Error("err ${envelope}"));
+      const pause = () => new Promise((resolve) => setTimeout(resolve, 100));
+      for (const piece of ["cut ek", "x1.3f8e8f4e-6f0b"]) process.stdout.write(piece);
+      // While that value is only begun: neither stream's writes may end, or let through, what the other carries.
+      await pause();
       process.stderr.write(Buffer.from("raw ${envelope}\\n"));
-      for (const piece of ["cut ek", "x1.3f8e8f4e-6f0b", ...${JSON.stringify([...envelope.slice(21)])}, " whole\\n"]) {
+      await pause();
+      for (const piece of [...${JSON.stringify([...envelope.slice(21)])}, " whole\\n"]) {
         process.stdout.write(piece);
       }
     `;
-    const { code, output } = await run(["--input-type=module", "--eval", program], {});
-    expect(code, output).toBe(0);
-    expect(output).toContain("out [protected]");
-    expect(output).toContain("err [protected]");
-    expect(output).toContain("raw [protected]");
-    expect(output).toContain("cut ek[protected] whole");
-    expect(output).not.toContain("ekx1.");
+    const { code, stderr, stdout } = await run(["--input-type=module", "--eval", program], {});
+    expect(code, stdout + stderr).toBe(0);
+    // Whole, so that nothing is left of the value that came in pieces either.
+    expect(stdout).toBe("out [protected]\ncut ek[protected] whole\n");
+    expect(stderr).toContain("Error: err [protected]\n");
+    expect(stderr).toContain("\nraw [protected]\n");
+    expect(stderr).not.toContain("ekx1.");
   });
 });

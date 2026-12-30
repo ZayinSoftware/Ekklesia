@@ -341,8 +341,9 @@ Settings → Keyholders, the Overview and Doctor show one of three states. It sa
 - **Destroying waits before it is final, not at the click** (§3b). What needs a yes stays "scheduled for deletion" (0081 §8), and nothing is
   removed before. The step at which a key's destruction is decided (0168 §3) asks once more.
 - **Where they agree.** At the church, on its own network, always. From anywhere else only while the church's public address is open (0161):
-  the page gets a second public name, beside the Dashboard's, behind the same gate and permit, so it opens and closes together with the
-  Dashboard. No keyholder and no yes can open it or waive a condition of 0161.
+  the page gets a second public name, beside the Dashboard's, behind the same gate and checks. 0161's list opens and closes each name by
+  itself. This one follows the Dashboard's entry: it is open only while the Dashboard's name is, and closes with it. No keyholder and no yes
+  can open it or waive a condition of 0161.
 - **A key belongs to one address** (WebAuthn). So each keyholder makes one for the inside address, and one more when a public address is
   added. Both are one person. While the public address is closed, after a restore for example, they agree at the church.
 - **Keyholders see what they need and no more.** For a legal hold: what kind of records, since when, who asks and on what kind of basis.
@@ -433,7 +434,7 @@ and §3c hold as soon as they are built,** with keyholders or without.
 | 0081 §5 | One administrator allows information to be stored readable | Two keyholders |
 | 0081 §8 | Where there is one administrator, a legal hold ends after 72 hours. Periods are one administrator's | Two keyholders instead of the 72 hours, and for shortening what exists. A module's data, and more people than §3b allows: two keyholders |
 | 0135 §7, §8 | A new recovery kit with an owner's password | With the old kit's code as before. Without it, two keyholders |
-| 0161 §1, §6, §7 | One public name, and one list of routes that answer without a sign-in | A second name for the keyholders' page behind the same permit, with a list and limits of its own |
+| 0161 §1, §6, §7 | One public name, in a list that has room for more, and one list of routes that answer without a sign-in | A second name for the keyholders' page. It follows the Dashboard's entry, and has entrances, a list of routes and limits of its own |
 | 0078 §5 | Asking again | A key with user verification is a way of it |
 | 0074, 0080 §3, 0084 §1 and §6, 0088 §1, §3 and §7, 0097 §5 and §12 | | A person who isn't an Account; new actions in the audit; one more process and login; making accounts active and inactive in Settings |
 

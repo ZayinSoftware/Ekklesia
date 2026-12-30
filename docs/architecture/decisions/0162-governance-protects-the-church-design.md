@@ -205,12 +205,20 @@ settings work all along. Where somebody else can confirm, no keyholder is asked.
   like the rest. The name and logo come from the branding as data.
 - **How it is reached from inside:** at a name of its own under the inside address where there is a certificate for it, otherwise at a port
   of its own.
-- **From outside:** by a second public name, behind 0161's gate and with the same permit. 0161 has one public name today and doesn't cover a
-  port of its own, so this is an amendment, with a part of its own in §9. **Until that is built the page is reached from inside only.**
+- **From outside:** by a second public name, behind 0161's gate, checks and permit. 0161 has one public name today, and leaves a second one to
+  a decision of its own. This is it, with a part of its own in §9. **Until that is built the page is reached from inside only.**
   - **It stands beside the Dashboard's name, never below it:** `keyholders.example.org` next to `ekklesia.example.org`. Cloudflare's
     included certificate covers a domain and the names [one level below
     it](https://developers.cloudflare.com/ssl/edge-certificates/universal-ssl/limitations/), so `keyholders.ekklesia.example.org` would need
     a paid one. No church has to buy that.
+  - **In 0161's list of names it follows the Dashboard's entry:** it closes with that one, whatever the reason, and nobody opens it by itself.
+  - **It has 0161 §6's three entrances for itself:** the page, the waiting page, and the trial. The gate goes by the name that a connection
+    asks for, and never sees a path. So the entrance for the page leads to the governance process and to nothing else, neither the API nor the
+    files, and refuses a request for any other name. The process answers for its own list only, and only while the permit names what runs, as
+    the API does. The Dashboard's entrances don't lead to it.
+  - **What proves it:** at this name every path of the API, of the files and of the Dashboard is refused, and at the Dashboard's name every
+    path of the page. When the Dashboard's name closes, a connection to the page ends within the same two seconds. The page's name, asked for
+    at the Dashboard's entrance, gets nothing, and the other way round.
   - The owner sees and confirms the exact name before it opens (0104 §6). **It is chosen for good:** once a key was made for it, another
     name means new keys for everybody.
   - **The keys belong to this full name, not to the church's domain** (the WebAuthn RP ID). Otherwise the church's website, or the

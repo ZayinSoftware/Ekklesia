@@ -175,6 +175,12 @@
       "destructive": {
         "mode": "none"
       }
+    },
+    {
+      "tag": "0029_installation_time_zone",
+      "destructive": {
+        "mode": "none"
+      }
     }
   ]
 }

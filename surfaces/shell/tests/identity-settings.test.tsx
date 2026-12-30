@@ -1244,6 +1244,7 @@ describe("which answers say that nothing changed", () => {
     name: [[400, "INSTALLATION_NAME_INVALID"]],
     "remove-logo": [],
     sidebar: [[400, "INSTALLATION_SIDEBAR_INVALID"]],
+    "time-zone": [[400, "INSTALLATION_TIME_ZONE_INVALID"]],
     upload: [
       [400, "INSTALLATION_LOGO_INVALID"],
       [415, "INSTALLATION_LOGO_INVALID"],
@@ -1266,7 +1267,13 @@ describe("which answers say that nothing changed", () => {
     [0, "HOST_REQUEST_FAILED"],
     [200, "HOST_RESPONSE_INVALID"],
   ] as const;
-  const ACTIONS: readonly IdentityAction[] = ["name", "sidebar", "upload", "remove-logo"];
+  const ACTIONS: readonly IdentityAction[] = [
+    "name",
+    "sidebar",
+    "upload",
+    "remove-logo",
+    "time-zone",
+  ];
 
   for (const action of ACTIONS) {
     it(`${action}: only the listed refusals say nothing changed; anything else is unknown`, () => {
