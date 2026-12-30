@@ -271,7 +271,11 @@ For keys 0167 has the answer. For what stands readable, this decision names the 
 
 - **Which:** each table of a module's map in which something about a person was deleted for good that day, and Core's directory and requests. Most of
   what they hold is sealed. What is readable there are ids, links, times and states, and fields with an exception (0081 §5).
-- **When:** once a night, before the night's starting point of 0167, and all of the day's together. Not right after each erasure.
+- **When:** once a night, all of the day's together, and not right after each erasure. The order is fixed: the nightly dump has ended, then the tables
+  are written anew, then 0167's starting point begins. A running dump is an open transaction, so nothing would be gone while it runs.
+- **One table after another.** Writing a table anew sends all of it through the change log, and the server keeps only so much of that for the copy
+  (0167). So the next table waits until the copy has caught up. For a table larger than that amount the copy ends first and begins again with that
+  night's starting point, on purpose and without a warning.
 - **By whom:** the module's own login, with PostgreSQL's right `MAINTAIN` on exactly the tables of its map. It can't read or change more with it than
   before. For a removed module it is the same login (§7). Core's own two tables are written anew by the API's.
 - **PostgreSQL's statistics keep samples too.** `ANALYZE` right after replaces them, and the old ones stay behind in the statistics' own table. Only
@@ -280,6 +284,8 @@ For keys 0167 has the answer. For what stands readable, this decision names the 
   tried again the next night, and the erasure stays *pending*.
 - **From there on it is 0167 §10:** the position after it is noted, and *erased* is said when every copy that is left begins after it, by the copies
   themselves and never by their age.
+- **A server that dies in the middle of it** leaves a half-written file behind, and every later copy takes it along (0167 §10, condition 4). Doctor names
+  it, and erasures stay *pending* until it is gone.
 - **Not the audit.** It is large, everything waits for it, and its entries hold no names. How a month's entries leave the disk is part of task 43.
 
 A table can't be used while it is written anew. A million rows took one second, 150,000 a quarter of one (below). At night nobody notices.
@@ -391,6 +397,8 @@ Through the API, PostgreSQL with its roles, and real module packages. People are
   With an old transaction open it stays *pending*.
 - A place off the server can't be reached on the day an erasure becomes final: nothing is erased, and the person stays gone from every page. It goes
   on by itself once the place is back.
+- The server dies while a table is written anew: every erasure stays *pending*, and Doctor says why. A table larger than what is kept for the copy is
+  written anew: the copy begins again with that night's starting point, and nobody is warned.
 - Thirty days pass by a confirmed time and not by the server's clock alone. Bringing back works until the last minute and not after it.
 - Somebody without the code asks after their erasure. The answer is that nothing can be found, and it is the same for somebody who was never there.
 
