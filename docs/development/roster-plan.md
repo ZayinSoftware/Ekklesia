@@ -32,14 +32,8 @@ All on 2026-12-30, times in UTC. This is the design. The decisions are accepted 
 | **A guardian's answers are one narrow exception:** Core has the link, People the agreement, Roster the minimum. The mailbox first, nothing shown again, every step on record, for no other use and no other module | 14:06 | 0171 §7a |
 | **A volunteer's choice stays inside what the church allows** | 14:06 | 0171 §7 |
 | **The public page stays optional** for other churches when the app is there. Roster doesn't wait for the app | 14:06 | 0174 §10 |
-
-**Still the maintainer's,** because it came up while writing. The text holds what is recommended:
-
-1. **The public page while openings have stopped** (0174 §5). It may stay, although 0155 §11 stops openings, as long as the entry about it is safe
-   away from the server. *Recommended: yes.* Otherwise the church's website shows no roster on just such a day.
-2. **The email with a guardian's questions** (0169 §5). It names the young person's first name and the ministry, as in the approved picture. So
-   whoever reads it sees, before any code, that this address answers for him. *Recommended: keep it.* An email that only says "Alder Street Church has
-   a question for you" looks like a fraud, and the email with his dates tells the same address the same thing each month.
+| **The page may stay on the website while openings have stopped,** if its own entry is safe away from the server: the one exception to 0155 §11 | 14:41 | 0174 §5 |
+| **The email with a guardian's questions names the young person's first name and the ministry,** before the code, as in the approved picture | 14:41 | 0169 §5 |
 
 ## 2. What is tried first
 
@@ -78,10 +72,10 @@ the Core release it names. Everything is built and shown with made-up people.
 | **13** | Core, Roster | **Answers:** the ticket, the answer with its entry, and "I can't make it", for one task, a date or several, with the spots marked and those told who plan (0171 §7) | 10, 12 | 0.2.20 |
 | **14** | People | **One's own choices** through a link, inside what the church allows (0171 §7) | 4, 13 | 0.2.20 |
 | **15** | Core, People | **A guardian's answers** through a link: the one exception, with its own switch (0171 §7a, 0169 §5) | 6, 14 | 0.2.21 |
-| **16** | People | The setting *on the website*, telling people a week before, and the guardian's question about it (0174 §3) | 14, 15 | 0.2.21 |
-| **17** | Core, Roster | **The public page** and the box, the words for positions, taking a name off, and what happens after a restore (0174) | 12, 16, T5, T6 | 0.2.21 |
-| **18** | Core, Roster | The open PDF (0172), and the one for a website (0174 §9), with task 55 | 11, 16, 55, T7 | 0.2.22 |
-| **19** | Core, People, Roster | Requests, export and erasure, also for what a guardian agreed to (0157, 48, 48a) | 6, 9, 17 | 0.2.22 |
+| **16** | Core, People, Roster | **What both ways to a public roster need:** the setting *on the website*, telling people a week before, the guardian's question about it, the permission, and the words for positions (0174 §2 to §4) | 14, 15 | 0.2.21 |
+| **17** | Core, Roster | **The public page** and the box, taking a name off, and what happens after a restore (0174) | 12, 16, T5, T6 | 0.2.21 |
+| **18** | Core, Roster | The open PDF (0172), and **the one for a website** (0174 §9), with task 55 | 11, 16, 55, T7 | 0.2.22 |
+| **19** | Core, People, Roster | Requests, export and erasure, also for what a guardian agreed to and for the way to a public roster (0157, 48, 48a) | 6, 9, 16, and **17 or 18,** whichever is there | 0.2.22 |
 | **20** | Core | Every use of a `sensitive` permission recorded and shown (41, 42) | 6 | 0.2.23 |
 
 Each line waits for the ones above it:
@@ -103,6 +97,9 @@ Each line waits for the ones above it:
 - **If a later release is too full,** this gives way, in this order: 14 to 16 from 0.2.20 or 0.2.21 to the next one, then 12 and 13 to 0.2.21, then
   Roster itself (9 to 11, with 7 and 8) to 0.2.20. All of it is there by 0.2.22, so that the independent test has it. If the page (17) can't be, the
   PDF for the website (18) is enough for real use (0169 §11).
+- **Nothing waits for the page.** No other step and no condition of §6 needs step 17 where the PDF for a website is there. A page that comes later
+  brings its own share with it before anybody real is on it: its part of requests and erasure (19), its tests of §5, and the look of the independent
+  test (S9). The same holds for the PDF, if the page is there first.
 - **Changes to shared contracts have one owner each:** the manifest and the protection calls (1), messages (7), the email blocks (8), and links with
   the public name (12). The others wait for the release, and copy nothing.
 - **Not part of this:** the native app, an Account for a volunteer (31 to 33 bring that with 0.2.23 by themselves), lists that take turns by
@@ -120,7 +117,8 @@ Each line waits for the ones above it:
 
 The full lists stand in the ADRs. These are the ones that decide whether a step is finished. **Core** and **module** mean the tests in that
 repository's CI. **Real** means a real Ekklesia with the published packages, a real database and a real browser. **By hand** needs a person, and its
-result is written into the pull request or the release's evidence.
+result is written into the pull request or the release's evidence. What a test says about step 17 is about the public page, and is shown when that
+page comes.
 
 ### It works
 
@@ -147,7 +145,7 @@ result is written into the pull request or the release's evidence.
 | **S6** | An answer and the end of its link at the same moment: one of them wins, at every step, and never half of it | 13, 15 | Core |
 | **S7** | After a restore, a move and an earlier moment, no link from before works, and the public page is closed | 12, 17 | Core |
 | **S8** | A script in the public page reads no cookie, opens no neighbour and sends nothing. No other page can be framed | 17 | Real |
-| **S9** | The independent security test has looked at links, a guardian's answers and the public page, **by name.** What it found is closed. The second look, at the fixes, takes in step 20 too | After 18, and 20 | By hand |
+| **S9** | The independent security test has looked at links, a guardian's answers and the way to a public roster that is there (17 or 18), **by name.** What it found is closed. The second look, at the fixes, takes in step 20 too | After 18, and 20 | By hand |
 
 ### Nobody learns what they shouldn't
 
@@ -158,9 +156,9 @@ result is written into the pull request or the release's evidence.
 | **P3** | **Nothing without its entry:** agreeing, not agreeing, changing, taking back, ending, a choice, a no to the website. The entry is refused at each step, and nothing is saved | 13 to 17 | Core |
 | **P4** | **A choice gives nothing more:** every combination of what the church allows, what the sender may send, what was chosen, and each name's setting, against a plain list. Somebody the sender adds by name gets no more than the setting's second line, and a group is never a name. A request for more that the page never makes is refused | 10, 14 | Core, module |
 | **P5** | What staff limited, no link widens. An update, an import, a merge and a restore widen nothing either | 4, 14 | Module |
-| **P6** | An agreement is taken back: the name is gone from every roster, page and new email at the next tap, past months included. The same when the guardian leaves People, and after a restore | 6, 15, 17 | Real |
+| **P6** | An agreement is taken back: the name is gone from every roster, page and new email at the next tap, past months included. The same when the guardian leaves People, and after a restore. If a PDF for a website names him, whoever may put it there is asked to replace it | 6, 15, 17 or 18 | Real |
 | **P7** | Without a yes, everything the office recorded is gone after 30 days, and after 90 at the latest | 6 | Module |
-| **P8** | On the website nobody is named who wasn't told seven days before, who said no, or who has a limit without a yes of their own | 16, 17 | Core, module |
+| **P8** | On the website nobody is named who wasn't told seven days before, who said no, or who has a limit without a yes of their own, neither on the page nor in the PDF | 16, 17 or 18 | Core, module |
 | **P9** | A copy of the database tells nobody who is young, who is whose guardian, who has a limit, or who shares an address. Nor does the audit tell it to an administrator without the permission for protected entries, also not by who acted | 6, 7, 12, 15 | Core, module |
 | **P10** | What a guardian agreed to can be asked for, corrected and erased | 19 | Real |
 
@@ -171,10 +169,10 @@ result is written into the pull request or the release's evidence.
 | | What | Who says so |
 | --- | --- | --- |
 | **1** | Gates A and B: the privacy decisions are built, and the activation command accepts all its prerequisites, the drill, the copy of the history, and requests and erasure (step 19) included | The maintainer, the command |
-| **2** | A rehearsal with made-up people (0.2.21). What came after it, steps 18 to 20 and whatever gave way, is rehearsed by itself on that installation. The independent security test (after 0.2.22), with its findings closed (0.2.23). Whatever changes after it in links, a guardian's answers or their sealed record is looked at again | The maintainer, from the evidence |
+| **2** | A rehearsal with made-up people (0.2.21). What came after it, steps 18 to 20 and whatever gave way, is rehearsed by itself on that installation. The independent security test (after 0.2.22), with its findings closed (0.2.23). Whatever changes after it in links, a guardian's answers, their sealed record or the way to a public roster is looked at again | The maintainer, from the evidence |
 | **3** | Every use of a `sensitive` permission is recorded and shown (step 20). Everything that 0169 §6 refuses is refused | Its tests |
 | **4** | Gate D: somebody independent is named and confirmed. Somebody who knows the law of the place has looked, also at whether a guardian's yes through a link is enough there. If not, that link is off, and the office asks in person | The church, *confirmed by you* |
-| **5** | One way to a public roster is there: the page or the PDF for a website. The maintainer has seen the box on the church's real website and in its app (T5). Whether a church uses it is its own choice | The maintainer |
+| **5** | One way to a public roster is there: the page or the PDF for a website. The maintainer has seen that one on the church's real website and in its app, the page in its box (T5) or the PDF. Whether a church uses it is its own choice | The maintainer |
 | **6** | Gate C: volunteers and staff were told, the privacy notice is published and names the website if it is used, and somebody handles requests | The church, *confirmed by you* |
 | **7** | The church's mail leaves links alone, tried with a test email (0148 §4). The contact for answers is confirmed. The church has looked at how much of the roster an email may hold | The owner, in Settings |
 | **8** | The office has recorded who each guardian is and confirmed the address, and each young person was asked. Each ministry's words for the website have been looked at | The office, on the pages that ask for it |

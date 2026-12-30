@@ -10,7 +10,9 @@
   - **13:27:** everybody chooses for themselves the first time through a link in an email that works for about a week, and a parent for their child
     (0169 §5, 0171 §7);
   - **14:06:** the revised design is approved, this decision included. The page helps churches until people sign in in Ekklesia's app, and **stays an
-    optional capability for other churches afterwards** (§10).
+    optional capability for other churches afterwards** (§10);
+  - **14:41:** the exception to 0155 §11 is approved: the page may stay while openings have stopped, if its own entry is safe (§5). Whatever needs a
+    way to a public roster is served by the page or by the PDF for a website (§9).
 - **Amends,** each once the part it belongs to is built:
 
   | Decision | What changes |
@@ -245,7 +247,7 @@ comments, no older months, no search across months. **One switch turns it off.**
 there. Roster doesn't wait for that app.
 
 **The page comes with 0.2.21, and the PDF for a website with task 55 in 0.2.22,** both before Roster is used for real in 0.2.23 (0169 §11). For that,
-one of the two is enough. No release changes its number.
+one of the two is enough, and nothing else waits for the page. No release changes its number.
 
 ### 11. What this can't promise
 
