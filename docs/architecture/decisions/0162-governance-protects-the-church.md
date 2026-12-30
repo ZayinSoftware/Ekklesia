@@ -200,7 +200,8 @@ Telling the person doesn't prevent it, and neither does a wait. So the two are p
   one isn't decided here.
 - **For administrators and protected accounts** two keyholders agree to the change itself (§2), after recognising the person. That is the
   confirmation.
-- **Somebody's own page about themselves** rests too when somebody else changed the sign-in. After a new password by mail it doesn't.
+- **Somebody's own page about themselves** rests too when somebody else changed the sign-in. After a new password by mail without a second
+  step it is open, except for what names a `sensitive` or `safeguarding` kind, such as a line in their history that says "Recovery group".
 - The person is told at the old address and the new one. The history has the change, who made it, and what brought the access back.
 
 ### 4. Keyholders, and who agrees
@@ -377,6 +378,8 @@ Settings → Keyholders, the Overview and Doctor show one of three states. It sa
 - **Naming keyholders again** is the ceremony that 0160 §4 asks for. Where two are shown to count, it is §6. Where they aren't, it is §5 in a
   new installation, under §6a's rules. Its authority doesn't come from the recovery, because nothing of the old installation comes with it.
   **In the restored one nobody can start it.** Otherwise making the copies unreadable would be a way around the keyholders.
+- **So wherever a backup is kept, a place for the history belongs too,** outside the building as well. Then whatever brings the backup back
+  brings the keyholders back. The Overview and Doctor name a church that keeps a backup outside and no history there.
 - Requests that were open lapse.
 
 ### 11. Before real people's information
@@ -447,8 +450,10 @@ only.
     What was signed and copied before stays, and shows afterwards that no yes was given.
   - Ekklesia can't know that two phones belong to two people. Visible names, mails and the check-ins make it noticeable.
   - If the server and every place with its history are lost together, nobody can show who the keyholders are, however well they all are.
-    Everyday work without people's information goes on from the backup. People's information stays closed, and protected changes need a new
-    installation (§6a). A second place outside the building prevents it (0155 §11), and the page says so before keyholders are named.
+    Everyday work without people's information goes on from the backup. **People's information stays closed for good, though a whole backup and
+    the kit are there,** and protected changes need a new installation (§6a). 0155 §11 only says that access waits until it is confirmed anew.
+    That nobody can be named for it in the restored installation is this decision's own choice. A place for the history beside each backup
+    prevents it (§10), and the page says all this before keyholders are named.
   - Whoever confirms somebody can be deceived about who they are. The person is told, and it is in the history who confirmed them and how.
   - If too many keys and pages are gone, no protected change is possible any more. That is the price of nobody having a way around it, and a
     new installation isn't one either (§6a).

@@ -133,7 +133,8 @@ terminal and an import. And: a ministry leader adds and removes a volunteer in o
 - **One function in Core** changes a sign-in for somebody else: address, password, second step, passkey. In its transaction it ends every
   session, remembered device, open link and answer to 0165's question, stops running exports, and marks the Account as resting, with who did
   it. A test lists every way to change a sign-in and fails for one that doesn't go through it, as 0131 §7's does for signing in.
-- **A new password by mail** sets the same mark when the Account has no second step.
+- **A new password by mail** sets the same mark when the Account has no second step. The person's own page then stays open, without what names a
+  `sensitive` or `safeguarding` kind.
 - **While it rests,** the evaluator answers no for every permission that opens a protected kind (0156 §1), every right to give, and every yes
   that the Account could be asked for. It reads the mark in the same transaction as the permission, so pages, lists, searches, exports, jobs in
   somebody's name and other modules' calls all meet it. The permissions themselves stay as they are, and nobody has to give them again.
@@ -149,7 +150,8 @@ password by mail with and without a second step. Before the change the Account r
 search, an export, one that was running, giving, and agreeing to somebody else's access are refused, and Signage and the rest work. An old
 session, an old link and an old answer to 0165's question are refused. After 72 hours and after 90 days it is still so. An old passkey or a
 recovery code from before brings everything back, a new one nothing. Whoever made the change can't confirm it, nor through a second Account,
-nor through a helper who owes them their right. Somebody who may give in one ministry brings back that ministry only. Where somebody else can
+nor through a helper who owes them their right. Somebody who may give in one ministry brings back that ministry only. After a new password by mail without a second step, the person's own page
+shows no line that names a `sensitive` kind. Where somebody else can
 confirm, no keyholder is asked. A backup from before the change is restored: it rests again.
 
 ## 2. Threats, and what stops each
