@@ -133,11 +133,11 @@ terminal and an import. And: a ministry leader adds and removes a volunteer in o
 - **One function in Core** changes a sign-in for somebody else: address, password, second step, passkey. In its transaction it ends every
   session, remembered device, open link and answer to 0165's question, stops running exports, and marks the Account as resting, with who did
   it. A test lists every way to change a sign-in and fails for one that doesn't go through it, as 0131 §7's does for signing in.
-- **A new password by mail** sets the same mark when the Account has no second step. The person's own page then stays open, without what names a
-  `sensitive` or `safeguarding` kind.
-- **While it rests,** the evaluator answers no for every permission that opens a protected kind (0156 §1), every right to give, and every yes
-  that the Account could be asked for. It reads the mark in the same transaction as the permission, so pages, lists, searches, exports, jobs in
-  somebody's name and other modules' calls all meet it. The permissions themselves stay as they are, and nobody has to give them again.
+- **A new password by mail** sets the same mark when the Account has no second step.
+- **While it rests,** the evaluator answers no for every permission that opens a protected kind (0156 §1), the person's own page and copy,
+  every right to give, and every yes that the Account could be asked for. It reads the mark in the same transaction as the permission, so
+  pages, lists, searches, exports, jobs in somebody's name and other modules' calls all meet it. The permissions themselves stay as they are,
+  and nobody has to give them again.
 - **A proof** is checked against when it was set up: a passkey, an app or recovery codes from before the change, which the change didn't
   remove. One made afterwards proves nothing.
 - **A confirmation** covers what the one who confirms may give, and that part comes back. `sensitive` and `safeguarding` ones need both
@@ -150,9 +150,9 @@ password by mail with and without a second step. Before the change the Account r
 search, an export, one that was running, giving, and agreeing to somebody else's access are refused, and Signage and the rest work. An old
 session, an old link and an old answer to 0165's question are refused. After 72 hours and after 90 days it is still so. An old passkey or a
 recovery code from before brings everything back, a new one nothing. Whoever made the change can't confirm it, nor through a second Account,
-nor through a helper who owes them their right. Somebody who may give in one ministry brings back that ministry only. After a new password by mail without a second step, the person's own page
-shows no line that names a `sensitive` kind. Where somebody else can
-confirm, no keyholder is asked. A backup from before the change is restored: it rests again.
+nor through a helper who owes them their right. Somebody who may give in one ministry brings back that ministry only. The person's own page,
+their history and a copy of it are refused and come back in the same tests as what staff read, export and give. Signing in and the Account's
+settings work all along. Where somebody else can confirm, no keyholder is asked. A backup from before the change is restored: it rests again.
 
 ## 2. Threats, and what stops each
 
@@ -245,7 +245,7 @@ confirm, no keyholder is asked. A backup from before the change is restored: it 
 - Attestation isn't asked for: it names the maker of a device and proves nothing about a person.
 - **The page's code:** 32 characters without 0, 1, I and O, 160 bits. HKDF-SHA-256, with the installation's id and the page's number, makes
   an Ed25519 key in the browser. The server knows the public half only. It signs for one operation, "a new key for this keyholder", and
-  for confirming oneself after a restore, together with the key (§6). By itself it shows nobody to be a keyholder.
+  nothing else. After a restore it shows nobody to be a keyholder.
 
 **Tried on 2026-12-30,** in Chromium with a virtual authenticator:
 
@@ -269,10 +269,12 @@ managers](https://developers.google.com/identity/passkeys/supported-environments
   1 has a yes from everybody on it. **Checking it** needs nothing but the list itself.
 - **What two keyholders decided** is an entry of the same kind: the change, its digest, its yeses.
 - **Order of a change:** checked and prepared, written to every place off the server that is set up and read back (0155 §11), then it counts.
-  While one of them can't be reached nothing protected can change. Taking one out is an entry in all of them, in that one too, and from
-  then on it shows nothing. If it can't be reached any more, two keyholders agree to go on without it, and that counts after 72 hours. If the
-  server dies in between, the copy has a "prepared" entry: after the restore it counts when its yeses are right.
-- **On hold** holds at once, on this server only, and is shown as "not yet copied" until it is.
+  If the server dies in between, the copy has a "prepared" entry: after the restore it counts when its yeses are right.
+- **While one place can't be reached** nothing protected can change. It is taken out by an entry in all of them, itself included, and from then
+  on it shows nothing. If it is gone, two keyholders agree to go on without it. That counts after 30 days, and only if it hasn't answered until
+  then. If it answers later, it gets the entry first.
+- **A key on hold** has the same order. It is reported as on hold only once every place has it. Until then the page says "not on hold yet", and
+  nothing protected is carried out for anybody. So a hold that took effect is always in the copy, also when the server dies a second later.
 - After each change of the list every keyholder gets it by mail, with its signatures.
 
 **The state** (0162 §7) is worked out each time, from what is proved:
@@ -290,7 +292,7 @@ check-in is a signature over "check-in", never over a change, so it can't be mis
 | --- | --- |
 | A place off the server is **complete** (below) | Everybody on its newest list, whatever the backup says |
 | Two places contradict each other, and one is complete | Who is on the last list on which they agree, and whom no later entry of any place ends. Two of them say which is right |
-| Every place that can be read ends 72 hours or more before the old server stopped | Nobody. An entry that ended somebody may be missing |
+| Every place that can be read has been silent for 30 days or more, or the present time can't be confirmed | Nobody. An entry that ended somebody may be missing |
 | No place can be read | Nobody, also when all on the restored list confirm with the right keys and pages, and however long they wait |
 | The same, and somebody shows a newer list from their mail | Nobody. It proves that the restored list is old, not that it is the newest itself |
 
@@ -298,13 +300,19 @@ check-in is a signature over "check-in", never over a change, so it can't be mis
 
 - **Whole:** the place's history fits the chain, every other place, every anchor and every signed list that is known, and nobody had taken it
   out.
-- **Recent enough:** its last sign of life (0155 §11, one each minute) is less than 72 hours older than the moment the old server stopped.
-  That moment is the latest that the backup, the other places, the anchors, the mails and whoever restores name.
+- **Recent enough:** its last sign of life (0155 §11, one each minute) is less than 30 days old when the restore takes it over. The present
+  time counts only when something outside the server confirms it, as in 0155 §11.
 
-A shorter gap can't hide a change that had counted, because of the order in §5: it would have had to be in this place too, or two keyholders
-would have had to take the place out, and that takes 72 hours. **A key put on hold** is the one thing that holds before it is copied. So when
-more than 15 minutes are missing (0155 §11's first warning), each keyholder counts only after confirming with the key **and** the page. Who
-stole a phone doesn't have both.
+**The proof needs no moment at which the old server stopped.** That can't be known: the newest record that survived only shows that it still
+ran then, and what whoever restores says shows nothing. The old installation can't have done anything later than now. If it took effect, a
+removal or a hold had to be in this place too, or two keyholders had to take the place out, and that takes 30 days in which it doesn't answer.
+Those days stand in for nobody's yes. They only make sure that an older place can't be taken for a complete one.
+
+- **The restore's first step** writes into every place that it takes over from here. The old installation, if it still runs, finds that before
+  its next protected change and refuses it. 26c-3 makes this step possible from any computer with the kit, so a church that waits for a new
+  server takes it first and keeps within the 30 days.
+- **What can be lost** is a request for a hold that was never confirmed. Whoever asked was told that the key isn't on hold. After a restore
+  everybody on the list is told at once, and can ask again. One key alone agrees to nothing.
 
 **Where nobody counts,** there is temporary administration (0162 §9) and everyday work. Nobody becomes a permanent administrator, no protected
 change is possible, and access to people's information that the copy can't show waits (0155 §11). A keyholder, an administrator or a right to
@@ -322,12 +330,17 @@ test fails for one that isn't.
 1. somebody removed after the last anchor, in every copy;
 2. the same, in only one of two copies that contradict each other;
 3. somebody replaced, and somebody put on hold, in the same two ways;
-4. **a genuine list that is old:** two on it were replaced after the backup, and nothing that can be read says so. Its signatures are right, all
-   of its people confirm with the right keys and pages, and 72 hours and 90 days pass. Nobody counts, no administrator becomes permanent,
-   nothing about people opens, and no naming can be started. The same with a place that ends 73 hours before the old server did, with a place
-   that was taken out, and with a newer list from somebody's mail that isn't the newest either. Then the complete place is connected: the
-   people on its newest list count, and nobody else. With a place that ends 71 hours earlier: they count after confirming with key and page, and
-   not with only one of the two;
+4. **a genuine list that is old:** two on it were replaced after the backup, and nothing that can be read says so. Its signatures are right,
+   all of its people confirm with the right keys and pages, and 72 hours and 90 days pass. Nobody counts, no administrator becomes permanent,
+   nothing about people opens, and no naming can be started. The same with a place that was taken out, and with a newer list from somebody's
+   mail that isn't the newest either. Then the complete place is connected: the people on its newest list count, and nobody else;
+   - **a place that is old and valid,** silent for 31 days, with nothing that shows what came later, while whoever restores says that the server
+     stopped a day after its last sign of life: nobody counts. Silent for 29 days: its list counts;
+   - the present time can't be confirmed, or the server's clock was set back: nobody counts;
+   - a place goes silent, two keyholders take it out, and somebody is replaced: refused until 30 days are over, also when the clock is moved;
+   - **a hold confirmed one second before the server stops:** that person doesn't count, with the key and the page in their hand. A hold asked
+     for while a place can't be reached: shown as not on hold, and no protected change goes through for anybody until it is;
+   - the old installation still runs after a restore has begun elsewhere: its next protected change is refused;
 5. somebody whom only a disputed part names;
 6. a page or key that was replaced after the backup was made;
 7. **an administrator who was ended after the backup:** no authority, with and without a copy;
@@ -399,7 +412,7 @@ and to any such tool later:
 | 26b-4 | Protected accounts, and lowering a protection, on every way of §1 | 0.2.19 |
 | 26c-1 | Bringing back an administrator, and the pause | 0.2.20 |
 | 26c-2 | A lost phone, replacing, check-ins, the state, mails | 0.2.20 |
-| 26c-3 | Restores, with the copy off the server (0155 §11 is built in the same release) | 0.2.20 |
+| 26c-3 | Restores, with the copy off the server (0155 §11 is built in the same release), and their first step by itself | 0.2.20 |
 | 26c-4 | Making accounts active and inactive in Settings | 0.2.20 |
 | 27a, 27b | The state as part of the readiness | 0.2.20, 0.2.21 |
 | 23, 24 | The right to give, as a row of its own, in place of "holds what one gives". So 0162 has to be accepted before these two are built | 0.2.17 |
@@ -413,7 +426,8 @@ anyway (0160 §2).
 
 ## 10. Left open, and decided with the part that builds it
 
-1. **The limits of §1a** are reasoned, not measured. Another number is a decision that amends 0162.
+1. **The limits of §1a** are reasoned, not measured. Another number is a decision that amends 0162. So are the 30 days of §5 and §6: fewer, and
+   a church has less time to begin a restore. More, and a storage that broke stops protected changes for longer.
 2. **"Who gives it can't owe their right to the one who asks"** (§1b). In a church with one administrator that leaves only keyholders for
    the administrator's own access. Intended: 0154 §5 wants somebody independent.
 3. **A port or a host name** for the page inside. A port needs no second certificate, and some guest networks block it.

@@ -196,12 +196,12 @@ Telling the person doesn't prevent it, and neither does a wait. So the two are p
   administrator, an import, or a command at the terminal.
 - **A new password by mail counts as one too, where the Account has no second step.** Administrators choose the mail server, so the mail
   shows only that somebody can read it. With a second step nothing changes: it is asked for as always (0131 §8), and it is the proof. So
-  whoever gets access to people's information is led to set one up, and a forgotten password then needs nobody else. Whether they must have
-  one isn't decided here.
+  everybody whose Account opens anything about people is led to set one up, and a forgotten password then needs nobody else. Whether they must
+  have one isn't decided here.
 - **For administrators and protected accounts** two keyholders agree to the change itself (§2), after recognising the person. That is the
   confirmation.
-- **Somebody's own page about themselves** rests too when somebody else changed the sign-in. After a new password by mail without a second
-  step it is open, except for what names a `sensitive` or `safeguarding` kind, such as a line in their history that says "Recovery group".
+- **Somebody's own page about themselves** rests in the same way, with their history and their copy, because that is people's information too.
+  Signing in and the Account's own settings stay open. Whoever answers people's requests for their own information (0157) can confirm for it.
 - The person is told at the old address and the new one. The history has the change, who made it, and what brought the access back.
 
 ### 4. Keyholders, and who agrees
@@ -212,7 +212,7 @@ Telling the person doesn't prevent it, and neither does a wait. So the two are p
 - **A key is a passkey on a phone or a FIDO2 security key,** as each one likes, and both are possible. Nothing has to be bought and no cloud
   service is needed. Several keys of one person are one person.
 - **The printed page** agrees to nothing, opens no backup and signs nobody in. It only helps that same person to a new key, together with
-  somebody else, and after a restore it shows together with the key that it is still them (§10).
+  somebody else.
 - **Two different keyholders agree to each protected change.** A keyholder who asks for it on the keyholders' page gives the first yes with
   it. An administrator who asks in the Dashboard gives none.
 - **Who would gain by it doesn't count:** nobody agrees to their own administration, or for somebody they are linked to. Who gives up
@@ -364,14 +364,16 @@ Settings → Keyholders, the Overview and Doctor show one of three states. It sa
 - **Who counts as a keyholder has to be shown, both ways** (0160 §4): that they were one, and that nothing has ended it since. Only a place
   off the server (0155 §11) shows that, and only when all of this holds:
   - its history is whole, and fits every other place, every anchor and every signed list that is known;
-  - it ends less than 72 hours before the old server stopped.
-- **Why that is enough:** a protected change counts only once it is in every place that is set up, read back. A place that can't be reached
-  any more is taken out by two keyholders, and that counts after 72 hours. So in a shorter gap nothing can have counted that the place
-  doesn't have. Only a key put on hold holds at once. So after a gap of more than 15 minutes each keyholder first confirms, with the key and
-  the page together.
-- **What nobody can show doesn't count, and nothing stands in for it.** If there is no such place, nobody is a keyholder: not by the backup's
-  list, however genuine it is, not when everybody on it confirms with the right key or page, and not after any wait. All of them may have been
-  replaced since. A newer signed list out of somebody's mail shows that the backup's is old. It doesn't show that it is the newest itself.
+  - its last sign of life is **less than 30 days old when the restore takes it over,** by a time that something outside the server confirms
+    (0155 §11).
+- **Why that proves it.** A change of §2, and a key put on hold, count only once they are in every place that is set up, read back. While one
+  can't be reached, nothing of that kind takes effect. A place is taken out by an entry in the place itself. If it is gone, two keyholders
+  agree to go on without it, and that counts after 30 days. So whatever ended somebody is in the place, or it never took effect. When the old
+  server stopped doesn't matter, and nobody's word for it counts.
+- **What nobody can show doesn't count, and nothing stands in for it.** If there is no such place, or the time can't be confirmed, nobody is a
+  keyholder: not by the backup's list, however genuine it is, not when everybody on it confirms with the right key or page, and not after any
+  wait. All of them may have been replaced since. A newer signed list out of somebody's mail shows that the backup's is old. It doesn't show
+  that it is the newest itself.
 - **Then there is everyday work, and temporary administration (§9), and no more.** Nobody becomes a permanent administrator, and access to
   people's information that the copy can't show waits (0155 §11). An administrator, or a right to give, that only the backup shows can't
   confirm it. It stays so until such a place can be read after all.
@@ -449,11 +451,12 @@ only.
     information (0168). So this stops mistakes, a single person and a stolen Account. It doesn't stop code that has taken over the server.
     What was signed and copied before stays, and shows afterwards that no yes was given.
   - Ekklesia can't know that two phones belong to two people. Visible names, mails and the check-ins make it noticeable.
-  - If the server and every place with its history are lost together, nobody can show who the keyholders are, however well they all are.
-    Everyday work without people's information goes on from the backup. **People's information stays closed for good, though a whole backup and
-    the kit are there,** and protected changes need a new installation (§6a). 0155 §11 only says that access waits until it is confirmed anew.
-    That nobody can be named for it in the restored installation is this decision's own choice. A place for the history beside each backup
-    prevents it (§10), and the page says all this before keyholders are named.
+  - If the server and every place with its history are lost together, or the restore takes over none within 30 days of the last sign of life in
+    them, nobody can show who the keyholders are, however well they all are. Everyday work without people's information goes on from the
+    backup. **People's information stays closed for good, though a whole backup and the kit are there,** and protected changes need a new
+    installation (§6a). 0155 §11 only says that access waits until it is confirmed anew. That nobody can be named for it in the restored
+    installation is this decision's own choice. A place for the history beside each backup prevents it (§10), and the page says all this before
+    keyholders are named.
   - Whoever confirms somebody can be deceived about who they are. The person is told, and it is in the history who confirmed them and how.
   - If too many keys and pages are gone, no protected change is possible any more. That is the price of nobody having a way around it, and a
     new installation isn't one either (§6a).
