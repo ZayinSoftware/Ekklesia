@@ -139,10 +139,13 @@ describe("Core identity runtime construction boundary", () => {
       "onAPIError",
       "rateLimit",
       "secret",
+      // Off, and only ever off (core/src/identity/telemetry.ts).
+      "telemetry",
       "trustedOrigins",
       // ADR 0121: a reset link is stored only as a hash.
       "verification",
     ]);
+    expect(options.telemetry).toEqual({ debug: false, enabled: false });
     expect(options.verification).toEqual({
       storeIdentifier: {
         default: "plain",

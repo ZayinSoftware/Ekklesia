@@ -205,9 +205,15 @@ Outbound email
     No EKKLESIA_SMTP_HOST is set. The platform runs and the bootstrap owner can sign in, but email verification and account recovery cannot deliver.
 
 Security
-  ✓ Encryption not activated
-    Encryption is activated in a later release. Until then this installation stores no encrypted data, and workflows that need it are unavailable.
+  ○ Encryption not checked
+    A successful PostgreSQL connection is required.
     Protected levels (sensitive, safeguarding) cannot be used while the platform owner role exists. Modules that declare one are refused.
+  ○ Root key not checked
+    A successful PostgreSQL connection is required.
+  ○ Encryption keys not checked
+    A successful PostgreSQL connection is required.
+  ○ Recovery kit not checked
+    A successful PostgreSQL connection is required.
 
 Security audit
   ○ Security audit skipped

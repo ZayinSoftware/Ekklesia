@@ -84,13 +84,14 @@ Core.** A module is not isolated from Core, from other modules, or from the host
 people using the product and for cooperating modules. They do **not** keep protected tables away from
 another installed module's code, from an operator holding `DATABASE_URL`, or from anyone with a
 backup. Only field encryption with keys held outside the database protects data from the last two.
-[ADR 0081](../architecture/decisions/0081-encryption-keys-deletion-and-retention.md) designs it, and
-it is not implemented yet. Even then it protects data **at rest**, in dumps, backups, buckets, and
+[ADR 0081](../architecture/decisions/0081-encryption-keys-deletion-and-retention.md) designs it. Its
+cryptographic core is built and dormant: **nothing is encrypted yet**, and no production installation
+can activate it ([encryption.md](encryption.md)). Even then it protects data **at rest**, in dumps, backups, buckets, and
 from someone holding only `DATABASE_URL`. It does **not** protect against another installed module's
 code, which can call Core's decryption or read process memory, or against the host's administrator.
 No documentation or interface may describe a protection level as "isolated", or platform-encrypted
-data as "end-to-end encrypted", and none may call anything "encrypted" before ADR 0081's first slice
-ships.
+data as "end-to-end encrypted", and none may call anything "encrypted" until Ekklesia really encrypts
+it.
 
 ADR 0081 also separates **data classification** from these permission levels. Nonpublic personal
 information, such as contact details, is the `personal` data class, and is encrypted by default even
@@ -345,10 +346,10 @@ what.
 A module declares a `secret` configuration key; the **deployment** supplies its value, and Ekklesia
 never persists it ([ADR 0029](../architecture/decisions/0029-module-configuration-and-secrets.md)).
 
-This is a deliberate limit, not an oversight. **There is no encryption at rest in this repository and
-no key management** — no cipher, no KMS, no keyring. ADR 0081 designs encryption for personal and protected data.
-It explicitly does **not** make module configuration a secret store, so this section stays true after
-it ships. Storing credentials in a PostgreSQL column
+This is a deliberate limit, not an oversight. **Nothing in module configuration is encrypted.**
+Platform encryption ([encryption.md](encryption.md)) is for personal and protected data. ADR 0081
+explicitly does **not** make module configuration a secret store, so this section stays true once it is
+activated. Storing credentials in a PostgreSQL column
 because one is easy to add would be worse than not offering the feature, and calling such a column a
 "secret store" would be worse still.
 
@@ -607,8 +608,8 @@ imply otherwise:
   host: verification says exactly what each anchor is independent of, and never reports more;
 - encryption that protects data from installed modules or from the host's administrator, or
   deletion that reaches copies already exported, emailed, cached, or shown. Platform encryption
-  ([ADR 0081](../architecture/decisions/0081-encryption-keys-deletion-and-retention.md), not yet
-  implemented) protects data at rest only. Crypto-shredding is complete only once every backup taken
+  ([ADR 0081](../architecture/decisions/0081-encryption-keys-deletion-and-retention.md), built and not
+  yet in use) protects data at rest only. Crypto-shredding is complete only once every backup taken
   before it is confirmed gone. The recommended 35-day backup retention is an expected horizon, not a
   guarantee, and erasure is reported as verified only on evidence;
 - that a leaked database or backup reveals no personal information. The plaintext identity fields of
@@ -820,6 +821,28 @@ The optional breach check ([ADR 0101](../architecture/decisions/0101-password-se
   `auth.password.check.degraded`, so recovery never depends on the service.
 - **No cache.** A prefix is derived from a password, so no answer is kept. The only reuse is the
   in-process, single-use handoff from a host command's early check to the seam.
+
+### The sign-in library's telemetry stays off
+
+Better Auth, the sign-in library, can report how it is set up: which options are used, the database,
+framework, and host system, and an id made from the installation's address. The pinned release sends
+nothing unless its environment both switches reporting on and names an address to send to, and Ekklesia
+sets neither. What follows is a guard that keeps it that way (`core/src/identity/telemetry.ts`), not the
+repair of a leak.
+- **Every instance says off,** from one shared option. That alone isn't enough: in this release
+  `BETTER_AUTH_TELEMETRY` switches reporting on whatever the option says.
+- **Every executable that builds an instance** (the API, `identity:create-initial-owner`, and
+  `accounts:reset-owner-password`) first removes the `BETTER_AUTH_TELEMETRY…` variables from its own
+  environment and sets `BETTER_AUTH_TELEMETRY=0`. An operator can't switch it on, and one left in the
+  environment file never stops the API.
+- **The developer's schema generator** (`identity:schema:generate` and `identity:schema:validate`) does
+  the same in its configuration, `core/identity-schema-generator.config.ts`. Better Auth's command-line
+  tool also reports by itself, and it loads that file first.
+- **Tests hold all of it.** `core/tests/identity-telemetry.test.ts` runs Core's identity runtime as in
+  production with those variables set, and nothing leaves the process, while an instance that is told to
+  report does. It runs the schema generator the same way, beside one without the guard. It also finds
+  any new instance or executable that lacks its half, and an upgrade whose instances report without
+  being asked fails it.
 
 ### Outbound email is host-owned, and cannot be turned into a relay
 

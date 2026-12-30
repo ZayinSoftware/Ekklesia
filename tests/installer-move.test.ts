@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { mkdir, readdir, readFile, rename, rm, utimes, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { INSTALLATION } from "./backup-test-support.js";
+import { EARLY_RELEASE, INSTALLATION } from "./backup-test-support.js";
 import {
   CLAIMS,
   claimFiles,
@@ -45,6 +45,16 @@ const STUBS = [
 ].join("\n");
 const MOVE = `${STUBS}\nconfirm_name=main; command_move`;
 const CANCEL = `${STUBS}\nconfirm_name=main; move_cancel=1; command_move`;
+/** What comes back is a release, with its own saved answers, and is checked as an install run checks it. */
+const SAVED = [
+  'eval "saved_$(declare -f load_saved_answers)"',
+  STUBS,
+  EARLY_RELEASE,
+  "load_saved_answers() { saved_load_saved_answers; }",
+  "step_recorded_inputs() { [[ $1 == image ]] || echo done; }",
+  'install_run() { check_installed_release; calls "install $release_version prerelease=$release_prerelease at ${answers[HOSTNAME]}"; owner_pending=0 backup_recovery_pending=0; }',
+].join("\n");
+const CANCEL_RELEASE = `${SAVED}\nconfirm_name=main; move_cancel=1; command_move`;
 /** An installer's run, up to its checks and steps. */
 const INSTALL = `${STUBS}\nresolve_install_answers() { :; }; refuse_restored_instance() { :; }; docker_work_begins() { :; }; docker_work_done() { :; }; install_finish() { :; }; confirm_name=main; command_install`;
 const CLAIMS_TICK = `${STUBS}\ncommand_maintenance_claims`;
@@ -502,6 +512,29 @@ describe("a move cancelled", () => {
     const nothing = await old.run(CANCEL);
     expect(nothing.code).toBe(1);
     expect(nothing.output).toContain("so there is nothing to cancel");
+  });
+
+  it("brings a release that was installed as an early version back without being told so again", async () => {
+    const { old } = await away();
+    const result = await old.run(CANCEL_RELEASE, {});
+    expect(result.code, result.output).toBe(0);
+    expect((await calls(old)).at(-1)).toBe("install 0.9.0 prerelease=true at hope.example");
+    expect(result.output).toContain(
+      "The move is cancelled: instance main runs on this server again",
+    );
+  });
+
+  it("is finished when run again after its release was refused for that", async () => {
+    const { old, share } = await away();
+    // As release 0.2.14 left it: in charge again by its claim, and nothing started.
+    const before = await old.run(`installed_release_consent() { :; }\n${CANCEL_RELEASE}`, {});
+    expect(before.code).toBe(1);
+    expect(before.output).toContain("release v0.9.0 is a prerelease");
+    expect(await old.installation.exists("state/move")).toBe(true);
+    const again = await old.run(CANCEL_RELEASE, {});
+    expect(again.code, again.output).toBe(0);
+    expect((await claimFiles(share)).length).toBe(3);
+    expect(await old.installation.exists("state/move")).toBe(false);
   });
 
   it("is finished when run again, with one claim, wherever it was interrupted", async () => {

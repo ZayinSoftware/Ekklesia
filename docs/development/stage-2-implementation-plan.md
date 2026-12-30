@@ -35,8 +35,8 @@
   The maintainer approved an order that brings People and Roster into use first. Which release carries
   which task is in [the releases up to 0.3.0](#the-releases-up-to-030). No requirement of this plan is
   removed or weakened. The privacy work of ADRs 0154 to 0157 is part of this plan: task 53 has five
-  slices, and task 48a is new. 0156 and 0157 aren't written yet: what follows them here applies once each
-  is accepted.
+  slices, and task 48a is new. 0156 is accepted. 0157 isn't written yet: what follows it here applies once
+  it is accepted.
 - **Changes reach the backup within seconds, 2026-12-30 ([ADR 0167](../architecture/decisions/0167-changes-reach-the-backup-within-seconds.md)).**
   At the maintainer's direction, four releases get a part of it, beside this plan's tasks. Its own steps and
   tests are in the [continuous backup plan](continuous-backup-plan.md). §5 gets one more requirement: what was
@@ -2042,8 +2042,10 @@ People module. Task 49 is done (ADR 0083). Each still ships dormant. *Updated 20
 
 #### 54. Encrypted buckets
 
-- **Objective:** ADR 0081 slice 5.
-- **Needs:** tasks 40 and 51.
+- **Objective:** ADR 0081 slice 5. For files about people also ADR 0156 §3: a file belongs to a record,
+  Core compares whom an answer names with that record before it delivers, and finds the files when the
+  module is gone. Until then Core refuses such a bucket.
+- **Needs:** tasks 40 and 51, and 53 for files about people.
 - **Compatibility:** Signage's and every `public` or `internal` bucket deliver exactly as today.
 - **Ships separately:** yes, dormant.
 

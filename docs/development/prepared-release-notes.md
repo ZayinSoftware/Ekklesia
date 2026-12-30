@@ -27,6 +27,16 @@ This entry stays, shortened, until each check below is recorded on #50.
   installer refuses one that doesn't.
 - **Recovering after a break-in** has only been tested automatically.
 
+## The sign-in library's telemetry can't be switched on
+
+**For operators:** Better Auth, the library behind sign-in, can report how it is set up to an address
+given in its environment. It sends nothing unless both a switch and an address are set there, and
+Ekklesia sets neither, so this repairs no leak. Now it can't be switched on either: the server, and the
+two commands that create the first owner and reset an owner's password, ignore every
+`BETTER_AUTH_TELEMETRY…` variable. A test keeps it so when the library is upgraded. Nothing to do.
+
+No migration, and no API, permission, or module contract changes.
+
 ## Upgrading from 0.2.13, not from 0.2.12
 
 **For operators:** an installation of 0.2.13 upgrades to this release with 0.2.13's own installer:
@@ -252,3 +262,25 @@ make its `release-app` environment and put the release App's key there: *Moving 
 one* in `docs/module-development/releasing.md`. Without it, a release stops before anything is built.
 
 No migration, and no API, permission, or module contract changes.
+
+## A move can be cancelled on a release that is an early version
+
+**For operators:** on an installation of 0.2.14, which was published as an early version, *Cancel the
+move* on the setup page and `ekklesia-install move --cancel` or `--back` ended with "installing it needs
+PRERELEASE=yes", and the old server stayed off. Nothing was lost. They now bring the installation back.
+So does `restore --mode in-place`, without `PRERELEASE=yes` in an answers file.
+
+No migration, and no API, permission, or module contract changes.
+
+## The groundwork for encrypting private records (ADR 0081, Stage 2 plan task 50)
+
+**For operators. Migration `core:0028_encryption_keys` is applied by `pnpm migrations:apply`**, as every
+migration is. It adds two empty tables. **Nothing is encrypted yet, and there is nothing to do:** this is
+the part that later releases build on, and no installation can turn it on in this one. Don't create an
+encryption key or set `EKKLESIA_ENCRYPTION_KEY_DIR`: outside development, the command refuses.
+
+Doctor has three new checks, for the root key, the stored keys, and the recovery kit, which pass because
+there are none. When Doctor can't reach the database, it now reports encryption as not checked. The API
+logs one more line when it starts: "Encryption is not activated, and nothing is encrypted".
+
+No HTTP API, permission, or module contract changes.
