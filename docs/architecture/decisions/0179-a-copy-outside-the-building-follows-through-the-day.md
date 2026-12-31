@@ -220,17 +220,27 @@ the login is, it has these five properties, or it isn't used:
 
 **Every removal goes through the folder's book, whichever row it comes from:**
 
-1. **an entry says what will go.** Only one server can write it (§12), and only if the book names nobody who needs any of
-   it. From then on nobody may rely on it;
-2. **a day passes;**
-3. the sender reads the book to its end once more, looks for marks, and whether the newer section is still whole. If
-   anything isn't as expected, **nothing goes** until a person has looked;
-4. it goes to the trash, by exact names, and the sender looks again. Each removal is recorded, as 0167 §13 has it.
+1. **Announced.** An entry says exactly which files will be given up, by their file numbers. Only one server can write it
+   (§12), and only if the book names no hold on any of them. It also reserves one more file number, under which it will
+   be decided.
+2. **A day passes.** Whoever relies on any of it objects, by making a file under that number.
+3. **Given up, for good.** After the day the sender looks whether the newer section is still whole, and then makes the file
+   *given up* under the same number. Google makes only one file under it. **So it is either objected to or given up, never
+   both,** and no look beforehand decides that.
+4. **To the trash,** by exactly those file numbers. Each removal is recorded, as 0167 §13 has it.
 
-- **What somebody needs stays:** a restore, a check, or a legal hold that names it (0167 §9). It counts as needed outside
-  only once the book says so. If that comes too late, the book says that too, and another section is taken.
-- **A removal that is held up after the third step does no harm.** What it removes was given up a day before, so nobody
-  has relied on it since. And it lies in the trash for 30 days.
+**The third step is the line, and nothing takes it back.** From then on these files count for nothing, for no server, no
+copy and no restore, also while they still lie there. No file number ever comes again. So it doesn't matter when the call
+of the fourth step arrives: at once, twice, weeks later, after a mark, or in the middle of a restore. It can only reach what
+was given up. **It can't be called back either, and the page doesn't say that it could.**
+
+- **What a legal hold names stays** (0167 §9). It is held outside only once the book says so. Is something of it already
+  announced, the hold objects first. Is it given up already, the book says that, and the hold names another section.
+- **The end of a hold frees nothing by itself.** What it held goes only when a person asks for it, by the same four steps.
+  The page says that another copy of this server, if there is one, loses it too.
+- **A check keeps nothing.** If a section goes while it is fetched, it takes the next one. A restore closes the book (§11).
+- **What a person brings back from the trash** counts for nothing by itself. A restore can be told to read it, and compares
+  it with the hash that the book had for it.
 - **How long something deleted can still be there:** about eight days, then 30 in the trash, then up to 25 in which a
   Workspace administrator can bring it back. **About two months** for the database; for the nightly runs, that long after
   they were pruned. The inventory has the copy outside with that end, and an erasure is complete only after it (0081
@@ -270,8 +280,10 @@ the login is, it has these five properties, or it isn't used:
 - **On the restore page: "My backup storage is gone too."** The person names the new backup storage, signs in to Google,
   and types the kit's code. The kit record outside says which installation it is. The page always offers this. A kit made
   after the copy was set up also names it, and an older one keeps working.
-- **First the restore closes the old generation's book** with a last entry (§12). After that the old server can neither add
-  anything that counts there nor give anything up, whether its login has ended or not. The person is asked to end that
+- **First the restore closes the old generation's book** with a last entry, and objects to everything that is announced
+  there and not yet given up (§8, §12). After that the old server can neither add anything that counts there nor give
+  anything up, whether its login has ended or not. **What was given up before counts as gone,** also if it still lies
+  there, so a late call for the trash reaches nothing that the restore reads. The person is asked to end the old login
   too. A trial of a restore closes nothing, and only reads.
 - **Everything is fetched onto the new storage,** in the layout it always has, slices joined to files. Then the
   restore is the one that exists (0102 §15, 0135 §10, 0167 §11), with every check, every ended session and every rule in
@@ -310,7 +322,8 @@ the login is, it has these five properties, or it isn't used:
 - **An earlier generation is only removed when all of this is true:** a person asks for it; the new one has a whole nightly
   run that was fetched and proven, and a section that was restored; and **the old server's login has ended, which the new
   one has seen at the provider.** Nobody's word stands in for that. Where it can't be seen, Ekklesia removes nothing
-  there, and the page says how a person does it at Google. Until it is gone, the inventory counts it, and an erasure
+  there, and the page says how a person does it at Google. The old book is closed by then, so the new one's book announces
+  the files and gives them up (§8). Until it is gone, the inventory counts it, and an erasure
   stays pending.
 
 **Each generation has a book, and only what the book says counts.** Two servers can have the same number, login and
@@ -324,17 +337,19 @@ something there, because both can look before either acts. The book decides:
   makes one file under it, never two. **So of all who want to write the next entry exactly one can,** wherever they run
   and whatever they know.
 - **Whoever has written reads the book to its end.** Its own entry has to be the last. If another one stands in its place,
-  or behind it, this server **stops there for good.** It leaves a mark in the folder, tells the owner, and from then on
-  adds nothing that counts and removes nothing.
-- **A mark stops every removal in the folder,** also for the server that may go on writing, until a person has said which
-  one is right. The other one gets a generation of its own.
-- **Every running server writes an entry at least once an hour,** also when nothing is new. So a copied one is noticed within
-  an hour, and a removal waits a day. **Nothing that either of them relies on goes meanwhile,** and neither can take
-  back alone what both had kept.
+  or behind it, this server **stops there for good:** it adds nothing that counts, and gives nothing up. It leaves a mark
+  in the folder and tells the owner. It goes on looking each hour, and **objects to everything that is announced,** until a
+  person has said which server is right. The other one gets a generation of its own.
+- **So a mark stops everything that isn't given up yet.** It doesn't stop a call for what was given up before it (§8).
+- **Every running server writes an entry at least once an hour,** also when nothing is new, and what will go is announced a
+  day ahead. So a copied server finds out in time, and objects. **What both had kept can't be given up by one alone.**
+- **Copied in the middle of writing,** both have the same entry in mind, and both find it as their own. It is the same to
+  the letter, so nothing differs yet. The next one does, and only one of them can write it. **Copied after the day,** both
+  have the same announcement in mind and give up the same files, once.
 - **A sender that has lost its state** writes that it begins again, and goes on. If there is another one, that one stops
   and leaves its mark.
-- **The limit, said plainly:** a copied server that has no internet for more than a day can't object. What it relied on can
-  then go by the rules of the other one, and lies in the trash for 30 days. When it is back, it stops, and its page
+- **The limit, said plainly:** a copied server that has no internet for more than a day can't object. What has become too old
+  by the rules of the other one can then go, but nothing that a hold had named. It lies in the trash for 30 days. When it is back, it stops, and its page
   says what isn't there any more (§6).
 - **All of this rests on Google making one file for one number,** also for two that ask at the same moment. Its
   documentation says so for a repeated upload. The plan's first step tries it. **If it doesn't hold, Ekklesia removes nothing
@@ -351,7 +366,7 @@ On the Backups card (0167 §13), in the line that is there already:
 | Up to date | "Google Drive, up to 2:25 PM". Files beside it, if some wait: "Files: 212 waiting" |
 | Behind | "Google Drive, up to 9:10 AM", and why: no internet, the backup storage is away, the drive is full, Google no longer accepts the login |
 | Something outside is missing or damaged | "Google Drive, up to Tuesday 11:40 PM. **What came after that isn't safe there.** Being sent again" |
-| Two servers with one folder | "Another copy of this server is writing to Google Drive." On the one that has stopped: "Nothing is sent from here until you choose." On both, *Which one is right?* |
+| Two servers with one folder | "Another copy of this server is writing to Google Drive." On the one that has stopped: "Nothing is sent from here until you choose." On both: "Nothing more is given up until you choose. What was given up before Tuesday 11:40 PM can still go." *Which one is right?* |
 | Something is missing on the backup storage | "14 files are missing on your backup storage. They are still at Google" |
 
 - **On the Overview** only when somebody has to do something: at once if the login ended, the drive is full, something is
@@ -409,7 +424,7 @@ off, and four starting points were made. Then the database was killed. All of it
 | The copy outside as it was at 83 moments, put together again and restored | 83 of 83 came back at least up to the time it claimed |
 | In 9 of them PostgreSQL was started and searched | Every one of the saves called outside was there, up to 20,902 at a time, and PostgreSQL's own check found everything whole |
 | The same, if the time is read *after* the amount instead of before | 7 of 83 claimed more than was there |
-| **Two copies of one server with one book,** copied with its memory at any step, in every order of their steps (a model): one needs a section, the other gives it up | 29,336 situations, none wrong. With only a look at the newest entry, without the day, without the marks, or if one's own entry counts although newer ones follow, a section goes that the other relies on |
+| **Two copies of one server with one book,** copied with its memory at any step, and a restore from elsewhere at any time, with a call for the trash that comes whenever it likes (a model) | 131,943 situations, none wrong. Something goes that another relies on if objecting and giving up don't share one number, without the day, if the one that stopped objects only once, or if a restore only reads |
 
 **Not tried:** anything at Google. All about it here is from its documentation (below), and the plan's first step tries
 it. Nor a storage that loses its power while the sender reads, for which §5 sends only confirmed bytes. Nor two
