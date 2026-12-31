@@ -13,6 +13,8 @@
 #   - the sealer role's, in audit.env only. Only the audit worker connects as it (ADR 0084 P4).
 #   - the backup role's, in backup.env only. It is read-only (ADR 0102 §6).
 # The role names derive from the database name (ADR 0084 D2); these lines assume POSTGRES_DB=ekklesia.
+# Modules' database users have passwords derived from one more secret, in module-database.env only
+# (ADR 0153 §2). The API, the operator commands, and provisioning read it.
 #
 # Every value is URL-safe (hexadecimal), so no password needs percent-encoding in a URL.
 
@@ -47,6 +49,9 @@ EKKLESIA_SEALER_DATABASE_URL=postgresql://ekklesia_sealer:$sealer_password@postg
 
 # backup.env (the read-only backup role, ADR 0102 §6)
 EKKLESIA_BACKUP_DATABASE_URL=postgresql://ekklesia_backup:$backup_password@postgres:5432/ekklesia
+
+# module-database.env (each installed module's own database user, ADR 0153 §2)
+EKKLESIA_MODULE_DATABASE_SECRET=$(hex 32)
 
 # migrations.env
 EKKLESIA_MIGRATION_DATABASE_URL=postgresql://ekklesia_owner:$owner_password@postgres:5432/ekklesia

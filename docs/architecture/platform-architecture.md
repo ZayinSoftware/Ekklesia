@@ -182,7 +182,8 @@ installed module's, enforced through the identical middleware Core's own routes 
 module mount its own framework-neutral HTTP routes in production, under
 `/api/v1/modules/<module-id>`, enforced and response-sanitized exactly like Core's own routes. Phase
 5C added typed module database access (`context.services.database`) for a module's lifecycle hooks
-and authorized HTTP handlers, over the platform's one existing PostgreSQL pool.
+and authorized HTTP handlers, first over the platform's one PostgreSQL pool, and since
+[ADR 0153](decisions/0153-a-database-user-for-each-module.md) as a database login of the module's own.
 See [ADR 0014](decisions/0014-module-permission-declarations-and-platform-registry.md),
 [ADR 0015](decisions/0015-static-module-http-routing-and-runtime-lifecycle.md),
 [ADR 0016](decisions/0016-module-database-access.md), and
@@ -777,7 +778,5 @@ Module Package v1, a deterministic `.tar.gz` with its SHA-256.
 - **What exists today.** The `any` and `linux-x64-glibc` targets. No other operating system or CPU
   target exists yet. A manifest-v8 ABI module carries no
   `transitional.databaseRuntime`; Drizzle may be bundled as its private implementation detail, and
-  Core validates plain schema metadata without comparing ORM versions. A version 8 module that
-  omits `database` remains on the temporary legacy facade and keeps ADR 0049's exact transitional
-  Drizzle agreement. The canonical template now demonstrates ABI v1. The legacy facade still
-  exists.
+  Core validates plain schema metadata without comparing ORM versions. A module that has
+  tables and omits `database` is refused (ADR 0153 §7). The canonical template demonstrates ABI v1.

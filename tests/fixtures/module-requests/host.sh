@@ -172,9 +172,12 @@ host_api() {
   local module
   [[ "$(cat -- "$WORK/api")" == running ]] || return 1
   for module in "$state_directory"/modules/*/; do
-    host_stores "$module" "started with"
-    [[ -e "$module/does-not-start" ]] || continue
-    ! grep -qxF "$(basename -- "$module")" "$WORK/turned-off" 2>/dev/null || continue
+    [[ -d "$module" ]] || continue
+    if host_signs_in "$(basename -- "$module")"; then
+      host_stores "$module" "started with"
+      [[ -e "$module/does-not-start" ]] || continue
+      ! grep -qxF "$(basename -- "$module")" "$WORK/turned-off" 2>/dev/null || continue
+    fi
     echo $(($(cat -- "$WORK/restarts") + 1)) >"$WORK/restarts"
     echo again >>"$WORK/starts"
     return 1
@@ -213,6 +216,14 @@ healthy() {
     [[ "$service" != api ]] || host_api || return 1
   done
 }
+# provision-database.sh, whose own subject is a real database (core/tests/module-logins.integration.ts):
+# a database login for each module in module storage, and none for any other. They are in $WORK/logins.
+provision_database() {
+  echo provision >>"$WORK/calls"
+  [[ ! -e "$WORK/provision-fails" ]] || return 1
+  ls "$state_directory/modules" | paste -sd' ' >"$WORK/logins"
+}
+host_signs_in() { [[ " $(cat -- "$WORK/logins") " == *" $1 "* ]]; }
 # module-tables.sh, whose own subject is a real database (core/tests/module-tables.integration.ts).
 owner_role_and_database() { printf 'owner database'; }
 module_tables() {
@@ -270,6 +281,10 @@ host_apply() {
     shift 2
   done
   [[ "$*" == --only-approved ]] || return 1
+  [[ "$(cat -- "$WORK/logins")" == "$(ls "$storage" | paste -sd' ')" ]] || {
+    echo "[MIGRATION_MODULE_ROLES_MISSING] The modules' logins are not those of the installed modules; nothing was applied."
+    return 1
+  }
   [[ "$(host_pending "$storage" | sort)" == "$(printf '%s\n' "${approved[@]}" | sed '/^$/d' | sort)" ]] || {
     echo "The approved migrations are not the pending ones; nothing was applied."
     return 1
@@ -280,7 +295,7 @@ host_apply() {
   while IFS= read -r migration; do
     [[ -z "$migration" ]] || echo "changed by ${migration%%@*}" >>"$WORK/tables/${migration%%:*}"
   done <"$WORK/applying"
-  # What the runtime role may reach afterwards: the tables of the modules that are installed.
+  # The modules whose tables their logins may reach afterwards: those that are installed.
   ls "$storage" | paste -sd' ' >"$WORK/rights"
 }
 host_doctor() {

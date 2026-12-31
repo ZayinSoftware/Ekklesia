@@ -58,6 +58,7 @@ export function manifestFor(
     ...(options.dependencies ? { dependencies: options.dependencies } : {}),
     capabilities: [],
     permissions: [],
+    ...(options.migrations === false && !options.schema ? {} : { database: { abi: 1 } }),
     entrypoints: {
       server: "./dist/server/index.js",
       ...(options.schema ? { schema: "./dist/schema/index.js" } : {}),
@@ -115,7 +116,8 @@ export async function createMigrationModule(
     ),
     writeFile(
       path.join(moduleDirectory, "dist/server/index.js"),
-      fixture.serverSource ?? `export default { id: ${JSON.stringify(id)}, version: "0.1.0" };`,
+      fixture.serverSource ??
+        `export default { id: ${JSON.stringify(id)}, version: "0.1.0", database: { abi: 1 } };`,
     ),
     ...(fixture.schemaSource === undefined
       ? []
