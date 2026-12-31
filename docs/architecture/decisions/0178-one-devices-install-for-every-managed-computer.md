@@ -45,11 +45,10 @@
   [0131](0131-two-step-sign-in-and-the-8-character-minimum.md) §6 (passkeys),
   [0143](0143-modules-are-installed-from-the-dashboard.md) and
   [0152](0152-the-platform-is-updated-from-the-dashboard.md) (the installer's side does the work),
-  [0139](0139-large-uploads-in-pieces.md) (files),
+  [0139](0139-large-uploads-in-pieces.md) (files), [0162](0162-governance-protects-the-church.md) (governance),
   [0141](0141-new-first-party-modules-are-trusted-before-their-first-release.md) (how a repository of ours comes to
-  be trusted), [0167](0167-changes-reach-the-backup-within-seconds.md). Three decisions that are not on `main` yet:
-  0162 (governance), 0163 (who may bring in code) and 0177 (what outlives the server). ROADMAP §5.6 and §7A, DESIGN
-  §11.7a and §12.5.
+  be trusted), [0167](0167-changes-reach-the-backup-within-seconds.md). Two decisions that are not on `main` yet:
+  0163 (who may bring in code) and 0177 (what outlives the server). ROADMAP §5.6 and §7A, DESIGN §11.7a and §12.5.
 
 ## Context
 
@@ -248,7 +247,8 @@ kit's code (0135 §7, with a label of its own). The second lies beside the repos
   computer starts a new repository that never had one. The kit's code is typed on a page that is published like the
   setup page (0135 §4) and doesn't come from the server. It opens the one password there and locks it for the new
   hardware. Turning this on needs a passkey. Turning it off needs the kit's code **and** a person with the
-  permission who says so with a fresh passkey. Once a church has keyholders, 0162 decides whether that is enough.
+  permission who says so with a fresh passkey. Keyholders aren't asked: it isn't one of the things that 0162 §2
+  lists, and it takes the kit's code, as a new kit does there.
 - **If the server and the node are both lost,** the kit and the backup storage bring everything back, the same two
   things that bring back Ekklesia. **The new server gets locks of its own only where the church has the ordinary
   way** (below). A kit made before this exists has its code typed once. If the kit is lost too, nobody can open
@@ -271,9 +271,9 @@ kit's code (0135 §7, with a label of its own). The second lies beside the repos
   backup storage, can open those older copies. Ekklesia can't see or delete such an image, and the page says so when
   a church makes the choice. The older copies end by the rule above, after four weeks, or after up to 12 months for
   a computer that was removed.
-- **A new kit** replaces the old one's locks. Who may make one is decided where kits are (0135 §8, and 0162). Where
-  the church needs the kit every time and has lost it, each running computer starts a new repository for the new
-  kit, and the older copies stay closed.
+- **A new kit** replaces the old one's locks. Who may make one is decided where kits are (0135 §8, and 0162 §2).
+  Where the church needs the kit every time and has lost it, each running computer starts a new repository for the
+  new kit, and the older copies stay closed.
 
 **What the keys cover, said plainly.**
 
@@ -287,8 +287,9 @@ kit's code (0135 §7, with a label of its own). The second lies beside the repos
   doesn't take away that person's power to change it. The Dashboard never claims otherwise.
 - **What has to be settled before phase 4 is released:** the key process must not believe Core's database alone
   about whose passkey may open a copy, because somebody who can write there could add their own. How it tells is
-  decided then, together with 0162's rules for changed sign-ins. Without that, this design doesn't keep out somebody
-  who took over the API.
+  decided then, on 0162 §3c: after somebody else changed a person's sign-in, what they can open about people rests,
+  and the right to restore a copy with it. Without that, this design doesn't keep out somebody who took over the
+  API.
 - Somebody with administrator rights on a computer can read that computer's apps and its own copies.
 
 ### 8. Updates, maintenance and restarting
@@ -473,7 +474,7 @@ container switched off. Only then can it be restored on another computer.
   container's update with its digest; the helper and its projects, as the computer reports them; restarts and
   maintenance.
 - 0163, once decided, may ask more of whoever brings in a program. Which process is §7's key process, and how it
-  relates to 0162's, is decided in the pull request that builds it.
+  relates to the one of 0162 §8, is decided in the pull request that builds it.
 
 ### 15. What this does not protect against
 

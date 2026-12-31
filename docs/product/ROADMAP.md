@@ -790,14 +790,16 @@ Security-sensitive platform actions must be audit logged, including authenticati
 
 *Product decision, 2026-11-26.* The church owns its information and infrastructure, not its pastor, administrator, IT operator, or whoever installed Ekklesia. Single-operator administration is supported; unilateral control over protected governance operations is not.
 
+*Approved, 2026-12-30* ([ADR 0162](../architecture/decisions/0162-governance-protects-the-church.md)): governance protects the church, and permissions let people serve it. Two keyholders agree to what changes who the church is, who controls it, or what protects it, and to destroying beyond a limit that grows with the church. Everyday work, people's contact details, rosters and ordinary permissions included, needs a permission and never a keyholder.
+
 - **Protected Accounts**, such as senior pastors, executive leadership, and board members. Protection is independent of roles and permissions and grants no authority or content access. No ordinary administrator can alone deactivate, delete, strip the protected authority of, or remove the protection of one, directly or indirectly. Protection is not immunity: retirement, resignation, dismissal, and succession remain possible, and a person may relinquish their own authority within safeguards.
 - **Two-person authorization:** 2-of-N independently designated keyholders (at least two; three or more recommended), two distinct people per protected operation, keyholder authority separate from administration. The protection system protects itself.
 - **Governance credentials:** device passkeys and FIDO2/WebAuthn security keys, mixed, manufacturer-independent, with no required purchase or external service. Approvals are fresh, bound to the exact operation, time-limited, replay-proof, independently audited, and verified again at execution.
 - **Administrative recovery** by two keyholders, never reaching protected content or keys; the host-level recovery of ADR 0077 remains for exceptional cases, never as an ordinary bypass.
 - **Secure administrative execution:** an isolated privileged boundary; the shared runtime gains no unrestricted authority over Account status, governance, recovery, or approvals. Ordinary authorized deactivation and reactivation eventually happen in Settings through it.
-- **Settings → Governance & Recovery**, concise by default, with notifications to governance participants.
+- **Settings → Keyholders**, concise by default, shows whether the church could put a loss right today (*Ready*, *Needs attention*, *Not ready*), with notifications to keyholders.
 
-These safeguards are in place before the transitional platform-owner model is retired. The sequence in the Stage 2 implementation plan (D7: the design and ADR in task 21a before administrative recovery, then tasks 26a–26c, and governance readiness in the cutover, 27a and 27b) is accepted for planning (2026-11-26). Its architecture is decided by task 21a's ADR, after independent review.
+These safeguards are in place before the transitional platform-owner model is retired. The sequence in the Stage 2 implementation plan (D7: the design and ADR in task 21a before administrative recovery, then tasks 26a–26c, and governance readiness in the cutover, 27a and 27b) is accepted for planning (2026-11-26). Its architecture is ADR 0162.
 
 ### Password security policy
 
