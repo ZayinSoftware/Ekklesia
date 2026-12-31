@@ -1,3 +1,4 @@
+import type { ModuleAccessKind } from "../database/module-roles.js";
 import type { SnapshotSession } from "./session.js";
 
 /**
@@ -14,8 +15,9 @@ import type { SnapshotSession } from "./session.js";
  * the state machine, fenced by the claimer's generation; one event per acknowledgement, always the
  * window's next; snapshots taken inside, never accepted; the deferred-state bounds under the
  * consumer's row lock; and an audit record with every skip, conversion, re-baseline, and operator
- * action. They do **not** authenticate the caller: any SQL running as the shared runtime role can call
- * them naming any consumer. An acknowledgement is therefore not evidence that a handler ran.
+ * action. The forms that take a consumer's id do **not** authenticate the caller: any SQL running as the
+ * runtime role can call them naming any consumer. A module's own login may only call the forms that take
+ * the module from the login (ADR 0153 §4). An acknowledgement is therefore not evidence that a handler ran.
  */
 
 export type EventDeliveryErrorCode =
@@ -383,3 +385,56 @@ export const eventDelivery = Object.freeze({
     return Number(row?.deleted ?? "0");
   },
 });
+
+/** The transitions that commit together with a module's own change, on that module's connection. */
+export interface ModuleTransactionDelivery {
+  /** Acknowledges an event the module's handler handled. */
+  acknowledge(
+    session: SnapshotSession,
+    consumer: number,
+    generation: string,
+    stream: string,
+    version: number,
+  ): Promise<void>;
+  replayAcknowledge: (typeof eventDelivery)["replayAcknowledge"];
+  reconcileFence: (typeof eventDelivery)["reconcileFence"];
+}
+
+/**
+ * Those transitions, for how modules reach the database (ADR 0153 §4). A module's login may call only
+ * the forms that refuse any consumer but its own. Where modules share one database role, they are the
+ * dispatcher's.
+ */
+export function moduleTransactionDelivery(access: ModuleAccessKind): ModuleTransactionDelivery {
+  if (access === "shared") {
+    return Object.freeze({
+      acknowledge: (session, consumer, generation, stream, version) =>
+        eventDelivery.acknowledge(session, consumer, generation, stream, version, true),
+      reconcileFence: eventDelivery.reconcileFence,
+      replayAcknowledge: eventDelivery.replayAcknowledge,
+    } satisfies ModuleTransactionDelivery);
+  }
+  return Object.freeze({
+    acknowledge: async (session, consumer, generation, stream, version) => {
+      await call(
+        session,
+        "SELECT public.ekklesia_core_module_event_acknowledge($1::integer, $2::bigint, $3::text, $4::bigint)",
+        [consumer, generation, stream, version],
+      );
+    },
+    reconcileFence: async (session, consumer, generation, attempt, stream, lock) => {
+      await call(
+        session,
+        "SELECT public.ekklesia_core_module_event_reconcile_fence($1::integer, $2::bigint, $3::integer, $4::text, $5::boolean)",
+        [consumer, generation, attempt, stream, lock],
+      );
+    },
+    replayAcknowledge: async (session, consumer, generation, stream, version) => {
+      await call(
+        session,
+        "SELECT public.ekklesia_core_module_event_replay_acknowledge($1::integer, $2::bigint, $3::text, $4::bigint)",
+        [consumer, generation, stream, version],
+      );
+    },
+  } satisfies ModuleTransactionDelivery);
+}

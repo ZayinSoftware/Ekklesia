@@ -182,7 +182,6 @@ describe.runIf(onTargetHost)("the linux-x64-glibc target, proven with sharp", ()
         expectedSha256: result.sha256,
         extractTo,
         platform: {
-          databaseRuntime: { "drizzle-orm": "0.45.2" },
           moduleSdkVersion: "0.2.0",
           platformVersion: "0.2.0",
         },

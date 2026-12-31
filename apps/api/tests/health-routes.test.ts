@@ -20,8 +20,7 @@ import type { EkklesiaIdentityRuntime } from "@ekklesia/core/identity";
 import {
   createModuleUiPublicationRegistry,
   EMPTY_MODULE_REALTIME_REGISTRY,
-  type LegacyModuleRuntimeServices,
-  type ModuleDatabase,
+  type ModuleServicesWithoutDatabase,
 } from "@ekklesia/core/modules";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createApiApp } from "../src/app.js";
@@ -66,8 +65,8 @@ function fakeStore(): AuthorizationStore {
   };
 }
 
-function fakeModuleServices(): LegacyModuleRuntimeServices {
-  return Object.freeze({ database: Object.freeze({}) as unknown as ModuleDatabase });
+function fakeModuleServices(): ModuleServicesWithoutDatabase {
+  return Object.freeze({});
 }
 
 function healthOptions(overrides: Partial<ApiHealthOptions> = {}) {

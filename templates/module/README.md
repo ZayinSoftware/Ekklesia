@@ -81,7 +81,8 @@ To create a module inside this repository:
    file's `moduleId` when renaming the template.
 8. Run `pnpm install`, `pnpm build`, `pnpm modules:validate`, `pnpm migrations:validate`, and
    `pnpm verify` from the repository
-   root. The declared production entrypoint is the compiled `dist/server/index.js`, not source
+   root. To run the module, give it its own database login with `pnpm database:provision`, then
+   `pnpm migrations:apply`. The declared production entrypoint is the compiled `dist/server/index.js`, not source
    TypeScript; the schema entrypoint is likewise compiled to `dist/schema/index.js`.
 
 That `modules/<module-id>` directory is where a module is **developed**. An installation never runs
@@ -110,7 +111,8 @@ or descriptor; `context.permissions` remains a presentation-only hint.
 Keep imports side-effect-free, register capabilities in `register`, acquire resources in `start`,
 and release them in `stop`. Construct Drizzle only through the module-side ABI adapter; never read
 `DATABASE_URL` or reach for a raw `pg` client. `context.services.database` is the only supported
-executor for this module's own tables, and it is never available during `register`.
+executor for this module's own tables, and it is never available during `register`. It is signed in to
+PostgreSQL as this module, which can reach no other module's tables and none of Core's.
 
 The migration directory uses the pinned stable Drizzle Kit `0.31.10` PostgreSQL journal and
 snapshot format. Migrations are forward-only and may modify only this module's objects. Offline

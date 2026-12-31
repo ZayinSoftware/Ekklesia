@@ -9,6 +9,8 @@
   - **02:46 UTC:** going back to an earlier moment comes with Stage 2.5b, 0.2.20 today.
 - Date: 2026-12-30
 - Tracking: #429 ("Back up now")
+- Amended by [0177](0177-a-withdrawal-outlives-the-server.md) §5 and §6 (2026-12-31), once it is built: §11, repeating what was taken back runs after every way
+  back, and the old server's own disk can show what was still waiting.
 - Amends (each keeps its text and has a cross-reference to this ADR):
   - [0102](0102-stage-2-5a-installation-and-operational-setup.md) §3: one more service and login that the
     installer looks after; §11: beside the nightly run there is a continuous copy, and **one directory is

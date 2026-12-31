@@ -110,6 +110,7 @@ export function createDoctorOptions(
       ...doctorModulesDirectory(host.modulesDirectory, metadata.repositoryRoot),
       platformVersion: metadata.platformVersion,
     },
+    moduleDatabaseSecret: host.moduleDatabaseSecret,
     moduleSecrets: host.moduleSecrets,
     runtimeRange: metadata.runtimeRange,
     runtimeVersion: metadata.runtimeVersion,

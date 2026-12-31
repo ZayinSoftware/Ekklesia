@@ -6,8 +6,8 @@ import {
   isModuleRelationshipGrantError,
   type PermissionId,
 } from "@ekklesia/contracts";
-import { type Client, Pool } from "pg";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import type { Client, Pool } from "pg";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { deactivateAccount } from "../src/account/index.js";
 import {
   appendSecurityAuditRecordWith,
@@ -25,7 +25,11 @@ import {
   PERMISSION_RECORD_LOCK_TIMEOUT_MS,
   suspendedAmong,
 } from "../src/authorization/suspension.js";
-import { sqlIdentifier } from "../src/database/index.js";
+import {
+  moduleLoginRoleMarker,
+  moduleLoginRoleName,
+  sqlIdentifier,
+} from "../src/database/index.js";
 import { createAccountStatusLookup } from "../src/events/account-status.js";
 import {
   createModuleDatabaseExecutor,
@@ -42,8 +46,8 @@ import {
   renameUser,
   rows,
 } from "./support/event-installation.js";
-import { createModuleLogin, type ModuleLogin } from "./support/module-login.js";
-import { adminUrlFor } from "./support/restricted-database.js";
+import { createMarkedLogin, type MarkedLogin } from "./support/module-login.js";
+import { adminUrlFor, moduleUrlFor } from "./support/restricted-database.js";
 
 /**
  * Core's part of a module's transaction, as database functions (ADR 0153 §4, migration 0030), on real
@@ -67,10 +71,11 @@ const WAIT = PERMISSION_RECORD_LOCK_TIMEOUT_MS;
 
 let install: EventInstallation;
 let admin: Client;
-let people: ModuleLogin;
-let other: ModuleLogin;
+/** The two modules' own logins, as provisioning makes them. */
+let people: { readonly role: string; readonly url: string };
+let other: typeof people;
 let peoplePool: Pool;
-const logins: ModuleLogin[] = [];
+const strangers: MarkedLogin[] = [];
 const clients: Client[] = [];
 
 async function open(url: string): Promise<Client> {
@@ -79,10 +84,11 @@ async function open(url: string): Promise<Client> {
   return client;
 }
 
-async function login(...args: Parameters<typeof createModuleLogin>): Promise<ModuleLogin> {
-  const created = await createModuleLogin(...args);
-  logins.push(created);
-  return created;
+/** A session of a role that may execute the functions, and is no module's login. */
+async function stranger(marker: string): Promise<Client> {
+  const created = await createMarkedLogin(install.url, marker);
+  strangers.push(created);
+  return open(created.url);
 }
 
 /** A permission's record, as the startup comparison and a review leave one. */
@@ -126,8 +132,10 @@ async function permission(
 }
 
 beforeAll(async () => {
-  install = await eventInstallation("module_functions");
-  admin = await open(adminUrlFor(install.url));
+  install = await eventInstallation("module_functions", "cluster-default", {
+    modules: ["people", "other"],
+  });
+  admin = await connect(adminUrlFor(install.url));
   for (const id of [ada, sam, lee]) await insertUser(install.runtime, id);
   await install.owner.query("CREATE TABLE people_membership (id text PRIMARY KEY)");
   await install.owner.query("CREATE TABLE other_thing (id text PRIMARY KEY)");
@@ -137,17 +145,29 @@ beforeAll(async () => {
     createAuthorizationDrizzleView(install.pool),
     new Set(["people.team"]),
   );
-  people = await login(install.url, "people", { tables: ["people_membership"] });
-  other = await login(install.url, "other", { tables: ["other_thing"] });
-  peoplePool = new Pool({ connectionString: people.url });
+  const loginOf = (moduleId: string) => ({
+    role: moduleLoginRoleName(install.name, moduleId),
+    url: moduleUrlFor(install.url, moduleId),
+  });
+  people = loginOf("people");
+  other = loginOf("other");
+  await install.owner.query(
+    `GRANT SELECT, INSERT, UPDATE, DELETE ON people_membership TO ${sqlIdentifier(people.role)};
+     GRANT SELECT, INSERT, UPDATE, DELETE ON other_thing TO ${sqlIdentifier(other.role)}`,
+  );
+  peoplePool = install.modulePool("people");
 }, 120_000);
 
+// A login has only so many sessions (ADR 0153 §3).
+afterEach(async () => {
+  for (const client of clients.splice(0)) await client.end().catch(() => undefined);
+});
+
 afterAll(async () => {
-  await peoplePool?.end();
-  for (const client of clients) await client.end().catch(() => undefined);
+  await admin?.end().catch(() => undefined);
   await install?.close();
   await dropEventInstallations();
-  for (const created of logins) await created.drop();
+  for (const created of strangers) await created.drop();
 }, 120_000);
 
 const grantsUnder = (sourceRef: string) =>
@@ -239,35 +259,19 @@ describe.sequential("a module's own login (ADR 0153 §4)", () => {
   });
 
   it("refuses every session that isn't a module's of this database, and the marker can't be changed", async () => {
-    const strangers = [
+    const sessions = [
       // The owner role and a superuser may execute anything of Core's, but neither is a module.
       install.owner,
       admin,
-      await open((await login(install.url, "people", { marker: "a person's own note" })).url),
-      await open(
-        (
-          await login(install.url, "people", {
-            marker: `ekklesia database role v1; purpose=runtime; database=${install.name}`,
-          })
-        ).url,
-      ),
-      await open(
-        (
-          await login(install.url, "people", {
-            marker: `ekklesia database role v1; purpose=module; module=people; database=another`,
-          })
-        ).url,
-      ),
+      await stranger("a person's own note"),
+      await stranger(`ekklesia database role v1; purpose=runtime; database=${install.name}`),
+      await stranger(moduleLoginRoleMarker("another", "people")),
       // A database name that tries to pass for the rest of a marker.
-      await open(
-        (
-          await login(install.url, "people", {
-            marker: `ekklesia database role v1; purpose=runtime; database=x; module=people; database=${install.name}`,
-          })
-        ).url,
+      await stranger(
+        `ekklesia database role v1; purpose=runtime; database=x; module=people; database=${install.name}`,
       ),
     ];
-    for (const [index, client] of strangers.entries()) {
+    for (const [index, client] of sessions.entries()) {
       for (const [text, values] of [
         [GRANT, [ada, READ, null, "stranger", WAIT]],
         [REVOKE, ["stranger", null, WAIT]],
@@ -337,7 +341,7 @@ describe.sequential("a module's own login (ADR 0153 §4)", () => {
         return row;
       };
       const own = await answer(direct, GRANT, values);
-      const named = await answer(install.runtime, GRANT_AS, ["people", ...values]);
+      const named = await answer(install.owner, GRANT_AS, ["people", ...values]);
       expect([wanted, scope, named?.outcome]).toEqual([wanted, scope, own?.outcome]);
       expect(own?.grant_id === null).toBe(own?.outcome !== "created");
       outcomes.push(own?.outcome as string);
@@ -417,11 +421,11 @@ describe.sequential("a module's own login (ADR 0153 §4)", () => {
   describe("reads a source reference and a scope exactly as Core's code does", () => {
     const grants = createModuleRelationshipGrants({
       moduleId: "people" as ModuleId,
-      writer: createRelationshipGrantWriter(),
+      writer: createRelationshipGrantWriter({ access: "logins" }),
     });
-    /** What a module gets through its code, on the role that modules share. */
+    /** What a module gets through its code. */
     const throughCode = (work: (tx: ModuleDatabaseQueryable) => Promise<string>) =>
-      createModuleDatabaseExecutor(install.pool, { moduleId: "people" as ModuleId })
+      createModuleDatabaseExecutor(peoplePool, { moduleId: "people" as ModuleId })
         .transaction(work)
         .catch((error: unknown) => {
           if (
@@ -563,12 +567,12 @@ describe.sequential("a module's own login (ADR 0153 §4)", () => {
           "given by its login": await throughFunction(direct, GRANT, own),
           "found by its code": await grantThroughCode(sourceRef, undefined),
           "taken back by its code": await revokeThroughCode(sourceRef),
-          "with the module's id": await throughFunction(install.runtime, GRANT_AS, [
+          "with the module's id": await throughFunction(install.owner, GRANT_AS, [
             "people",
             ...own,
           ]),
           "and taken back": await throughFunction(
-            install.runtime,
+            install.owner,
             "SELECT ekklesia_core_module_grant_revoke_as('people', $1, NULL, $2) AS revoked",
             [sourceRef, WAIT],
           ),
@@ -594,7 +598,7 @@ describe.sequential("a module's own login (ADR 0153 §4)", () => {
         expect({
           "its code": await grantThroughCode(refs[0], scope),
           "its login": await throughFunction(direct, GRANT, [ada, READ, scope, refs[1], WAIT]),
-          "the module's id": await throughFunction(install.runtime, GRANT_AS, [
+          "the module's id": await throughFunction(install.owner, GRANT_AS, [
             "people",
             ada,
             READ,
@@ -816,11 +820,16 @@ describe.sequential("a module's own login and account events (ADR 0085 §4, ADR 
       { accountId: "u_never", status: "absent" },
       { accountId: ada, status: "active" },
     ];
-    // On Core's own connection, from the tables; for a module on the shared role, from the function.
-    expect(await createAccountStatusLookup(install.runtime).status(asked)).toEqual(expected);
-    expect(
-      await createAccountStatusLookup(install.runtime, "people" as ModuleId).status(asked),
-    ).toEqual(expected);
+    // On Core's own connection, from the tables; for a module, from the function: on its login, or on
+    // the one role that does everything.
+    const moduleId = "people" as ModuleId;
+    for (const lookup of [
+      createAccountStatusLookup(install.runtime),
+      createAccountStatusLookup(peoplePool, { access: "logins", moduleId }),
+      createAccountStatusLookup(install.owner, { access: "shared", moduleId }),
+    ]) {
+      expect(await lookup.status(asked)).toEqual(expected);
+    }
     // On the module's login, in its transaction: what the transaction will commit against.
     const direct = await open(people.url);
     const STATUS =
@@ -862,7 +871,7 @@ describe.sequential("the functions decide and record as Core's own code does", (
       execute: async (query: Parameters<Parameters<typeof suspendedAmong>[0]["execute"]>[0]) => {
         const { PgDialect } = await import("drizzle-orm/pg-core");
         const { sql: text, params } = new PgDialect().sqlToQuery(query);
-        return install.runtime.query(text, params as unknown[]);
+        return install.owner.query(text, params as unknown[]);
       },
     };
     const seen = { created: 0, "permission-suspended": 0 };
@@ -877,9 +886,9 @@ describe.sequential("the functions decide and record as Core's own code does", (
         });
       }
       for (const id of ids.slice(0, 7)) {
-        await install.runtime.query("BEGIN");
+        await install.owner.query("BEGIN");
         const suspended = await suspendedAmong(session, [id]);
-        const [row] = await rows<{ outcome: keyof typeof seen }>(install.runtime, GRANT_AS, [
+        const [row] = await rows<{ outcome: keyof typeof seen }>(install.owner, GRANT_AS, [
           "graph",
           ada,
           id,
@@ -887,7 +896,7 @@ describe.sequential("the functions decide and record as Core's own code does", (
           "graph",
           WAIT,
         ]);
-        await install.runtime.query("ROLLBACK");
+        await install.owner.query("ROLLBACK");
         const outcome = suspended === undefined ? "created" : "permission-suspended";
         expect([round, id, row?.outcome]).toEqual([round, id, outcome]);
         seen[outcome] += 1;
@@ -898,7 +907,14 @@ describe.sequential("the functions decide and record as Core's own code does", (
   });
 
   it("writes the record that Core's writer would write, for both actions", async () => {
-    const writer = createRelationshipGrantWriter();
+    // The two ways a module reaches the functions: with its own login, and where one role does all.
+    const ways = [
+      {
+        session: await open(people.url),
+        writer: createRelationshipGrantWriter({ access: "logins" }),
+      },
+      { session: install.owner, writer: createRelationshipGrantWriter({ access: "shared" }) },
+    ];
     const long = `people.team:${"y".repeat(240)}`;
     const newest = async () =>
       (
@@ -910,18 +926,19 @@ describe.sequential("the functions decide and record as Core's own code does", (
             ORDER BY position DESC LIMIT 1`,
         )
       )[0];
-    for (const [scope, sourceRef] of [
-      [undefined, "record-1"],
-      ["people.team:youth", "record-2"],
-    ] as const) {
-      await install.runtime.query("BEGIN");
-      const { grantId } = await writer.grant(install.runtime, "people" as ModuleId, {
+    const changes = ways.flatMap((way, index) => [
+      { ...way, scope: undefined, sourceRef: `record-${index}` },
+      { ...way, scope: "people.team:youth", sourceRef: `record-${index}-scoped` },
+    ]);
+    for (const { scope, session, sourceRef, writer } of changes) {
+      await session.query("BEGIN");
+      const { grantId } = await writer.grant(session, "people" as ModuleId, {
         account: lee as EkklesiaUserId,
         permission: READ as PermissionId,
         ...(scope === undefined ? {} : { scope }),
         sourceRef,
       });
-      await install.runtime.query("COMMIT");
+      await session.query("COMMIT");
       const given = await newest();
       expect(given?.target_id).toBe(grantId);
       // An earlier release could keep a scope longer than a record holds; only its row has it (#253).
@@ -931,11 +948,11 @@ describe.sequential("the functions decide and record as Core's own code does", (
           long,
         ]);
       }
-      await install.runtime.query("BEGIN");
-      expect(await writer.revoke(install.runtime, "people" as ModuleId, { sourceRef })).toEqual({
+      await session.query("BEGIN");
+      expect(await writer.revoke(session, "people" as ModuleId, { sourceRef })).toEqual({
         revoked: 1,
       });
-      await install.runtime.query("COMMIT");
+      await session.query("COMMIT");
       const taken = await newest();
       expect(taken?.target_id).toBe(grantId);
 
@@ -956,8 +973,8 @@ describe.sequential("the functions decide and record as Core's own code does", (
         await admin.query("ROLLBACK");
       }
     }
-    // The change made by hand above is the only one that no record describes.
-    expect(await unattributed()).toBe(1);
+    // The changes made by hand above, one for each way, are the only ones that no record describes.
+    expect(await unattributed()).toBe(2);
   });
 
   it("keeps exactly the scope types of the installed modules, writing only a change, with the permission records", async () => {

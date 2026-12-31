@@ -7,7 +7,7 @@ import type { AccountStatusClient } from "./status.js";
  * Compromise recovery's two credential commands (ADR 0102 §15, slice S12): ending every session with
  * every outstanding verification and reset token, and invalidating every password credential. Only
  * the host operator's commands call these, connected as the owner role, as account status is changed
- * (ADR 0088 §3): the runtime role, which every module shares, may change neither.
+ * (ADR 0088 §3): the runtime role, which the API runs as, may change neither.
  *
  * Each is one `READ COMMITTED` transaction that first takes every Account's user row `FOR UPDATE`, in
  * identifier order. The session table's refusal trigger takes `FOR KEY SHARE` on the same row before a

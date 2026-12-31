@@ -13,6 +13,12 @@ on:
   schedule:
     - cron: "23 8 * * *"
   workflow_dispatch:
+    inputs:
+      run:
+        description: One of the runs alone, or all of them
+        type: choice
+        options: [all, replace, move, upgrade, back]
+        default: all
   pull_request:
     paths:
       - .github/workflows/setup-servers.yml
@@ -32,6 +38,7 @@ concurrency:
 jobs:
   release:
     name: the newest release
+    if: github.event_name != 'workflow_dispatch' || inputs.run == 'all'
     runs-on: ubuntu-24.04
     timeout-minutes: 75
     permissions:
@@ -51,10 +58,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        run:
-          - replace
-          - move
-          - upgrade
+        run: ${{ fromJSON(github.event_name == 'workflow_dispatch' && inputs.run != 'all' && format('["{0}"]', inputs.run) || '["replace", "move", "upgrade", "back"]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     permissions:

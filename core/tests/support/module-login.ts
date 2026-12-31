@@ -1,55 +1,24 @@
 import { randomBytes } from "node:crypto";
 import { Client } from "pg";
-import {
-  CORE_FUNCTION_MANIFEST,
-  DATABASE_ROLE_MARKER_PREFIX,
-  sqlIdentifier,
-  sqlLiteral,
-} from "../../src/database/index.js";
+import { CORE_FUNCTION_MANIFEST, sqlIdentifier, sqlLiteral } from "../../src/database/index.js";
 import { adminUrlFor, databaseUrl, restrictedDatabaseFor } from "./restricted-database.js";
 
 /**
- * A module's own database login, as ADR 0153 §1 describes it, for tests of the functions that modules'
- * logins will call. Provisioning doesn't make these yet, so this does, by hand: it may use the module's
- * own tables and the functions below, and nothing else.
+ * A database login with every right a module's own login has on Core's functions (ADR 0153 §4) but a
+ * marker of the test's choosing: provisioning never makes one like it. A real module's login comes from
+ * provisioning (`moduleUrlFor`).
  */
 
-/** The functions of ADR 0153 §4 that are for a module's own login. */
-export const MODULE_LOGIN_FUNCTIONS: readonly string[] = Object.freeze(
-  Object.entries(CORE_FUNCTION_MANIFEST)
-    .filter(
-      ([signature, entry]) =>
-        signature.startsWith("ekklesia_core_module_") &&
-        entry.securityDefiner &&
-        !entry.runtimeExecute,
-    )
-    .map(([signature]) => signature),
-);
-
-export interface ModuleLogin {
-  readonly role: string;
+export interface MarkedLogin {
   readonly url: string;
   /** Drops the login. The database must be gone first. */
   drop(): Promise<void>;
 }
 
-export async function createModuleLogin(
-  runtimeUrl: string,
-  moduleId: string,
-  options: {
-    /** The module's own tables. */
-    readonly tables?: readonly string[];
-    /** Another marker than the one that names this module and this database. */
-    readonly marker?: string;
-  } = {},
-): Promise<ModuleLogin> {
+export async function createMarkedLogin(runtimeUrl: string, marker: string): Promise<MarkedLogin> {
   const { name } = restrictedDatabaseFor(runtimeUrl);
-  const suffix = randomBytes(4).toString("hex");
-  const role = `ekk_module_${moduleId}_${suffix}`;
+  const role = `ekk_marked_${randomBytes(6).toString("hex")}`;
   const password = `test-${randomBytes(18).toString("base64url")}`;
-  const marker =
-    options.marker ??
-    `${DATABASE_ROLE_MARKER_PREFIX}purpose=module; module=${moduleId}; database=${name}`;
   const login = sqlIdentifier(role);
   const admin = new Client({ connectionString: adminUrlFor(runtimeUrl) });
   await admin.connect();
@@ -60,13 +29,9 @@ export async function createModuleLogin(
         `COMMENT ON ROLE ${login} IS ${sqlLiteral(marker)}`,
         `GRANT CONNECT ON DATABASE ${sqlIdentifier(name)} TO ${login}`,
         `GRANT USAGE ON SCHEMA public TO ${login}`,
-        ...MODULE_LOGIN_FUNCTIONS.map(
-          (signature) => `GRANT EXECUTE ON FUNCTION ${signature} TO ${login}`,
-        ),
-        ...(options.tables ?? []).map(
-          (table) =>
-            `GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE ${sqlIdentifier(table)} TO ${login}`,
-        ),
+        ...Object.entries(CORE_FUNCTION_MANIFEST)
+          .filter(([, entry]) => entry.moduleExecute)
+          .map(([signature]) => `GRANT EXECUTE ON FUNCTION ${signature} TO ${login}`),
       ].join(";\n"),
     );
   } finally {
@@ -82,7 +47,6 @@ export async function createModuleLogin(
         await cluster.end();
       }
     },
-    role,
     url: databaseUrl(name, { password, user: role }),
   });
 }

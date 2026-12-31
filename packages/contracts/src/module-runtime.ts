@@ -1,6 +1,6 @@
 import type { CapabilityId, ModuleId } from "./identifiers.js";
-import type { ModuleAccountEventRegistrar, ModuleAccountStatusLookup } from "./module-account.js";
 import { moduleIdSchema } from "./identifiers.js";
+import type { ModuleAccountEventRegistrar, ModuleAccountStatusLookup } from "./module-account.js";
 import type { ModuleConfiguration } from "./module-configuration.js";
 import type { ModuleRuntimeServices } from "./module-database.js";
 import type { ModuleDatabaseExecutor } from "./module-database-abi.js";
@@ -58,7 +58,7 @@ export interface ModuleRegistrationContext<Database = ModuleDatabaseExecutor> {
    * Present during `register` deliberately, and without reopening the rule that registration stays
    * declarative and I/O-free: this is an already-resolved frozen snapshot held in memory, not a
    * database-backed getter, so reading it performs no query and cannot fail. That is exactly why
-   * `services` — which *is* a live database facade — remains absent from this context.
+   * `services` — which holds a live database — remains absent from this context.
    */
   readonly config: ModuleConfiguration;
 }
@@ -129,8 +129,8 @@ interface ModuleRuntimeDefinitionBase<Database> {
   readonly version: string;
 }
 
-/** A module on the legacy database facade (ADR 0016), until its deprecation window ends (ADR 0050).
- * The facade's type is Core's own, so here its database is opaque: Core specializes `Database`. */
+/** A module that declares no database. It has no tables, and gets nothing to reach any with. The name is
+ * from when such a module could share Core's connection (ADR 0016), which ended with ADR 0153 §7. */
 export interface LegacyModuleRuntimeDefinition<Database = unknown>
   extends ModuleRuntimeDefinitionBase<Database> {
   readonly database?: never;

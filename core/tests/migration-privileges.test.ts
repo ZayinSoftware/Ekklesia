@@ -18,6 +18,7 @@ import type { ModuleMigrationAggregate } from "../src/modules/migration-discover
  */
 
 const plan: MigrationPrivilegePlan = Object.freeze({
+  databaseName: "ekklesia",
   modulePrefixes: Object.freeze(["signage_"]),
   ownerRole: "ekklesia_owner",
   runtimeRole: "ekklesia_runtime",

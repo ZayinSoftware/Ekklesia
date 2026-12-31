@@ -135,6 +135,7 @@ describe("migration 0024's creation rule (ADR 0100 §3)", () => {
       "ekklesia_core_user.ekklesia_core_user_identifier_creation_rule",
     );
     expect(CORE_FUNCTION_MANIFEST["ekklesia_core_account_identifier_creation_rule()"]).toEqual({
+      moduleExecute: false,
       runtimeExecute: false,
       sealerExecute: false,
       securityDefiner: false,

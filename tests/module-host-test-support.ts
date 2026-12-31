@@ -189,6 +189,13 @@ export class ModuleHost {
     await host.write("etc/modules", record);
     await host.write("applied", applied);
     await host.write(
+      "logins",
+      `${installed
+        .map(({ id }) => id)
+        .sort()
+        .join(" ")}\n`,
+    );
+    await host.write(
       "state/installation.json",
       '{\n  "steps": [\n    { "name": "modules", "state": "done", "inputs": "sha256:before" },\n    { "name": "services", "state": "done", "inputs": "sha256:none" }\n  ]\n}\n',
     );
@@ -337,8 +344,10 @@ export class ModuleHost {
     );
   }
 
-  /** Nothing of a change is left: no journal, nothing it held, the API running and its door open. */
+  /** Nothing of a change is left: no journal, nothing it held, the API running and its door open, and a
+   * database login for each installed module and no other. */
   async settled(): Promise<void> {
+    expect(await this.read("logins")).toBe(`${(await this.installed()).join(" ")}\n`);
     expect(await this.read(JOURNAL)).toBeUndefined();
     expect(await this.installation.exists(`${REQUESTS}/told/closed`)).toBe(false);
     expect(await this.installation.exists("state/module-change")).toBe(false);

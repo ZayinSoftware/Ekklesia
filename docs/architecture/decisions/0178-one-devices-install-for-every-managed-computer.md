@@ -36,6 +36,8 @@
   [0115](0115-release-job-credentials-promotion-record-and-verifier-pin.md) to one more repository, and changes
   nothing in them. Adds two things to the list of what [0167](0167-changes-reach-the-backup-within-seconds.md) §11
   repeats after a restore: ended enrollments of computers (§5) and *the kit every time* (§7).
+  [0177](0177-a-withdrawal-outlives-the-server.md) §1 has both kinds: a device whose pairing ended, and a limit that
+  a church made stricter.
 - Leaves unchanged: [0043](0043-display-offline-code-fallback.md) (displays never act on a cached permission),
   [0049](0049-module-package-v1.md) and [0053](0053-standalone-module-development-packages.md) (how modules are
   packed and own their data), what Ekklesia Lite is (0036), and the maintainer's answers on Core #48.
@@ -47,8 +49,10 @@
   [0152](0152-the-platform-is-updated-from-the-dashboard.md) (the installer's side does the work),
   [0139](0139-large-uploads-in-pieces.md) (files), [0162](0162-governance-protects-the-church.md) (governance),
   [0141](0141-new-first-party-modules-are-trusted-before-their-first-release.md) (how a repository of ours comes to
-  be trusted), [0167](0167-changes-reach-the-backup-within-seconds.md). Two decisions that are not on `main` yet:
-  0163 (who may bring in code) and 0177 (what outlives the server). ROADMAP §5.6 and §7A, DESIGN §11.7a and §12.5.
+  be trusted), [0157](0157-a-person-asks-once-and-every-module-answers.md) (people's requests),
+  [0167](0167-changes-reach-the-backup-within-seconds.md) and [0177](0177-a-withdrawal-outlives-the-server.md) (what
+  outlives the server). One decision isn't on `main` yet: 0163 (who may bring in code). ROADMAP §5.6 and §7A, DESIGN
+  §11.7a and §12.5.
 
 ## Context
 
@@ -160,8 +164,8 @@ One line is run on the computer. **HTTPS alone never replaces the verification o
 - **The order:**
   1. If the old computer can be reached, it stops its programs, lets go of its equipment and confirms.
   2. **Core ends the old enrollment, and refuses its key from that moment,** whatever else can be reached.
-  3. **The end is written outside the server and read back:** in 0167's copy, and in the places of ADR 0177 once
-     they are there. The node confirms that it knows.
+  3. **The end is written outside the server and read back:** in 0167's copy, and in the places of 0177 §2 once they
+     are there. The node confirms that it knows.
   4. Only then does the new hardware count. Until then it prepares what it can, and gets no command, no shared
      equipment and no copy. If the backup storage or the node can't be reached, the page says which one it waits
      for. Nobody can skip this. A church without a backup storage has no evidence outside. There only the node is
@@ -569,7 +573,9 @@ and replacing a computer, Classroom's move, and everything in §10.
   whoever administers the server (§7).
 - **Where the entry is made:** every opening of a copy is in the security audit, with who, which and where to.
 - **When it ends:** after four weeks by itself, and at the latest 12 months after the computer was removed. The
-  storage's own snapshots can keep it longer.
+  storage's own snapshots can keep it longer. **What a person asks for under 0157 doesn't reach an app by others or
+  its copies,** because Ekklesia doesn't know what is in them. The church does that in the app, and the older copies
+  end by the same rule.
 
 ## Consequences
 

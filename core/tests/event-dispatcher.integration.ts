@@ -33,7 +33,7 @@ import {
 } from "./support/event-installation.js";
 
 /**
- * The event dispatcher against real PostgreSQL, as the runtime role (ADR 0075 slice 3's concurrency
+ * The event dispatcher against real PostgreSQL, as the runtime role and each module's own login (ADR 0075 slice 3's concurrency
  * tests, as amended by ADR 0085; plan task 11). Each test controls commit order explicitly with
  * connections it steps itself, never with timing, and drives the dispatcher one pass at a time with
  * an injected clock. A small in-process "probe" module records every delivery in its own table, in
@@ -74,8 +74,8 @@ async function createProbeTables(install: EventInstallation): Promise<void> {
       module_id text NOT NULL, event_id uuid NOT NULL, stream text NOT NULL,
       version bigint NOT NULL, type text NOT NULL, PRIMARY KEY (module_id, event_id));
     CREATE TABLE IF NOT EXISTS probe_member (
-      module_id text NOT NULL, account_id text NOT NULL, PRIMARY KEY (module_id, account_id));
-    GRANT SELECT, INSERT, UPDATE, DELETE ON probe_seen, probe_member TO "${install.runtimeRole}";`);
+      module_id text NOT NULL, account_id text NOT NULL, PRIMARY KEY (module_id, account_id));`);
+  await install.grantToModules(["probe_seen", "probe_member"]);
 }
 
 function probe(moduleId: string, types: readonly AccountEventType[] = ALL_TYPES): Probe {
@@ -135,13 +135,14 @@ function run(
     executorFor: (moduleId) => {
       let executor = executors.get(moduleId);
       if (executor === undefined) {
-        executor = createModuleDatabaseExecutor(install.pool, {
+        executor = createModuleDatabaseExecutor(install.modulePool(moduleId), {
           moduleId: moduleId as AccountEventSubscription["moduleId"],
         });
         executors.set(moduleId, executor);
       }
       return executor;
     },
+    moduleAccess: "logins",
     clock: () => state.now,
     intervalMs: 3_600_000,
     maintenanceIntervalMs: 3_600_000,
@@ -221,7 +222,9 @@ async function deferred(client: Client, moduleId: string) {
 describe("delivery, reconciliation, and independent consumers (ADR 0075 §3)", () => {
   let install: EventInstallation;
   beforeAll(async () => {
-    install = await eventInstallation("dispatch");
+    install = await eventInstallation("dispatch", "cluster-default", {
+      modules: ["alpha", "steady", "broken", "deletions", "status", "inspect"],
+    });
     await createProbeTables(install);
   }, 120_000);
   afterAll(async () => install?.close());
@@ -232,20 +235,20 @@ describe("delivery, reconciliation, and independent consumers (ADR 0075 §3)", (
     const dispatching = run(install, [alpha]);
     await dispatching.drain();
     expect(alpha.reconciliations).toEqual([{ kind: "all" }]);
-    expect(await seen(install.runtime, "alpha")).toEqual([]);
+    expect(await seen(install.owner, "alpha")).toEqual([]);
 
     await insertUser(install.runtime, "after-1");
     await renameUser(install.runtime, "after-1", "Renamed");
     await deleteUser(install.runtime, "after-1");
     await dispatching.drain();
-    expect(await seen(install.runtime, "alpha")).toEqual([
+    expect(await seen(install.owner, "alpha")).toEqual([
       { stream: "account:after-1", version: 1, type: "core.account.created" },
       { stream: "account:after-1", version: 2, type: "core.account.identity-changed" },
       { stream: "account:after-1", version: 3, type: "core.account.deleted" },
     ]);
     // A further pass delivers nothing again.
     await dispatching.drain();
-    expect(await seen(install.runtime, "alpha")).toHaveLength(3);
+    expect(await seen(install.owner, "alpha")).toHaveLength(3);
     await dispatching.stop();
   });
 
@@ -261,9 +264,9 @@ describe("delivery, reconciliation, and independent consumers (ADR 0075 §3)", (
       await insertUser(install.runtime, id);
     }
     await dispatching.drain();
-    expect(keys(await seen(install.runtime, "steady"))).toEqual(["ind-a:1", "ind-b:1", "ind-c:1"]);
+    expect(keys(await seen(install.owner, "steady"))).toEqual(["ind-a:1", "ind-b:1", "ind-c:1"]);
     // The failing consumer's handler effects rolled back: it recorded nothing, and owes three streams.
-    expect(await seen(install.runtime, "broken")).toEqual([]);
+    expect(await seen(install.owner, "broken")).toEqual([]);
     expect((await deferred(install.runtime, "broken")).map((row) => row.stream)).toEqual([
       "account:ind-a",
       "account:ind-b",
@@ -279,7 +282,7 @@ describe("delivery, reconciliation, and independent consumers (ADR 0075 §3)", (
     await insertUser(install.runtime, "types-a");
     await deleteUser(install.runtime, "types-a");
     await dispatching.drain();
-    expect(await seen(install.runtime, "deletions")).toEqual([
+    expect(await seen(install.owner, "deletions")).toEqual([
       { stream: "account:types-a", version: 2, type: "core.account.deleted" },
     ]);
     await dispatching.stop();
@@ -305,7 +308,7 @@ describe("delivery, reconciliation, and independent consumers (ADR 0075 §3)", (
     await dispatching.drain();
     await reactivateAccount(install.owner, { accountId: "status-a", actor: operator });
     await dispatching.drain();
-    expect(await seen(install.runtime, "status")).toEqual([
+    expect(await seen(install.owner, "status")).toEqual([
       { stream: "account:status-a", version: 1, type: "core.account.created" },
       { stream: "account:status-a", version: 2, type: "core.account.deactivated" },
       { stream: "account:status-a", version: 3, type: "core.account.reactivated" },
@@ -357,7 +360,7 @@ describe("ordering across out-of-order commits (ADR 0075 slice 3)", () => {
   let ordered: Probe;
   let dispatching: Running;
   beforeAll(async () => {
-    install = await eventInstallation("order");
+    install = await eventInstallation("order", "cluster-default", { modules: ["ordered"] });
     await createProbeTables(install);
     ordered = probe("ordered");
     dispatching = run(install, [ordered]);
@@ -458,7 +461,9 @@ describe("ordering across out-of-order commits (ADR 0075 slice 3)", () => {
 describe("failures, deferral, replay, and the consumer-wide pause (ADR 0075 §3; ADR 0085 §5)", () => {
   let install: EventInstallation;
   beforeAll(async () => {
-    install = await eventInstallation("defer");
+    install = await eventInstallation("defer", "cluster-default", {
+      modules: ["example", "flaky", "slow"],
+    });
     await createProbeTables(install);
   }, 120_000);
   afterAll(async () => install?.close());
@@ -483,7 +488,7 @@ describe("failures, deferral, replay, and the consumer-wide pause (ADR 0075 §3;
     expect(await deferred(install.runtime, "example")).toEqual([
       { stream: "account:a", from_version: "2", through_version: "3", state: "retrying" },
     ]);
-    expect(keys(await seen(install.runtime, "example"))).toEqual(["a:1", "b:1", "b:2"]);
+    expect(keys(await seen(install.owner, "example"))).toEqual(["a:1", "b:1", "b:2"]);
 
     // Not before the retry is due; then in version order, and the row is gone.
     failA = false;
@@ -492,17 +497,11 @@ describe("failures, deferral, replay, and the consumer-wide pause (ADR 0075 §3;
     dispatching.now = new Date(dispatching.now.getTime() + 60_000);
     await dispatching.drain();
     expect(await deferred(install.runtime, "example")).toEqual([]);
-    expect(keys(await seen(install.runtime, "example"))).toEqual([
-      "a:1",
-      "a:2",
-      "a:3",
-      "b:1",
-      "b:2",
-    ]);
+    expect(keys(await seen(install.owner, "example"))).toEqual(["a:1", "a:2", "a:3", "b:1", "b:2"]);
     // A's later events flow normally again.
     await renameUser(install.runtime, "a", "A v4");
     await dispatching.drain();
-    expect(keys(await seen(install.runtime, "example"))).toContain("a:4");
+    expect(keys(await seen(install.owner, "example"))).toContain("a:4");
     await dispatching.stop();
   });
 
@@ -532,7 +531,7 @@ describe("failures, deferral, replay, and the consumer-wide pause (ADR 0075 §3;
     await dispatching.drain();
     expect(await consumer(install.runtime, "flaky")).toMatchObject({ state: "delivering" });
     expect(await deferred(install.runtime, "flaky")).toEqual([]);
-    expect(keys(await seen(install.runtime, "flaky"))).toEqual(
+    expect(keys(await seen(install.owner, "flaky"))).toEqual(
       Array.from({ length: 7 }, (_, index) => `flaky-${index + 1}:1`),
     );
     await dispatching.stop();
@@ -550,7 +549,7 @@ describe("failures, deferral, replay, and the consumer-wide pause (ADR 0075 §3;
     };
     await insertUser(install.runtime, "slow-a");
     await dispatching.drain();
-    expect(await seen(install.runtime, "slow")).toEqual([]);
+    expect(await seen(install.owner, "slow")).toEqual([]);
     const [row] = await rows<{ last_error_code: string }>(
       install.runtime,
       `SELECT s.last_error_code FROM ekklesia_core_event_deferred_stream AS s
@@ -560,7 +559,7 @@ describe("failures, deferral, replay, and the consumer-wide pause (ADR 0075 §3;
     hang = false;
     dispatching.now = new Date(dispatching.now.getTime() + 60_000);
     await dispatching.drain();
-    expect(keys(await seen(install.runtime, "slow"))).toEqual(["slow-a:1"]);
+    expect(keys(await seen(install.owner, "slow"))).toEqual(["slow-a:1"]);
     await dispatching.stop();
   });
 });
@@ -568,7 +567,20 @@ describe("failures, deferral, replay, and the consumer-wide pause (ADR 0075 §3;
 describe("crashes, restarts, and two dispatchers (ADR 0075 slice 3)", () => {
   let install: EventInstallation;
   beforeAll(async () => {
-    install = await eventInstallation("crash");
+    install = await eventInstallation("crash", "cluster-default", {
+      modules: [
+        "resume",
+        "fragile",
+        "shared",
+        "cap-0",
+        "cap-1",
+        "cap-2",
+        "cap-3",
+        "cap-4",
+        "cap-5",
+        "quiet",
+      ],
+    });
     await createProbeTables(install);
   }, 120_000);
   afterAll(async () => install?.close());
@@ -583,13 +595,13 @@ describe("crashes, restarts, and two dispatchers (ADR 0075 slice 3)", () => {
     // One event per turn: the first process handles one, then "crashes" (stops, its claim gone).
     await before.dispatcher.passNow();
     await before.stop();
-    expect(keys(await seen(install.runtime, "resume"))).toEqual(["mid-a:1"]);
+    expect(keys(await seen(install.owner, "resume"))).toEqual(["mid-a:1"]);
 
     const second = probe("resume");
     const after = run(install, [second]);
     await after.drain();
     // Each exactly once: the committed one is not repeated, and the rest arrive in order.
-    expect(keys(await seen(install.runtime, "resume"))).toEqual(["mid-a:1", "mid-b:1", "mid-c:1"]);
+    expect(keys(await seen(install.owner, "resume"))).toEqual(["mid-a:1", "mid-b:1", "mid-c:1"]);
     await after.stop();
   });
 
@@ -607,11 +619,11 @@ describe("crashes, restarts, and two dispatchers (ADR 0075 slice 3)", () => {
     };
     await insertUser(install.runtime, "fragile-a");
     await dispatching.drain();
-    expect(await seen(install.runtime, "fragile")).toEqual([]);
+    expect(await seen(install.owner, "fragile")).toEqual([]);
     crash = false;
     dispatching.now = new Date(dispatching.now.getTime() + 60_000);
     await dispatching.drain();
-    expect(keys(await seen(install.runtime, "fragile"))).toEqual(["fragile-a:1"]);
+    expect(keys(await seen(install.owner, "fragile"))).toEqual(["fragile-a:1"]);
     await dispatching.stop();
   });
 
@@ -649,7 +661,7 @@ describe("crashes, restarts, and two dispatchers (ADR 0075 slice 3)", () => {
     release();
     await firstPass;
     // Delivered exactly once, by the second dispatcher; the first's effects rolled back.
-    expect(keys(await seen(install.runtime, "shared"))).toEqual(["both-a:1"]);
+    expect(keys(await seen(install.owner, "shared"))).toEqual(["both-a:1"]);
     await one.stop();
     await two.stop();
   });
@@ -691,7 +703,7 @@ describe("crashes, restarts, and two dispatchers (ADR 0075 slice 3)", () => {
     await pass;
     await dispatching.drain();
     for (let index = 0; index < 6; index += 1) {
-      expect(keys(await seen(install.runtime, `cap-${index}`))).toContain("cap-a:1");
+      expect(keys(await seen(install.owner, `cap-${index}`))).toContain("cap-a:1");
     }
     expect(await claimsHeld()).toBe(0);
     await dispatching.stop();
@@ -725,7 +737,9 @@ describe("crashes, restarts, and two dispatchers (ADR 0075 slice 3)", () => {
 describe("expiry, restore, and re-baseline through the dispatcher (ADR 0075 §3)", () => {
   let install: EventInstallation;
   beforeAll(async () => {
-    install = await eventInstallation("expiry");
+    install = await eventInstallation("expiry", "cluster-default", {
+      modules: ["lagging", "restored"],
+    });
     await createProbeTables(install);
   }, 120_000);
   afterAll(async () => install?.close());
@@ -754,7 +768,7 @@ describe("expiry, restore, and re-baseline through the dispatcher (ADR 0075 §3)
     expect(lagging.reconciliations).toEqual([{ kind: "all" }]);
     // The pruned event was never delivered: reconciliation covers it. The one committed while the
     // reconciler ran arrives afterwards.
-    expect(keys(await seen(install.runtime, "lagging"))).toEqual(["exp-during:1"]);
+    expect(keys(await seen(install.owner, "lagging"))).toEqual(["exp-during:1"]);
     await dispatching.stop();
   });
 
@@ -774,7 +788,7 @@ describe("expiry, restore, and re-baseline through the dispatcher (ADR 0075 §3)
     await insertUser(install.runtime, "post-restore");
     await dispatching.drain();
     // No restored event is delivered; the post-restore one is.
-    expect(keys(await seen(install.runtime, "restored"))).toEqual(["post-restore:1"]);
+    expect(keys(await seen(install.owner, "restored"))).toEqual(["post-restore:1"]);
     const [record] = await auditRecords(install.runtime, ["events.rebaseline"]);
     expect(record).toMatchObject({
       actor_kind: "system",
@@ -787,7 +801,7 @@ describe("expiry, restore, and re-baseline through the dispatcher (ADR 0075 §3)
 describe("handlers act on current status, not on the event (ADR 0085 §6)", () => {
   let install: EventInstallation;
   beforeAll(async () => {
-    install = await eventInstallation("status");
+    install = await eventInstallation("status", "cluster-default", { modules: ["careful"] });
     await createProbeTables(install);
   }, 120_000);
   afterAll(async () => install?.close());
@@ -817,7 +831,7 @@ describe("handlers act on current status, not on the event (ADR 0085 §6)", () =
   async function members(moduleId: string): Promise<string[]> {
     return (
       await rows<{ account_id: string }>(
-        install.runtime,
+        install.owner,
         "SELECT account_id FROM probe_member WHERE module_id = $1 ORDER BY account_id",
         [moduleId],
       )
@@ -843,7 +857,9 @@ describe("handlers act on current status, not on the event (ADR 0085 §6)", () =
 describe("missing and corrupted delivery state fail closed (ADR 0075 §3; plan task 11)", () => {
   let install: EventInstallation;
   beforeAll(async () => {
-    install = await eventInstallation("corrupt");
+    install = await eventInstallation("corrupt", "cluster-default", {
+      modules: ["strict", "waiting", "damaged", "healthy"],
+    });
     await createProbeTables(install);
   }, 120_000);
   afterAll(async () => install?.close());
@@ -896,7 +912,7 @@ describe("missing and corrupted delivery state fail closed (ADR 0075 §3; plan t
     );
     await insertUser(install.runtime, "missing-a");
     await dispatching.drain();
-    expect(keys(await seen(install.runtime, "waiting"))).toEqual(["missing-a:1"]);
+    expect(keys(await seen(install.owner, "waiting"))).toEqual(["missing-a:1"]);
     await dispatching.stop();
   });
 
@@ -911,8 +927,8 @@ describe("missing and corrupted delivery state fail closed (ADR 0075 §3; plan t
     );
     await insertUser(install.runtime, "damage-a");
     await dispatching.drain();
-    expect(keys(await seen(install.runtime, "healthy"))).toContain("damage-a:1");
-    expect(await seen(install.runtime, "damaged")).toEqual([]);
+    expect(keys(await seen(install.owner, "healthy"))).toContain("damage-a:1");
+    expect(await seen(install.owner, "damaged")).toEqual([]);
     expect(
       dispatching.lines.some((line) => line.includes("damaged/account-events: delivery failed")),
     ).toBe(true);
@@ -923,7 +939,18 @@ describe("missing and corrupted delivery state fail closed (ADR 0075 §3; plan t
 describe("a reconciler past its deadline, or whose claim was lost, can change nothing (ADR 0020, ADR 0075 §3)", () => {
   let install: EventInstallation;
   beforeAll(async () => {
-    install = await eventInstallation("stale");
+    install = await eventInstallation("stale", "cluster-default", {
+      modules: [
+        "overdue",
+        "holding",
+        "handover",
+        "read-only-rec",
+        "open-handover",
+        "steady-rec",
+        "hung-rec",
+        "scoped",
+      ],
+    });
     await createProbeTables(install);
   }, 120_000);
   afterAll(async () => install?.close());
@@ -940,7 +967,7 @@ describe("a reconciler past its deadline, or whose claim was lost, can change no
   async function members(moduleId: string): Promise<string[]> {
     return (
       await rows<{ account_id: string }>(
-        install.runtime,
+        install.owner,
         "SELECT account_id FROM probe_member WHERE module_id = $1 ORDER BY account_id",
         [moduleId],
       )
@@ -973,7 +1000,7 @@ describe("a reconciler past its deadline, or whose claim was lost, can change no
     expect(await consumer(install.runtime, "overdue")).toMatchObject({ state: "delivering" });
     await insertUser(install.runtime, "overdue-a");
     await dispatching.drain();
-    expect(keys(await seen(install.runtime, "overdue"))).toEqual(["overdue-a:1"]);
+    expect(keys(await seen(install.owner, "overdue"))).toEqual(["overdue-a:1"]);
     // Now the overdue work tries to write.
     stale.open();
     await expect(staleWrite).rejects.toBeTruthy();
@@ -1031,7 +1058,7 @@ describe("a reconciler past its deadline, or whose claim was lost, can change no
     expect(await consumer(install.runtime, "handover")).toMatchObject({ state: "delivering" });
     await insertUser(install.runtime, "handover-a");
     await two.drain();
-    expect(keys(await seen(install.runtime, "handover"))).toEqual(["handover-a:1"]);
+    expect(keys(await seen(install.owner, "handover"))).toEqual(["handover-a:1"]);
     stale.open();
     await expect(staleWrite).rejects.toBeTruthy();
     await firstPass.catch(() => undefined);
@@ -1098,7 +1125,7 @@ describe("a reconciler past its deadline, or whose claim was lost, can change no
     await insertUser(install.runtime, "open-handover-a");
     await two.drain();
     expect(Date.now() - started).toBeLessThan(10_000);
-    expect(keys(await seen(install.runtime, "open-handover"))).toEqual(["open-handover-a:1"]);
+    expect(keys(await seen(install.owner, "open-handover"))).toEqual(["open-handover-a:1"]);
     stale.open();
     await expect(staleTransaction).rejects.toBeTruthy();
     await firstPass.catch(() => undefined);
@@ -1177,7 +1204,7 @@ describe("a reconciler past its deadline, or whose claim was lost, can change no
     await dispatching.drain();
     await renameUser(install.runtime, "scoped-a", "Later");
     await dispatching.drain();
-    expect(keys(await seen(install.runtime, "scoped"))).toContain("scoped-a:2");
+    expect(keys(await seen(install.owner, "scoped"))).toContain("scoped-a:2");
     stale.open();
     await expect(staleWrite).rejects.toBeTruthy();
     expect(await members("scoped")).toEqual([]);
@@ -1188,7 +1215,16 @@ describe("a reconciler past its deadline, or whose claim was lost, can change no
 describe("Account events name their Account exactly (ADR 0100, steps 273a and 273b)", () => {
   let install: EventInstallation;
   beforeAll(async () => {
-    install = await eventInstallation("exact-ids");
+    install = await eventInstallation("exact-ids", "cluster-default", {
+      modules: [
+        "exact-stored",
+        "exact-later",
+        "exact-pause",
+        "exact-mismatch",
+        "exact-parked",
+        "exact-rec",
+      ],
+    });
     await createProbeTables(install);
   }, 120_000);
   afterAll(async () => install?.close());
@@ -1205,7 +1241,7 @@ describe("Account events name their Account exactly (ADR 0100, steps 273a and 27
     );
 
   it("delivers every event for an identifier the old contract trimmed exactly as stored, apart from the Account it was trimmed to (273b)", async () => {
-    const exact = probe("exact");
+    const exact = probe("exact-stored");
     const received: string[] = [];
     exact.behaviour = (event) => {
       received.push((event.payload as { readonly accountId: string }).accountId);
@@ -1226,8 +1262,8 @@ describe("Account events name their Account exactly (ADR 0100, steps 273a and 27
     // deferred it; 273b delivers it as itself.
     expect([...received].sort()).toEqual([...ids].sort());
     expect(received.filter((id) => id === "exact-a")).toHaveLength(1);
-    expect(await lastErrors("exact")).toEqual([]);
-    expect(await consumer(install.runtime, "exact")).toMatchObject({ state: "delivering" });
+    expect(await lastErrors("exact-stored")).toEqual([]);
+    expect(await consumer(install.runtime, "exact-stored")).toMatchObject({ state: "delivering" });
     await dispatching.stop();
   });
 
@@ -1257,7 +1293,7 @@ describe("Account events name their Account exactly (ADR 0100, steps 273a and 27
     await dispatching.drain();
     expect(received).toEqual([id]);
     expect(await lastErrors("exact-later")).toEqual([]);
-    expect(keys(await seen(install.runtime, "exact-later"))).toEqual([`${id}:1`]);
+    expect(keys(await seen(install.owner, "exact-later"))).toEqual([`${id}:1`]);
     await dispatching.drain();
     expect(received).toEqual([id]);
     await dispatching.stop();
@@ -1355,7 +1391,7 @@ describe("Account events name their Account exactly (ADR 0100, steps 273a and 27
       ).sort((a, b) => (a.stream < b.stream ? -1 : 1));
     const seen = async (stream: string) =>
       rows<{ version: string }>(
-        install.runtime,
+        install.owner,
         "SELECT version::text FROM probe_seen WHERE module_id = 'exact-parked' AND stream = $1",
         [stream],
       );

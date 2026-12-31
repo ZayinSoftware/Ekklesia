@@ -105,6 +105,7 @@ async function createModule(
         },
         capabilities: [],
         permissions: [],
+        database: { abi: 1 },
         entrypoints: { server: "./dist/server/index.js", migrations: "./drizzle" },
       }),
     ),

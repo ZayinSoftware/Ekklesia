@@ -5489,6 +5489,15 @@ m_waits_unanswered() { # m_waits_unanswered <when>: every module has started, an
 m_running() {
   [[ "$(docker ps --filter "label=com.docker.compose.project=ekklesia-${m}" --filter "label=com.docker.compose.service=api" --format '{{.Status}}')" == *"(healthy)"* ]]
 }
+# The module's own database login (ADR 0153): open while the module is installed, otherwise closed.
+expect_login() { # expect_login <open or closed> <when>
+  local login
+  login="$(m_database "SELECT CASE WHEN rolcanlogin AND rolpassword IS NOT NULL THEN 'open'
+      WHEN NOT rolcanlogin AND rolpassword IS NULL THEN 'closed' ELSE 'neither' END
+    FROM pg_authid WHERE shobj_description(oid, 'pg_authid') LIKE '%purpose=module; module=example; database=%'")"
+  [[ "$login" == "$1" ]] || fail "the module's database login is ${login:-missing}, not $1, $2."
+}
+expect_login open "once its installation was made"
 none_told='"step":null,"reason":null,"blockedBy":null'
 [[ "$(hrun stat -c '%u %a' "${m_requests}/asked" "${m_requests}/told")" == $'1000 700\n0 750' ]] ||
   fail "the Dashboard's requests are not in a directory of the API's own, and their answers in one it can only read."
@@ -5522,6 +5531,7 @@ expect_told "a removal" done "$none_told"
 [[ -z "$(hrun ls -A "$m_storage")" && "$(hrun cat "$m_record")" == selection=0 ]] ||
   fail "a removed module is still in module storage, or in the record."
 m_running || fail "the API is not healthy once a module was removed."
+expect_login closed "once it was removed"
 [[ "$(m_database "SELECT count(*) FROM example_records WHERE value = 'kept through a removal'")" == 1 ]] ||
   fail "removing a module removed its data."
 [[ "$(hrun cat "$m_access")" == "$active" && "$(m_permissions dormant)" == "$active" ]] ||
@@ -5541,7 +5551,7 @@ m_offer() { # m_offer <version>: the digest of the offer of that version of exam
 offer="$(m_offer 0.1.0)"
 [[ -n "$offer" && "$offer" == "$(hrun sha256sum "${state_root}/${m}/module-offers/example/offer.json" | awk '{ print $1 }')" ]] ||
   fail "the removed module's newest release that suits is not offered by its offer's SHA-256."
-pass "a module is removed as asked: its package and its record go, its data stays, the API is healthy without it, and its newest release that suits is offered, with the access that comes back named"
+pass "a module is removed as asked: its package and its record go, its data stays, its database login is closed, the API is healthy without it, and its newest release that suits is offered, with the access that comes back named"
 
 m_ask "install.example.$(printf '0%.0s' {1..64})"
 m_module_run other-offer 0
@@ -5552,6 +5562,7 @@ m_module_run cut-off 137
 fault=""
 [[ "$(hrun ls -A "$m_storage")" == example && -z "$(docker ps --quiet --filter "label=com.docker.compose.project=ekklesia-${m}" --filter "label=com.docker.compose.service=api")" ]] ||
   fail "the run was not killed with the module in place and the API stopped."
+expect_login open "once its migrations were applied"
 installer m-during-module-change 1 install --answers "${stage}/answers/m-install.env"
 expect_output "an install during a module change" "instance ${m}'s modules are being changed (module example being installed"
 m_module_run resumed 0
@@ -5560,6 +5571,7 @@ expect_told "a cut-off installation" failed '"step":null,"reason":"FAILED","bloc
 hrun sh -c '! test -e "$1/module-change.journal" && ! test -e "$1/module-change"' x "${state_root}/${m}" ||
   fail "a module change that was undone left its journal, or what it held."
 m_running || fail "the API is not healthy once a cut-off installation was undone."
+expect_login closed "once a cut-off installation was undone"
 pass "an offer that was never made installs nothing; an installation cut off with the API stopped keeps every other run out, and the next one undoes it and starts the API again"
 
 # Cut off once everything about it is well, but before it is decided. Nobody may be answered then: not by
@@ -5577,6 +5589,7 @@ m_module_run install 0
 expect_told "an installation" done "$none_told"
 m_answers || fail "the API does not answer once the installation is decided."
 m_running || fail "the API is not healthy with the module installed."
+expect_login open "once it was installed again"
 [[ "$(hrun cat "$m_record")" == "$before" ]] || fail "the record of a module installed again is not what its first install recorded."
 [[ "$(m_database "SELECT count(*) FROM example_records WHERE value = 'kept through a removal'")" == 1 ]] ||
   fail "a module installed again did not find its data."
@@ -5658,6 +5671,7 @@ m_ask "install.example.${offer}"
 m_module_run not-starting 0
 expect_told "a version that does not start" failed '"step":null,"reason":"NOT_STARTED","blockedBy":null'
 m_running || fail "the API is not healthy once an installation was undone."
+expect_login closed "once a version that does not start was undone"
 [[ -z "$(hrun ls -A "$m_storage")" ]] || fail "a version that does not start is still in module storage."
 [[ "$(m_stored)" == "$stored_before" ]] || fail "undoing an installation did not put back exactly what the module had stored."
 unchanged_elsewhere "though the installation was undone"
@@ -5686,6 +5700,7 @@ expect_told "a version that reaches further" done "$none_told"
 m_running || fail "the API is not healthy with the version that reaches further."
 [[ "$(m_permissions active)" == "$returning" && "$(m_permissions pending_review)" == "$in_review" ]] ||
   fail "the access the module had was not given back once, though an installation in between was undone."
+expect_login open "once a newer version was installed"
 for _ in $(seq 1 30); do
   [[ "$(m_files)" != picture=new || -z "$(heard)" ]] || break
   sleep 1
