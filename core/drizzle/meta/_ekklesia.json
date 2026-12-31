@@ -187,6 +187,12 @@
       "destructive": {
         "mode": "none"
       }
+    },
+    {
+      "tag": "0031_session_client_reduced",
+      "destructive": {
+        "mode": "none"
+      }
     }
   ]
 }
