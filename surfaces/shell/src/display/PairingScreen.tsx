@@ -25,7 +25,12 @@ const pairingStyles = {
     lineHeight: 1.1,
     margin: 0,
   },
-  hint: { color: "#78716c", margin: 0, maxWidth: "40ch" },
+  hint: {
+    color: "#78716c",
+    fontFamily: "system-ui, sans-serif",
+    margin: 0,
+    maxWidth: "40ch",
+  },
   name: {
     fontFamily: "system-ui, sans-serif",
     fontSize: "clamp(1.5rem, 4vw, 2.5rem)",

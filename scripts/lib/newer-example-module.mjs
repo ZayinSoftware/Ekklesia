@@ -1,7 +1,7 @@
 // TEST-ONLY: makes the module template a newer version of itself, in a throwaway copy of the checkout,
 // for the installer's tests of changing a module (scripts/test-installer.sh; ADR 0143 §6).
 //
-//   node scripts/lib/newer-example-module.mjs <version> [--with-migration] [--with-work] [--does-not-start]
+//   node scripts/lib/newer-example-module.mjs <version> [--with-migration] [--with-work] [--does-not-start] [--alone]
 //
 // `--with-migration` adds one more migration, which changes what the module has stored: a column added,
 // and every record's value rewritten. The version before could not run with it.
@@ -9,6 +9,9 @@
 // `--with-work` makes it write its own records as it starts, and begin what must wait until the change it
 // came with is decided: it replaces one stored file, deletes another, tells an outside service, and adds
 // a record by itself. `--does-not-start` lets all that have a moment, and then fails the start.
+//
+// `--alone` makes it look around when what it says of its tables is read, and refuse to say it where
+// anything of an installation is in reach: its credentials, its files, or a network.
 //
 // scripts/lib/build-module-package.Dockerfile runs it, once for each newer version it is asked for.
 
@@ -19,7 +22,7 @@ import process from "node:process";
 
 const module = path.resolve(import.meta.dirname, "../../templates/module");
 const [version, ...flags] = process.argv.slice(2);
-const FLAGS = ["--with-migration", "--with-work", "--does-not-start"];
+const FLAGS = ["--with-migration", "--with-work", "--does-not-start", "--alone"];
 if (!/^\d+\.\d+\.\d+$/u.test(version ?? "") || flags.some((flag) => !FLAGS.includes(flag))) {
   throw new Error(`usage: newer-example-module.mjs <version> [${FLAGS.join("] [")}]`);
 }
@@ -69,6 +72,23 @@ if (flags.includes("--with-work")) {
     });
 ${fails}  },
   register({ accounts,`),
+  );
+}
+
+if (flags.includes("--alone")) {
+  const file = path.join(module, "src/schema/index.ts");
+  await writeFile(
+    file,
+    `import { existsSync } from "node:fs";
+import { networkInterfaces } from "node:os";
+${await readFile(file, "utf8")}
+const around = [
+  ...Object.keys(process.env).filter((name) => /DATABASE|S3_|AUTH|SECRET|KEY/u.test(name)),
+  ...["tls", "audit", "mail"].flatMap((of) => ["/run/ekklesia/" + of, "/var/lib/ekklesia/" + of]).filter((of) => existsSync(of)),
+  ...Object.keys(networkInterfaces()).filter((name) => name !== "lo"),
+];
+if (around.length > 0) throw new Error("In reach: " + around.join(", "));
+`,
   );
 }
 

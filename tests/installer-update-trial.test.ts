@@ -383,7 +383,8 @@ FILE`;
 
 describe("somebody who was signed in still is (ADR 0152 §5, step 6)", () => {
   const COOKIE = "__Secure-better-auth.session_token=Vr4x.c2lnbmF0dXJl%3D";
-  const DOCTOR = "release_version=0.2.16; update_services_ready() { :; }; update_doctor";
+  const DOCTOR =
+    "release_version=0.2.16; answers[PROXY]=existing; update_services_ready() { :; }; update_doctor";
 
   it("keeps the cookie for root alone beside the copy, and shows it to the new release, never to anybody", async () => {
     const made = await installation("copying");
@@ -735,6 +736,29 @@ describe("undoing (ADR 0152 §8)", () => {
       await rm(path.join(made.work, "containers/tried-new"));
       expect((await run(made, UNDO)).code, labels).toBe(0);
     }
+  });
+
+  it("puts the waiting page where the new API was before it removes the rest", async () => {
+    const made = await undoing("trial");
+    const { code, output } = await run(
+      made,
+      `waiting_page_stand() { call "PAGE"; }; waiting_page_say() { call "SAYS $*"; }; ${RUNNING}; ${UNDO}`,
+    );
+    expect(code, output).toBe(0);
+    const said = await calls(made);
+    const removed = said.filter((line) => line.startsWith("REMOVE"));
+    expect(removed.length).toBeGreaterThan(1);
+    expect(new Set(removed).size).toBe(removed.length);
+    expect(said.slice(0, 5)).toEqual([
+      "SAYS undoing stopping",
+      "REMOVE api-new",
+      "PAGE",
+      "SAYS undoing putting-back",
+      removed[1],
+    ]);
+    expect(said.indexOf("PUT-BACK door=closed")).toBeGreaterThan(
+      said.indexOf(removed.at(-1) ?? ""),
+    );
   });
 
   it("calls no copy good while a container of the project isn't this installation's", async () => {

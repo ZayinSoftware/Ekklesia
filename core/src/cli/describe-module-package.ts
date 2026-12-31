@@ -19,10 +19,10 @@ import {
  *   node core/dist/cli/describe-module-package.js <archive> --sha256 <hex>
  *     [--extract-to <new directory>]            write the checked module directory there
  *
- * Three lines on success, for the installer: `identity=<id> <version> <target>`, then `suits=yes` and the
- * module's description, or `suits=no` and what introduces it, when the package is sound but needs
- * another platform. A package that suits is
- * extracted; nothing is installed, and `verify-module-package` checks it again, and loads it, first.
+ * For the installer, on success: `identity=<id> <version> <target>`, then `suits=yes` and the module's
+ * description; or, when the package is sound but needs another platform, `suits=no`, whether that is a
+ * `needs=newer` or a `needs=older` one, and what introduces the module. A package that suits is extracted;
+ * nothing is installed, and `verify-module-package` checks it again, and loads it, first.
  */
 export function describeInspection(inspection: ModulePackageInspection): readonly string[] {
   const module = inspection.suits
@@ -30,7 +30,7 @@ export function describeInspection(inspection: ModulePackageInspection): readonl
     : inspection.introduction;
   return [
     `identity=${module.id} ${module.version} ${inspection.target}`,
-    `suits=${inspection.suits ? "yes" : "no"}`,
+    ...(inspection.suits ? ["suits=yes"] : ["suits=no", `needs=${inspection.needs}`]),
     `module=${JSON.stringify(module)}`,
   ];
 }

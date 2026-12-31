@@ -180,7 +180,7 @@ describe("what a look offers", () => {
 
   it("says when the newest needs a newer platform, unless an earlier one suits", async () => {
     const host = await ModuleHost.create([]);
-    await host.release({ ...CALENDAR, version: "0.3.0", suits: "no" });
+    await host.release({ ...CALENDAR, version: "0.3.0", needs: "newer" });
     await host.ask("look");
     await host.serve();
     expect(await host.found()).toEqual(["calendar 0.3.0 needs-platform"]);
@@ -188,6 +188,20 @@ describe("what a look offers", () => {
     await host.ask("look");
     await host.serve();
     expect(await host.found()).toEqual(["calendar 0.2.0 ready"]);
+  });
+
+  it("says when every release was made for older platforms, unless the newest needs a newer one", async () => {
+    const host = await ModuleHost.create([]);
+    for (const version of ["0.1.0", "0.2.0"]) {
+      await host.release({ ...CALENDAR, version, needs: "older" });
+    }
+    await host.ask("look");
+    expect(await host.serve()).toContain("has no release for this platform yet");
+    expect(await host.found()).toEqual(["calendar 0.2.0 needs-release"]);
+    await host.release({ ...CALENDAR, version: "0.3.0", needs: "newer" });
+    await host.ask("look");
+    await host.serve();
+    expect(await host.found()).toEqual(["calendar 0.3.0 needs-platform"]);
   });
 
   it("goes past versions that were never published, and tries the newest five that were", async () => {
@@ -925,7 +939,7 @@ describe("a change that fails, or is cut off", () => {
     await host.serve();
     const request = await host.ask("install", "calendar", await host.offer("calendar"));
     const stuck = await host.run(
-      "write_modules_without() { return 1; }\ncommand_maintenance_modules",
+      "write_modules_changed() { return 1; }\ncommand_maintenance_modules",
     );
     expect(stuck.code, stuck.output).toBe(1);
     expect(stuck.output).toContain("stays, but could not be finished yet");
@@ -1562,9 +1576,14 @@ describe("what is told, as Core reads it", () => {
   it("is what Core's reader is tested with: every kind of finding", async () => {
     const host = await ModuleHost.create(
       [SIGNAGE, CALENDAR],
-      ["signage", "calendar", "countdown", "people"],
+      ["signage", "calendar", "countdown", "people", "rota"],
     );
     await host.write("permissions", "calendar.read active\ncalendar.events.write active\n");
+    // As modules_change_places leaves it: tests/installer-modules-for-release.test.ts.
+    await host.write(
+      "state/modules-left/rota",
+      '{"id":"rota","name":"Rota","description":"Who does what.","version":"0.4.0","icon":"calendar"}\n',
+    );
     expect(await host.change("remove", "calendar")).toMatchObject(DONE);
     await host.release({ ...SIGNAGE, version: "0.5.0", release: ["prerelease"] });
     await host.write(
@@ -1573,7 +1592,8 @@ describe("what is told, as Core reads it", () => {
     );
     await host.release(CALENDAR);
     await host.release({ id: "countdown", requires: ["people"] });
-    await host.release({ id: "people", suits: "no" });
+    await host.release({ id: "people", needs: "newer" });
+    await host.release({ id: "rota", needs: "older" });
     await host.ask("look");
     await host.serve();
     expect(await host.found()).toEqual([
@@ -1581,6 +1601,7 @@ describe("what is told, as Core reads it", () => {
       "calendar 0.1.0 ready",
       "countdown 0.1.0 needs-module",
       "people 0.1.0 needs-platform",
+      "rota 0.1.0 needs-release",
     ]);
     expect(settledText((await host.read(`${REQUESTS}/told/modules.json`)) ?? "")).toBe(
       await readFile(path.join(TOLD, "findings.jsonl"), "utf8"),
