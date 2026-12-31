@@ -317,6 +317,12 @@ describe("with the modules", () => {
           newAccess: [
             { kind: "names" },
             { kind: "module", module: "calendar", name: "Calendar", required: false },
+            {
+              kind: "service",
+              name: "Example Video",
+              purpose: "Shows the videos you choose.",
+              service: "video",
+            },
           ],
           repository: "https://github.com/example-org/signage",
           sha256: "5".repeat(64),
@@ -347,7 +353,9 @@ describe("with the modules", () => {
     expect(platform?.textContent).toContain("Version 0.2.16");
     expect(modules.map((module) => module.textContent)).toEqual([
       expect.stringContaining("Calendar 0.2.0"),
-      expect.stringMatching(/^Signage 0\.5\.0.*NewRead people’s names.*NewWork with Calendar$/u),
+      expect.stringMatching(
+        /^Signage 0\.5\.0.*NewRead people’s names.*NewWork with Calendar.*NewConnect to Example Video: Shows the videos you choose\.$/u,
+      ),
     ]);
     expect(modules[1]?.querySelector("a")?.getAttribute("href")).toBe(
       "https://github.com/example-org/signage/releases/tag/v0.5.0",
