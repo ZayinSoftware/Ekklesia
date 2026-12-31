@@ -249,7 +249,7 @@ restore works out by itself how much can be shown, and **nothing comes back beca
 
 | | |
 | --- | --- |
-| **All that was confirmed is back.** The ordinary failure: the disk, the computer or a virtual server's host breaks, and every storage that was in use can be read | Only a request that was never confirmed can be missing. If the old disk can be read, not even that, and everything goes on by itself. Otherwise nothing becomes final without an answer, and two keyholders confirm the administrators once (0162 §10). Whether all else opens by itself is still for the maintainer |
+| **All that was confirmed is back.** The ordinary failure: the disk, the computer or a virtual server's host breaks, and every storage that was in use can be read | Only a request that was never confirmed can be missing. If the old disk can be read, not even that, and everything goes on by itself. Otherwise nothing becomes final without an answer, and two keyholders confirm the administrators once (0162 §10). All else opens by itself (decided 31 December 2026), and everybody reads for 30 days that they should ask again if they got no confirmation |
 | **In part.** A fire or a theft that took one of the storages | Nothing about a person opens before they have answered. Ekklesia asks by itself, and staff see how far it is without opening anybody's record. A guardian counts only after their answer and the office's yes, and no old printed list counts |
 | **Uncertain.** A break-in, or the last sign is long ago. The last resort | What is affected stays closed until each person has answered |
 

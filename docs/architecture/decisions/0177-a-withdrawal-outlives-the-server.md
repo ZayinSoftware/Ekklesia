@@ -1,8 +1,8 @@
 # 0177: A withdrawal outlives the server
 
 - Status: Proposed. This is the fourth version. On 2026-12-30 (23:51 UTC) the maintainer approved the direction, "subject to these final refinements".
-  They are in here. [What was decided, and the one choice that is left](#for-the-maintainer). Nothing is built, and nothing is switched on for real
-  people before the trials with real machines and storages.
+  They are in here, and so is the one choice that was left, decided on 2026-12-31 (03:04 UTC). [What was decided](#for-the-maintainer). Nothing is
+  built, and nothing is switched on for real people before the trials with real machines and storages.
 - Date: 2026-12-30, this version 2026-12-31.
 - Why now: the maintainer reviewed [0157](0157-a-person-asks-once-and-every-module-answers.md) and asked for a recovery in which "congregation-wide
   manual reverification should be the last resort, not the ordinary recovery experience", and in which nothing comes back "based solely on the absence
@@ -193,7 +193,7 @@ people opens after a restore before one place was checked.
 | --- | --- | --- | --- |
 | **When** | **Every place that was in use at the end can be read, whole,** and nothing shows that a request was waiting. Or the server was stopped as planned | One of these: a place that was in use can't be read, after a fire or a theft. Something shows that a request was waiting, and it can't be read which. The server may have run for more than 24 hours without a place, and its disk isn't there. It was a virtual one that can't notice when it is put back (§6) | A break-in. Two histories that contradict each other. No place shows until when it can be trusted |
 | **What can be missing** | Nothing that was carried out. **Only a request that was waiting,** and whoever made it has read that it isn't confirmed. If the end is shown (below), not even that | What was taken back after 18:40, the last sign of life that can be read | Anything since then |
-| **What opens** | **If the end is shown,** everything, by itself. **If it isn't,** what can't be undone waits for an answer, and the administrators' authority over the church for two keyholders. Everything else opens by itself *([for the maintainer](#for-the-maintainer))* | What isn't about people. Each person when they have answered, and each single thing when whoever can give it has given it (below) | The same, and nothing is taken over from before without being given anew |
+| **What opens** | **If the end is shown,** everything, by itself. **If it isn't,** what can't be undone waits for an answer, and the administrators' authority over the church for two keyholders. Everything else opens by itself *(decided)* | What isn't about people. Each person when they have answered, and each single thing when whoever can give it has given it (below) | The same, and nothing is taken over from before without being given anew |
 | **How soon** | At once on the same computer, with the old disk at hand, or after a planned stop. Otherwise two keyholders authorize the change of server, and it waits until the old one's 72 hours are over (0162 §10) | After that same wait. People are asked meanwhile | The same |
 
 - **It is called what it is.** The page never says "complete". It says: "Everything that was confirmed until Saturday, 18:40 is back: 214 withdrawals.
@@ -228,8 +228,8 @@ waiting. With one of them nobody is asked anything. Without:
 - **Administrators are confirmed once** (0162 §10). An end of somebody's administration can be what was waiting, and that one person could then give
   everything to anybody. So nobody has authority over the church, such as giving new permissions, until two keyholders have confirmed the
   administrators, all together. Everybody's work goes on meanwhile.
-- **Everything else opens by itself:** permissions, sign-ins, guardians, consents and public names, as they were confirmed last. **That is a choice,
-  and the maintainer's** ([below](#for-the-maintainer)).
+- **Everything else opens by itself:** permissions, sign-ins, guardians, consents and public names, as they were confirmed last. *(The maintainer
+  decided this on 2026-12-31, knowing that a request that was never confirmed can be missing: [what was weighed](#a-dead-disk-what-was-weighed).)*
 
 **In part: what waits, and what alone brings it back**
 
@@ -398,8 +398,9 @@ have read "not confirmed, please ask again". Then the server is lost:
 - with its disk at hand both requests are found and carried out, and it is column A;
 - without it, somebody remembers the closed pages. It is the second level from 17:10 on, and everybody is asked, Anna and Ben too;
 - if nobody says so, it is the first level, and Anna and Ben read on the sign-in page that they have to ask again. Until then Anna is on the pages,
-  and the stolen password works. **That is the one gap that is left,** and whether it may be there is for the maintainer. It takes both storages out
-  at once, a request in just that time, the loss of the server *and* its disk, and nobody who noticed. Nothing that was confirmed is ever in it.
+  and the stolen password works. **That is the one gap that is left.** The maintainer has decided that it may be there, and that Ekklesia says so. It
+  takes both storages out at once, a request in just that time, the loss of the server *and* its disk, and nobody who noticed. Nothing that was
+  confirmed is ever in it.
 
 **If both had been out for days,** with a warning on every page, it is the second level as well, from the day on which they fell silent.
 
@@ -435,10 +436,12 @@ have read "not confirmed, please ask again". Then the server is lost:
 | **Virtual servers, without hardware passed through and without a service of ours** | The proof is in the storages that a church has for its backups | §6 |
 | *31 December 2026, 00:06 UTC, for 0162* | | |
 | **One active server** | Two keyholders authorize the change, and the new one waits until the old one's 72 hours are over, unless it can be shown that the old one is off | §5, 0162 §10 |
+| *31 December 2026, 03:04 UTC* | | |
+| **After a dead disk, with every storage there: may everything that was confirmed open by itself?** | **Yes, and Ekklesia says what can be missing** | §5, and below |
 
-### Still to decide
+No choice is left in this one. **Trials with real machines and storages stay a condition** before anybody's real information goes in.
 
-**When every storage can be read, but the end isn't shown: may everything that was confirmed open by itself?** (§5)
+### A dead disk: what was weighed
 
 What can be missing is one thing only: a request that was held back here while no storage answered. Everybody saw at that time that the pages about
 people had closed, and whoever had asked read "not confirmed, please ask again". It takes four things at once: no storage in reach, a request in just
@@ -446,17 +449,14 @@ that time, the loss of the server and of its disk, and nobody who says that the 
 
 | | What it means | What it costs |
 | --- | --- | --- |
-| **A. Yes, and Ekklesia says what can be missing** *(recommended)* | Everything that anybody ever read as done holds. For 30 days everybody reads: "If you asked for something and got no confirmation, please ask again" | A permission, guardian or consent that somebody had taken back in such a moment is there again until they ask again |
-| **B. Yes, except for guardians and who may collect a child** | These count again only as on the second level, by the guardian's own answer and the office | After every dead disk each guardian is asked. The gap stays for permissions and consents |
-| **C. No. As after a fire** | Nothing about a person opens before they have answered | The whole church is asked after every dead disk, in nearly every case for nothing. That is what the maintainer called the last resort |
+| **Open it, and say what can be missing** *(decided)* | Everything that anybody ever read as done holds. For 30 days everybody reads: "If you asked for something and got no confirmation, please ask again" | A permission, guardian or consent that somebody had taken back in such a moment is there again until they ask again |
+| Open it, but not guardians | They count again only as on the second level, by the guardian's own answer and the office | After every dead disk each guardian is asked, and the public names of everybody who serves wait too, or the gaps would show who is under age. The gap stays for permissions and consents |
+| Ask everybody, as after a fire | Nothing about a person opens before they have answered | The whole church is asked after every dead disk, in nearly every case for nothing. That is what the maintainer called the last resort |
 
 **This isn't what was refused on 30 December.** There something could come back that had been reported as done, because nobody had noticed a gap. Here
-the places show everything that was ever reported as done, and what can be missing is only what its own person has read to be open. But it is still
-something that no evidence covers. So it isn't decided by this text, and nothing is built on it before the maintainer has.
+the places show everything that was ever reported as done, and what can be missing is only what its own person has read to be open.
 
-What can't be undone and the administrators wait in all three.
-
-**Trials with real machines and storages stay a condition** before anybody's real information goes in.
+What can't be undone, and the administrators, would have waited in all three.
 
 ## Order
 
@@ -514,7 +514,8 @@ With real storages, a real and a virtual server, a killed one, and invented peop
 - **What was only held back, with no warning left.** While no place answers, somebody loses a permission, a guardian ends, and a consent is withdrawn,
   each once alone and once together. No mail leaves, nobody says anything, the server and its disk are lost. The restored one says until when
   everything confirmed is back, and what can be missing, on every page where §5 has it. It never says "complete", "proven" or "nothing is missing".
-  What opens is what the maintainer has decided, and nothing more. With the old disk each of the three is found and carried out.
+  The three are as they were confirmed last, no erasure is final, no key destroyed, and nobody has authority over the church before two keyholders
+  have confirmed the administrators. With the old disk each of the three is found and carried out.
 - **An answer gives nobody else anything.** The old password, the mailbox and a yes to everything are used for a member of staff, a guardian, an
   administrator, and whoever may give permissions. None gets back anything but what is optional about themselves.
 - The old place is silent, a new one is added, and the server is lost before the old one has that in writing. The new one alone isn't enough, and the
