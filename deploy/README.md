@@ -3740,6 +3740,18 @@ ADR 0102 §9).**
 - **To recover,** roll forward: nothing is applied again, and the time zone is as it was. Or restore the
   backup taken in step 2.
 
+**Rolling back past the shortened sign-ins (`core:0031_session_client_reduced`, ADR 0081 §1).**
+**Writable rollback onto the migrated database is not supported.**
+- **What the previous image does.** It runs and signs people in, and records their sign-ins as before.
+  Each new session holds the full network address and user agent again.
+- **Its sealer stops.** Its protection check fails on the client-kind function, which the migration
+  replaced, so nothing is sealed until you roll forward, and its Doctor fails `audit.capture`.
+- **It cannot migrate.** Its `migrations:apply` refuses the database and changes nothing.
+- **To recover,** restore the backup taken in step 2: upgrading again then shortens every session in it. Or
+  roll forward: nothing is applied again, sealing resumes with what waited, and this release shortens
+  what the previous image stored as soon as its API runs, also in sessions still in use. Nobody is
+  signed out.
+
 **Rolling back past the administrative Account reads (ADR 0097 §16, task 19a).** It adds no
 migration, so the previous image runs and is ready.
 - **Its audit keeps working.** It seals and verifies the chain this release wrote, the

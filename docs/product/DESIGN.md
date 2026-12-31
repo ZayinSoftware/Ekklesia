@@ -1540,6 +1540,19 @@ A device's page shows, concisely by default (§2.9):
 
 Modules do not manage devices. A module's pages are organized around its operator tasks and refer to devices by their platform names, as Signage assigns content to displays without managing them. An offline device is never shown as still doing what it last reported.
 
+*Updated 2026-12-31 ([ADR 0178](../architecture/decisions/0178-one-devices-install-for-every-managed-computer.md)):* one program, **Devices**, is installed on every managed computer. Its pages follow these rules:
+
+- **Adding a computer** starts with a scan, or a typed code of 8 characters. Then the person confirms who they are, chooses a new computer or one to restore, and gives it a name, a room and its programs.
+- **An ordinary page shows a name, a room, what runs there and whether it is well.** Words such as Linux, certificate or network rule are under **Details**, or appear when somebody has to act on them.
+- **Online is not the same as well.** Online means that the computer answers. Each program has its own state beside it.
+- **Three things stay apart:** what was chosen, what the computer has taken over, and the newest copy that was checked. A failed copy says *Failed*, shows the last good one, and never counts as saved.
+- **Restoring** shows first which point everything comes back to, and at the end what could not be restored. Equipment that the old computer can still reach is listed, and waits until somebody has dealt with it.
+- **Maintenance** holds automatic work and routine messages for a computer or a room, and ends by itself. It never hides anything on the page. Something important that stopped, a copy that failed or is overdue, a failed update and security warnings always come through.
+- **Before a change to sound or picture that is in use,** the page shows Now and After, and it goes back by itself unless somebody keeps it.
+- **What Devices can't know, the page says.** It doesn't call an app's add-ons checked, or a container well when it only knows that it runs.
+
+On a computer without Ekklesia, the same program has a setup page of its own, for that one room. It is called Devices there too.
+
 ## 11.8 Future wayfinding
 
 The room/display model should not prevent future wayfinding features.
@@ -1637,6 +1650,8 @@ If an update requests **new permissions/platform capabilities/direct external co
 Software on managed devices (classroom computers, players, and other on-site agents) is not a module update (#297, decision 4). It follows the device's release channel (Preview or Stable) automatically, outside services and active device use, with verified rollback. Only independently signed releases are installed, and neither the on-site node nor Ekklesia holds the release-authoring signing key. Each device's page shows its channel, version, and last result rather than asking for approval of each release. A device update that would need new access pauses for approval, as a module update does. There is no arbitrary remote command execution.
 
 Updates can be adjusted per computer, with room or group defaults: the update window, the channel (Stable or Preview), a hold until a date or a pinned version, and rolling back to the previously installed version. Rollback is a deliberate action with a confirmation that names the version it returns to. Switching a computer from Preview to Stable returns it to Stable's version only when the version it is on declares that safe; otherwise the page says the computer stays until a newer Stable release replaces it. (#303)
+
+*Updated 2026-12-31 ([ADR 0178](../architecture/decisions/0178-one-devices-install-for-every-managed-computer.md)):* apps by others, and Docker containers that a church lets Devices manage, are on the computer's page too, each with **Automatic**, **Ask me** or **Leave alone**. Containers start on **Ask me**, and what limits their update, such as storage that can't be copied, is shown before anybody agrees. A version approved centrally is only available. Whether and when it is installed stays the church's choice.
 
 An update's review shows, where relevant:
 

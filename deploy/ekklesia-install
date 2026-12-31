@@ -27040,11 +27040,11 @@ upgrade_image() {
 }
 
 # take_prepare_lock: only one run at a time makes the image of the release an update goes to. Held to the run's end;
-# fails while another one has it.
+# fails while another one has it. Its name isn't one that ensure_release_work clears away.
 prepare_lock_fd=""
 take_prepare_lock() {
   [[ -z "$prepare_lock_fd" ]] || return 0
-  exec {prepare_lock_fd}>>"${lock_file%.lock}.prepare.lock"
+  exec {prepare_lock_fd}>>"${lock_file%.lock}.preparing"
   ! flock -n "$prepare_lock_fd" || return 0
   exec {prepare_lock_fd}>&-
   prepare_lock_fd=""
@@ -28627,9 +28627,20 @@ update_install_run() {
   step_total="${#UPDATE_TRIAL_STEPS[@]}"
   for step in "${UPDATE_TRIAL_STEPS[@]}"; do
     [[ "$step" != services ]] || ((upgrading)) || update_went_back
+    # Before anything of it is started.
+    [[ "$step" != data-services ]] || update_backup_overlay
     install_step "$step"
   done
   current_step=""
+}
+
+# update_backup_overlay: with backups, their overlay states how object storage, the API and the audit worker
+# are started. What is tried is this release's own: `backup-job`, which writes it, comes after the decision,
+# where nothing is undone any more.
+update_backup_overlay() {
+  [[ -f "$(backup_overlay_file)" ]] || return 0
+  ensure_backup_identities
+  write_if_changed "$(backup_overlay_file)" 600 root:root "$(backup_overlay_content)"
 }
 
 # update_container <service>: its own container, whatever state it is in; not a one-off's.
@@ -29686,6 +29697,11 @@ update_prepare() {
   local found version
   release_work_name=prepare
   take_prepare_lock || die "another run is getting a release ready."
+  # One that was planned since this was begun has let go of that lock for the run that updates.
+  if update_awaited; then
+    say "An update is planned or under way; nothing is looked for."
+    return 0
+  fi
   update_looked
   composition_kind=release
   installed_version="$(recorded_composition version)"
@@ -29738,6 +29754,9 @@ update_prepare() {
 }
 update_asked() { [[ -n "$(find "$(update_offer_file looks)" -mindepth 1 -maxdepth 1 -type f -print -quit 2>/dev/null)" ]]; }
 
+# update_awaited: an update is planned or under way: what was approved stays what it is.
+update_awaited() { [[ -n "$(update_planned_value id)" ]] || upgrade_under_way; }
+
 # update_installer: the installed release's own installer, in its checkout. Only that one updates it.
 update_installer() {
   local installer
@@ -29765,8 +29784,7 @@ update_prepare_once() {
   local installer status=0 name
   local -a options=() looks=()
   mapfile -t looks < <(find "$(update_offer_file looks)" -mindepth 1 -maxdepth 1 -type f -printf '%f\n')
-  # Nothing is got ready while an update is planned: what was approved stays what it is.
-  if [[ -n "$(update_planned_value id)" ]] || upgrade_under_way; then
+  if update_awaited; then
     say "An update is planned or under way; nothing is looked for."
   else
     installer="$(update_installer)" || status=$?
