@@ -197,8 +197,9 @@ people opens after a restore before one place was checked.
 
 - **It is called what it is.** The page never says "complete". It says: "Everything that was confirmed until Saturday, 18:40 is back: 214 withdrawals.
   One was interrupted. It is carried out now, and the person was told. **If you asked for something and got no confirmation, please ask again.**" The
-  last sentence stands on the sign-in page and on everybody's own page for 30 days, and whoever may open something about people sees it at their first
-  sign-in. Nobody has to answer it.
+  last sentence stands on the sign-in page and on everybody's own page for 30 days, **and on every page behind a link from an email**
+  ([0171](https://github.com/ZayinSoftware/Ekklesia/pull/452) §4), because many who serve and many guardians have no Account. Whoever may open
+  something about people sees it at their first sign-in. Nobody has to answer it.
 
 - **Doubt can be added by anything, and taken away only by what can be read.** The mail of §4, or one person who says "the pages about people were
   closed before it stopped", makes it the second level, unless the old disk shows what was waiting. That nobody remembers anything doesn't make it the
@@ -512,9 +513,9 @@ With real storages, a real and a virtual server, a killed one, and invented peop
   year goes by, by a confirmed time: nothing was erased, no key destroyed, no period ended, until each was decided anew. The same on the second level.
 - **What was only held back, with no warning left.** While no place answers, somebody loses a permission, a guardian ends, and a consent is withdrawn,
   each once alone and once together. No mail leaves, nobody says anything, the server and its disk are lost. The restored one says until when
-  everything confirmed is back, and what can be missing, on every page where §5 has it. It never says "complete", "proven" or "nothing is missing".
-  The three are as they were confirmed last, no erasure is final, no key destroyed, and nobody has authority over the church before two keyholders
-  have confirmed the administrators. With the old disk each of the three is found and carried out.
+  everything confirmed is back, and what can be missing, on every page where §5 has it, the ones behind links too. It never says "complete", "proven"
+  or "nothing is missing". The three are as they were confirmed last, no erasure is final, no key destroyed, and nobody has authority over the church
+  before two keyholders have confirmed the administrators. With the old disk each of the three is found and carried out.
 - **An answer gives nobody else anything.** The old password, the mailbox and a yes to everything are used for a member of staff, a guardian, an
   administrator, and whoever may give permissions. None gets back anything but what is optional about themselves.
 - The old place is silent, a new one is added, and the server is lost before the old one has that in writing. The new one alone isn't enough, and the
