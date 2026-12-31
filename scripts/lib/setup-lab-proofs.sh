@@ -63,13 +63,17 @@ same_data() {
 # without_additions <planned migrations> <rows>: the rows without what those migrations add, besides their own
 # records, to an installation that was there before them. One that adds something has to say it here, exactly.
 without_additions() {
-  local functions='^ekklesia_core_security_audit_function {"name":"ekklesia_core_module_' without=(-e '')
+  local sealed='^ekklesia_core_security_audit_function {"name":"' names there without=(-e '')
   # The church's time zone, beside its name: none was chosen.
   ! grep -q '^core:0029_installation_time_zone ' "$1" ||
     without+=(-e '/^ekklesia_core_installation_identity /s/,"time_zone":null,"time_zone_revision":0}$/}/')
-  # What Core's 14 functions for modules have to be.
-  ! grep -q '^core:0030_module_transaction_functions ' "$1" || (($(grep -c "$functions" "$2") != 14)) ||
-    without+=(-e "/${functions}/d")
+  # What Core's functions for modules have to be: each that the migration itself names, and no other.
+  if grep -q '^core:0030_module_transaction_functions ' "$1"; then
+    names="$(grep -oE "\\('ekklesia_core_module_[a-z_]+\\([^']*\\)'\\)" "${BASH_SOURCE[0]%/*}/../../core/drizzle/0030_module_transaction_functions.sql" |
+      sed "s/^('//; s/')\$//" | LC_ALL=C sort)"
+    there="$(sed -n "s/${sealed}\\(ekklesia_core_module_[^\"]*\\)\".*/\\1/p" "$2" | LC_ALL=C sort)"
+    [[ -z "$names" || "$there" != "$names" ]] || without+=(-e "/${sealed}ekklesia_core_module_/d")
+  fi
   sed "${without[@]}" "$2"
 }
 

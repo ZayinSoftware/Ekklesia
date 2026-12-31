@@ -662,7 +662,7 @@ ${readFileSync(file, "utf8")}`,
       // A time zone that nobody chose, or a church's name that isn't what it was.
       [[time], [identity({ ...zone, time_zone: "Europe/Oslo" }), seal]],
       [[time], [identity({ ...zone, display_name: "Another" }), seal]],
-      // One function too few, one too many, and another of the platform's own.
+      // One function too few, one too many, another of the platform's own, and one for another.
       [[time, functions], upgraded.slice(0, -1)],
       [
         [time, functions],
@@ -671,6 +671,10 @@ ${readFileSync(file, "utf8")}`,
       [
         [time, functions],
         [...upgraded, sealed("ekklesia_core_other()")],
+      ],
+      [
+        [time, functions],
+        [...upgraded.slice(0, -1), sealed("ekklesia_core_module_more()")],
       ],
       [
         [time, functions],
