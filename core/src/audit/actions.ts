@@ -1214,6 +1214,51 @@ export const CORE_SECURITY_AUDIT_ACTIONS = Object.freeze({
     permission: "none",
     metadata: {},
   }),
+  // Updating the platform itself (ADR 0152 §2). An owner's request is recorded before the server is asked,
+  // and names the release that was approved and the plan it made or cancelled; one that can't be recorded
+  // isn't asked. What became of it is recorded once, under the plan's id, by the API that is told (`system`):
+  // each one's end stays with the server until it is.
+  "platform.update.request": action({
+    action: "platform.update.request",
+    category: "platform",
+    actionVersion: 1,
+    retentionClass: "administrative",
+    targetKind: "installation",
+    subjectAccount: "none",
+    permission: "none",
+    metadata: {
+      planId: { kind: "identifier" },
+      change: { kind: "enum", values: ["now", "at", "cancel"] },
+      version: { kind: "identifier", optional: true },
+      offerSha256: { kind: "identifier", optional: true },
+      at: { kind: "identifier", optional: true },
+    },
+  }),
+  "platform.update.result": action({
+    action: "platform.update.result",
+    category: "platform",
+    actionVersion: 1,
+    retentionClass: "administrative",
+    targetKind: "installation",
+    subjectAccount: "none",
+    permission: "none",
+    metadata: {
+      planId: { kind: "identifier" },
+      // Not of one that the server refused: its request has the version.
+      version: { kind: "identifier", optional: true },
+    },
+  }),
+  // Someone had the server look for a newer version, and prepare it. It changes nothing that runs.
+  "platform.update.look": action({
+    action: "platform.update.look",
+    category: "platform",
+    actionVersion: 1,
+    retentionClass: "routine",
+    targetKind: null,
+    subjectAccount: "none",
+    permission: "none",
+    metadata: {},
+  }),
   // The module inventory's reconciliation (ADR 0080 §3's `module` row, ADR 0086 §2–§3): what
   // changed since the last recorded inventory. `system` at startup; an Account for a live install
   // later. A version is carried as its release and its build metadata, separately, because

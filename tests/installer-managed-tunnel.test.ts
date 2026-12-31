@@ -2042,7 +2042,7 @@ describe("backups and takeovers of a managed tunnel (ADR 0123; Joey's C2-1)", ()
       /if \[\[ -n "\$tunnel_closed" \]\]; then\n\s+stop_connector/u,
     );
     expect(code).toContain(
-      'elif [[ -n "$tunnel_closed" ]]; then\n        skip_step "$step" "nothing: the tunnel is closed here',
+      'elif [[ -n "$tunnel_closed" ]]; then\n      skip_step "$step" "nothing: the tunnel is closed here',
     );
   });
 });

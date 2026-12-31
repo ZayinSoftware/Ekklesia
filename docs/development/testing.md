@@ -845,6 +845,14 @@ Installing, updating and removing modules from the Dashboard
 - `tests/installer-modules.test.ts` and `tests/installer-module-updates.test.ts` run the server's side
   against stand-ins for Docker, GitHub and systemd (`tests/fixtures/module-requests/host.sh`): what is
   refused, what an interruption at each step leaves, and that every failure puts everything back.
+- Updating the platform itself ([ADR
+  0152](../architecture/decisions/0152-the-platform-is-updated-from-the-dashboard.md)) is proven the same way:
+  `tests/installer-update-copy.test.ts` (the copy, and putting it back),
+  `tests/installer-update-trial.test.ts` (the trial, the decision and the undo, with an end at every line of
+  the journal) and `tests/installer-platform-update.test.ts` (getting ready, what is asked, the plan and its
+  timer). That last one holds what the installer writes to the documents in
+  `core/tests/fixtures/platform-update/`, which `core/tests/platform-update.test.ts` and
+  `apps/api/tests/platform-update-routes.test.ts` read. `core/tests/kept-session.integration.ts` covers who stays signed in.
 - `apps/api/tests/permission-records-startup.integration.ts` proves that a start that fails suspends
   nobody's access. `core/tests/permission-review.integration.ts` and
   `core/tests/permission-recovery.integration.ts` cover what comes back with a module and what waits.
@@ -1638,7 +1646,10 @@ and sealer credentials.
     skipping and repeating nothing;
   - the runtime role's and the owner's credentials are refused;
   - a changed protection stops both jobs until it is restored;
-  - single-role mode seals with the one role.
+  - single-role mode seals with the one role;
+  - behind the installer's closed door it changes nothing, in the database or on the host, also when it is
+    stopped there; it begins once the door opens; and it says when the chain would keep it from beginning
+    (ADR 0152 §6).
 - **`security-audit-integrity.integration.ts`.** It names a sealer-only definer granted to the runtime
   role, an event transition granted to the sealer role, and a definer granted to another
   installation's runtime role.
@@ -2244,7 +2255,7 @@ These need Docker and build images locally; nothing is pushed or published.
   It prints the services' memory peaks under their limits.
 - `sudo bash scripts/test-upgrade-host.sh` (CI `installer-part (upgrade)`, a leg of the
   `installer-part` job, so the required check `installer` covers it) proves the upgrade (ADR 0102
-  §5, slices S9-2 and S9-2b) on a real host: real systemd, a real SMB 3 backup share, and two real
+  §5, slices S9-2 and S9-2b) on a real host: real systemd, a real SMB 3 backup share, and real
   releases of the commit under test on a disposable GitHub under GitHub's names (the installer reaches
   it through a hosts file in a mount namespace of its own, never the host's), the newer one carrying
   one real Core migration. It installs the older release with backups and recovery keys, plans the
@@ -2252,8 +2263,23 @@ These need Docker and build images locally; nothing is pushed or published.
   before the hand-over, in the image switch, before provisioning, after the migration, after the
   history line, and just before the end) and runs it again each time with the command `status`
   names, until it ends: the newer release runs with its migration applied, Doctor passes, and the
-  upgrade leaves nothing behind. It runs as root and changes the machine's systemd units, mounts and
-  Docker, so it runs only on a disposable machine.
+  upgrade leaves nothing behind. Then two more releases, which say that an update to them can be undone
+  (ADR 0152): one is tried at the terminal and killed just before the decision, then asked for through the
+  Dashboard's API as the owner, got ready, planned, cancelled and made; the other doesn't start, is undone by
+  itself, and is killed in the middle of that. Each time the host's own units bring the right release back.
+  For these the test's GitHub is in the host's own `/etc/hosts` until the script ends, since systemd's
+  services run in no namespace of the test's. It runs as root and changes the machine's systemd units, mounts
+  and Docker, so it runs only on a disposable machine.
+- `sudo bash scripts/test-update-power-cuts.sh [<cuts>]` (CI `installer-part (upgrade)`, before the
+  script above) pulls the plug on the part of a platform update that touches the database (ADR 0152 §7).
+  It runs the installer's own functions with a real PostgreSQL on a disk of its own, ext4 and XFS, for an
+  update that is undone and one that stays. `scripts/lib/power-cuts.py` serves that disk and logs every
+  write and every flush. Then it makes the disk again as 25 power cuts in each run leave it: everything up
+  to the last flush, and none, half, most or all of what was written since, at random. The server must
+  end with exactly the files and settings from before, or with the new ones and everything entered since
+  the decision. Once more without syncing anything, some must come out damaged, or the test could not
+  tell. Run it with a larger number after any change to `update_copy_make`, `update_go_back`, or the
+  functions they use.
 - `sudo bash scripts/test-storage-encryption-host.sh` (CI `storage-part (proof)`, judged with the
   backup share's suite by `storage-encryption`, a required check: `CI / storage-encryption
   (pull_request)` in `main`'s branch protection) proves the

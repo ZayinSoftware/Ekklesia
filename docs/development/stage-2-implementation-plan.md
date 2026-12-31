@@ -542,9 +542,10 @@ security fixes from the maintainer's private register.
 
 - **What stays refused in production, whatever the numbers say:** invitations and public registration until
   activation (D5); a module's `sensitive` and `safeguarding` permissions until activation, and until
-  their use is audited and shown (41, 42); everything about children until the safeguarding design (#202), except young
-  people who serve ([ADR 0169](../architecture/decisions/0169-young-people-serve-by-name.md)); encrypted files until 54.
-  Each has a test that calls the server directly.
+  their use is audited and shown (41, 42); everything about children until a decision builds that part of the
+  safeguarding design (DESIGN §20A), except young people who serve
+  ([ADR 0169](../architecture/decisions/0169-young-people-serve-by-name.md)); encrypted files until 54. Each has a
+  test that calls the server directly.
 - **Production and 0.3.0** don't wait for each other.
 
 ## 4. Tasks

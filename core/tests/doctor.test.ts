@@ -380,6 +380,7 @@ describe("Ekklesia Doctor diagnostics", () => {
     expect(report.checks.map((entry) => entry.id)).toEqual([
       "platform.build",
       "platform.runtime",
+      "platform.update",
       "modules.discovery",
       "modules.dependencies",
       "modules.compatibility",

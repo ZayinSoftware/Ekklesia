@@ -15,8 +15,8 @@
     answers are never shown again, every step is on record, and the security review and the safeguarding conditions stay (§11);
   - **14:41:** the email with a guardian's questions keeps the young person's first name and the team, as in the approved picture, before the code
     (§5);
-  - **2026-12-31, 17:38:** other modules, such as emails, will use a church's ministries, and perhaps its teams. So teams belong to People and not to
-    Roster (§8).
+  - **2026-12-31, 17:38:** other modules, such as emails, will use a church's ministries, and perhaps its teams. **That teams belong to People (§8) is
+    proposed for this.** The maintainer hasn't confirmed it yet.
 - **"Team" here is what the approved pictures call a ministry:** those who serve together, such as Media. A ministry with leaders, people and a
   calendar of its own is something else, and gets a decision of its own.
 - §3, §5 and §6 amended by [0174](0174-a-published-roster-can-have-a-public-page.md) (2026-12-30), once it is built: a setting *on the website*, and a
@@ -29,7 +29,7 @@
   | [0081](0081-encryption-keys-deletion-and-retention.md) §8 | "Guardian of" is a link that stands readable there. Here it is sealed, under a key of its own record (§2) |
   | [0155](0155-every-opening-is-recorded-and-people-can-see-it.md) §10 | Entries that name people on a roster stay for 10 years, for everybody (§10) |
   | [0080](0080-security-audit.md) §9 | The same entries are redacted for whoever reads the audit without the permission for protected ones, for everybody (§10) |
-  | [0156](0156-modules-say-what-they-know-about-people.md) §2, §3, §4, §8 | `children` gets a third value, `"serving"`, and with it a way out needs a setting (§6). Core's search may cover such records if it leaves out whoever isn't to be found (§7). The review shows it |
+  | [0156](0156-modules-say-what-they-know-about-people.md) §2, §3, §4, §8 | `children: true` stays refused now that the safeguarding design is accepted, until a decision that builds a part of it (§3). `children` gets a third value, `"serving"`, and with it a way out needs a setting (§6). Core's search may cover such records if it leaves out whoever isn't to be found (§7). The review shows it |
   | The [privacy plan](../privacy/implementation-plan.md)'s gate D | A row of its own for young people who serve (§11) |
   | The approved design of People | "Adults only" becomes adults, and young people who serve. People also keeps the teams (§8) |
   | The approved design of Roster | Teams, and who is on them, move to People. Its pages stay as they are (§8) |
@@ -37,15 +37,16 @@
 
 - [0150](0150-what-a-message-is-for-decides-how-it-may-be-sent.md) is still proposed. What this needs from its §3 and §7 is in §9, and is written into
   it before it is accepted.
-- **Leaves unchanged:** `children: true` stays refused, and so does everything else about children until the safeguarding design (pull request #202)
-  is accepted. That design isn't needed for this, and can take this in later: authorities are recorded one by one, by the office, and living together
-  proves nothing there either.
+- **Leaves unchanged:** everything else about children. The safeguarding design ([DESIGN](../../product/DESIGN.md) §20A,
+  [0119](0119-church-configured-safeguarding-rules.md)) was accepted on 2026-12-31, after this was written, and nothing of it is built. So `children:
+  true` stays refused until a decision that builds a part of that design allows it for that part. This one doesn't need it, and fits it: authorities
+  are recorded one by one, by the office, and living together proves nothing there either.
 
 ## Context
 
 In many churches somebody of thirteen runs a camera or helps at the door. Their name stands on the printed roster today, between the adults'. With
-0156 as it is, a module can't hold them at all: records about children are refused until the safeguarding design is accepted. That design is about
-much more: Accounts for children, messages, check-in, custody, incidents. It will take its time.
+0156 as it is, a module can't hold them at all: records about children are refused. The safeguarding design is about much more: Accounts for children,
+messages, check-in, custody, incidents. Building it will take its time.
 
 Without a decision a church would have two bad ways. It could enter young people as if they were adults, so that nothing protects them and nobody
 notices. Or it could keep them off the roster, so that the roster is wrong. Both are worse than a narrow rule.
@@ -123,7 +124,7 @@ module's word.
 
 | Question | Answer |
 | --- | --- |
-| The names for these person ids, here | For each the name, or that it may not appear here. The module then writes **"Covered"**, as for a spot that somebody does who isn't named at all |
+| The names for these person ids, here, and for a date to come with the team | For each the name, or that it may not appear here. The module then writes **"Covered"**, as for a spot that somebody does who isn't named at all. Or that they aren't on this team any more. Then the spot is open (§8) |
 | May these people serve on this team? | "Yes", or **"Ask the church office"**. It looks at who asks |
 | Can a message reach them? | Yes or no, without a reason |
 | Who is called this, in the whole church? | §7 |
@@ -285,16 +286,25 @@ builds on it.
   *write* searches the whole church (§7). A young person comes onto a team only with a guardian's yes for it. Otherwise the answer is "Ask the church
   office", as for anybody with a limit.
 - **Roster's page of a team shows both parts.** It asks People who is on the team, and hands on a change. People checks the permission of whoever
-  asks, and saves the change with its entry (0155 §2). Roster plans only people whom People names there. When somebody has left the team, the turns
-  and wishes that it holds about them go, and their dates to come open up: when Roster next asks, and within a day at the latest. Past months stay
-  (§10).
-- **Only a module that declares `"serving"` (§6) learns who is on a team,** and only for whoever may see that team. It gets ids, and the names by §4.
-  Every other module gets three things at most:
+  asks, and saves the change with its entry (0155 §2).
+- **Leaving a team counts at once, everywhere.** From the transaction in which People takes somebody off a team, or holds that back (0177 §3), nobody
+  can plan or publish them there, and their dates to come are open spots: in Roster, in every email that hasn't left (§9), on the pages behind links
+  (0171), and in every other way out. Roster asks People each time, and what it holds itself never decides. Without an answer nobody is planned, sent
+  or shown.
+- **Cleaning up comes later, and nothing depends on it.** Roster deletes the turns and wishes that it still holds about them when it next asks, and
+  within a day at the latest. Past months stay when somebody just leaves (§10). When a guardian takes an agreement back, or a limit gets tighter, the
+  name goes from them too (§12).
+- **Who is on a team is told only for somebody who holds `people.teams.read` for that team,** and only to a module that declares `"serving"` (§6).
+  Both are needed, so whoever plans a team holds that one too, in the same role (0076 §3). That somebody may see what the team is called isn't enough,
+  nor is a permission of Roster's. The answer is ids: the names come by §4, with each person's limits, and planning takes its own permissions (§5). A
+  roster is read without that list, by the names of those who are on it.
+- **Every other module gets three things at most:**
   - what a team is called, for whoever may see it (0095's labels);
   - whether the person who is signed in is on it;
   - a message to everybody on it, by People's handles (0150 §3). The module learns how many can be reached, and never who. A young person counts as
     somebody who can't be reached, and nothing goes to the guardian: she agreed to dates, not to other messages.
-- **A deleted team ends the agreements for it** in the same transaction, and they move to no other. A new one with the same name is another team.
+- **A team that is deleted, or no longer used, counts as if everybody had left it,** at the same moment. Deleting also ends the agreements for it, in
+  the same transaction, and they move to no other. A new one with the same name is another team.
 - **If Roster is removed,** People keeps the teams and the agreements. Nobody is planned meanwhile, and an agreement ends as §12 says.
 - **A group whose list says something sensitive isn't a team,** such as a recovery group. That somebody is on a team is `personal`, and the roster
   shows it anyway. The other needs a sealed link (0156 §3), and the page for a new team says so.
@@ -314,7 +324,8 @@ builds on it.
 - **A preview shows one person's own part and greets that person,** for everybody alike. It never shows a joined email of real people, because that
   would tell staff who a guardian is.
 - **Before each email leaves, Roster is asked whether its approval still holds** (0148 §5). If an agreement ended in between, none that holds the name
-  leaves. The text isn't changed at that point: staff send again, and then the name is missing.
+  leaves. If somebody has left a team, none leaves that has them on a date to come there. The text isn't changed at that point: staff send again, and
+  then the name is missing.
 - **What an email holds is recorded before it leaves, and the address it goes to in an entry of its own** (0150 §4). So no entry says that Theo's
   dates went to Naomi.
 - **What the guardian can answer** through the link in that email, 0171 says.
@@ -356,7 +367,7 @@ Gate D of the privacy plan has conditions for "anything about children". For thi
 | Somebody who knows the law of the place has looked first (0166) | **Stays** | The church's insurer or denomination can be that. They also say whether a guardian's yes through a link is enough there. If not, the church switches it off and asks in person |
 | Every use of a `sensitive` permission is recorded and shown (tasks 41, 42) | **Stays** | Comes with 0.2.23 |
 | The independent security test, before anybody real (0160) | **Stays** | It looks at a guardian's link by name (0171 §7a), and what it finds about it is closed first |
-| The safeguarding design (#202) is accepted | **This decision instead** | For this case and nothing else |
+| The safeguarding design is accepted (DESIGN §20A, 0119) | **Holds** since 2026-12-31. What that design still has to build isn't needed here: this decision stands in for it | For this case and nothing else |
 | Showing an entry can be restricted (0155 §9) | Not needed | Nothing is recorded about somebody who shouldn't learn it (§5) |
 | The way for somebody's safety after the limit (0155 §11) | Not needed | Nobody's safety hangs on opening a roster, and the printed one is still there |
 | Two people named to oversee | Not needed | They decide about the two rows above |
@@ -374,6 +385,7 @@ The number opens nothing by itself. Until then everything is built and tried wit
 | --- | --- |
 | **The guardian takes it back,** through a new link or by telling the office, or the young person doesn't want to any more | At once, before any place outside the server has it (0177 §3): no roster, page or new email shows the name, past months included. Their next dates open up, and whoever plans sees an open spot. Pages behind links show nothing more at the next tap |
 | **A team or a place for the name is taken back** | The same, for that one. With a team, People also takes them off it |
+| **Somebody leaves a team, or it is deleted or no longer used** | At once their dates to come on it are open spots, everywhere (§8). Past months stay as they were. It is the same for everybody |
 | **They turn 18** | What the guardian may do has ended: People looks at the date of birth each time it opens the agreement, and no job has to run on a birthday. **The settings stay as they are until the person decides.** A date never makes somebody more visible. The office's page says who has turned 18. The sealed record is deleted once the person has decided, and a year after the birthday at the latest: a guardian's yes about an adult has no purpose any more |
 | **The guardian's address changes** | Nothing about the young person goes to the new one until the office has confirmed it (§5). Until then the guardian "can't be reached" for this |
 | **Another guardian gets the dates from now on** | An email that was prepared before doesn't go to either of them. Staff send again (0150 §3) |
@@ -381,10 +393,11 @@ The number opens nothing by itself. Until then everything is built and tried wit
 | **Somebody asks for him to be deleted, and calls it off** (0157 §5) | His record comes back. The agreement doesn't: the guardian answers again. The same when it was her own record. If the office had deleted one of them by mistake and brings it back, the agreement counts as before, but for what was taken back |
 | **They stop serving** | The agreement is deleted when the last month that showed the name has ended, and their record in People with it, if the church keeps nothing else about them |
 
-**After a restore** the old agreement would be there again, and the name with it. So an agreement that has ended since the backup stays ended, and a
-setting that became narrower stays narrow. Both are on the list of what is taken back again (0167 §11), from the release that brings them. **For
-everything else it counts whether the restore has all that was confirmed.** That nobody knows of a change doesn't show it (0155 §11).
-[0177](0177-a-withdrawal-outlives-the-server.md) says how a restore finds that out by itself:
+**After a restore** the old agreement would be there again, and the name with it. So an agreement that has ended since the backup stays ended, a
+setting that became narrower stays narrow, and whoever was taken off a team, or was on one that was deleted or no longer used, isn't on it again. All
+three are on the list of what is taken back again (0167 §11, 0177 §1), from the release that brings them. **For everything else it counts whether the
+restore has all that was confirmed.** That nobody knows of a change doesn't show it (0155 §11). [0177](0177-a-withdrawal-outlives-the-server.md) says
+how a restore finds that out by itself:
 
 | | Agreements, and the settings of §3 |
 | --- | --- |
@@ -471,8 +484,13 @@ church, and are recognised as everybody is who asks for their own. They don't ge
   as before, and for no other.
 - A module that doesn't declare the value asks who is on a team: refused. It sends a message to that team: Theo and an adult without an address count
   alike, and nothing goes to Naomi.
-- Whoever leads one team tries to add somebody to another, to read who is on it, and to do it through Roster's page: each is refused by People.
-- Somebody is taken off a team: Roster offers them for no date from then on, and a day later holds nothing of them but past months.
+- Whoever leads another team, whoever may only see what the team is called, and whoever has only Roster's permission for it: each tries to read who is
+  on it and to add somebody, directly and through Roster's page. People refuses each time.
+- **Somebody is taken off a team, and Roster hasn't asked or cleaned up since:** they can't be planned or published there, a prepared email with a
+  date of theirs to come doesn't leave, and the page behind a link shows an open spot. The same when the team is deleted, for everybody on it. A day
+  later Roster holds nothing of them but past months.
+- A backup from before somebody was taken off a team, and one from before a team was deleted, is restored: they aren't on it, and no agreement for it
+  holds.
 
 ## Consequences
 

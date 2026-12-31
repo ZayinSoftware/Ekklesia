@@ -122,6 +122,8 @@ const SETUP = [
   "  esac",
   "}",
   "add_ingress_overlay() { :; }; add_backup_overlay() { :; }",
+  // Whether anything of the project isn't this installation's: $WORK/foreign says so.
+  'refuse_foreign_resources() { [[ ! -f "$WORK/foreign" ]] || die "a Docker container of project $project exists that this installation did not create; nothing was changed."; }',
   // The installer's own functions these replace, kept for the tests that run them.
   'for real in preflight release_check installer_revision; do eval "installer_$(declare -f "$real")"; done',
   // This installer's checkout: $WORK/running-installer's commit, or the installed release's.
@@ -160,7 +162,10 @@ async function plan(
 
 /** What was asked of anyone, but for which Docker it is that answers (docker_known). */
 async function contacted(target: Installation): Promise<string[]> {
-  return (await target.lines("contacted")).filter((line) => !line.startsWith("docker info "));
+  // The report only asks whether an update left a copy of the database behind (update_copy_left).
+  return (await target.lines("contacted")).filter(
+    (line) => !line.startsWith("docker info ") && !/^docker volume ls .*data-before-$/u.test(line),
+  );
 }
 
 async function leftovers(target: Installation): Promise<string[]> {
@@ -374,6 +379,19 @@ describe("an upgrade's plan (ADR 0102 §5, slice S9-1)", () => {
       // Docker (the storage probe included) and GitHub were never reached.
       expect(await contacted(target), before).toEqual([]);
       expect(await target.read("preflight-builder"), before).toBeUndefined();
+    }
+  });
+
+  it("neither plans nor begins while something of the project isn't this installation's", async () => {
+    for (const script of [
+      "upgrade_plan=1; command_upgrade",
+      "confirm_name=main; command_upgrade",
+    ]) {
+      const target = await installation();
+      const result = await plan(target, `touch "$WORK/foreign"`, script);
+      expect(result.code, script).toBe(1);
+      expect(result.output, script).toContain("that this installation did not create");
+      expect(await target.exists("state/upgrade"), script).toBe(false);
     }
   });
 
