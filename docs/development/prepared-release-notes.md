@@ -113,6 +113,16 @@ and writes its own tables, needs no change.
 
 No migration.
 
+## Modules you have keep working until 0.3.0 (ADR 0175)
+
+**For platform owners:** a module that runs on this release runs on every later 0.2 release too. Ekklesia can be
+updated without waiting for a new version of a module. Nothing to do.
+
+**For module authors:** your released package stays good until 0.3.0. Every change to Ekklesia is now tried with
+the published Signage and Calendar as they are.
+
+No migration, and no API, permission, or module contract changes.
+
 ## The first backup always starts when the installer says so (#394)
 
 **For operators:** when backups are set up, the installer starts the first one as it ends. When another of
