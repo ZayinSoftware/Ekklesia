@@ -951,6 +951,9 @@ describe("the client, described once", () => {
         "not-an-address",
         "300.1.1.1",
         " 192.0.2.1 ",
+        // What a session's row holds (ADR 0081 §1): each function keeps what it made.
+        "203.0.113.0/24",
+        "2001:db8:abcd:1200::/56",
       ];
       const agents = [
         firefoxOnLinux,
@@ -961,6 +964,16 @@ describe("the client, described once", () => {
         "Mozilla/5.0 (X11; CrOS x86_64 14541.0.0) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36",
         "curl/8.5.0",
         "",
+        // What a session's row holds, and near misses, which are user agents like any other.
+        ...["Edge", "Opera", "Firefox", "Chrome", "Safari", "Other browser"].flatMap((browser) =>
+          ["iOS", "Android", "ChromeOS", "Windows", "macOS", "Linux", "another platform"].map(
+            (platform) => `${browser} on ${platform}`,
+          ),
+        ),
+        "Firefox on Linux ",
+        "Firefox on Linux\n",
+        "Lynx on Linux",
+        "firefox on linux",
       ];
       for (const address of addresses) {
         const [row] = await rows<{ network: string | null }>(
@@ -977,6 +990,9 @@ describe("the client, described once", () => {
           [agent],
         );
         expect([agent, row?.kind ?? undefined]).toEqual([agent, clientKindOf(agent)]);
+        // Described once more, a kind stays itself: the capture trigger reads it from the row.
+        const kind = clientKindOf(agent);
+        expect([agent, clientKindOf(kind)]).toEqual([agent, kind]);
       }
     } finally {
       await audit.close();
