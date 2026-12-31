@@ -330,7 +330,7 @@ well, so what is approved already contains them. In a joined email that choice i
   read, and leads to it. One email is an exception, from People alone and in fixed words: the one that asks a
   guardian the questions of [0169](0169-young-people-serve-by-name.md) §5 (its §9, and 0171 §7a).
 - **Nothing about a child** until the safeguarding design that DESIGN §18.4 asks for exists. 0169 §9 makes one
-  exception, once it is built: the name, ministry, duty, and time of a young person who serves, for the audience
+  exception, once it is built: the name, team, duty, and time of a young person who serves, for the audience
   that the church's setting allows, and for their guardian the young person's own dates and those questions.
 - An email can be forwarded. That is why a personal link can be replaced and ended.
 

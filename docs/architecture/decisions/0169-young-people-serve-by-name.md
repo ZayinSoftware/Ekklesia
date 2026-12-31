@@ -4,7 +4,7 @@
 - Date: 2026-12-30
 - Records the maintainer's directions of 2026-12-30 (UTC):
   - **04:42:** a church has young people who serve beside adults. They have to be on the roster by name before a church uses it, without waiting for
-    the whole safeguarding design, and without weakening privacy. Being in People, being in a ministry, being on a date, having an Account, getting
+    the whole safeguarding design, and without weakening privacy. Being in People, being on a team, being on a date, having an Account, getting
     messages, and being named on a roster stay apart;
   - **07:00:** the design is approved: this decision, which of the conditions for real use apply (§11), real use from 0.2.23 on, and ten years for
     every entry that names people on a roster (§10);
@@ -13,20 +13,25 @@
     themselves in the same way (§3, §5);
   - **14:06:** the revised design is approved, the guardian's answers by link included, with the conditions of 0171 §7a: the mailbox is checked first,
     answers are never shown again, every step is on record, and the security review and the safeguarding conditions stay (§11);
-  - **14:41:** the email with a guardian's questions keeps the young person's first name and the ministry, as in the approved picture, before the code
-    (§5).
+  - **14:41:** the email with a guardian's questions keeps the young person's first name and the team, as in the approved picture, before the code
+    (§5);
+  - **2026-12-31, 17:38:** other modules, such as emails, will use a church's ministries, and perhaps its teams. So teams belong to People and not to
+    Roster (§8).
+- **"Team" here is what the approved pictures call a ministry:** those who serve together, such as Media. A ministry with leaders, people and a
+  calendar of its own is something else, and gets a decision of its own.
 - **Amends,** for young people who serve and for nothing else about children, each once the part it belongs to is built:
 
   | Decision | What changes |
   | --- | --- |
-  | [0078](0078-protected-content-and-emergency-access.md) §1, §11 | The name, ministry, duty and time of a young person who serves are `personal`, like an adult's. Whatever says that they are young stays `sensitive` (§2) |
+  | [0078](0078-protected-content-and-emergency-access.md) §1, §11 | The name, team, duty and time of a young person who serves are `personal`, like an adult's. Whatever says that they are young stays `sensitive` (§2) |
   | [0081](0081-encryption-keys-deletion-and-retention.md) §8 | "Guardian of" is a link that stands readable there. Here it is sealed, under a key of its own record (§2) |
-  | [0095](0095-scope-directory-and-scoped-delegation.md) §1 | A module's directory can also list the places in which people serve (§8) |
   | [0155](0155-every-opening-is-recorded-and-people-can-see-it.md) §10 | Entries that name people on a roster stay for 10 years, for everybody (§10) |
   | [0080](0080-security-audit.md) §9 | The same entries are redacted for whoever reads the audit without the permission for protected ones, for everybody (§10) |
   | [0156](0156-modules-say-what-they-know-about-people.md) §2, §3, §4, §8 | `children` gets a third value, `"serving"`, and with it a way out needs a setting (§6). Core's search may cover such records if it leaves out whoever isn't to be found (§7). The review shows it |
   | The [privacy plan](../privacy/implementation-plan.md)'s gate D | A row of its own for young people who serve (§11) |
-  | The approved design of People | "Adults only" becomes adults, and young people who serve |
+  | The approved design of People | "Adults only" becomes adults, and young people who serve. People also keeps the teams (§8) |
+  | The approved design of Roster | Teams, and who is on them, move to People. Its pages stay as they are (§8) |
+  | The [roadmap](../../product/ROADMAP.md) §3.4 | People owns teams, not Scheduling |
 
 - [0150](0150-what-a-message-is-for-decides-how-it-may-be-sent.md) is still proposed. What this needs from its §3 and §7 is in §9, and is written into
   it before it is accepted.
@@ -43,7 +48,7 @@ much more: Accounts for children, messages, check-in, custody, incidents. It wil
 Without a decision a church would have two bad ways. It could enter young people as if they were adults, so that nothing protects them and nobody
 notices. Or it could keep them off the roster, so that the roster is wrong. Both are worse than a narrow rule.
 
-**The narrow case is really narrow.** What is needed is a name, a ministry, a duty and a date. Not an address, not an allergy, not who may collect
+**The narrow case is really narrow.** What is needed is a name, a team, a duty and a date. Not an address, not an allergy, not who may collect
 somebody. But a roster also says where a child is, and when. So who may read the name is the question, and who decides that.
 
 The example in this text is Theo Fields, 13, and his mother Naomi. Both are made up.
@@ -56,9 +61,9 @@ None of them brings another with it.
 
 | Theo … | Who decides | What it doesn't bring |
 | --- | --- | --- |
-| is in People | The church office, with a permission only for this (§5) | Nobody finds him by searching the church. He is in no ministry |
-| is in a ministry | His guardian agrees to that ministry (§5), then its leader adds him | No dates yet |
-| gets a date | Whoever plans that ministry and may plan young volunteers | No Account, and no message to him |
+| is in People | The church office, with a permission only for this (§5) | Nobody finds him by searching the church. He is on no team |
+| is on a team | His guardian agrees to that team (§5), then its leader adds him | No dates yet |
+| gets a date | Whoever plans that team and may plan young volunteers | No Account, and no message to him |
 | has an Account | **Not part of this.** It waits for the safeguarding design | |
 | gets messages | **Nobody can send him any.** His dates go to his guardian, if she wants them (§9) | The roster never learns that she is his guardian |
 | is named on a roster | His guardian, for the email with the page it leads to, and for paper separately (§3) | Nothing that is public. A page that anybody can open needs a decision of its own, and another yes (§6). Never a screen |
@@ -87,14 +92,14 @@ None of them brings another with it.
 
 | Setting | The usual | For a young person, at first |
 | --- | --- | --- |
-| **In which ministries** they may serve: in any, or in those named, 20 at most | Any | None. Then the ones agreed to |
-| **Who may plan them:** whoever plans the ministry, or only whom the office has given the permission for it (§5) | Whoever plans | Only them |
+| **On which teams** they may serve: in any, or in those named, 20 at most | Any | None. Then the ones agreed to |
+| **Who may plan them:** whoever plans the team, or only whom the office has given the permission for it (§5) | Whoever plans | Only them |
 | **Found in the whole church:** by searching, and in every list, picker and file that covers the whole church, in People too | Yes | No, and it stays so while the agreement holds |
-| **The name appears** to whoever reads that ministry's roster in the Dashboard | Yes | Yes. This belongs to the agreement for the ministry. With a yes to the safety question of §5, no |
+| **The name appears** to whoever reads that team's roster in the Dashboard | Yes | Yes. This belongs to the agreement for the team. With a yes to the safety question of §5, no |
 | **… in the email,** which means to everybody who gets it, also those who serve with them, and on the page that the email leads to (0171), which also shows later changes | Yes | No |
 | **… on paper,** and in a PDF (0172) | Yes | No |
 
-- **Whoever plans the ministry always sees the name.** Otherwise nobody could plan.
+- **Whoever plans the team always sees the name.** Otherwise nobody could plan.
 - **Any adult can have any of these limits,** for a reason or none, such as "please don't print my name". This is what keeps a limit from meaning
   "young". If only young people had limits, a limit would say it.
 - **Everybody chooses for themselves where their name appears.** Whoever serves gets one email the first time, with a link to their own choices (0171
@@ -117,7 +122,7 @@ module's word.
 | Question | Answer |
 | --- | --- |
 | The names for these person ids, here | For each the name, or that it may not appear here. The module then writes **"Covered"**, as for a spot that somebody does who isn't named at all |
-| May these people serve in this ministry? | "Yes", or **"Ask the church office"**. It looks at who asks |
+| May these people serve on this team? | "Yes", or **"Ask the church office"**. It looks at who asks |
 | Can a message reach them? | Yes or no, without a reason |
 | Who is called this, in the whole church? | §7 |
 
@@ -138,7 +143,7 @@ that says who is young.
 **The office begins.** It records:
 
 1. **The young person was asked and wants to.** A no counts, and then nothing is sent and there is no agreement.
-2. **Which ministries** it is about.
+2. **Which teams** it is about.
 3. **Who the guardian is, and that the address in People is this guardian's own.** That is *confirmed by* whoever records it. Ekklesia can't check
    either of the two. Nobody can put themselves on this list, on a page or through a link. **The confirmation belongs to this address.** When it
    changes, nothing about the young person goes to the new one, no dates, no link and no code, until somebody with `people.young-volunteers.write` has
@@ -150,7 +155,7 @@ church can switch the link off (0171 §11). The questions are the same. Each has
 | Name | Question | Before the answer |
 | --- | --- | --- |
 | **Who she is** | "Are you Naomi Fields, and do you answer for Theo as his parent or guardian?" This comes before the others, and by itself | Open. With "No, this isn't for me" the link ends, nothing more is shown, and the office reads that the address is wrong |
-| **Permission to serve** | "May Theo serve in Media?" For each ministry | Open. Without a yes there is no agreement, and nobody can plan him |
+| **Permission to serve** | "May Theo serve in Media?" For each team | Open. Without a yes there is no agreement, and nobody can plan him |
 | **The safety question** | "Is there anyone who shouldn't learn when Theo serves?" | Open. Nothing is saved without an answer to it |
 | **Where his name appears** | "Who may see his name?" Everyone who gets the email, with the page it leads to, and the printed roster, each by itself | No |
 | **His date of birth** | She gives it with her answers, or the office adds it | Without it the agreement doesn't begin, because nobody would know when it ends (§12) |
@@ -166,7 +171,7 @@ church can switch the link off (0171 §11). The questions are the same. Each has
 
   | | Safety question: no | Safety question: yes |
   | --- | --- | --- |
-  | **Permission: yes** | He can be planned, and his name is where she allowed it | He can be planned. Only those who plan that ministry see the name, and everyone else reads "Covered", whatever she chose under *where his name appears*. The office calls her |
+  | **Permission: yes** | He can be planned, and his name is where she allowed it | He can be planned. Only those who plan that team see the name, and everyone else reads "Covered", whatever she chose under *where his name appears*. The office calls her |
   | **Permission: no** | There is no agreement, and nobody can plan him | The same, and the office calls her |
 
 - **With a yes to the safety question, who it is, and why, isn't recorded.** It would be information about that person, in their own history too, and
@@ -183,7 +188,7 @@ learns only the answers of §4.**
 - **It works for seven days.** In that time she can answer again. Later, "Change your choices" in every roster email sends a new one, always to the
   address that People has.
 - **A six-digit code comes before anything about Theo,** shown or asked. It counts for 30 minutes (0171 §7a). The email itself has his first name, the
-  ministry and the question. It doesn't say his age. That she is asked for him, anybody who reads this email can see.
+  team and the question. It doesn't say his age. That she is asked for him, anybody who reads this email can see.
 - **Nothing that was answered is shown again,** not on the page, not in an email. The page says "Your answers are saved", in the same words for every
   answer, and answering again begins empty. Somebody else may read that mailbox, and it may be the very person who shouldn't learn it.
 - **What she answered she can change,** also what the office entered for her. What the office has limited on its own stays. The page has the same
@@ -204,7 +209,7 @@ Stage 4). They confirm that they don't live with the young person either. This i
 (0162 §3).
 
 **Who may plan them:** whoever holds `people.limited.plan`, "Plan people whom the office has to be asked about", **and** the module's own permission
-to plan that ministry. It is an ordinary permission, it opens nothing on the page above, and an adult can have this limit too. So its name doesn't say
+to plan that team. It is an ordinary permission, it opens nothing on the page above, and an adult can have this limit too. So its name doesn't say
 "young", and **that it was needed stands in no entry, no error and no answer.** It belongs to People and not to Roster, or Roster would have to know
 for whom it needs it.
 
@@ -213,7 +218,7 @@ An administrator has none of the three by being one (0154 §5).
 ### 6. What the manifest says, and what Core refuses
 
 A record class says `"children": "serving"` instead of `false`. It means: records here can be about a young person who serves, and the module keeps to
-this decision. People's `person` says it, its sealed class of §2, and Roster's classes for who is in a ministry and who serves when.
+this decision. People's `person` says it, its class for who is on a team, its sealed class of §2, and Roster's class for who serves when.
 
 With it **Core refuses:**
 
@@ -255,24 +260,42 @@ name"**, and an update that adds it is shown as new (0156 §8).
 - **the answer for somebody who isn't to be found is the same as for a name that doesn't exist:** the same words, the same entry, and "there are more"
   never counts them.
 
-What a hit says about the setting is true of everybody who was found, so the entry doesn't name it. A picker for one ministry isn't this search. It
-opens the names of that ministry's people, by §4.
+What a hit says about the setting is true of everybody who was found, so the entry doesn't name it. A picker for one team isn't this search. It opens
+the names of that team's people, by §4.
 
 **One exception, for one mistake.** Somebody in the office doesn't find Theo and enters him again, as an adult without any limit. So the check for
 duplicates does see him. It says to whoever may enter people: "Somebody with this name may be here already. Ask whoever looks after the settings." An
 adult who can't be found gets the same words. They say that somebody is there, and not why.
 
-### 8. A ministry is named without knowing the module
+### 8. Teams belong to People
 
-People records in which ministries somebody may serve. It must not depend on Roster for that, and another module could have ministries too.
+People has to know on which teams somebody may serve. Other modules will use teams too, such as an email to one. So a team is People's, and Roster
+builds on it.
 
-- **A scope type (0076) can be marked in the manifest as a place in which people serve.** Its module's directory (0095 §1) then has one more function,
-  which lists the ids of these places, a hundred at a time and within 0095's deadline. Their names come from `labels`, for whoever is looking, as
-  everywhere. A module can hide one there, and the page then says "A ministry you can't see".
-- **People keeps the scope's type and id,** never the name.
-- **A module can ask "may they serve here?" only for its own scopes.** Core checks it.
-- **If the ministry or its module is gone,** the agreement for it has no effect and moves to nothing else. The page says "A ministry that no longer
-  exists".
+| | Keeps |
+| --- | --- |
+| **People** | What a team is called, their order, whether one is still in use, and who is on it |
+| **Roster** | A team's positions, the events it serves at, how often somebody would like to serve, the turns, and the months |
+
+- **A role can be for one team,** in both modules together. `people.team` is a scope type of People's (0076 §2), and Roster needs People anyway, so
+  Roster's permissions can be held at it. Roster has no scope type of its own.
+- **Who changes a team is People's to decide.** `people.teams.read` and `people.teams.write` can be held for one team or for all, and only whoever has
+  *write* searches the whole church (§7). A young person comes onto a team only with a guardian's yes for it. Otherwise the answer is "Ask the church
+  office", as for anybody with a limit.
+- **Roster's page of a team shows both parts.** It asks People who is on the team, and hands on a change. People checks the permission of whoever
+  asks, and saves the change with its entry (0155 §2). Roster plans only people whom People names there. When somebody has left the team, the turns
+  and wishes that it holds about them go, and their dates to come open up: when Roster next asks, and within a day at the latest. Past months stay
+  (§10).
+- **Only a module that declares `"serving"` (§6) learns who is on a team,** and only for whoever may see that team. It gets ids, and the names by §4.
+  Every other module gets three things at most:
+  - what a team is called, for whoever may see it (0095's labels);
+  - whether the person who is signed in is on it;
+  - a message to everybody on it, by People's handles (0150 §3). The module learns how many can be reached, and never who. A young person counts as
+    somebody who can't be reached, and nothing goes to the guardian: she agreed to dates, not to other messages.
+- **A deleted team ends the agreements for it** in the same transaction, and they move to no other. A new one with the same name is another team.
+- **If Roster is removed,** People keeps the teams and the agreements. Nobody is planned meanwhile, and an agreement ends as §12 says.
+- **A group whose list says something sensitive isn't a team,** such as a recovery group. That somebody is on a team is `personal`, and the roster
+  shows it anyway. The other needs a sealed link (0156 §3), and the page for a new team says so.
 
 ### 9. Messages
 
@@ -297,10 +320,10 @@ People records in which ministries somebody may serve. It must not depend on Ros
   recorded, and sends it itself. Roster learns nothing of it. It is a service message (0150 §1), so a guardian who wants no emails from the church is
   asked in person. It is always an email of its own, for one young person.
 
-0150 §7 says "nothing about a child". It gets one exception: the name, ministry, duty and time of a young person who serves, for the audience the
-setting allows, and for the guardian their own dates and the questions of §5. **It also says "never a `sensitive` value".** The email with the
-questions says by itself that whoever gets it answers for a young person, and that is one. It is the only such email: from People alone, in fixed
-words, with his first name and the ministry and nothing else about him, and with an entry that says so before it leaves (0171 §7a).
+0150 §7 says "nothing about a child". It gets one exception: the name, team, duty and time of a young person who serves, for the audience the setting
+allows, and for the guardian their own dates and the questions of §5. **It also says "never a `sensitive` value".** The email with the questions says
+by itself that whoever gets it answers for a young person, and that is one. It is the only such email: from People alone, in fixed words, with his
+first name and the team and nothing else about him, and with an entry that says so before it leaves (0171 §7a).
 
 ### 10. How long, and who sees the history
 
@@ -311,9 +334,9 @@ words, with his first name and the ministry and nothing else about him, and with
   permission for protected ones (0080 §9), and so they are, for everybody. Such a reader sees that something was opened, when, by whom and how it
   ended. They don't see who was on it, which roster it was, nor with which permission. In their own history people read about themselves as before
   (0155 §8).
-- **How:** Roster's kinds for who serves, and People's kind for the settings of §3, each say that their entries are treated like those about
-  `sensitive` information. That is one mark for both, the ten years and the redaction (0162 §3, §13). Whenever People gives out names for a roster it
-  also says whether each may appear, so a kind with the mark is always there, for everybody.
+- **How:** Roster's kind for who serves when, and People's kinds for who is on a team and for the settings of §3, each say that their entries are
+  treated like those about `sensitive` information. That is one mark for both, the ten years and the redaction (0162 §3, §13). Whenever People gives
+  out names for a roster it also says whether each may appear, so a kind with the mark is always there, for everybody.
 - **An entry has one period** (0157 §12). If the same step opens something that is kept for three years, that is an entry of its own, and the one of
   ten years still names everybody who was on the roster. **Every entry of a task that may open a kind with the mark is redacted,** whatever it opened
   this time (0157 §12), so the shorter one too. Otherwise it would show for three years what the other hides.
@@ -348,7 +371,7 @@ The number opens nothing by itself. Until then everything is built and tried wit
 | What happens | What follows |
 | --- | --- |
 | **The guardian takes it back,** through a new link or by telling the office, or the young person doesn't want to any more | At once, before any place outside the server has it (0177 §3): no roster, page or new email shows the name, past months included. Their next dates open up, and whoever plans sees an open spot. Pages behind links show nothing more at the next tap |
-| **A ministry or a place for the name is taken back** | The same, for that one |
+| **A team or a place for the name is taken back** | The same, for that one. With a team, People also takes them off it |
 | **They turn 18** | What the guardian may do has ended: People looks at the date of birth each time it opens the agreement, and no job has to run on a birthday. **The settings stay as they are until the person decides.** A date never makes somebody more visible. The office's page says who has turned 18. The sealed record is deleted once the person has decided, and a year after the birthday at the latest: a guardian's yes about an adult has no purpose any more |
 | **The guardian's address changes** | Nothing about the young person goes to the new one until the office has confirmed it (§5). Until then the guardian "can't be reached" for this |
 | **Another guardian gets the dates from now on** | An email that was prepared before doesn't go to either of them. Staff send again (0150 §3) |
@@ -393,7 +416,7 @@ church, and are recognised as everybody is who asks for their own. They don't ge
   can see "Opened with the link sent to Naomi Fields" (0171 §8). If she serves nowhere, they may guess why she gets the roster. It can't be left out,
   because the history must not say something untrue, and she is told before she agrees.
 - **The name of a position can say it.** "Junior helper" says "young" beside any name, and Ekklesia can't recognise that. The page *Young volunteers*
-  says so, and asks the office to look at the ministries it is about.
+  says so, and asks the office to look at the teams it is about.
 - **It doesn't check that two adults are there, or anybody's background check.** Roster can't, because it doesn't know who is young. The church's own
   rules for that go on until the safeguarding design is taken up, and the page *Young volunteers* says so.
 - **What was printed or sent stays where it is.**
@@ -404,7 +427,7 @@ church, and are recognised as everybody is who asks for their own. They don't ge
 
 ## What has to be shown
 
-- **Two made-up people in one ministry, one of them young, with the same settings.** Every answer to Roster, every entry of an opening, every error,
+- **Two made-up people on one team, one of them young, with the same settings.** Every answer to Roster, every entry of an opening, every error,
   email, page and printout is the same except for the name. The same for "can't be reached" and "Ask the church office".
 - An agreement is taken back between preparing and sending: no email with the name leaves, neither the guardian's nor another's.
 - Searching the whole church for the exact name finds nobody, with the same words, the same entry and the same "there are more" as for a name that
@@ -422,8 +445,8 @@ church, and are recognised as everybody is who asks for their own. They don't ge
 - Theo is entered a second time: the check says that somebody may be there, and nothing in it differs from an adult who can't be found.
 - The clock passes the 18th birthday: the next email doesn't go to the guardian, and nothing else shows the name in more places.
 - An administrator without the permission for protected entries looks in the audit at a roster with Theo on it and at one with adults only. Both read
-  the same: no name, no month, no ministry, neither in the entry of ten years nor in one of three from the same opening. Both count as one there. A
-  search for any of these people finds neither entry.
+  the same: no name, no month, no team, neither in the entry of ten years nor in one of three from the same opening. Both count as one there. A search
+  for any of these people finds neither entry.
 - A copy of the database, with 0156's test that follows every equal value: it finds nobody who is young, no guardian of anybody, and nobody who has a
   limit. No entry, error or explanation of access names `people.limited.plan` beside a person.
 - The guardian, somebody of the guardian's household, and an Account without a link to a person try to begin an agreement, to send the link, and to
@@ -437,12 +460,17 @@ church, and are recognised as everybody is who asks for their own. They don't ge
 - Nobody answers, and the same with a no: Theo can't be planned, and after 30 days nothing of what the office recorded is left. The office sends again
   each week: after 90 days it is gone all the same.
 - The guardian's address is changed by somebody without `people.young-volunteers.write`: no dates, no link and no code go to the new one.
-- "No, this isn't for me": the link is dead, the ministry and the other questions were never shown, and the office reads that the address is wrong.
+- "No, this isn't for me": the link is dead, the team and the other questions were never shown, and the office reads that the address is wrong.
 - An adult whose name staff have limited opens their own choices: no request through the link widens it, also one that isn't made by the page.
 - For every refusal of §6 there is a manifest that Core refuses, with a message that names the place. A task with a way out that has no setting is
   refused, for a class with adults only as well.
 - A printed roster, a PDF and an email about people with every combination of the settings, compared with a plain list.
-- A module with ministries is removed and comes back, and a ministry is deleted: no agreement holds for another ministry.
+- A team is deleted, and a new one gets its name: no agreement holds for it. Roster is removed and comes back: the agreements hold for the same teams
+  as before, and for no other.
+- A module that doesn't declare the value asks who is on a team: refused. It sends a message to that team: Theo and an adult without an address count
+  alike, and nothing goes to Naomi.
+- Whoever leads one team tries to add somebody to another, to read who is on it, and to do it through Roster's page: each is refused by People.
+- Somebody is taken off a team: Roster offers them for no date from then on, and a day later holds nothing of them but past months.
 
 ## Consequences
 
@@ -452,6 +480,7 @@ church, and are recognised as everybody is who asks for their own. They don't ge
 - Every roster page asks People for the names, and People opens two values for each person instead of one. Both are under the same key.
 - The history keeps more: about ten years of roster openings instead of three. For an ordinary church that was estimated at 7 GB in all.
 - A list of the whole church as a file, or names on a device, needs a setting of its own first, for everybody. Whoever builds it adds that.
+- A team can be used without Roster, and Roster can be removed without losing the teams.
 - Whoever builds a module that plans people has to use these calls. That is a contract of People's, and its first release has it.
 - `"serving"` is one more value that a module author has to understand. The template doesn't use it.
 
@@ -465,6 +494,10 @@ church, and are recognised as everybody is who asks for their own. They don't ge
 - **Limits only for young people.** Rejected: a limit would then mean "young".
 - **Record who shouldn't learn it, and leave out only that person.** Rejected for now: it is information about them, and needs 0155 §9's restriction.
   It belongs to the safeguarding design's contact restrictions.
+- **Teams in Roster,** which People would have known only by the scope's type and id. The first approved design. Changed by the maintainer: every
+  other module would have had to ask Roster, also in a church that doesn't use it, and Core would have needed a list of places in which people serve.
+- **A module of its own for teams.** Rejected: People needs them for the agreements, so it would have to depend on that module, and a church would
+  have one more thing to install and update.
 - **Ask every guardian in person.** The first approved design. Changed by the maintainer: a link is easier for everybody. In person stays as the other
   way.
 - **Let people say themselves whose guardian they are.** Rejected: anybody could then answer for any child.

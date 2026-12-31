@@ -193,9 +193,9 @@ day.
 - **It ends in one of four ways:** taken back by the volunteer; replaced, when somebody else is published there; kept, when staff mark that the person
   does come; or fallen away, because the month was withdrawn, the service was canceled or the person left. A lock on the answer decides which one
   wins, and whoever came too late is told. Where Roster ends it by itself, the entry names Roster and the cause.
-- **Only those who plan a ministry that it concerns are told,** and only about their own spots: those whom the ministry has named for it, if they may
-  plan it. If there is nobody, whoever sent the email. One person gets one email for one answer. It names the volunteer only if their name may appear
-  in emails, and otherwise says "Somebody can't make it", for adults alike.
+- **Only those who plan a team that it concerns are told,** and only about their own spots: those whom the team has named for it, if they may plan it.
+  If there is nobody, whoever sent the email. One person gets one email for one answer. It names the volunteer only if their name may appear in
+  emails, and otherwise says "Somebody can't make it", for adults alike.
 - The volunteer gets a confirmation, with the way to take it back.
 - The roster stays as it is until somebody changes it. Only the spots that are meant are marked.
 
@@ -209,15 +209,15 @@ day.
 - **It works for seven days,** and can be changed in that time. Later, "Change your choices" in every roster email leads to the page behind that
   email, and from there a new link goes to the address that People has.
 - **A choice stays inside what the church allows.** It is a wish, and no permission: nothing that checks a permission reads it, and it opens no page,
-  no draft and no other month. How much of the roster an email holds goes in steps: one's own dates; who serves with them; their ministries' month;
-  the whole roster.
+  no draft and no other month. How much of the roster an email holds goes in steps: one's own dates; who serves with them; their teams' month; the
+  whole roster.
   - **The church sets the most that any roster email may hold,** in Settings → Email, beside that kind of email (0150 §1). It starts at "who serves
     with them". It counts for everybody who serves, whoever sends the email and whatever somebody chose. Letting it hold more has its entry.
   - **A second line of the same setting is for people whom the sender adds by name,** such as a church leader who doesn't serve that month: "People a
     sender adds by name can get", which starts at the whole roster. The church can set it lower, down to the first line. Such a person gets what the
     sender picks for them, up to that. Only a single name counts, picked for this email or kept in the module's list of others who get it, which its
-    page shows by name: never a group, a ministry or everybody. Core shows them by name before sending, "3 people get more than usual", and the entry
-    says that they were added by name. So a mistake of the module's is seen.
+    page shows by name: never a group, a team or everybody. Core shows them by name before sending, "3 people get more than usual", and the entry says
+    that they were added by name. So a mistake of the module's is seen.
   - **Somebody gets what they chose, but never more** than the church allows, than whoever sends it may send, or than each name on it allows (0169
     §3). Whoever hasn't chosen gets what the sender picks. The sender reads before sending how many get which.
   - **The page offers only what the church allows.** A request for more, made without the page, is refused, and nothing is saved.
@@ -255,22 +255,21 @@ information. **This one use may go beyond that** *(the maintainer, 2026-12-30, 1
 | **People** | **The agreement:** who the guardian is, the questions, the sealed record of the answers, who may open it, and what follows from it, such as where his name appears and who may plan him | The secret, the code, the network, the device |
 | **Roster** | Who serves when. It gets the four answers of 0169 §4, in the same words as for everybody: a name or "Covered", may serve or "Ask the church office", can be reached or not | That there is a guardian, an agreement, a question, an answer or a link. Nothing tells it that one of them changed |
 
-- **The mailbox is checked before anything.** Until the code is given, the page says that a code is needed, and no more: no name, no ministry, no
+- **The mailbox is checked before anything.** Until the code is given, the page says that a code is needed, and no more: no name, no team, no
   question. It takes in nothing either. Core checks that at each request, the one that saves included.
 - **Here the code counts for 30 minutes** in that browser, and not until the link ends. Whoever answers again later shows again that they can open the
   mailbox.
 - **The link and the code go only to the address that the office confirmed as hers** (0169 §5). A new address has neither until it is confirmed too.
 - **Nothing that was answered can come back.** What People gives Core for this page is the questions, in one of their fixed versions, with the names
-  and the ministries in them. It has no field for an answer, and Core refuses one. So a mistake in People can't show it. The ministries are always
-  those that the office asks about, whatever she said before: one that was missing the second time would be an answer. The email that confirms has
-  fixed words.
+  and the teams in them. It has no field for an answer, and Core refuses one. So a mistake in People can't show it. The teams are always those that
+  the office asks about, whatever she said before: one that was missing the second time would be an answer. The email that confirms has fixed words.
 - **Nor can anything that follows give it away:** the page's words, its speed, or what it shows later.
   [0177](0177-a-withdrawal-outlives-the-server.md) carries out a withdrawal only once a line about it is in a place outside the server, and closes
   everything about people while no place takes that line. If only a no did this, whoever reads this mailbox could tell it from a yes. So **every
   answer leaves the same line, whatever it says,** also one that the office enters:
   - **It says one thing:** this agreement was answered again, so nothing from before counts any more. It has the reference of the sealed record and a
-    number, and is as long as every other line. It has no answer, date of birth, ministry or name, and nothing that says whether something was taken
-    back. It is neither a second answer nor a second entry: what counts is the one sealed answer in People, with its one entry (below).
+    number, and is as long as every other line. It has no answer, date of birth, team or name, and nothing that says whether something was taken back.
+    It is neither a second answer nor a second entry: what counts is the one sealed answer in People, with its one entry (below).
   - **It can only close.** If a restore finds one that is newer than the database, the agreement waits until the guardian has answered again and the
     office has talked to her and confirmed her (0169 §12). It never says that there was a yes, and never brings one back: she gives it again.
   - **Saved, then written down outside, then it counts** (0177 §3). The answer, the used ticket, the entry and the line's number are one transaction.
@@ -419,7 +418,7 @@ because it lets people see something without an Account, and so does allowing ro
   link. What must stay hidden, staff set (0169 §3).
 - **For a young person that isn't harmless.** Whoever can read the guardian's mailbox can answer in the guardian's place, the young person included.
   0169 §13 says what is done against it, and that in person is surer.
-- **The email itself can't wait for a code.** The one with a guardian's questions has the young person's first name, the ministry, and that the church
+- **The email itself can't wait for a code.** The one with a guardian's questions has the young person's first name, the team, and that the church
   needs her answer. Who reads it learns that she answers for him. That is `sensitive`, and is recorded as such before the email leaves (§7a). It has
   nothing that was answered, and neither his family name nor his date of birth.
 - **Some programs that check emails open pages as a person does,** and [run the scripts on
@@ -464,7 +463,7 @@ If the first fails, the design comes back to the maintainer. The secret doesn't 
   told, and the page doesn't say "saved". And the other way around: the module's write fails, and there is no entry.
 - Openings have stopped: a new page shows nothing, one that is open can still answer, and the answer and its entry are both there.
 - An answer is taken back while staff publish somebody else: one of them wins, and the other is told.
-- Answers for one task, a date and several dates: only those who plan these ministries get an email, and it names no other ministry.
+- Answers for one task, a date and several dates: only those who plan these teams get an email, and it names no other team.
 - Two people at one address, two adults, and a guardian with a young person: what Roster receives is the same as for two people with an address each.
   One part ends, and the other works. A copied database joins none of them, with 0156's test that follows equal values from row to row, times to the
   microsecond included.
@@ -480,7 +479,7 @@ If the first fails, the design comes back to the maintainer. The secret doesn't 
   each refused, when installed and when they call. A page asked for without the code, with one that is 31 minutes old, and with that of another link:
   no name, no question, and an answer sent all the same isn't saved. People is made to give an answer back with the questions: Core refuses the page.
 - **Every combination of a guardian's answers leaves one line outside the server** (§7a), and two lines differ in their reference and number only. The
-  places are opened and searched: no answer, date, ministry or name.
+  places are opened and searched: no answer, date, team or name.
   - The answer is refused, its entry is refused, and the process is ended before the commit, right after it, and while the line is on its way.
     Afterwards there is no answer, no entry and no line, or exactly one of each, and the page never said "saved" in the first case. Until a place has
     the line, neither the old answer nor the new one counts.
@@ -527,7 +526,7 @@ If the first fails, the design comes back to the maintainer. The secret doesn't 
   this one use.
 - **Call a guardian's answers ordinary,** so that no exception is needed. Rejected: a child's date of birth and who shouldn't know where they are
   aren't.
-- **An email that names neither the young person nor the ministry,** until the code. Rejected: "somebody has a question, tap here" is what a fraud
-  looks like, and she couldn't tell that it is real.
+- **An email that names neither the young person nor the team,** until the code. Rejected: "somebody has a question, tap here" is what a fraud looks
+  like, and she couldn't tell that it is real.
 - **Let volunteers choose freely how much of the roster they get.** The first draft. Rejected by the maintainer: a wish isn't a permission.
 - **Write the entry shortly after the answer,** so that an answer is never lost. Rejected by the maintainer: no change without its entry.

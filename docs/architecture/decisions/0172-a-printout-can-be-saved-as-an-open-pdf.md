@@ -23,8 +23,8 @@ For a file with everybody's address or giving that is different. Nobody hangs th
 
 ### 1. What a printout is
 
-**A page that is made to be read by people on paper,** such as the month's roster, one ministry, or one volunteer's dates. The same page can be
-printed or saved as a PDF.
+**A page that is made to be read by people on paper,** such as the month's roster, one team, or one volunteer's dates. The same page can be printed or
+saved as a PDF.
 
 - **Only `personal` and lower.** Core refuses the task if one of its kinds is `sensitive` or `safeguarding`, already when the module is installed. The
   review before installing says "Can make a PDF with names that anybody can open".

@@ -244,8 +244,8 @@ Modules own their domain data and domain behavior.
 | Module | Owns |
 |---|---|
 | Signage | Channels, timelines, signage assignments, playback rules |
-| People | Person records, contact/profile data, multiple emails/primary email, households, relationships, imports, account linking, duplicate/merge state |
-| Scheduling | Teams, positions, availability, assignments, roster presentation |
+| People | Person records, contact/profile data, multiple emails/primary email, households, relationships, teams and who is on them, imports, account linking, duplicate/merge state |
+| Scheduling | Positions, availability, assignments, roster presentation, for the teams that People keeps |
 | Media | Sermons, episodes, metadata, audio/video media records |
 | Calendar / Events | Events, recurrence, registrations |
 | Groups | Groups, memberships, leadership |
@@ -1224,6 +1224,7 @@ People owns:
 - Verification state for contact methods where appropriate.
 - Households.
 - Relationships.
+- Teams, and who is on them *(2026-12-31, [ADR 0169](../architecture/decisions/0169-young-people-serve-by-name.md) §8)*.
 - Profile management.
 - Archive/deletion workflow.
 - Permissions and audit.
@@ -1352,7 +1353,7 @@ A volunteer does not need a login account to be scheduled. If a Person has an em
 
 *Decided 2026-12-27:* the first version of the Communications module (§3.3) is developed beside Roster, and its first complete workflow is the monthly schedule email. Roster's release doesn't wait for the email designer, and this stage's exit criteria are unchanged: without Communications, Roster can send a plain message through the platform itself.
 
-*Decided 2026-12-30* ([ADR 0169](../architecture/decisions/0169-young-people-serve-by-name.md)): young people who serve can be on the roster by name once a guardian has agreed, and no roster, email, or page says who is young. This doesn't wait for the safeguarding design, and changes nothing else about children. A roster on the church's website and in its app gets a decision of its own, and people don't lose the one they have when Roster is first used.
+*Decided 2026-12-30* ([ADR 0169](../architecture/decisions/0169-young-people-serve-by-name.md)): young people who serve can be on the roster by name once a guardian has agreed, and no roster, email, or page says who is young. This doesn't wait for the safeguarding design, and changes nothing else about children. A roster on the church's website and in its app gets a decision of its own, and people don't lose the one they have when Roster is first used. Teams, and who is on them, belong to People *(2026-12-31)*, so that other modules can use them too. Roster keeps the positions, the turns, and the months.
 
 *Decided 2026-12-30* ([ADR 0170](../architecture/decisions/0170-core-draws-the-churchs-emails.md)): the platform draws the church's emails, with one look set in Branding. So Roster's first email looks like the church's and waits for no other module.
 
