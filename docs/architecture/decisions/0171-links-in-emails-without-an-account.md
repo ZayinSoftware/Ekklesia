@@ -264,19 +264,20 @@ information. **This one use may go beyond that** *(the maintainer, 2026-12-30, 1
   those that the office asks about, whatever she said before: one that was missing the second time would be an answer. The email that confirms has
   fixed words.
 - **Nor can anything that follows give it away:** the page's words, its speed, or what it shows later. 0177
-  ([proposed](https://github.com/ZayinSoftware/Ekklesia/pull/457)) has each withdrawal leave a line outside the server, and closes everything about
-  people while no place takes that line. If only a no did this, whoever reads this mailbox could tell it from a yes. So **every answer leaves the same
-  line, whatever it says,** also one that the office enters:
+  ([proposed](https://github.com/ZayinSoftware/Ekklesia/pull/457)) carries out a withdrawal only once a line about it is in a place outside the
+  server, and closes everything about people while no place takes that line. If only a no did this, whoever reads this mailbox could tell it from a
+  yes. So **every answer leaves the same line, whatever it says,** also one that the office enters:
   - **It says one thing:** this agreement was answered again, so nothing from before counts any more. It has the reference of the sealed record and a
     number, and is as long as every other line. It has no answer, date of birth, ministry or name, and nothing that says whether something was taken
     back. It is neither a second answer nor a second entry: what counts is the one sealed answer in People, with its one entry (below).
   - **It can only close.** If a restore finds one that is newer than the database, the agreement waits until the guardian has answered again and the
     office has talked to her and confirmed her (0169 §12). It never says that there was a yes, and never brings one back: she gives it again.
-  - **First the answer, then the line, then the page's words** (0177 §3). The answer, the used ticket, the entry and the line's number are one
-    transaction. If any part is refused, there is no number and no line, and what stood before goes on counting. If the server stops after it, Core
-    sends the line when it starts again, before anything else.
-  - **If no place takes it,** everything about people closes for everybody (0177 §4), after a yes just as after a no. The page and the next request
-    through this link then read the same.
+  - **Saved, then written down outside, then it counts** (0177 §3). The answer, the used ticket, the entry and the line's number are one transaction.
+    If any part is refused, there is no number and no line, and what stood before goes on counting. From that transaction on the agreement is held
+    back: neither the old answer counts nor the new one. The new one counts when a place has the line. If the server stops in between, Core goes on
+    there when it starts again.
+  - **If no place takes it,** the agreement stays held back, and everything about people closes for everybody (0177 §4), after a yes just as after a
+    no. The page says the same after both, that the answer isn't confirmed yet, and so does the next request through this link.
 - **The answers it takes are fixed too:** a choice among those shown, and one date. The ticket (§7) holds them only as a keyed hash, like the code
   (§5), and that goes as soon as the ticket is used or over: whoever also had the key could try every date.
 - **What says that she answers for him is on record before anybody can read it, as what it is.** Two things say so: the email with the questions, in
@@ -476,7 +477,8 @@ If the first fails, the design comes back to the maintainer. The secret doesn't 
 - **Every combination of a guardian's answers leaves one line outside the server** (§7a), and two lines differ in their reference and number only. The
   places are opened and searched: no answer, date, ministry or name.
   - The answer is refused, its entry is refused, and the process is ended before the commit, right after it, and while the line is on its way.
-    Afterwards there is no answer, no entry and no line, or exactly one of each, and the page never said "saved" in the first case.
+    Afterwards there is no answer, no entry and no line, or exactly one of each, and the page never said "saved" in the first case. Until a place has
+    the line, neither the old answer nor the new one counts.
   - No place answers, or one answers late: after a yes and after a no the same words come after the same wait, everything about people closes, and the
     next request reads the same, until a place has the line.
   - A database from before the answer is restored, once for each combination: the agreement waits every time. Neither the guardian's new answer alone

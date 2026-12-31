@@ -351,25 +351,24 @@ The number opens nothing by itself. Until then everything is built and tried wit
 
 **After a restore** the old agreement would be there again, and the name with it. So an agreement that has ended since the backup stays ended, and a
 setting that became narrower stays narrow. Both are on the list of what is taken back again (0167 §11), from the release that brings them. **For
-everything else it counts whether the restore can prove that nothing is missing.** That nobody knows of a change is no proof (0155 §11).
+everything else it counts whether the restore can show that nothing else was taken back.** That nobody knows of a change doesn't show it (0155 §11).
 [0177](https://github.com/ZayinSoftware/Ekklesia/pull/457), still proposed, says how a restore finds that out by itself:
 
 | | Agreements, and the settings of §3 |
 | --- | --- |
-| **Proven complete,** for example after a broken disk | They count as they did, less what was taken back. Nobody is asked anything, but for a guardian whose last answer the database doesn't have (0171 §7a) |
-| **In part:** everything up to a last sign, and nothing after it, for example after a fire | Anybody could have changed something in the last minute, so each agreement and each setting waits (below), for everybody who serves |
-| **Uncertain** | The same, and nothing about anybody is shown before they have answered (0177 §5) |
+| **All that was confirmed is back,** for example after a broken disk | They count as they did, less what was taken back. Nobody is asked anything, but for a guardian whose last answer the database doesn't have (0171 §7a) |
+| **In part:** everything up to a last sign, and nothing after it, for example after a fire | Anybody could have changed something in the last minute. So nothing about anybody is shown before they have answered, their name neither, and each agreement waits (below) |
+| **Uncertain** | The same. Nothing is taken over from before, and each thing is given anew (0177 §5) |
 
 - **An agreement counts again with both:** the guardian's own answer, through a contact that was hers before, and the office, which confirms by name
   who the guardian is and the address (§5). Neither is enough alone. The office talks to her first, because what is missing can have been a yes to the
   safety question.
-- **A setting counts again when its own person says yes,** for a young person the guardian. One message asks each for all of theirs. No member of
-  staff can say it for them. What staff have limited stays.
-- **Until then the narrowest holds, for everybody who serves alike.** Dates stay as they are. Emails and paper say "Covered", and whoever wants to
-  give somebody a new date reads "Ask the church office" (§4). Only whoever plans that ministry goes on seeing the names, as far as 0177 §5 lets staff
-  see somebody who hasn't answered. So the waiting doesn't say who is young.
-- **If all that is known is that she answered again** (0171 §7a), it can have been a no. Then the name is shown nowhere, not even to whoever plans,
-  until both have spoken. An adult who is held back (0157 §5) reads the same.
+- **Everybody who serves answers for themselves,** on one page with their own things, their settings among them. No member of staff can do it for
+  them. What staff have limited stays.
+- **Until then the roster has a gap there,** for whoever plans too, in emails and on paper alike, and says nothing about whose it was. The date stays
+  theirs, and they get no new one. It is the same for everybody who hasn't answered, so the waiting doesn't say who is young.
+- **If all that is known is that she answered again** (0171 §7a), it can have been a no. Then his name is shown nowhere until both have spoken, also
+  after a restore that has everything else. An adult who is held back (0157 §5) reads the same.
 - **No day that passes and no confirmation shortens it.** Until 0177 is built, whatever the history's copy can't show is treated as uncertain.
 
 The guardian can see, correct and have deleted what they agreed to. 0157 says how. The link never shows it. If they want to see it, they ask the
@@ -399,10 +398,10 @@ church, and are recognised as everybody is who asks for their own. They don't ge
 - Searching the whole church for the exact name finds nobody, with the same words, the same entry and the same "there are more" as for a name that
   doesn't exist. The same with a setting that can't be opened.
 - The guardian's record is deleted: the name is gone from every view, past months included.
-- A backup from before an agreement ended is restored: no view and no email shows the name. **Each row of §12's table about a restore:** proven
-  complete, nobody is asked, and the other agreements go on. Without the proof every agreement waits. The guardian answers alone, the office confirms
-  alone, and a year goes by: none of these opens it. Every setting is at its narrowest until its own person's yes, and staff who try to give it are
-  refused. Whoever plans can't tell a young person whose agreement waits from an adult who hasn't answered.
+- A backup from before an agreement ended is restored: no view and no email shows the name. **Each row of §12's table about a restore:** where all
+  that was confirmed is back, nobody is asked, and the other agreements go on. Otherwise nobody's name is anywhere before they have answered, and
+  staff who try to answer for them are refused. The guardian answers alone, the office confirms alone, and a year goes by: none of these opens an
+  agreement. Whoever plans can't tell a young person whose agreement waits from an adult who hasn't answered.
 - A deletion that the guardian asked for is called off: the record is there, and the name isn't, until she has answered again.
 - Another module, which doesn't declare the value, asks for Theo, for an adult who can't be found, and for an id that doesn't exist: the same answer
   three times.
