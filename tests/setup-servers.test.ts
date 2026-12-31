@@ -772,14 +772,34 @@ ${readFileSync(file, "utf8")}`,
     const capture = "ekklesia_core_security_audit_capture_platform()";
     const rooms = "0032_rooms_and_device_names";
     const replaced = sealed(capture, checked(capture), "now");
+    // A screen, and the request that it was paired with, as that migration leaves them.
+    const lobby = { id: "5b", name: "Lobby early", revoked_at: null };
+    const keyed = { name_key: "lobby early", kind: "screen", room_id: null };
+    const screen = (more: object): string => row("ekklesia_core_device", { ...lobby, ...more });
+    const request = (more: object): string =>
+      row("ekklesia_core_device_pairing_request", { id: "51", device_id: "5b", ...more });
+    const paired = [screen(keyed), request({ room_id: null })];
     for (const [status, planned, after] of [
-      [0, [rooms], [was, replaced]],
-      [0, [session, rooms], [changed, replaced]],
-      [1, [session], [changed, replaced]],
-      [1, [rooms], [changed, replaced]],
-      [1, [rooms], [was, sealed(capture, digest, "now")]],
+      [0, [rooms], [was, replaced, ...paired]],
+      [0, [session, rooms], [changed, replaced, ...paired]],
+      [1, [session], [changed, replaced, ...paired]],
+      [1, [rooms], [changed, replaced, ...paired]],
+      [1, [rooms], [was, sealed(capture, digest, "now"), ...paired]],
+      // Not in the plan; under another name, key, kind or room; or gone.
+      [1, [], [was, sealed(capture), ...paired]],
+      [1, [rooms], [was, replaced, screen(keyed), request({ room_id: "7c" })]],
+      ...[{ name: "Lobby" }, { name_key: "lobby" }, { kind: "computer" }, { room_id: "7c" }].map(
+        (other) =>
+          [
+            1,
+            [rooms],
+            [was, replaced, screen({ ...keyed, ...other }), request({ room_id: null })],
+          ] as const,
+      ),
+      [1, [rooms], [was, replaced, request({ room_id: null })]],
     ] as const) {
-      expect(compare(planned, after, [was, sealed(capture)])).toMatchObject({ status });
+      const from = [was, sealed(capture), screen({}), request({})];
+      expect(compare(planned, after, from)).toMatchObject({ status });
     }
   });
 

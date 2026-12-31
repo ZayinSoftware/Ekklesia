@@ -81,7 +81,6 @@ without_additions() {
     [[ -z "$names" || "$there" != "$names" ]] || without+=(-e "/${sealed}ekklesia_core_module_/d")
   fi
   # What one function of the audit has to be, for that migration replaces it: what this release checks it against.
-  # The devices' own migration also adds columns to them, but no trial pairs one.
   for replaced in "0031_session_client_reduced client_kind(text)" "0032_rooms_and_device_names capture_platform()"; do
     grep -q "^core:${replaced%% *} " "$1" || continue
     name="ekklesia_core_security_audit_${replaced#* }"
@@ -89,7 +88,20 @@ without_additions() {
     was="$(grep "${sealed}${name}\"" "$3" || true)"
     [[ -z "$expected" || -z "$was" ]] || without+=(-e "/${sealed}${name}\",\"definition_sha256\":\"${expected}\"/c\\${was}")
   done
-  sed "${without[@]}" "$2"
+  if ! grep -q '^core:0032_rooms_and_device_names ' "$1"; then
+    sed "${without[@]}" "$2"
+    return
+  fi
+  # What a screen has besides: its kind, no room, and what its name is compared by, which for the names here is the
+  # name in small letters. And no room for the request that it was paired with.
+  sed "${without[@]}" "$2" | awk '
+    NR != FNR { print ($0 in was) ? was[$0] : $0; next }
+    { more = "" }
+    $1 == "ekklesia_core_device_pairing_request" { more = ",\"room_id\":null}" }
+    $1 == "ekklesia_core_device" && match($0, /"name":"[^"\\]*"/) {
+      more = ",\"name_key\":" tolower(substr($0, RSTART + 7, RLENGTH - 7)) ",\"kind\":\"screen\",\"room_id\":null}"
+    }
+    more != "" { was[substr($0, 1, length($0) - 1) more] = $0 }' "$3" -
 }
 
 # planned_migrations <plan>: name and checksum of each one that is pending, as the installer's plan says them
