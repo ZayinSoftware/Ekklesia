@@ -65,8 +65,9 @@ because of them, and what is left. The ADRs hold the rules. This page only says 
 - **Counted from the end of the month** in which something was recorded, so that a month ends as a whole. An entry stays up to
   a month longer, never less.
 - Safeguarding has no end until its own design. A legal hold comes before every period.
-- **What stays for good names nobody.** *(Changed on 30 December 2026:)* what happened stays, with its time, class and number of people. Who did it and whom it
-  was about goes when the period ends. [0157 §12](../decisions/0157-a-person-asks-once-and-every-module-answers.md#12-the-history-entries-stay-names-end).
+- **What stays for good names nobody.** *(Changed on 30 December 2026:)* what happened stays, with its month, whether it was `personal` or
+  `sensitive`, how it ended, and whether it was about one person, up to ten, or more. Who did it, whom it was about, the exact time and the task go when
+  the period ends. [0157 §12](../decisions/0157-a-person-asks-once-and-every-module-answers.md#12-the-history-entries-stay-names-end).
 - 0155 §10.
 
 ### 3. Administrators giving themselves access: not alone
