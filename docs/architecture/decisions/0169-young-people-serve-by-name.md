@@ -15,8 +15,8 @@
     answers are never shown again, every step is on record, and the security review and the safeguarding conditions stay (§11);
   - **14:41:** the email with a guardian's questions keeps the young person's first name and the team, as in the approved picture, before the code
     (§5);
-  - **2026-12-31, 17:38:** other modules, such as emails, will use a church's ministries, and perhaps its teams. **That teams belong to People (§8) is
-    proposed for this.** The maintainer hasn't confirmed it yet.
+  - **2026-12-31, 17:38 and 20:14:** other modules, such as emails, will use a church's ministries and its teams. So teams belong to People and not to
+    Roster (§8).
 - **"Team" here is what the approved pictures call a ministry:** those who serve together, such as Media. A ministry with leaders, people and a
   calendar of its own is something else, and gets a decision of its own.
 - **Amends,** for young people who serve and for nothing else about children, each once the part it belongs to is built:
