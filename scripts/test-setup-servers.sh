@@ -517,8 +517,9 @@ back() {
   lab_wait 5 "Docker runs on first" lab_run first 'docker info >/dev/null 2>&1' </dev/null
 
   lab_say "Release ${published}'s own installer goes back"
+  to_github_itself first
   log="${lab_evidence}/first-back.log"
-  in_turn "$log" lab_terminal first \
+  in_turn "$log" patiently /dev/stdout lab_terminal first \
     "/root/ekklesia-${published}/deploy/ekklesia-install rollback --instance main --answers /root/upgrade.env --confirm main" ||
     lab_fail "it could not go back: $(tail -n 20 "$log")"
   grep -qxF "Rolled back: release ${lab_candidate}, to release ${published}" "$log" || lab_fail "the installer doesn't say that it went back."
@@ -533,6 +534,7 @@ back() {
   rows first "$lab/rows-before"
 
   lab_say "It goes forward again, to its end"
+  to_the_candidate first
   log="${lab_evidence}/first-forward.log"
   in_turn "$log" upgrading first --confirm main || lab_fail "the second upgrade failed: $(tail -n 20 "$log")"
   runs_release first "$lab_candidate"
@@ -692,6 +694,19 @@ to_the_candidate() {
     git update-index --assume-unchanged deploy/scripts/release-authorization.mjs
     umask 077; printf '%s\n' PRERELEASE=yes RELEASE_CA_FILE=/usr/local/share/ca-certificates/lab-github.crt >/root/upgrade.env" </dev/null ||
     lab_fail "release ${published}'s verifier could not be told whom to trust."
+}
+# to_github_itself <server>: that is undone. The published release is all as it was published again, and finds itself
+# on GitHub, where the one that stands in for it can't have its manifest.
+to_github_itself() {
+  local signatures=deploy/scripts/test-trusted-root.jsonl verifier=deploy/scripts/release-authorization.mjs
+  lab_from_github "$1"
+  lab_run "$1" "set -e; cd /root/ekklesia-${published}
+    rm ${signatures}
+    git update-index --no-assume-unchanged ${verifier}
+    git checkout --quiet -- ${verifier}
+    test -z \"\$(git status --porcelain)\"
+    printf 'PRERELEASE=yes\n' >/root/upgrade.env" </dev/null ||
+    lab_fail "release ${published} is not as it was published."
 }
 
 # upgrading <server> <option ...>: what its administrator types, again after each power cut.

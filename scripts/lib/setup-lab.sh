@@ -351,6 +351,11 @@ lab_to_github() {
   lab_run "$1" 'cat >/usr/local/share/ca-certificates/lab-github.crt && update-ca-certificates >/dev/null 2>&1' <"$lab/github/ca.crt"
   lab_run "$1" 'cat >>/etc/hosts' <<<"$lab_github_hosts"
 }
+# lab_from_github <server>: that is undone, and GitHub's names lead to GitHub itself there.
+lab_from_github() {
+  lab_run "$1" 'rm /usr/local/share/ca-certificates/lab-github.crt && update-ca-certificates --fresh >/dev/null 2>&1' </dev/null
+  lab_run "$1" 'grep -vxF -f /dev/stdin /etc/hosts >/root/hosts; cat /root/hosts >/etc/hosts && rm /root/hosts' <<<"$lab_github_hosts"
+}
 
 # lab_find <name>: the address that the church's network has for it now, or nothing.
 lab_find() {
