@@ -338,7 +338,7 @@ The number opens nothing by itself. Until then everything is built and tried wit
 
 | What happens | What follows |
 | --- | --- |
-| **The guardian takes it back,** through a new link or by telling the office, or the young person doesn't want to any more | At once: no roster, page or new email shows the name, past months included. Their next dates open up, and whoever plans sees an open spot. Pages behind links show nothing more at the next tap |
+| **The guardian takes it back,** through a new link or by telling the office, or the young person doesn't want to any more | At once, before any place outside the server has it (0177 §3): no roster, page or new email shows the name, past months included. Their next dates open up, and whoever plans sees an open spot. Pages behind links show nothing more at the next tap |
 | **A ministry or a place for the name is taken back** | The same, for that one |
 | **They turn 18** | What the guardian may do has ended: People looks at the date of birth each time it opens the agreement, and no job has to run on a birthday. **The settings stay as they are until the person decides.** A date never makes somebody more visible. The office's page says who has turned 18. The sealed record is deleted once the person has decided, and a year after the birthday at the latest: a guardian's yes about an adult has no purpose any more |
 | **The guardian's address changes** | Nothing about the young person goes to the new one until the office has confirmed it (§5). Until then the guardian "can't be reached" for this |

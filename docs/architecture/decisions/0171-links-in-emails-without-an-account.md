@@ -232,7 +232,8 @@ day.
   it out would tell the household.
 - **A guardian's questions come in an email of their own,** never with another part. So no value has to hide that two parts belong together.
 - **It is saved like every answer:** with the ticket, with its entry in the same transaction, or not at all. Where a name goes away, it is gone from
-  every page at the next tap.
+  every page at the next tap, also while no place outside the server has the line about it yet (0177 §3): from that transaction on it is held back
+  everywhere.
 - **An email confirms it,** and says whom to call if it was somebody else.
 
 ### 7a. The one exception: what a guardian answers
