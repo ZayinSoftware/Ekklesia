@@ -232,6 +232,7 @@ async function applyCoreMigrations(url: string): Promise<void> {
       "core:0027_password_reset_stored_hashed",
       "core:0028_encryption_keys",
       "core:0029_installation_time_zone",
+      "core:0030_module_transaction_functions",
     ]);
     await applyModuleMigrations({
       aggregate,
@@ -290,6 +291,7 @@ async function applyMigrationsWithModule(url: string): Promise<void> {
     "core:0027_password_reset_stored_hashed",
     "core:0028_encryption_keys",
     "core:0029_installation_time_zone",
+    "core:0030_module_transaction_functions",
     "db-facade:0000_initial",
   ]);
   expect(aggregate.migrations[0]?.checksum).toBe(

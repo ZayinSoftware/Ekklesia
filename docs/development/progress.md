@@ -1066,13 +1066,20 @@ the change to its end, also over the seconds the API is away. Whoever could use 
 is back, and a permission that waited for a decision waits on ([Modules from the
 Dashboard](../../deploy/README.md#modules-from-the-dashboard)).
 
+**A database user for each module** ([ADR 0153](../architecture/decisions/0153-a-database-user-for-each-module.md))
+has its first part: what Core does inside a module's own transaction (giving and taking back access
+because of a relationship, and reading an Account's state in an event handler) is one database function
+each, so that connection needs no right on Core's tables for it. Forms that take the module from the
+login itself, those for acknowledging events included, are there for the next part. Modules still share
+one database role until then.
+
 ## Stage 2: accounts, access, and data protection
 
 Stage 2 (accounts, roles, administration without a permanent owner, protected content, enrollment,
 the security audit, and data protection) is decided in ADRs 0074–0081 and is **being implemented**,
 in the order of the [Stage 2 implementation plan](stage-2-implementation-plan.md).
 So far: the manifest version 10 contracts (tasks 3 and 4, published in 0.2.9), Core reading
-version 10 (task 5), the upgrade-path harness from a frozen 0.2.8 database (task 1), the
+version 10 (task 5) and version 11 (ADR 0128 §2), the upgrade-path harness from a frozen 0.2.8 database (task 1), the
 module compatibility gate (task 2), the shared snapshot-window reader (task 7), and the security
 audit's store, writer, and sealed chain with `pnpm audit:verify` (task 8), and its authentication
 records: capture triggers on Better Auth's tables, boundary records for failed sign-ins and refusals,

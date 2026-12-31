@@ -20,6 +20,7 @@ import {
   createModuleRelationshipGrants,
   createRelationshipGrantWriter,
   reconcilePermissionRecords,
+  recordInstalledScopeTypes,
 } from "@ekklesia/core/authorization";
 import { createValidatedPostgresPool } from "@ekklesia/core/database";
 import {
@@ -61,7 +62,7 @@ import {
 const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const coreMigrationsDirectory = path.join(repositoryRoot, "core", "drizzle");
 const templateModule = path.join(repositoryRoot, "templates", "module");
-const versions = { moduleSdkVersion: "0.2.12", platformVersion: "0.2.12" } as const;
+const versions = { moduleSdkVersion: "0.2.15", platformVersion: "0.2.15" } as const;
 const ORIGIN = "http://dashboard.test";
 const NOTE = "6b1f6c8e-5a51-4d55-9f43-2f8f4b6f0b01";
 
@@ -137,6 +138,7 @@ beforeAll(async () => {
   });
 
   const installedScopeTypes = new Set(["example.board"]);
+  await recordInstalledScopeTypes(db, installedScopeTypes);
   const services: ModuleRuntimeServicesLookup = new Map([
     [
       "example",
@@ -144,7 +146,7 @@ beforeAll(async () => {
         database: createModuleDatabaseExecutor(pool, { moduleId: "example" }),
         relationshipGrants: createModuleRelationshipGrants({
           moduleId: "example" as ModuleId,
-          writer: createRelationshipGrantWriter({ installedScopeTypes, lockTimeoutMs: 300 }),
+          writer: createRelationshipGrantWriter({ lockTimeoutMs: 300 }),
         }),
       }),
     ],
