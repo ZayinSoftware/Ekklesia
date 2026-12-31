@@ -281,6 +281,13 @@ async function writing<T>(pool: Pool, work: (client: PoolClient) => Promise<T>):
   }
 }
 
+async function checkpointerInstalled(client: PoolClient): Promise<boolean> {
+  const rows = await client.query<{ installed: boolean }>(
+    "SELECT to_regclass('ekklesia_core_security_audit_checkpointer') IS NOT NULL AS installed",
+  );
+  return rows.rows[0]?.installed === true;
+}
+
 interface DatabaseState {
   readonly installationId: string;
   readonly head: { readonly seq: bigint; readonly linkHash: string } | null;
@@ -452,6 +459,61 @@ function isDatabaseCode(error: unknown, ...codes: string[]): boolean {
   return typeof code === "string" && codes.includes(code);
 }
 
+/** What `checkSecurityAuditStandby` found: ready, or the first reason why not, as an outcome code. */
+export type SecurityAuditStandby =
+  | "ready"
+  | "store-missing"
+  | "integrity-failed"
+  | "checkpoint-file"
+  | "restore-gap"
+  | "chain-problem";
+
+/**
+ * What the signer checks before it signs anything, without writing anything: no claim, no record, no
+ * file. For an audit worker that waits while a change can still be undone (ADR 0152 §6). It says whether
+ * the signer could go on from here: every protection is in place, the database reaches the newest
+ * checkpoint in this host's file, and the chain verifies from there to its end.
+ */
+export async function checkSecurityAuditStandby(options: {
+  readonly pool: Pool;
+  /** The audit data directory, or null for none. Only read. */
+  readonly directory: string | null;
+}): Promise<SecurityAuditStandby> {
+  if (!(await readOnly(options.pool, checkpointerInstalled))) {
+    return "store-missing";
+  }
+  const integrity = await readOnly(options.pool, (client) => checkSecurityAuditIntegrity(client));
+  if (!integrity.ok) {
+    return "integrity-failed";
+  }
+  const file =
+    options.directory === null
+      ? null
+      : await readSecurityAuditAnchorFile(join(options.directory, SECURITY_AUDIT_CHECKPOINT_FILE));
+  return readOnly(options.pool, async (client) => {
+    const { installationId, head } = await readState(client);
+    let from = { seq: 0n, linkHash: securityAuditGenesisHash(installationId) };
+    if (file !== null && file.status !== "missing") {
+      if (file.status === "unreadable" || file.file.installationId !== installationId) {
+        return "checkpoint-file";
+      }
+      const newest = file.file.checkpoints[file.file.checkpoints.length - 1];
+      if (newest !== undefined) {
+        const stored = await linkHashesAt(client, [newest.seq]);
+        if (stored.get(newest.seq) !== newest.linkHash) {
+          return "restore-gap";
+        }
+        from = { seq: BigInt(newest.seq), linkHash: Buffer.from(newest.linkHash, "hex") };
+      }
+    }
+    const broken =
+      head === null || head.seq <= from.seq
+        ? null
+        : await verifyRange(client, from.seq, from.linkHash, head.seq);
+    return broken === null ? "ready" : "chain-problem";
+  });
+}
+
 /**
  * Starts the checkpointer: one pass now, then one every `passIntervalMs` (default 1 min). Only one
  * worker in an installation holds the claim; the others wait and take over if it stops.
@@ -585,13 +647,7 @@ export function startSecurityAuditCheckpointer(
   };
 
   const pass = async (reason?: "shutdown"): Promise<SecurityAuditCheckpointPass> => {
-    const installed = await readOnly(options.pool, async (client) => {
-      const rows = await client.query<{ installed: boolean }>(
-        "SELECT to_regclass('ekklesia_core_security_audit_checkpointer') IS NOT NULL AS installed",
-      );
-      return rows.rows[0]?.installed === true;
-    });
-    if (!installed) {
+    if (!(await readOnly(options.pool, checkpointerInstalled))) {
       // Nothing to take back while there is no store.
       lossPending = false;
       return Object.freeze({ status: "store-missing" });

@@ -85,6 +85,11 @@ import {
   startDiscoveredModuleRuntime,
   startModuleInventoryReconciliation,
 } from "@ekklesia/core/modules";
+import {
+  createPlatformUpdateRequests,
+  createPlatformUpdateResults,
+  readOpenPlatformUpdates,
+} from "@ekklesia/core/platform-update";
 import { createSetupOpener } from "@ekklesia/core/setup";
 import {
   createModuleStorageLookup,
@@ -871,6 +876,17 @@ export async function startApi(
     record: recordAudit,
     requests: moduleRequests,
   });
+  // The same of the platform itself (ADR 0152): an update stops the API that was asked for it, always.
+  const platformUpdateRequests = createPlatformUpdateRequests(options.moduleRequestsDirectory);
+  const platformUpdateResults = createPlatformUpdateResults({
+    // Without a server to ask, none was asked for.
+    open: async () =>
+      options.moduleRequestsDirectory === undefined
+        ? []
+        : readOpenPlatformUpdates(databaseHandle.identity),
+    record: recordAudit,
+    requests: platformUpdateRequests,
+  });
 
   let app: Hono;
   try {
@@ -1000,6 +1016,12 @@ export async function startApi(
         record: recordAudit,
         requests: moduleRequests,
         results: moduleRequestResults,
+      },
+      platformUpdate: {
+        readInstallationReport: () => readInstallationReportFile(options.installationReportFile),
+        record: recordAudit,
+        requests: platformUpdateRequests,
+        results: platformUpdateResults,
       },
       // Settings → Email (ADR 0107): the source this process resolved, the server's settings to show
       // read-only, Dashboard mail's store, and the provider for the owner's test message.
@@ -1171,6 +1193,7 @@ export async function startApi(
         // A retry of the module inventory must not run against a closing pool.
         await moduleInventoryReconciliation.stop().catch(() => undefined);
         await moduleRequestResults.stop();
+        await platformUpdateResults.stop();
         await permissionRecordReconciliation.stop().catch(() => undefined);
         await identityExpirySweep.stop();
         await securityAuditSealer?.stop().catch(() => undefined);
@@ -1190,6 +1213,7 @@ export async function startApi(
   };
 
   moduleRequestResults.follow();
+  platformUpdateResults.follow();
 
   return Object.freeze({ app, server, shutdown });
 }

@@ -262,18 +262,19 @@ describe("every Better Auth instance, and every executable that builds one", () 
     const executables = (await sourceFiles("core/src", "apps/api/src")).filter(
       ({ code, name }) =>
         !name.startsWith("core/src/identity/") &&
-        /\b(?:createIdentityRuntime|createBootstrapIdentityCreator|resetOwnerPassword)\(/u.test(
+        /\b(?:createIdentityRuntime|createBootstrapIdentityCreator|isSessionKept|resetOwnerPassword|takeKeptSession)\(/u.test(
           code,
         ),
     );
     expect(executables.map(({ name }) => name).sort()).toEqual([
       "apps/api/src/server.ts",
       "core/src/cli/create-initial-owner.ts",
+      "core/src/cli/kept-session.ts",
       "core/src/cli/reset-owner-password.ts",
     ]);
     for (const { code, name } of executables) {
       expect(code, name).toMatch(
-        /async function main\(\): Promise<void> \{\s*switchOffIdentityTelemetry\(process\.env\);/u,
+        /async function main\((?:args: readonly string\[\])?\): Promise<void> \{\s*switchOffIdentityTelemetry\(process\.env\);/u,
       );
     }
   });

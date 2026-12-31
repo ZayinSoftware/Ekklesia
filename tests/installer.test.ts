@@ -70,6 +70,14 @@ async function answersFile(content: string): Promise<string> {
 }
 
 describe("the installer adds no mechanism of its own (ADR 0102 §3)", () => {
+  it("gives each of its functions a name of its own: a second one would take the first one's place", async () => {
+    const names = [...(await installer()).matchAll(/^([a-z_][a-z0-9_]*)\(\)/gmu)].map(
+      ([, name]) => name,
+    );
+    expect(names.length).toBeGreaterThan(1000);
+    expect(names.filter((name, index) => names.indexOf(name) !== index)).toEqual([]);
+  });
+
   it("runs only the reference deployment's scripts", async () => {
     const used = new Set(
       [...(await installer()).matchAll(/\$scripts_directory\/([a-z-]+\.sh)/gu)].map(
@@ -958,8 +966,9 @@ describe("the installer's first use (ADR 0102 §8, S2b)", () => {
     }
     // Exactly two children read it: the initial-owner command and, in a compromise recovery's
     // takeover, the owner's reset (ADR 0117), each with no password in its arguments. An upgrade
-    // hands it on only to the new release's installer, which runs in the installer's place and
-    // keeps it on its own descriptor in turn (slice S9-2).
+    // hands it on only to the installer that runs in this one's place, the new release's (slice S9-2) or,
+    // for an update on trial, whichever goes on with it (ADR 0152), and which keeps it on its own
+    // descriptor in turn.
     const lines = code.split("\n");
     const readers = lines.flatMap((line, index) =>
       line.includes('<&"$operator_input"') ? [{ line: line.trim(), index }] : [],
@@ -967,6 +976,7 @@ describe("the installer's first use (ADR 0102 §8, S2b)", () => {
     expect(readers.map(({ line }) => line)).toEqual([
       '<&"$operator_input" {operator_input}<&- {lock_fd}>&- || status=$?',
       '<&"$operator_input" {operator_input}<&- {lock_fd}>&- || status=$?',
+      'exec <&"$operator_input" {operator_input}<&-',
       'exec <&"$operator_input" {operator_input}<&-',
     ]);
     expect(lines.slice((readers[0]?.index ?? 0) - 2, readers[0]?.index).join("\n")).toContain(
@@ -1013,16 +1023,14 @@ describe("the installer's first use (ADR 0102 §8, S2b)", () => {
     expect(steps.indexOf("backup-schedule")).toBe(steps.indexOf("backup-job") + 1);
     // Every step has its case in the install run's loop: one without is silently never run (the
     // backup-schedule step, on CI's install runs, before this was checked).
+    expect(code).toContain('\n  for step in "${STEPS[@]}"; do install_step "$step"; done\n');
     const loop = code.slice(
-      code.indexOf('  for step in "${STEPS[@]}"; do\n    case "$step" in'),
-      code.indexOf(
-        "\n    esac\n  done\n",
-        code.indexOf('  for step in "${STEPS[@]}"; do\n    case "$step" in'),
-      ),
+      code.indexOf("\ninstall_step() {\n"),
+      code.indexOf("\n  esac\n}\n", code.indexOf("\ninstall_step() {\n")),
     );
     expect(loop.length).toBeGreaterThan(0);
     for (const step of steps) {
-      expect(loop, step).toMatch(new RegExp(`\\n    ${step}\\)[ \\n]`, "u"));
+      expect(loop, step).toMatch(new RegExp(`\\n  ${step}\\)[ \\n]`, "u"));
     }
     // Doctor, then the owner, then publish last (ADR 0109 §12, ADR 0113 §1): nothing is published
     // before the owner exists.
@@ -1124,6 +1132,11 @@ describe("the installer's first use (ADR 0102 §8, S2b)", () => {
       'records="$([[ ! -d "$(kit_records_directory)" ]] || find "$(kit_records_directory)" -mindepth 1 -maxdepth 1 -printf \'%f\\n\' 2>/dev/null)" &&',
       // share_answers: only whether the share answers at all.
       'timeout -k 5 "$CLAIMS_READ_SECONDS" find "$(backup_mount_point)" -mindepth 1 -maxdepth 1 -print >/dev/null 2>&1',
+      // What the Dashboard asks about the platform itself, and who asked for a look (ADR 0152 §2): one that is
+      // empty means that nobody asked.
+      "done < <(find \"$(module_asked_directory)\" -mindepth 1 -maxdepth 1 -name '*.platform-*' -printf '%T@ %f\\0' | sort -z -n)",
+      'update_asked() { [[ -n "$(find "$(update_offer_file looks)" -mindepth 1 -maxdepth 1 -type f -print -quit 2>/dev/null)" ]]; }',
+      "mapfile -t looks < <(find \"$(update_offer_file looks)\" -mindepth 1 -maxdepth 1 -type f -printf '%f\\n')",
     ]);
     expect(code).toContain('[[ -d "$storage" && ! -L "$storage" ]] || return 1');
     for (const call of code
@@ -1393,6 +1406,33 @@ function withModuleRequests(golden: string, count: number): string {
   );
 }
 
+/**
+ * What tells `audit` that the installer's door is closed (ADR 0152 §6): the directory where `api` is told,
+ * to read, and nothing of where it asks. Applied to golden output from before it, once for each instance's
+ * `audit` and to nothing else.
+ */
+function withAuditDoor(golden: string, instances: readonly string[]): string {
+  const audit =
+    /^ {2}audit:\n {4}labels:\n(?: {6}.*\n)*? {6}[a-z.]+instance: "([a-z]+)"\n(?: {6}.*\n)* {4}deploy:\n(?: {6,}.*\n)*/gmu;
+  expect([...golden.matchAll(audit)].map((match) => match[1])).toEqual(instances);
+  return golden.replaceAll(
+    audit,
+    (definition, instance: string) =>
+      `${definition}${[
+        "    environment:",
+        "      EKKLESIA_MODULE_REQUESTS_DIR: /run/ekklesia/module-requests",
+        "    volumes:",
+        "      - type: bind",
+        `        source: <work>/state/${instance}/module-requests/told`,
+        "        target: /run/ekklesia/module-requests/told",
+        "        read_only: true",
+        "        bind:",
+        "          create_host_path: false",
+        "",
+      ].join("\n")}`,
+  );
+}
+
 describe("an installation made before S3a, re-run by this installer (ADR 0102 S3)", () => {
   it("computes every same-origin setting, input and Compose argument as main's installer did before S3a", async () => {
     const fixture = path.join(repositoryRoot, "tests", "fixtures", "installer-same-origin");
@@ -1408,13 +1448,17 @@ describe("an installation made before S3a, re-run by this installer (ADR 0102 S3
     // difference means an installation made before S3a would have its settings, its steps' inputs, or
     // its Compose project changed by the next run, with no networking answer given.
     //
-    // Three differences are intended, and are the only ones allowed, each applied here rather than by
+    // Four differences are intended, and are the only ones allowed, each applied here rather than by
     // editing golden.txt, so the evidence stays exactly what that installer printed: `migrate`'s and
     // `api`'s report mount, with the setup's directory for `api` (withReportMount), what `api` asks of
-    // the server for modules (withModuleRequests), and Dashboard mail's host directory in compose.env (withMailDirectory).
+    // the server for modules (withModuleRequests), what tells `audit` that the door is closed
+    // (withAuditDoor), and Dashboard mail's host directory in compose.env (withMailDirectory).
     const golden = await readFile(path.join(fixture, "golden.txt"), "utf8");
     expect(stdout).toBe(
-      withMailDirectory(withModuleRequests(withReportMount(golden, 2), 2), ["main", "main"]),
+      withMailDirectory(
+        withAuditDoor(withModuleRequests(withReportMount(golden, 2), 2), ["main", "main"]),
+        ["main", "main"],
+      ),
     );
   });
 });
@@ -1435,11 +1479,14 @@ describe("an installation made with an existing proxy by S3a part 1, re-run by t
     // have its networking record, its ingress network, its proxy's routes, or its steps' inputs changed
     // by the next run. The differences allowed are `migrate`'s and `api`'s report mount, with the setup's
     // directory for `api` (withReportMount), what `api` asks of the server for modules
-    // (withModuleRequests), and Dashboard mail's host directory in compose.env (withMailDirectory), once
-    // for each instance.
+    // (withModuleRequests), what tells `audit` that the door is closed (withAuditDoor), and Dashboard
+    // mail's host directory in compose.env (withMailDirectory), once for each instance.
     const golden = await readFile(path.join(fixture, "golden.txt"), "utf8");
     expect(stdout).toBe(
-      withMailDirectory(withModuleRequests(withReportMount(golden, 2), 2), ["x", "m"]),
+      withMailDirectory(
+        withAuditDoor(withModuleRequests(withReportMount(golden, 2), 2), ["x", "m"]),
+        ["x", "m"],
+      ),
     );
   });
 });

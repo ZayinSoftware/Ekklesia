@@ -114,6 +114,7 @@ No real values are shown here — configure per environment and never commit the
 | `GET /api/v1/module-displays/<module-id>` | Ekklesia | Protected descriptor for one display page: exact artifact, module API/realtime roots, and presentation-only permission hints. Requires that display's module-owned permission. See [Module display host](#module-display-host). |
 | `GET /api/v1/module-lifecycle` | Ekklesia | Which installed modules are enabled, what this process actually did with each, and whether a restart is pending. Requires `core.modules.lifecycle.manage` (baseline `restricted`). See [Module lifecycle](#module-lifecycle). |
 | `/api/v1/module-installer` and beneath it | Ekklesia | Discover and Installed: which modules there are, and asking this server to install, update or remove one. See [Installing, updating and removing modules](#installing-updating-and-removing-modules). |
+| `/api/v1/platform-update` and beneath it | Ekklesia | Settings → System: the newer version this server has prepared, and asking it to update now, at a chosen moment, or not. A platform owner's alone. See [Updating the platform](#updating-the-platform). |
 | `PUT /api/v1/module-lifecycle/<module-id>/enabled` | Ekklesia | Enable or disable one installed module. Takes effect at the next API start. Requires `core.modules.lifecycle.manage` and a trusted `Origin`. See [Module lifecycle](#module-lifecycle). |
 | `GET /api/v1/module-configuration/<module-id>` | Ekklesia | One module's declared configuration schema, its stored values, and whether a restart is pending. Never returns a secret value. Requires `core.modules.configuration.manage` (baseline `restricted`). See [Module configuration](#module-configuration). |
 | `PUT /api/v1/module-configuration/<module-id>` | Ekklesia | Replace one module's stored configuration. Takes effect at the next API start. Requires `core.modules.configuration.manage` and a trusted `Origin`. See [Module configuration](#module-configuration). |
@@ -868,6 +869,62 @@ by whichever API runs next, once for each request (`core/src/modules/module-requ
 `core/tests/module-requests.test.ts` and `apps/api/tests/module-installer-routes.test.ts` cover this side,
 `tests/installer-modules.test.ts` and `tests/installer-module-updates.test.ts` the server's, and
 `core/tests/module-tables.integration.ts` the copy of the modules' tables.
+
+### Updating the platform
+
+Settings → System (ADR 0152, `apps/api/src/platform-update-routes.ts`). As with modules, the API updates
+nothing: it leaves this server a request in the same folder, and reads what the server says
+([the server's side](../../deploy/README.md#updating-from-the-dashboard)). Everything here is a platform
+owner's alone, reading included.
+
+| Route | What it does |
+| --- | --- |
+| `GET /api/v1/platform-update` | What there is; see below |
+| `GET …/requests/<id>` | Where one request stands: `waiting`, `working`, `done`, or `failed` with a `reason` |
+| `POST …/look` | Looks for a newer version now |
+| `POST …/plan` | `{"digest", "at", "notice"}`: updates to exactly the offer with that digest. `at` is `null` for now, with two minutes' `notice` for whoever is working or without; or a moment within 48 hours, and then `notice` is `false` |
+| `POST …/cancel` | `{"id"}`: takes back the plan with that id, until it begins |
+
+Each `POST` needs a trusted `Origin`, answers `202` with the request's `id`, and is refused with:
+
+| Refused with | When |
+| --- | --- |
+| `400 INVALID_REQUEST` | The body is anything but that. |
+| `403 AUTHORIZATION_DENIED` | The viewer isn't a platform owner, or the request isn't the Dashboard's own. |
+| `409 OFFER_CHANGED` | Nothing is ready, or another offer by now. |
+| `409 TIME` | The moment has passed, or is more than 48 hours away. |
+| `409 UPDATE_PLANNED`, `409 NOT_PLANNED` | An update is planned already; no plan with that id is. |
+| `409 UPDATE_RUNNING` | An update is being made. |
+| `409 PLATFORM_UPDATE_UNAVAILABLE` | This server doesn't listen: a manual deployment, a development build, or one without systemd. |
+| `503 PLATFORM_UPDATE_REQUEST_FAILED` | The request could not be recorded in the audit, or left for the server. |
+
+**What `GET` answers.** `available`, `installed`, `lookedAt` and `completeAt`; `state` (`current`, `available`,
+`preparing`, `ready` or `blocked`) of the newer `version`, with what it is `blockedBy`; `offer`, the digest
+to approve and how many changes it makes to the database; `plan`; `running`, the step an update is at;
+`last`, how the last one ended or why it didn't begin; and `history`, the last updates out of the
+installation report, also those made at a terminal.
+
+**How it is recorded.** `platform.update.look` or `platform.update.request` first, then the request.
+An update always replaces the API that was asked for it, so `platform.update.result` is written by whichever
+API runs next, once for each plan (`core/src/platform-update/platform-update-results.ts`). It goes on looking
+for as long as the server hasn't taken a request, a plan hasn't ended, or an end isn't recorded. The server
+tells of every end (`ended` in `update.json`, 64 at once, the oldest first) until the API answers, with an
+empty file `<the plan's id>.platform-recorded`, that the audit has it. So neither a server that takes a request
+hours later, nor a restart, nor an audit that can't be written for a while, nor many at once loses one.
+
+Nor does an API that stops, or can't ask, after it recorded the request and before the server has it. Each `now`
+and `at` in the audit without an end is looked for when an API starts, and after a request that failed
+(`readOpenPlatformUpdates`). When the server has neither the request nor a plan of it, and nothing it has yet to
+tell, the update gets its end from what is known: that of the last update, when it was that one; `refused`,
+`not-asked`, when this very API saw that asking failed and that the server had nothing of it; and otherwise
+`failed`, `unknown`. That nothing is there any more proves nothing by itself: the server keeps a request's state for
+a week, and a restore can bring back an audit that is older than the update. It is never asked for a second time:
+whoever approved it was told that it failed, or nothing at all. An error in spite of which the server has the
+request is no failure: the answer is its `id`, as always.
+
+`core/tests/platform-update.test.ts` and `apps/api/tests/platform-update-routes.test.ts` cover this side, over
+the very words that `tests/installer-platform-update.test.ts` has the installer write;
+`tests/installer-update-copy.test.ts` and `tests/installer-update-trial.test.ts` cover the update itself.
 
 ### Recovering from a module that breaks startup
 

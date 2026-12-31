@@ -2044,9 +2044,10 @@ effects your module performed outside its stop hook.
 
 ### `start()` may be a trial
 
-When the owner adds, updates, removes or turns on a module in the Dashboard, the server starts every
-module, yours included, before it decides that the change stays
-([ADR 0143](../architecture/decisions/0143-modules-are-installed-from-the-dashboard.md) §6). If anything
+When the owner adds, updates, removes or turns on a module in the Dashboard, or updates the platform itself,
+the server starts every module, yours included, before it decides that the change stays
+([ADR 0143](../architecture/decisions/0143-modules-are-installed-from-the-dashboard.md) §6,
+[ADR 0152](../architecture/decisions/0152-the-platform-is-updated-from-the-dashboard.md) §6). If anything
 fails, it puts every module's tables back and starts again as before. Nobody is answered until then, so
 no request reaches you. What you do in the meantime must not outlive a change that is undone:
 
@@ -2075,6 +2076,9 @@ no request reaches you. What you do in the meantime must not outlive a change th
 any other start that is as soon as every module has started. It never runs when the change is undone, so
 `stop()` must not expect that it did. Handle errors in the work itself: Core logs only that it failed.
 Don't leave a promise that nobody waits for, there or in `start()`: when it fails, the whole server stops.
+
+While an update of the platform is tried, the server has no way out to the internet either, so a `start()` that
+needs an answer from outside fails, and the update with it.
 
 `start()` can run more than once before a change is decided, for example after a power cut. Write it so
 that a second run does no harm.

@@ -27,6 +27,31 @@ This entry stays, shortened, until each check below is recorded on #50.
   installer refuses one that doesn't.
 - **Recovering after a break-in** has only been tested automatically.
 
+## An update of the platform undoes itself (ADR 0152)
+
+**For operators:** `ekklesia-install upgrade` now tries a new release before it stays, when that release says
+that it can be undone. It makes the backup it always made, then copies the database on the server, starts the
+new release while nobody is answered, and checks it. If anything goes wrong, or the power fails, the server
+puts the old version back by itself, with everything that was saved, and asks for no recovery code. Once it has
+decided that the new version stays, nothing is ever put back over what people entered
+([An update that undoes itself](../../deploy/README.md#an-update-that-undoes-itself)).
+
+- It needs free space of twice the database's size and 1 GiB for as long as it runs. `upgrade --plan` says so
+  when there is too little.
+- **This release itself is still installed the old way,** by the installer of the release before. The first
+  update that undoes itself is the one after it.
+- The next run of the installer adds two more pairs of systemd units, `ekklesia-<instance>-<id>-prepare` and
+  `-update`. Once a day the server gets the newest release ready, at low priority: it verifies it, builds its
+  image beside the running one, and asks what `upgrade --plan` asks. It never installs one by itself.
+- Doctor has a check more, `platform.update`: it warns of an update that couldn't be undone yet, and of a copy of
+  the database that was left behind.
+
+**For module authors:** an update of the platform is a trial for every module's `start()`, as a change of modules
+is, and there is no way out to the internet while it is tried
+([`start()` may be a trial](../module-development/README.md#start-may-be-a-trial)).
+
+No migration.
+
 ## The sign-in library's telemetry can't be switched on
 
 **For operators:** Better Auth, the library behind sign-in, can report how it is set up to an address

@@ -113,6 +113,7 @@ Platform
     Platform version 0.1.0, revision aaaaaaaaaaaa.
   ✓ Runtime version supported
     Active Node.js satisfies the declared supported range.
+  ○ Updates not reported
 
 Modules
   ✓ Module discovery complete
