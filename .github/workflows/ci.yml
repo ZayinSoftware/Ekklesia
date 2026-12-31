@@ -719,6 +719,16 @@ jobs:
           EKKLESIA_SMOKE_SCENARIO: upgrade
         run: bash scripts/smoke-deploy.sh
 
+      # The modules that were really published, unchanged, on this commit (ADR 0175): the newest release
+      # of each first-party module, from .github/released-modules.json. Also in this job, for its image
+      # in BuildKit's cache; the scenario itself needs the split topology, whose browser it drives.
+      - name: Smoke-test the published modules
+        if: matrix.topology == 'same-origin' && needs.queue-reuse.outputs.reuse != 'true'
+        env:
+          EKKLESIA_SMOKE_SCENARIO: released
+          EKKLESIA_SMOKE_TOPOLOGY: split
+        run: bash scripts/smoke-deploy.sh
+
       # Whatever happened above, this job's own stacks do not outlive it.
       - name: Remove this job's CI stacks
         if: always() && needs.queue-reuse.outputs.reuse != 'true'

@@ -17,8 +17,7 @@ import type { EkklesiaIdentityRuntime } from "@ekklesia/core/identity";
 import {
   composePlatformPermissionRegistry,
   discoverModules,
-  type LegacyModuleRuntimeServices,
-  type ModuleDatabase,
+  type ModuleServicesWithoutDatabase,
   type ModuleRealtimeRegistry,
   type ModuleRealtimeSubscription,
   type StartedModuleRuntime,
@@ -227,8 +226,8 @@ async function createFixtureModule(control: FixtureControl): Promise<{
   return { directory, symbol };
 }
 
-function services(): LegacyModuleRuntimeServices {
-  return Object.freeze({ database: Object.freeze({}) as ModuleDatabase });
+function services(): ModuleServicesWithoutDatabase {
+  return Object.freeze({});
 }
 
 function identityRuntime(): EkklesiaIdentityRuntime {

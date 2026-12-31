@@ -148,7 +148,7 @@ function deliveryCheck(diagnosis: EventLogDiagnosis): EventLogCheck {
     ...overview.consumers.map(consumerDetail),
     `${overview.rebaselines} re-baseline(s) so far.`,
     ...oldest,
-    "An acknowledgement is not evidence that a handler ran: SQL running as the shared runtime role can drive another consumer's transitions until per-module roles exist (ADR 0085 §4.4, #206).",
+    "An acknowledgement is not evidence that a handler ran: SQL running as the API's own database role can drive any consumer's transitions (ADR 0085 §4.4).",
   ];
   if (attention.length > 0) {
     return delivery("warning", "Event delivery needs attention", [
@@ -230,7 +230,7 @@ function storageChecks(
       diagnosis.consumers === 0
         ? "No consumer: events are kept for the retention window, then pruned."
         : `${plural(diagnosis.consumers, "consumer")} · ${plural(diagnosis.deferredStreams, "deferred stream")}`,
-      "An event proves that a change to an Account committed, not that Core authorized it: the database role the API uses, which modules share, can still change Accounts directly (ADR 0085 §2.7).",
+      "An event proves that a change to an Account committed, not that Core authorized it: the API's own database role can still change Accounts directly (ADR 0085 §2.7).",
     ]),
   ]);
 }

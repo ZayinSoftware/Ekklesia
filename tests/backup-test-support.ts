@@ -53,6 +53,36 @@ export interface RunOptions {
   kit?: string;
 }
 
+const RELEASE_COMMIT = "c0".repeat(20);
+const RELEASE_MANIFEST = "9e".repeat(32);
+/**
+ * An installation of a release that was published as an early version, as its install run records it, and
+ * its saved answers, which leave that consent out. GitHub answers with that release, and
+ * `check_installed_release` is all that an install run asks about it.
+ */
+export const EARLY_RELEASE = [
+  `source_revision=${RELEASE_COMMIT}`,
+  'cat >"$(composition_file)" <<END',
+  "kind=release",
+  `revision=${RELEASE_COMMIT}`,
+  "version=0.9.0",
+  `manifest-sha256=${RELEASE_MANIFEST}`,
+  "repository=https://github.com/ZayinSoftware/Ekklesia",
+  "installed-as-prerelease=true",
+  "END",
+  'cat >"$(saved_answers_file)" <<END',
+  "INSTANCE=$instance",
+  "ETC_ROOT=$etc_root",
+  "STATE_ROOT=$state_root",
+  "HOSTNAME=hope.example",
+  "STORAGE_HOSTNAME=storage.hope.example",
+  "END",
+  'release_refs() { echo "$source_revision $source_revision"; }; release_history() { :; }',
+  'release_check() { checked="$(printf "%s\\n" authorization=verified "version=$2" "commit=$source_revision" prerelease=true',
+  `  printf "%s\\n" manifest-sha256=${RELEASE_MANIFEST} base=ba5e repository=ZayinSoftware/Ekklesia run=42)"; }`,
+  "check_installed_release() { resolve_composition; verify_release_on_github; refuse_unintended_upgrade; }",
+].join("\n");
+
 export class Installation {
   private constructor(readonly work: string) {}
 

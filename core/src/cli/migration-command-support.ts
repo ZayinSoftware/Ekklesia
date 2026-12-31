@@ -69,8 +69,8 @@ export function installedModulePrefixes(aggregate: ModuleMigrationAggregate): re
  * Which connection a migration command uses (ADR 0084):
  *
  * - **Split-role mode**, when `EKKLESIA_MIGRATION_DATABASE_URL` is set: that connection, which must
- *   be the database's owner role, and a privilege plan for the runtime and sealer roles derived from
- *   the same database name (D2). `DATABASE_URL` is not used at all.
+ *   be the database's owner role, and a privilege plan for the runtime and sealer roles and each
+ *   installed module's login, derived from the same database name (D2, ADR 0153 §1). `DATABASE_URL` is not used at all.
  * - **Single-role mode** otherwise: `DATABASE_URL`, exactly as before P1a, and no grants. This is
  *   what an installation not yet converted runs; Doctor reports it.
  *
@@ -89,6 +89,7 @@ export function resolveMigrationConnection(
   return Object.freeze({
     databaseUrl: migrationUrl,
     privileges: Object.freeze({
+      databaseName: names.database,
       modulePrefixes: installedModulePrefixes(aggregate),
       ownerRole: names.owner,
       runtimeRole: names.runtime,

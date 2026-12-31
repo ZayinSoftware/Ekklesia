@@ -285,7 +285,7 @@ People tell their church things they tell nobody else. Ekklesia exists to serve 
 
 **Being able to see who looked is no excuse for letting everyone look.** Running the system, giving out permissions, and opening people's information are separate. Whoever looks after the technology has no right to people's information because of it. Somebody independent agrees, who can be a pastor or an elder and needs no technical role.
 
-Swiss data protection law is the least the design is measured against, not the goal. In a church, belonging to a group or being on a schedule already says something about a person's faith. So ordinary contact details are treated with care too, not only what looks delicate.
+In a church, belonging to a group or being on a schedule already says something about a person's faith. So ordinary contact details are treated with care too, not only what looks delicate.
 
 Keeping a child safe comes before an adult's wish to see an entry or remove a record. It is never a reason to leave something unrecorded.
 

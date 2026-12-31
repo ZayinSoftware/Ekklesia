@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { moduleManifestNavigation } from "@ekklesia/contracts";
+import { isClassifiedManifest, moduleManifestNavigation } from "@ekklesia/contracts";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   claimsCoreDatabaseNamespace,
@@ -341,6 +341,26 @@ describe("module discovery", () => {
     }
   });
 
+  it("refuses two modules whose tables' names could not be told apart (ADR 0153)", async () => {
+    const modulesDirectory = await createModulesDirectory();
+    for (const id of ["songs", "songs-import", "songster"]) {
+      await createModule(modulesDirectory, id);
+    }
+
+    const error = await discoveryError(modulesDirectory);
+
+    expect(error.issues).toEqual([
+      {
+        code: "MODULE_ID_OVERLAP",
+        message:
+          "Module ID songs-import begins with songs, which is installed too, so their tables' names could not be told apart. Install only one of them.",
+        moduleDirectory: "songs-import",
+        moduleId: "songs-import",
+        path: "id",
+      },
+    ]);
+  });
+
   it("refuses an id whose table prefix overlaps Core's database namespace", async () => {
     // `ekklesia` has the prefix `ekklesia_`, which contains every Core table; the others sit inside
     // `ekklesia_core_` itself (#213).
@@ -634,6 +654,7 @@ describe("module discovery", () => {
     await createModule(modulesDirectory, "compiled-schema", {
       manifest: {
         ...manifestFor("compiled-schema"),
+        database: { abi: 1 },
         entrypoints: {
           server: "./dist/server/index.js",
           schema: "./dist/schema/index.mjs",
@@ -650,6 +671,37 @@ describe("module discovery", () => {
       platformVersion: "0.1.0",
     });
     expect(modules[0]?.entrypoints.schema).toBe(path.join(schemaDirectory, "index.mjs"));
+  });
+
+  it("refuses a module that brings tables or migrations without declaring a database (ADR 0153 §7)", async () => {
+    const modulesDirectory = await createModulesDirectory();
+    for (const [id, entrypoint] of [
+      ["with-schema", { schema: "./dist/schema/index.js" }],
+      ["with-migrations", { migrations: "./drizzle" }],
+      ["with-neither", {}],
+    ] as const) {
+      await createModule(modulesDirectory, id, {
+        manifest: {
+          ...manifestFor(id),
+          entrypoints: { server: "./dist/server/index.js", ...entrypoint },
+        },
+      });
+      const moduleDirectory = path.join(modulesDirectory, id);
+      await mkdir(path.join(moduleDirectory, "drizzle"), { recursive: true });
+      await mkdir(path.join(moduleDirectory, "dist/schema"), { recursive: true });
+      await writeFile(path.join(moduleDirectory, "dist/schema/index.js"), "export default {};\n");
+    }
+
+    await expect(
+      discoverModules({ moduleSdkVersion: "0.1.0", modulesDirectory, platformVersion: "0.1.0" }),
+    ).rejects.toMatchObject({
+      issues: ["with-migrations", "with-schema"].map((moduleId) => ({
+        code: "MODULE_DATABASE_UNDECLARED",
+        message: `Module ${moduleId} has database tables but does not declare "database": { "abi": 1 }. Update it to a version that does.`,
+        moduleId,
+        path: "database",
+      })),
+    });
   });
 
   it("requires executable entrypoints to be files and migrations to be a directory", async () => {
@@ -1472,13 +1524,29 @@ describe("manifest v8 and v9 side by side (ADR 0063)", () => {
   });
 });
 
-describe("manifest v10 (Stage 2 plan task 5)", () => {
-  // Manifest 10 is read from platform 0.2.10, and a v10 range may not claim anything older.
-  const v10Platform = { moduleSdkVersion: "0.2.10", platformVersion: "0.2.10" } as const;
-  function v10Manifest(id: string): Record<string, unknown> {
+// Version 11 keeps every rule of version 10, so Core must treat both alike (ADR 0128 §2).
+describe.each([
+  { firstPlatform: "0.2.10", manifestVersion: 10 },
+  { firstPlatform: "0.2.15", manifestVersion: 11 },
+])("manifest v$manifestVersion (Stage 2 plan task 5)", ({ firstPlatform, manifestVersion }) => {
+  // Each version is read from one platform on, and its range may not claim anything older.
+  const platform = { moduleSdkVersion: firstPlatform, platformVersion: firstPlatform };
+  /** What version 11 adds to a permission: its row, and its box in that row. */
+  const placed = (access: "read" | "write") =>
+    manifestVersion === 11 ? { access, label: "Records" } : {};
+  function classifiedManifest(id: string): Record<string, unknown> {
     return {
       ...manifestFor(id),
-      compatibility: { moduleSdk: ">=0.2.10 <0.3.0", platform: ">=0.2.10 <0.3.0" },
+      compatibility: {
+        moduleSdk: `>=${firstPlatform} <0.3.0`,
+        platform: `>=${firstPlatform} <0.3.0`,
+      },
+      ...(manifestVersion === 11
+        ? {
+            dataReadableBy: [],
+            externalConnections: [{ id: "maps", name: "Maps", purpose: "Shows places." }],
+          }
+        : {}),
       account: {
         displayNames: true,
         postRegistrationSteps: [
@@ -1495,9 +1563,10 @@ describe("manifest v10 (Stage 2 plan task 5)", () => {
           },
         ],
       },
-      manifestVersion: 10,
+      manifestVersion,
       permissions: [
         {
+          ...placed("read"),
           baseline: "restricted",
           description: "Read records.",
           id: `${id}.records.read`,
@@ -1505,6 +1574,7 @@ describe("manifest v10 (Stage 2 plan task 5)", () => {
           scopes: [`${id}.team`],
         },
         {
+          ...placed("write"),
           baseline: "restricted",
           description: "Edit records.",
           id: `${id}.records.edit`,
@@ -1528,17 +1598,28 @@ describe("manifest v10 (Stage 2 plan task 5)", () => {
     };
   }
 
-  it("discovers a v10 module and keeps every declaration it requests, deeply frozen", async () => {
+  it("discovers the module and keeps every declaration it requests, deeply frozen", async () => {
     const modulesDirectory = await createModulesDirectory();
-    await createModule(modulesDirectory, "people", { manifest: v10Manifest("people") });
+    await createModule(modulesDirectory, "people", { manifest: classifiedManifest("people") });
 
     const [people] = await discoverModules({
-      ...v10Platform,
+      ...platform,
       modulesDirectory,
     });
 
     const manifest = people?.manifest;
-    if (manifest?.manifestVersion !== 10) throw new Error("Expected a version 10 manifest.");
+    if (manifest === undefined || !isClassifiedManifest(manifest)) {
+      throw new Error("Expected a classified manifest.");
+    }
+    expect(manifest.manifestVersion).toBe(manifestVersion);
+    if (manifest.manifestVersion === 11) {
+      expect(manifest.permissions.map(({ access, label }) => [label, access])).toEqual([
+        ["Records", "read"],
+        ["Records", "write"],
+      ]);
+      expect(manifest.externalConnections.map((connection) => connection.id)).toEqual(["maps"]);
+      expect(Object.isFrozen(manifest.externalConnections[0])).toBe(true);
+    }
     expect(manifest.permissions.map((permission) => permission.protection)).toEqual([
       "internal",
       "internal",
@@ -1586,7 +1667,7 @@ describe("manifest v10 (Stage 2 plan task 5)", () => {
   ])("refuses a protected level on %s while the owner bypass exists, in every environment", async (_label, protect, paths) => {
     for (const environment of ["production", "development", undefined] as const) {
       const modulesDirectory = await createModulesDirectory();
-      const manifest = v10Manifest("people");
+      const manifest = classifiedManifest("people");
       protect(manifest);
       await createModule(modulesDirectory, "people", { manifest });
 
@@ -1594,7 +1675,7 @@ describe("manifest v10 (Stage 2 plan task 5)", () => {
       try {
         await discoverModules({
           ...(environment === undefined ? {} : { environment }),
-          ...v10Platform,
+          ...platform,
           modulesDirectory,
         });
       } catch (caught) {
@@ -1620,27 +1701,28 @@ describe("manifest v10 (Stage 2 plan task 5)", () => {
     // The contract already refuses a template containing a protected permission; the platform's
     // own refusal also applies, so neither layer alone has to hold.
     const modulesDirectory = await createModulesDirectory();
-    const manifest = v10Manifest("people");
+    const manifest = classifiedManifest("people");
     const permissions = manifest.permissions as Record<string, unknown>[];
     (permissions[1] as Record<string, unknown>).protection = "sensitive";
     (permissions[0] as Record<string, unknown>).protection = "sensitive";
     await createModule(modulesDirectory, "people", { manifest });
 
-    const error = await discoveryError(modulesDirectory, v10Platform);
+    const error = await discoveryError(modulesDirectory, platform);
     expect(error.issues.map((issue) => issue.rule)).toContain(
       "MANIFEST_ROLE_TEMPLATE_PROTECTED_PERMISSION",
     );
   });
 
-  it("names the manifest rule that refused an invalid v10 declaration", async () => {
+  it("names the manifest rule that refused an invalid declaration", async () => {
     const modulesDirectory = await createModulesDirectory();
-    const manifest = v10Manifest("people");
+    const manifest = classifiedManifest("people");
     (manifest.audit as { actions: Record<string, unknown>[] }).actions[0] = {
       description: "Pretends to be Core.",
       id: "core.audit.read",
       protection: "internal",
     };
     (manifest.permissions as Record<string, unknown>[])[1] = {
+      ...placed("write"),
       baseline: "restricted",
       description: "Edit records.",
       id: "people.records.edit",
@@ -1649,7 +1731,7 @@ describe("manifest v10 (Stage 2 plan task 5)", () => {
     };
     await createModule(modulesDirectory, "people", { manifest });
 
-    const error = await discoveryError(modulesDirectory, v10Platform);
+    const error = await discoveryError(modulesDirectory, platform);
     expect(issueCodes(error).every((code) => code === "MODULE_MANIFEST_INVALID")).toBe(true);
     expect(error.issues.map((issue) => issue.rule)).toEqual(
       expect.arrayContaining([
@@ -1659,13 +1741,13 @@ describe("manifest v10 (Stage 2 plan task 5)", () => {
     );
   });
 
-  it("refuses an unclassified permission in a v10 manifest as a shape error, with no rule code", async () => {
+  it("refuses an unclassified permission as a shape error, with no rule code", async () => {
     const modulesDirectory = await createModulesDirectory();
-    const manifest = v10Manifest("people");
+    const manifest = classifiedManifest("people");
     delete (manifest.permissions as Record<string, unknown>[])[0]?.protection;
     await createModule(modulesDirectory, "people", { manifest });
 
-    const error = await discoveryError(modulesDirectory, v10Platform);
+    const error = await discoveryError(modulesDirectory, platform);
     expect(error.issues).toEqual([
       expect.objectContaining({
         code: "MODULE_MANIFEST_INVALID",

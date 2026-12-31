@@ -2,6 +2,10 @@
 
 - Status: Accepted on the maintainer's approval of the pull request that accepts it, after two rounds of independent review of
   its text (#413) and a third of what that pull request adds. Not built.
+- §10 amended by [0162](0162-governance-protects-the-church.md) (2026-12-30), once it is built: entries about contact details are kept like
+  those about `sensitive` information, although these are `personal`. A lower class never shortens how long entries stay.
+- §11 amended by [0162](0162-governance-protects-the-church.md) §10 (2026-12-31), once it is built: the 72 hours also run from the last answer of a
+  place while no entry waits, so that a server that was replaced has an end that the new one can know. They don't get shorter.
 - Date: 2026-12-28. Fourth version.
 - Records the maintainer's directions of 2026-12-28 (UTC):
   - **00:54:** access to sensitive information is recorded every time it is used;
@@ -17,6 +21,8 @@
     can't be had again by a restore (§11, 0154 §5), and a faster search weakens nothing (§1);
   - **21:43:** the time is **72 hours** for `personal` and `sensitive` information. Several places for the copy, and one
     takes over from another only by what it verifiably has (§11).
+- Amended by [0166](0166-ekklesia-names-no-law-as-its-measure.md) (2026-12-30): §9's wording and §10's periods no longer wait for a
+  lawyer, and the sign ⚖ asks for nothing any more. The articles named there are reasons and examples, not a measure.
 - Carries out [0154](0154-privacy-is-a-property-of-the-platform.md) §4 to §7 and §11.
 - **Amends,** each once the part of §14 that it belongs to is built:
 

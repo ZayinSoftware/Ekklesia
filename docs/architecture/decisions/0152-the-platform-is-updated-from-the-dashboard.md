@@ -11,6 +11,14 @@
     working get two minutes' notice (§10); a night on which the update couldn't run isn't repeated by
     itself (§11); 0147's unsaved work stays with 0.2.16 (§10); and an update doesn't ask for the
     password again (§2).
+- Amended by [0165](0165-the-sign-in-is-asked-for-again-before-critical-changes.md) (2026-12-29), once it
+  is built: an update asks for the sign-in again (§2).
+- Amended by [0161](0161-when-the-dashboard-may-have-a-public-address.md) (2026-12-29), once it is built: after an
+  update or an undo, a public address opens only once what runs then has passed its checks, and never if the owner
+  had closed it (§5). The waiting page answers there only if it was open (§9).
+- Amended by [0167](0167-changes-reach-the-backup-within-seconds.md) §12 (2026-12-30), once it is built: an update
+  is marked in the copy of changes, the service that copies them isn't there during a trial (§5, §6), and the
+  room an update needs counts what waits for the copy (§7).
 - Date: 2026-12-28
 - Amends (each keeps its text and has a cross-reference to this ADR):
   - [0102](0102-stage-2-5a-installation-and-operational-setup.md) §5: who confirms an upgrade, which

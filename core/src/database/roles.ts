@@ -17,6 +17,8 @@ import { createHash, createHmac, pbkdf2Sync, randomBytes } from "node:crypto";
  * A fourth, `backup` (ADR 0102 §6, slice S1a), is provisioned when the installation has its
  * credential: read-only, through one membership of `pg_read_all_data`, owning nothing. An
  * installation made by the installer always has it; an earlier one may not, and Doctor warns.
+ *
+ * Each installed module has a login of its own beside these (ADR 0153, `./module-roles.ts`).
  */
 /** The roles every provisioned installation has. */
 export type ProvisionedDatabaseRolePurpose = "owner" | "runtime" | "sealer";
@@ -39,7 +41,10 @@ export const POSTGRES_IDENTIFIER_MAX_BYTES = 63;
 
 export type DatabaseRoleErrorCode =
   | "DATABASE_ROLE_DATABASE_NAME_INVALID"
+  | "DATABASE_ROLE_MODULE_INVALID"
   | "DATABASE_ROLE_PASSWORD_INVALID"
+  | "DATABASE_ROLE_SECRET_INVALID"
+  | "DATABASE_ROLE_SECRET_MISSING"
   | "DATABASE_ROLE_SQL_VALUE_INVALID";
 
 export class DatabaseRoleError extends Error {
@@ -57,7 +62,7 @@ export class DatabaseRoleError extends Error {
 const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", { fatal: true });
 
-function utf8Length(value: string): number {
+export function utf8Length(value: string): number {
   return encoder.encode(value).length;
 }
 
@@ -86,7 +91,7 @@ export function assertDatabaseName(databaseName: unknown): string {
 }
 
 /** The longest prefix of `value` that fits in `maxBytes` UTF-8 bytes, never splitting a character. */
-function truncateUtf8(value: string, maxBytes: number): string {
+export function truncateUtf8(value: string, maxBytes: number): string {
   const bytes = encoder.encode(value);
   if (bytes.length <= maxBytes) {
     return value;

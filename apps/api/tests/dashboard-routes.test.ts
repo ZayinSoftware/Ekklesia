@@ -17,8 +17,7 @@ import {
   createModuleUiPublicationRegistry,
   discoverModules,
   EMPTY_MODULE_REALTIME_REGISTRY,
-  type LegacyModuleRuntimeServices,
-  type ModuleDatabase,
+  type ModuleServicesWithoutDatabase,
 } from "@ekklesia/core/modules";
 import type { Hono } from "hono";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -184,9 +183,7 @@ async function install(
     health: readyHealth(),
     moduleRoutes: Object.freeze([]),
     moduleRealtime: EMPTY_MODULE_REALTIME_REGISTRY,
-    moduleServices: Object.freeze({
-      database: Object.freeze({}) as unknown as ModuleDatabase,
-    }) as LegacyModuleRuntimeServices,
+    moduleServices: Object.freeze({}) as ModuleServicesWithoutDatabase,
     moduleUi: createModuleUiPublicationRegistry(running),
     moduleLifecycle: {
       snapshot,

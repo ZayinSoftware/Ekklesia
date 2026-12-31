@@ -1229,6 +1229,42 @@ describe("retained history for absent modules (ADR 0048)", () => {
     );
   });
 
+  it("refuses a module whose tables' names could be an absent module's, before anything is applied (ADR 0153)", async () => {
+    const kept = migration("songs", 0);
+    const added = migration("songs-import", 0);
+    const database = new FakeMigrationDatabase({ history: [historyRecord(kept, 1)] });
+    const inventory = aggregate({ id: "songs-import", migrations: [added] });
+
+    for (const run of [planModuleMigrations, applyModuleMigrations]) {
+      const error = await captureRunnerError(
+        run({ aggregate: inventory, database }),
+        "MIGRATION_MODULE_IDS_OVERLAP",
+      );
+      expect(error.details).toEqual(["songs and songs-import."]);
+    }
+    expect(database.events).not.toContain("transaction:begin");
+
+    // An installed module without migrations of its own is refused, too.
+    await captureRunnerError(
+      planModuleMigrations({ aggregate: withDiscovered(aggregate(), "songs-import"), database }),
+      "MIGRATION_MODULE_IDS_OVERLAP",
+    );
+  });
+
+  it("lets two absent modules with such names be", async () => {
+    const database = new FakeMigrationDatabase({
+      history: [
+        historyRecord(migration("songs", 0), 1),
+        historyRecord(migration("songs-import", 0), 2),
+      ],
+    });
+    const plan = await planModuleMigrations({
+      aggregate: aggregate({ id: "people", migrations: [] }),
+      database,
+    });
+    expect(plan.retained.map(({ moduleId }) => moduleId)).toEqual(["songs", "songs-import"]);
+  });
+
   it("never treats Core's history as an absent module's", async () => {
     const coreInitial = migration("core", 0);
     const coreGhost = migration("core", 1);

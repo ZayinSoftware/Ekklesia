@@ -4,6 +4,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import {
   EMPTY_MODULE_SECRET_SOURCE,
+  isClassifiedManifest,
   type ModuleSecretSource,
   moduleIdSchema,
 } from "@ekklesia/contracts";
@@ -28,7 +29,9 @@ import {
 } from "@ekklesia/core/authorization";
 import { createDashboardStore } from "@ekklesia/core/dashboard";
 import { createDeviceStore } from "@ekklesia/core/devices";
+import { DatabaseRoleError } from "@ekklesia/core/database";
 import { buildIdentity, readInstallationReportFile } from "@ekklesia/core/diagnostics";
+import { guardLogStream } from "@ekklesia/core/encryption";
 import {
   BACKUP_CREDENTIAL_IN_API_MESSAGE,
   type HostEnvironment,
@@ -49,6 +52,7 @@ import {
   type PasswordBreachChecker,
   PasswordBreachCheckSettingError,
   passwordListStatus,
+  switchOffIdentityTelemetry,
 } from "@ekklesia/core/identity";
 import { createInstallationStore, readInstallationName } from "@ekklesia/core/installation";
 import {
@@ -105,13 +109,14 @@ import { loadDashboardHostAssets } from "./dashboard-host-assets.js";
 import { type ApiDatabaseHandle, createApiDatabase } from "./database.js";
 import { withDevicePrincipals } from "./device-principal.js";
 import { loadDisplayHostAssets } from "./display-host-assets.js";
+import { composeEncryption, encryptionStatusLine } from "./encryption.js";
 import { READINESS_DATABASE_TIMEOUT_MS } from "./health-routes.js";
 import { drainHttpServer } from "./http-drain.js";
 import {
   createModuleRequestAuthorization,
   modulePermissionScopeTypes,
 } from "./module-request-authorization.js";
-import { composeModuleServices } from "./module-services.js";
+import { composeModuleServices, createModuleInstallation } from "./module-services.js";
 import { prepareStartupModuleInventory, readPlatformVersion } from "./platform-permissions.js";
 import {
   createScopeDirectoryAccess,
@@ -276,6 +281,12 @@ export interface StartApiOptions {
    * System reads on each request (ADR 0130). Unset reads as no report, as in a manual deployment.
    */
   readonly installationReportFile?: string | undefined;
+  /**
+   * The deployment's raw `EKKLESIA_ENCRYPTION_KEY_DIR`: the directory that holds the root key's file
+   * (ADR 0081 §4). Unset on an installation that has none. A missing or wrong key never stops the
+   * API: encrypted data is then unavailable, and everything else works.
+   */
+  readonly encryptionKeyDirectory?: string | undefined;
   /** The deployment's raw `EKKLESIA_SETUP_DIR`: how an owner has this server open the guided setup (ADR
    * 0135 §8). Unset, the Dashboard doesn't offer it. */
   readonly setupDirectory?: string | undefined;
@@ -447,12 +458,13 @@ function bindServer(
  * 1. Discover every installed module's manifest exactly once and compose the one immutable
  *    platform permission registry from Core's own declarations plus every module's
  *    (`prepareStartupModuleInventory`, `./platform-permissions.js`).
- * 2. Construct the one shared PostgreSQL pool (identity, authorization, and the module database
- *    facade each get a typed Drizzle view over it — see `./database.js`).
+ * 2. Construct Core's PostgreSQL pool (identity and authorization each get a typed Drizzle view over
+ *    it). Each module gets an executor over a small pool of its own — see `./database.js`.
  * 3. Construct the Core identity runtime, authorization store, and evaluator from that pool.
  * 4. Read the stored module enablement configuration and resolve, from that exact same discovered
  *    inventory, which modules are eligible to run (`resolveModuleEligibility`).
- * 5. Start the module runtime from the eligible subset (`startDiscoveredModuleRuntime`) — never
+ * 5. Sign in to the database once as each of those modules (ADR 0153 §7); if one is refused, stop here.
+ *    Then start the module runtime from the eligible subset (`startDiscoveredModuleRuntime`) — never
  *    rediscovering modules a second time — passing the manifest-selected service map.
  * 6. Create the Hono application, mounting the started module runtime's published routes, publishing
  *    UI for that same eligible set, and passing the same per-module service map to HTTP handlers.
@@ -464,7 +476,7 @@ function bindServer(
  * manifest, a dependency-graph problem, a module claiming the reserved `core.*` permission
  * namespace, or a duplicate permission declaration — leaves nothing to close: it propagates
  * directly, and startup never falls back to a Core-only registry. Core infrastructure (the pool,
- * module database facade, identity, authorization) exists before any executable module lifecycle
+ * identity, authorization) exists before any executable module lifecycle
  * code runs, and every module route is published only after the entire module runtime has
  * registered and started successfully, so no request can ever reach a module before every module
  * has started. A module that is disabled, or blocked by a disabled required dependency, is never
@@ -498,12 +510,10 @@ export async function startApi(
       : { discoveredModulesOverride: options.discoveredModulesOverride }),
   });
 
-  const databaseHandle = createApiDatabase(config.databaseUrl, {
+  const databaseHandle = createApiDatabase(config.databaseUrl, config.moduleDatabase, {
     connectionTimeoutMs,
     operationTimeoutMs,
-    // The one validated transport policy reaches this runtime's single physical pool here; the
-    // identity, authorization, and module Drizzle views are all typed views over that same pool,
-    // so TLS never introduces a second connection.
+    // The one validated transport policy, for Core's pool and every module's.
     transport: config.databaseTransport,
   });
 
@@ -705,6 +715,8 @@ export async function startApi(
     input: {
       actor: { kind: "system" },
       audit: { correlationId: startupCorrelationId },
+      // The database checks a module's relationship grants itself (ADR 0153 §4).
+      installedScopeTypes,
       observed: composeObservedPermissions(inventory.modules),
     },
     log: (line: string) => console.error(line),
@@ -725,10 +737,15 @@ export async function startApi(
   });
 
   // Relationship grants (ADR 0096): one writer, bound per module, for modules on the Database ABI,
-  // whose transactions Core's work joins. A legacy module has no ABI transaction and gets none.
-  const relationshipGrantWriter = createRelationshipGrantWriter({ installedScopeTypes });
+  // whose transactions Core's work joins. A module without a database has none.
+  const relationshipGrantWriter = createRelationshipGrantWriter({
+    access: config.moduleDatabase.kind,
+  });
+  // The church's name, branding and time zone (ADR 0102 §9, ADR 0142), read and changed at run time:
+  // one store, for the platform's own routes and for the time zone every module can read.
+  const installationStore = createInstallationStore(databaseHandle.installation);
   const services = composeModuleServices(eligibility.eligibleModules, {
-    legacyDatabase: databaseHandle.module,
+    installation: createModuleInstallation(installationStore),
     moduleExecutor: (moduleId) => databaseHandle.moduleExecutor(moduleId),
     relationshipGrants: (moduleId) =>
       createModuleRelationshipGrants({
@@ -781,8 +798,17 @@ export async function startApi(
   // ineligible module is never imported, so its `register`/`start` hooks never run, it publishes no
   // routes and no capabilities, and it cannot take startup down. Eligibility filtering preserves
   // discovery's topological order, so a started module's required dependencies still precede it.
+  //
+  // Before that, one sign-in as each of them (ADR 0153 §7): a module whose login the database refuses
+  // must stop the API here, by name, instead of failing at that module's first statement.
   let moduleRuntime: StartedModuleRuntime;
   try {
+    const refused = await databaseHandle.refusedModuleSignIns(
+      eligibility.eligibleModules.map((module) => module.manifest.id),
+    );
+    if (refused.length > 0) {
+      throw new ModuleSignInError(refused);
+    }
     moduleRuntime = await startDiscoveredModuleRuntime(eligibility.eligibleModules, services, {
       // The status lookup for every module that declares account events (ADR 0075 §2).
       accountStatus: databaseHandle.accountStatus,
@@ -808,6 +834,16 @@ export async function startApi(
   // same pool. Stopped during shutdown after the HTTP drain and before the pool closes.
   const securityAuditRecorder = databaseHandle.createSecurityAuditBoundaryRecorder();
   passwordRefusalRecorder = securityAuditRecorder;
+
+  // Platform encryption (ADR 0081; plan task 50). Nothing uses it yet: its first users come with
+  // plan tasks 51 to 53. Its keys are checked once below, so that one that should be here and is not,
+  // or is damaged, is recorded and logged at startup, not when someone first needs it.
+  const encryption = composeEncryption({
+    connect: databaseHandle.connectEncryptionKeys,
+    environment,
+    keyDirectory: options.encryptionKeyDirectory,
+    recorder: securityAuditRecorder,
+  });
 
   // The running modules' scope directories (ADR 0095): containment for scoped delegation, and
   // labels in explanations, one bounded session per request. A label function gets 0094's
@@ -918,7 +954,7 @@ export async function startApi(
           eligibility.eligibleModules
             .filter(
               (module) =>
-                module.manifest.manifestVersion === 10 && module.manifest.account.displayNames,
+                isClassifiedManifest(module.manifest) && module.manifest.account.displayNames,
             )
             .map((module) => module.manifest.id),
         ),
@@ -955,12 +991,11 @@ export async function startApi(
         providerConfigured: storageProvider !== undefined,
         snapshots: moduleStorages,
       },
-      // A typed view over the same single pool as identity, authorization, and the module facade.
+      // A typed view over the same single pool as identity and authorization.
       dashboard: createDashboardStore(databaseHandle.dashboard),
       // The same pool again: a person's own account summary and preferences (ADR 0062).
       account: createAccountStore(databaseHandle.account),
-      // The church's name and branding (ADR 0102 §9), read and changed at run time.
-      installation: createInstallationStore(databaseHandle.installation),
+      installation: installationStore,
       // Settings → System (ADR 0130): this build, and the installer's report read afresh each time.
       system: {
         build: buildIdentity(platformVersion, options.buildRevision),
@@ -1092,6 +1127,8 @@ export async function startApi(
       : "Security audit sealing runs in the audit worker, as its own database role (ADR 0084 P4); this process does not seal.",
   );
 
+  console.error(encryptionStatusLine(await encryption.checkKeys()));
+
   // Account event delivery (ADR 0075 §3; plan task 11): only to modules running in this process,
   // and only once startup has completed. Any other API process delivers to a consumer only when this
   // one does not hold it. Its failures are logged as fixed lines; a failing module never makes the
@@ -1108,7 +1145,7 @@ export async function startApi(
   // observes it complete (or fail) exactly once. Realtime subscriptions are closed *before* HTTP
   // drain begins: they are intentionally long-lived HTTP responses and would otherwise keep every
   // clean shutdown open until the forced-drain deadline. Order matters, and is now additionally
-  // load-bearing for the module database facade: the HTTP listener is drained and closed first so
+  // load-bearing for modules' databases: the HTTP listener is drained and closed first so
   // no new or in-flight request can reach a module handler while the module runtime is stopping;
   // then the module runtime stops — its stop hooks may still use `services.database`, which is
   // safe because the pool is not yet closed; only then does the shared pool close, so no module
@@ -1217,12 +1254,27 @@ export class ApiEnvironmentError extends Error {
   }
 }
 
+/** The database refused the logins of modules the API was about to start (ADR 0153 §7). Carries only
+ * the ids of modules discovery has already validated. */
+export class ModuleSignInError extends Error {
+  readonly moduleIds: readonly string[];
+
+  constructor(moduleIds: readonly string[]) {
+    super("The database refused a module's own login.");
+    this.name = "ModuleSignInError";
+    this.moduleIds = Object.freeze([...moduleIds]);
+    this.stack = `${this.name}: ${this.message}`;
+    Object.freeze(this);
+  }
+}
+
 export function readConfigFromEnvironment(processEnvironment: HostEnvironment): {
   readonly input: Parameters<typeof createApiRuntimeConfig>[0];
   readonly environment: "development" | "production";
   readonly moduleSecrets: ModuleSecretSource;
   readonly modulesDirectory: string | undefined;
   readonly installationReportFile: string | undefined;
+  readonly encryptionKeyDirectory: string | undefined;
   readonly setupDirectory: string | undefined;
   readonly moduleRequestsDirectory: string | undefined;
   readonly buildRevision: string | undefined;
@@ -1247,6 +1299,7 @@ export function readConfigFromEnvironment(processEnvironment: HostEnvironment): 
       identity: host.identity,
       mail: host.mail,
       mailDirectory: host.mailDirectory,
+      moduleDatabaseSecret: host.moduleDatabaseSecret,
       passwordBreachCheck: host.passwordBreachCheck,
       port: processEnvironment.EKKLESIA_API_PORT,
       storage: host.storage,
@@ -1254,6 +1307,7 @@ export function readConfigFromEnvironment(processEnvironment: HostEnvironment): 
     moduleSecrets: host.moduleSecrets,
     modulesDirectory: host.modulesDirectory,
     installationReportFile: host.installationReportFile,
+    encryptionKeyDirectory: host.encryptionKeyDirectory,
     setupDirectory: host.setupDirectory,
     moduleRequestsDirectory: host.moduleRequestsDirectory,
     buildRevision: processEnvironment.EKKLESIA_BUILD_REVISION,
@@ -1261,12 +1315,18 @@ export function readConfigFromEnvironment(processEnvironment: HostEnvironment): 
 }
 
 export async function main(): Promise<void> {
+  switchOffIdentityTelemetry(process.env);
+  // Before anything is written: no line of the API's log, whoever writes it, carries an encrypted
+  // value (ADR 0081 §12).
+  guardLogStream(process.stdout);
+  guardLogStream(process.stderr);
   const {
     environment,
     input,
     moduleSecrets,
     modulesDirectory,
     installationReportFile,
+    encryptionKeyDirectory,
     setupDirectory,
     moduleRequestsDirectory,
     buildRevision,
@@ -1275,6 +1335,7 @@ export async function main(): Promise<void> {
   const running = await startApi(config, {
     buildRevision,
     configuredModulesDirectory: modulesDirectory,
+    encryptionKeyDirectory,
     installationReportFile,
     moduleRequestsDirectory,
     moduleSecrets,
@@ -1305,6 +1366,8 @@ const START_FAILURE_ISSUES_SHOWN = 20;
  *
  * - **The environment** (`ApiEnvironmentError`): its message, which names a variable.
  * - **The breach-check setting:** its code and fixed message.
+ * - **Modules' database logins** (ADR 0153): a missing or malformed secret, as its code and fixed
+ *   message, or the ids of the modules the database refused.
  * - **A module that could not be loaded, registered, or started** (`ModuleRuntimeError`, #292):
  *   - each issue's module id, code, and phase;
  *   - the id is printed only if it is a valid module id, and the code and phase are fixed values;
@@ -1324,6 +1387,15 @@ export function startFailureLines(error: unknown): readonly string[] {
     return Object.freeze([
       `Ekklesia API failed to start: [${error.code}] ${error.message}`,
       "Dashboard mail's directory holds files the API will not trust. Run pnpm doctor for the check, and see deploy/README.md for how the directory is prepared.",
+    ]);
+  }
+  if (error instanceof DatabaseRoleError) {
+    return Object.freeze([`Ekklesia API failed to start: [${error.code}] ${error.message}`]);
+  }
+  if (error instanceof ModuleSignInError) {
+    return Object.freeze([
+      `Ekklesia API failed to start: the database refused the login of ${error.moduleIds.length === 1 ? "module" : "modules"} ${error.moduleIds.join(", ")}.`,
+      "Provision the database roles again (in development, pnpm database:provision), then start the API again. A module is never started on another role instead (ADR 0153).",
     ]);
   }
   if (error instanceof ModuleRuntimeError) {

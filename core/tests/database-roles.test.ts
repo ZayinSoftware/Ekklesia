@@ -133,6 +133,7 @@ describe("SCRAM-SHA-256 verifiers", () => {
 describe("the provisioning SQL", () => {
   const input = {
     databaseName: "ekklesia",
+    moduleDatabaseSecret: "0123456789abcdef".repeat(4),
     modulePrefixes: ["signage_"],
     ownerPassword: "owner-password-0123456789",
     runtimePassword: "runtime-password-0123456789",
@@ -144,7 +145,8 @@ describe("the provisioning SQL", () => {
     expect(sql).not.toContain(input.ownerPassword);
     expect(sql).not.toContain(input.runtimePassword);
     expect(sql).not.toContain(input.sealerPassword);
-    expect(sql.match(/SCRAM-SHA-256\$4096:/gu)).toHaveLength(3);
+    // Three roles and one installed module's login.
+    expect(sql.match(/SCRAM-SHA-256\$4096:/gu)).toHaveLength(4);
     expect(sql).toContain("E'ekklesia_sealer'");
     expect(sql).toContain("purpose=sealer; database=ekklesia");
     expect(sql).toContain("GRANT CONNECT ON DATABASE %I TO %I, %I, %I");
@@ -158,7 +160,7 @@ describe("the provisioning SQL", () => {
       backupPassword: "backup-password-0123456789",
     });
     expect(withBackup).not.toContain("backup-password-0123456789");
-    expect(withBackup.match(/SCRAM-SHA-256\$4096:/gu)).toHaveLength(4);
+    expect(withBackup.match(/SCRAM-SHA-256\$4096:/gu)).toHaveLength(5);
     expect(withBackup).toContain("E'ekklesia_backup'");
     expect(withBackup).toContain("purpose=backup; database=ekklesia");
     // Its one membership: inherited, never settable; and PostgreSQL 16 for those options.
@@ -288,6 +290,22 @@ describe("the privilege manifest and its reconciliation", () => {
       "ekklesia_core_security_audit_record_checkpoint(bigint, bigint, bytea, timestamp with time zone, text, bytea)",
       "ekklesia_core_security_audit_rebaseline(bigint)",
     ]);
+    // Core's part of a module's transaction, by the module's id (ADR 0153 §4): nobody's but the owner's,
+    // which is every caller where one role does everything.
+    const ownerOnly = new Set([
+      "ekklesia_core_module_account_status_as(text, text[])",
+      "ekklesia_core_module_grant_create_as(text, text, text, text, text, integer)",
+      "ekklesia_core_module_grant_revoke_as(text, text, text, integer)",
+    ]);
+    // The same for a module's own login, which takes the module from the session.
+    const moduleLogins = new Set([
+      "ekklesia_core_module_account_status(text[])",
+      "ekklesia_core_module_event_acknowledge(integer, bigint, text, bigint)",
+      "ekklesia_core_module_event_reconcile_fence(integer, bigint, integer, text, boolean)",
+      "ekklesia_core_module_event_replay_acknowledge(integer, bigint, text, bigint)",
+      "ekklesia_core_module_grant_create(text, text, text, text, integer)",
+      "ekklesia_core_module_grant_revoke(text, text, integer)",
+    ]);
     for (const [signature, entry] of Object.entries(CORE_FUNCTION_MANIFEST)) {
       // ADR 0085 §2: the capture functions are definers, and never executable by the runtime role:
       // the user table's, and the account-status table's (migration 0019, ADR 0088 §5).
@@ -296,20 +314,23 @@ describe("the privilege manifest and its reconciliation", () => {
           signature === "ekklesia_core_event_capture_account_status()" ||
           signature === "ekklesia_core_account_refuse_deactivated_session()" ||
           transitions.has(signature) ||
+          ownerOnly.has(signature) ||
+          moduleLogins.has(signature) ||
           sealerOnly.has(signature),
       );
       if (entry.securityDefiner) {
         // A definer runs as the owner: only the listed roles may call it.
         expect(entry.runtimeExecute, signature).toBe(transitions.has(signature));
       }
+      expect(entry.moduleExecute, signature).toBe(moduleLogins.has(signature));
       expect(entry.sealerExecute, signature).toBe(
         sealerOnly.has(signature) || signature === "ekklesia_core_security_audit_append(jsonb)",
       );
       if (/_(capture_[a-z]+|refuse[a-z_]*|guard_insert)\(\)$/u.test(signature)) {
         expect(entry.runtimeExecute, signature).toBe(false);
       }
-      if (signature.startsWith("ekklesia_core_event_")) {
-        // Only the transitions; never the capture function or a helper the transitions call.
+      if (/^ekklesia_core_(?:event|module)_/u.test(signature)) {
+        // Only the listed ones; never the capture function, or a helper they call.
         expect(entry.runtimeExecute, signature).toBe(transitions.has(signature));
       }
     }
@@ -334,6 +355,7 @@ describe("the privilege manifest and its reconciliation", () => {
 
   it("revokes from everyone but the owner, grants only the manifest, and runs as one block", () => {
     const sql = createPrivilegeReconciliationSql({
+      databaseName: "ekklesia",
       modulePrefixes: ["signage_"],
       runtimeRole: "ekklesia_runtime",
       sealerRole: "ekklesia_sealer",
@@ -358,6 +380,17 @@ describe("the privilege manifest and its reconciliation", () => {
         expect(sql).not.toContain(`(${sqlLiteral(signature)}, E'ekklesia_sealer')`);
       }
     }
+    // What every installed module's login may call, and nothing besides (ADR 0153 §4).
+    const listed = /module_functions constant text\[\] := ARRAY\[(.*)\]::text\[\];/u.exec(sql)?.[1];
+    expect(listed).toBe(
+      Object.entries(CORE_FUNCTION_MANIFEST)
+        .filter(([, entry]) => entry.moduleExecute)
+        .map(([signature]) => sqlLiteral(signature))
+        .join(", "),
+    );
+    expect(sql).toContain(
+      "module_logins constant text[] := ARRAY[E'ekklesia_module_signage']::text[];",
+    );
     expect(sql.match(/^DO \$ekklesia_privileges_[0-9a-f]{16}\$/mu)).not.toBeNull();
   });
 });
