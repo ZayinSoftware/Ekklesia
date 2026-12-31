@@ -257,6 +257,7 @@ restore works out by itself how much can be shown, and **nothing comes back beca
 | --- | --- |
 | Ordinary backup | Holds what was there. Expires by the church's rule |
 | Restore on the same or another server | Destroyed keys, erasures, restrictions and withdrawn consents are applied first. Newer entries come back as evidence (0155 §11). Then it is worked out whether anything can be missing (0177 §5) |
+| A virtual server is put back to a snapshot | It is a restore like any other. Everything opens by itself only if it was stopped as planned before; otherwise it is treated like a lost server (0177 §6) |
 | Moving to a new server | ADR 0136: one is in charge. The old one still has a copy until it is wiped, and the page says so until somebody confirms it |
 | Removing a module | "Keep its information, or delete it?" (0157 §7) |
 | A lost root key | Encrypted information is gone. Readable information isn't, and has to be deleted |
