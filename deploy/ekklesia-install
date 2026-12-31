@@ -28626,9 +28626,20 @@ update_install_run() {
   step_total="${#UPDATE_TRIAL_STEPS[@]}"
   for step in "${UPDATE_TRIAL_STEPS[@]}"; do
     [[ "$step" != services ]] || ((upgrading)) || update_went_back
+    # Before anything of it is started.
+    [[ "$step" != data-services ]] || update_backup_overlay
     install_step "$step"
   done
   current_step=""
+}
+
+# update_backup_overlay: with backups, their overlay states how object storage, the API and the audit worker
+# are started. What is tried is this release's own: `backup-job`, which writes it, comes after the decision,
+# where nothing is undone any more.
+update_backup_overlay() {
+  [[ -f "$(backup_overlay_file)" ]] || return 0
+  ensure_backup_identities
+  write_if_changed "$(backup_overlay_file)" 600 root:root "$(backup_overlay_content)"
 }
 
 # update_container <service>: its own container, whatever state it is in; not a one-off's.
