@@ -288,8 +288,8 @@ managers](https://developers.google.com/identity/passkeys/supported-environments
      but for a place that is given up (§6).
   3. **Kept everywhere:** the mark was read back from every place. Only then a second transaction under the same lock carries the change out in
      the database.
-  4. **In effect:** a look into every place that began after that transaction shows that no other server has taken over (§6, "The fence"). Only
-     now a check goes by the change, and only now it is called done. Until then every check goes by what held before.
+  4. **In effect:** a look into every place that began after that transaction shows that no other server has taken over (§6, "Only one active
+     server"). Only now a check goes by the change, and only now it is called done. Until then every check goes by what held before.
 
   **Nobody gets anything by a change before the fourth.** A mark in one place proves the second and no more: not that the other places have it,
   and not that the change was carried out.
@@ -421,69 +421,88 @@ A restore that reads only some places can't know what the others have. So it say
 | A change, announced | It was in effect nowhere, because that takes its mark here too | Whether it is decided: another place may have the mark |
 | A change with its mark | It is decided. Nothing can take it back | Whether the other places have the mark, and whether it was carried out or in effect on the old server |
 
-- **In all three nothing of §2 is carried out or comes into effect,** whoever says yes and whichever list they are on: no administrator is
-  confirmed or added, no keyholder replaced, nothing renamed, lowered or destroyed. A yes to such a thing is refused, not kept for later.
+- **In all three nothing of §2 is carried out or comes into effect,** whoever says yes and whichever list they are on: nobody becomes an
+  administrator, no keyholder is replaced, nothing is renamed, lowered or destroyed. A yes to such a thing is refused, not kept for later.
   Whomever an announced or decided change names is shown as just that, and has nothing by it yet. What takes authority away goes on as always
   (§5).
-- **The one thing a list can be used for is to go on without the place that can't be read,** which the maintainer agreed to (0162 §10): more
-  than half, of both lists if the list itself is on its way (§5), and 30 days without an answer. So whomever only an announced or decided
-  change names can never decide it without more than half of the list from before.
-- **As soon as the other place is read, or given up,** the restore takes over to the end. Then there is one list in effect, and it can confirm
-  the administrators.
+- **Three things the keyholders can do meanwhile, because none of them gives anybody more than the complete place shows:**
+  - *confirm the administrators* who are in it, once and all together, so that a church can work after a fire that took a storage with it. Two
+    who count are enough, because no later list was in effect anywhere. If the list itself is on its way, both have to be on both lists;
+  - *authorize the change of server* ("Only one active server"), the same two in the same way;
+  - *go on without the place that can't be read,* which the maintainer agreed to (0162 §10): more than half, of both lists if the list itself
+    is on its way (§5), and 30 days without an answer. So whomever only an announced or decided change names can never decide it without more
+    than half of the list from before.
+- **As soon as the other place is read, or given up,** the restore takes over to the end. Then there is one list in effect, and it can decide
+  everything of §2.
 - **If a place is given up as gone,** a change whose mark is in one of the others stays decided. One without is void, also if the lost place
   has the mark and turns up later. It was in effect nowhere. The request names it.
 
-### The fence
+### Only one active server
 
-The lock on the head can't reach from one server to another. What separates them is the number in a place, and a fence around
-the one that was replaced.
+*The maintainer, 2026-12-31, 00:06 UTC: Ekklesia enforces "a single active server wherever technically possible".* The lock on the head can't
+reach from one server to another. What separates them is the number in a place, an authority that ends by itself, and a wait.
 
 - **The number decides which changes belong to both.** The restore's entry was there first: the old one's mark is refused, so it never has it
   in every place, and carries out nothing. The mark was there first: the change is part of what the new generation begins with.
-- **The permit.** With the sign of life that every place gets each minute (0155 §11), a server reads the newest number there. If a place
-  answers, and none shows a newer generation, the server has a permit for 5 minutes, counted from before it began to read, by the longer of its
-  clocks (0155 §11). The permit is looked at where 0155 §11 looks at its limit: when something is asked for, directly before it is handed on or
-  written, and for each piece of an answer. If it has run out, the server reads the places first.
-- **As soon as one place shows a newer generation, the server closes.** Nobody signs in, nothing about people is opened or written, nothing is
-  sent, and nothing of §2 is carried out or comes into effect. It says "Another server has replaced this one since 3 March, 14:20". Signs,
-  screens and what else has nothing about people go on. It can't give that place up, because the place answers. Only taking over anew opens it
-  again, with the kit.
-- **The restore waits.** Between its entry in the last place that it can reach and the first person it lets in, or the first message it sends,
-  lie 10 minutes. By then no permit is left from before that entry. It has enough to do meanwhile. After a planned stop, whose last line is in
-  every place, it needn't wait: a server that wrote such a line opens nothing about people before a place has answered it again. 5 and 10
-  minutes are first numbers. The second is always at least twice the first.
-- **So as long as the old server gets an answer from any place that the restore has taken, the two are never open at the same time.** What the
-  new one takes away afterwards can't be used on the old one either, because nothing can.
+- **A generation has its authority from the places, and only for a time.** Every minute a server writes its sign of life into every place (0155
+  §11), under the next number of a row of its own there, with a random value. **Its authority ends 72 hours after the last sign that a place
+  took and showed again,** counted from before it was written, by the longest of its clocks (0155 §11), the computer's hardware clock among
+  them. That holds also while no entry waits to be copied. It is the outage that 0155 allows, and not an hour less.
+- **What ends with it:** what 0155 §11 stops at its limit, and everything of §2. It comes back with the next answer that shows no newer
+  generation.
+- **Between two signs** the server looks where 0155 §11 looks at its limit: when something is asked for, directly before it is handed on or
+  written, and for each piece of an answer. If the last answer is older than 5 minutes, it asks the places first. If none answers, it goes on
+  until the 72 hours are over.
+- **As soon as one place shows a newer generation, the server has lost its authority for good.** Nobody signs in, nothing about people is
+  opened or written, nothing is sent, and nothing of §2 is carried out or comes into effect. It says "Another server has replaced this one
+  since 3 March, 14:20", and leaves a note in that place, under a name of its own, because the numbers belong to the new one. It can't give the
+  place up, because the place answers. Signs, screens and what else has nothing about people go on. This generation never gets its authority
+  back, whatever a place says later. The machine can be used again only as a replacement itself: with the kit, a new generation, and every rule
+  of this section.
+- **The same server twice,** as a clone or from a snapshot, has the same generation on both. The next sign of one of them is refused, because
+  its number is taken, and there is another random value there. That one closes in the same way. An older snapshot always loses, because its
+  next number is long gone.
+- **The new server lets nobody in and sends nothing for 10 minutes** after its entry in the last place that it can reach. By then every server
+  that still reaches one of these places has asked it and closed. 5 and 10 minutes are first numbers. The second is always at least twice the
+  first.
+- **It opens nothing about people, one's own page included, before the old one's authority is over:**
+
+  | How that is known | Who is asked |
+  | --- | --- |
+  | The old one was stopped as planned. Its last line, in every place, gives its authority up. If it is started again, it needs an answer from a place first | Nobody |
+  | Its disk is at hand and shows the end, or the restore runs on the very computer, by 0177's rules for the disk and for the computer's chip. Neither runs the old server any more. A drive that was only pulled out shows nothing about that, because the server can go on without it | Nobody |
+  | Its note: it has closed | Nobody |
+  | **None of these.** Its authority has run out: 72 hours and 10 minutes since the last sign of life in the places, by the time at which the place took it, and a confirmed present time (0155 §11) | **Two keyholders authorize the change of server** |
+
+  - **It takes both, the two and the time.** The two do it each by name, with their key, on the page on which they confirm the administrators.
+    The page shows the last sign, when the authority ends, and that a paused virtual machine isn't off. They can do it at once. The time runs
+    from the last sign and not from their yes, so part of it has mostly passed. If one of the first three turns up meanwhile, the wait is over.
+  - An administrator can't do it, one keyholder alone can't, whoever restores can't by themselves, and no longer wait stands in for the two.
+  - Signs, screens, the calendar and whatever has nothing about people don't wait, and may run on both for a while. 0177 says what people are
+    asked meanwhile, and that asking to be erased goes on.
+- **So the two are never open at the same time,** as far as the old one reaches a place that the restore has taken, or reaches none. Once the
+  new one opens something about people, what it takes away can't be used on the old one. **During the wait** it still can, on an old one that
+  reaches no place, because nothing can tell it. So the page of the new one says with each withdrawal from when on it holds there too: when the
+  72 hours are over.
 - **A step that was held up on the old server does nothing:**
   - *a change, before its transaction:* the old one can still write it into its own database, hours later. It isn't in effect there. The look
-    after it finds the newer generation, no check ever goes by it, and the server closes;
-  - *a change, after that look:* then it was in the old database before the restore began. It is like everything else that held there, and the
-    permit has run out;
-  - *somebody's request,* allowed before the restore and held up until the new one has ended that very permission: the permit is looked at
-    again before each piece is handed on or written. It has run out, the place shows the newer generation, and nothing is handed on, written or
-    sent.
-- **What the fence can't do:**
-  - **A server that gets no answer from any place that the restore has taken** doesn't learn that it was replaced. To itself it is a server
-    whose storage is silent. Nothing of §2 happens there, and nothing comes into effect that wasn't. But work goes on with the permissions that
-    held there, also if the new one has ended one of them since. People's information can be opened there for 72 hours from the first entry
-    that couldn't be copied (0155 §11).
-  - **A virtual machine that was paused as a whole** can't always tell how long it stood still. It may go on for what was left of its permit, 5
-    minutes at most, and without a place like the one above. Nothing new comes into effect in that time, because that takes a look.
-  - **One piece of an answer** that had passed its last check can arrive late, like a letter in the post.
-- **So nothing about people opens on the new server before the old one is out of the way** (0162 §10), for nobody, one's own page included. One
-  of these shows it:
-
-  | What | How it is known |
-  | --- | --- |
-  | The old one was stopped as planned | Its last line is in every place |
-  | Its disk is at hand and shows the end, or the restore runs on the very computer | By 0177's rules for the disk and for the computer's chip. Neither runs the old server any more. Its drive alone shows nothing about that: the server can go on after somebody has pulled it out |
-  | It has closed itself | It leaves a note in the place that told it, under a name of its own, because the numbers belong to the new one |
-  | **None of these: two keyholders confirm that it is switched off or gone** | Each by name, with their key, on the page on which they confirm the administrators. The page says what it means, and that a paused virtual machine isn't off. They count as in §5, on both lists if the list is on its way |
-
-  An administrator can't confirm it, one keyholder alone can't, whoever restores can't by themselves, and no wait stands in for it. Signs,
-  screens, the calendar and whatever has nothing about people start without it, and so does asking to be erased (0177).
-- **What is left is that both are wrong.** Then what the first two points above say is open on two servers. The old one closes as soon as it
-  reaches a place, leaves its note, and has in its own history what was opened there. The new one shows both keyholders' names with it.
+    after it finds the newer generation or no place at all, and no check ever goes by it;
+  - *a change, after that look:* then it was in the old database before the restore began. It is like everything else that held there, and ends
+    with the authority;
+  - *somebody's request,* allowed before the restore and held up until the new one has ended that very permission: the last answer is looked at
+    again before each piece is handed on or written. It is too old, the place shows the newer generation or the 72 hours are over, and nothing
+    is handed on, written or sent.
+- **What Ekklesia can't verify:**
+  - **A place that the restore can't read.** The old server may still have its answers from there, out of sight: both in a building without
+    internet, for example, while the new one was set up somewhere else. Then the wait alone shows nothing, and the page says so. The two
+    keyholders also confirm that this storage is gone or off, by its name. If both are wrong, two servers are open, each with the permissions
+    that it knows, until the old one reaches another place. Nothing of §2 happens in either meanwhile, but for the limit of 0162 §10 once the
+    place was given up.
+  - **A virtual machine that was paused, or copied with its memory.** The hardware clock that its host gives it goes on meanwhile, so it can
+    tell how long it stood still. That is to be tried with the usual hosts, Proxmox first, before it is built. Where no clock can be relied on,
+    the time counts as unknown, and nothing about people opens until a place has answered (0155 §11's rule for a restart).
+  - **One piece of an answer** that had passed its last look can arrive late, like a letter in the post. And whoever controls a server can
+    change what runs on it (0084).
 
 ### Where nobody counts, and what is applied again
 
@@ -525,11 +544,12 @@ without authority over the church, and does everyday work.
    - **the list itself, changed halfway:** a keyholder is replaced, with three and with two on the list. The server stops at each point below,
      with and without a hold right after it that no place has yet, and is restored from each place alone, with the others out of reach, and
      from all. **From one place alone** the page names the state as the table above has it, and these are refused, with yeses from the list
-     before, from the one after, and from both together: confirming the administrators, making one, replacing a keyholder, the name, lowering,
-     destroying. The new keyholder's yes counts for none of them. Going on without the others is refused with more than half of only one of the
-     two lists, and before the 30 days are over. **After that, or with all places read,** exactly one list is in effect, the new one if and
-     only if a place that was read has the mark. No restore finds a list that differs from what was called done, and none has fewer than two
-     who count because of it;
+     before, from the one after, and from both together: making an administrator, replacing a keyholder, the name, lowering, destroying.
+     Confirming the administrators and authorizing the change of server takes two who are on both lists. The yes of the new keyholder, or of
+     the one who leaves, counts for neither. Going on without the others is refused with more than half of only one of the two lists, and
+     before the 30 days are over. **After that, or with all places read,** exactly one list is in effect, the new one if and only if a place
+     that was read has the mark. No restore finds a list that differs from what was called done, and none has fewer than two who count because
+     of it;
    - **an end in the middle of a change:** somebody is to become an administrator. At each point (announced in the first of one, two and three
      places, announced in all, mark signed and nowhere yet, mark in the first, mark in all, carried out, in effect) a key that agreed to it is
      put on hold, or whoever asked for it is ended, or somebody quite different is. Without a mark the person never becomes one. With it they
@@ -550,16 +570,22 @@ without authority over the church, and does everyday work.
      old one is held up before the transaction, inside it, between it and the look, during the look, and after it. The restore takes over,
      completes, lets people in, and **ends both** for this person. Then the old one goes on. The change is in effect there at no time, or was
      before the restore began. This person's requests, held up on the old one after they were asked, after they were allowed, and between two
-     pieces of an answer, open nothing, write nothing and send nothing. The first look closes the server. Nobody was let in on the new one
-     while the old one had a permit;
-   - the same with **every place that the restore has taken out of the old one's reach,** and with **the whole virtual machine paused** and
-     continued a day later, with and without a place: the change that was held up never comes into effect, and nothing of §2 happens. **On the
-     new one nothing about people opens,** for no role and on nobody's own page, after a yes from one keyholder, from an administrator, from
-     whoever restored, from somebody who doesn't count, and after 90 days. It opens after two keyholders, or once the old one has reached a
-     place and left its note. If the two were wrong, what is open on the old one is what §6 names and no more, and it closes at the 72 hours or
-     at its first look;
+     pieces of an answer, open nothing, write nothing and send nothing. The first look closes the server for good, also when that place is
+     taken away again afterwards;
+   - **the old one reaches no place,** and works on. On the new one nothing about people opens, for no role and on nobody's own page: not after
+     the yes of two keyholders before the 72 hours are over, not after the 72 hours without the two, nor with one keyholder, an administrator,
+     whoever restored, or somebody who doesn't count, and not after 90 days. At every moment, with the clocks as far apart as 0155 allows, at
+     most one of the two opens something about people. A permission that is ended on the new one during the wait can be used on the old one
+     until its 72 hours are over and not a minute longer, and the page said so. The same with an old one on which no entry waits, one that is
+     restarted, and one whose clock is set back;
+   - **the storage in the building goes on with the old one, and the restore reads only the outer one:** the page names that storage, and it
+     stays closed without the two keyholders' word about it. With a wrong word, what is open on both is what §6 names, and nothing of §2;
+   - **a virtual machine** is paused for an hour and for a week, with and without a place, cloned while it runs, and started from a snapshot
+     with and without its memory: never two that open something about people beyond the rules above, on Proxmox and on one other host;
    - a server that was stopped as planned is started again without a place: it opens nothing about people. The drive is pulled out of a server
-     that runs on, and plugged into the new one: that waits for the two keyholders;
+     that runs on, and plugged into the new one: that waits for the two and the 72 hours;
+   - **an outage of 71 hours** of every storage on a church's only server: nothing closes but by 0177 §4. One of two storages is out for a
+     month: nothing closes;
    - **two restores at once,** from the same backup, with every order in which they reach two and three places: exactly one is complete. With
      each reaching only a place the other can't: neither is, and after 30 days only the one to which more than half agreed;
    - **two overlapping groups of more than half, one on each side, with one person in both:** the request on each side names the limit, one
@@ -640,7 +666,7 @@ and to any such tool later:
 | 26b-4 | Protected accounts, and lowering a protection, on every way of §1 | 0.2.19 |
 | 26c-1 | Bringing back an administrator, and the pause | 0.2.20 |
 | 26c-2 | A lost phone, replacing, check-ins, the state, mails | 0.2.20 |
-| 26c-3 | Restores, with the copy off the server (0155 §11 is built in the same release), the fence (§6), and their first step by itself | 0.2.20 |
+| 26c-3 | Restores, with the copy off the server (0155 §11 is built in the same release), only one active server (§6), and their first step by itself | 0.2.20 |
 | 26c-4 | Making accounts active and inactive in Settings | 0.2.20 |
 | 27a, 27b | The state as part of the readiness | 0.2.20, 0.2.21 |
 | 23, 24 | The right to give, as a row of its own, in place of "holds what one gives". So 0162 has to be accepted before these two are built | 0.2.17 |

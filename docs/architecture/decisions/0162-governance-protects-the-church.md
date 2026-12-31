@@ -2,7 +2,7 @@
 
 - Status: Accepted on the maintainer's approval of the pull request that accepts it. Not built.
 - Date: 2026-12-30
-- Records the maintainer's directions of 2026-12-30 (UTC):
+- Records the maintainer's directions of 2026-12-30 and 31 (UTC):
   - **04:52:** the keyholders and the look of their pages are approved. Governance and everyday permissions are two systems, and everyday
     work never asks a keyholder;
   - **06:36:** a new class never shortens how long the history stays; a limit for deletions that fits a small church too; opening, giving
@@ -14,25 +14,28 @@
   - **20:54,** in the review of 0157: what is taken away takes effect on the server at once, Ekklesia never says that a restore would keep it
     when that isn't sure (§10), and nobody, a keyholder neither, removes or rewrites the history (§2);
   - **22:42,** in the second review of 0157: wherever a backup of people's information is kept, a place for the history is kept too, and where
-    all of them are lost, people's information stays closed (§10).
+    all of them are lost, people's information stays closed (§10);
+  - **00:06 on 2026-12-31:** two keyholders authorize a change of server, and Ekklesia enforces a single active one wherever technically
+    possible. The new one gets a new generation of authority, the old one loses its own for good, and where Ekklesia can't verify that it is
+    over, the new one waits until its authorization has run out. The 72 hours for an outage stay (§10).
 - Stricter since 06:45, on the independent review of the same day, so that 0154 §5 and 0160 §4 hold as they were accepted: a sign-in that
   somebody else changed (§3c), who counts after a restore, and what a server does that was replaced (§10)
 - Design companion: [0162-governance-protects-the-church-design.md](0162-governance-protects-the-church-design.md) (the authorization
   matrix, threats, how a yes is checked, restores, tests, order of the work)
 - Tracking: issue [#40](https://github.com/ZayinSoftware/Ekklesia/issues/40); the Stage 2 plan's task 21a and
   [D7](../../development/stage-2-implementation-plan.md#d7-governance-and-recovery)
-- **Amends,** each once the part it belongs to is built, in the parts §13 names:
-  [0038](0038-email-verification-and-password-recovery.md) (a new password by mail), [0046](0046-installation-owned-branding.md),
-  [0074](0074-account-and-person-boundary.md), [0076](0076-roles-grants-and-effective-authorization.md) §6,
-  [0077](0077-administrative-authority-without-a-permanent-owner.md) §1, §4, §6, §7 and §9,
-  [0078](0078-protected-content-and-emergency-access.md) §1, §3, §5, §10 and §11, [0080](0080-security-audit.md) §3 and §9,
-  [0081](0081-encryption-keys-deletion-and-retention.md) §5 and §8, [0084](0084-database-roles-migration-authority-and-module-trust.md) §1
-  and §6, [0088](0088-account-status-and-account-information.md) §1, §3 and §7, [0097](0097-settings-accounts-and-access.md) §5 and §12,
+- **Amends,** each once the part it belongs to is built, in the parts §13 names: [0038](0038-email-verification-and-password-recovery.md) (a
+  new password by mail), [0046](0046-installation-owned-branding.md), [0074](0074-account-and-person-boundary.md),
+  [0076](0076-roles-grants-and-effective-authorization.md) §6, [0077](0077-administrative-authority-without-a-permanent-owner.md) §1, §4, §6,
+  §7 and §9, [0078](0078-protected-content-and-emergency-access.md) §1, §3, §5, §10 and §11, [0080](0080-security-audit.md) §3 and §9,
+  [0081](0081-encryption-keys-deletion-and-retention.md) §5 and §8, [0084](0084-database-roles-migration-authority-and-module-trust.md) §1 and
+  §6, [0088](0088-account-status-and-account-information.md) §1, §3 and §7, [0097](0097-settings-accounts-and-access.md) §5 and §12,
   [0107](0107-dashboard-mail-settings.md), [0129](0129-settings-general-joins-branding.md) §2,
-  [0131](0131-two-step-sign-in-and-the-8-character-minimum.md) §8, [0135](0135-guided-setup-in-the-browser-and-one-recovery-kit.md) §7 and
-  §8, [0154](0154-privacy-is-a-property-of-the-platform.md) §5 (who may agree, and a sign-in that somebody else changed),
-  [0155](0155-every-opening-is-recorded-and-people-can-see-it.md) §10 (one period), [0156](0156-modules-say-what-they-know-about-people.md)
-  §1 (one point), and [0161](0161-when-the-dashboard-may-have-a-public-address.md) §1, §6 and §7
+  [0131](0131-two-step-sign-in-and-the-8-character-minimum.md) §8, [0135](0135-guided-setup-in-the-browser-and-one-recovery-kit.md) §7 and §8,
+  [0154](0154-privacy-is-a-property-of-the-platform.md) §5 (who may agree, and a sign-in that somebody else changed),
+  [0155](0155-every-opening-is-recorded-and-people-can-see-it.md) §10 (one period) and §11 (the 72 hours also while nothing waits),
+  [0156](0156-modules-say-what-they-know-about-people.md) §1 (one point), and [0161](0161-when-the-dashboard-may-have-a-public-address.md) §1,
+  §6 and §7
 - Keeps whole: [0160](0160-people-and-roster-come-first-on-the-way-to-0-3-0.md) §4 and §5, and everything else in
   [0154](0154-privacy-is-a-property-of-the-platform.md) and [0155](0155-every-opening-is-recorded-and-people-can-see-it.md). **No period for
   the history gets shorter.**
@@ -390,29 +393,34 @@ Settings → Keyholders, the Overview and Doctor show one of three states. It sa
   counts.
 - **What can be missing** is an end that was in effect here and not safe for a restore when the server was lost. Whoever asked for it was told
   so. After the restore everybody on the list is told from when on something can be missing, and is asked. One key alone agrees to nothing. An
-  administrator's authority over the church rests until two keyholders who count confirm the administrators, once and all together. Only a
-  proof of the end makes that unnecessary, such as a planned stop, the very disk that the server ran on last, or a counter in it that shows
-  nothing later than the places do (0177). 0177 also has the rule for every other kind of withdrawal, an administrator's own new password among
-  them.
+  administrator's authority over the church rests until two keyholders who count confirm the administrators, once and all together. That gives
+  nobody more than a complete place shows, so it needs no more than one. Only a proof of the end makes that unnecessary, such as a planned
+  stop, the very disk that the server ran on last, or a counter in it that shows nothing later than the places do (0177). 0177 also has the
+  rule for every other kind of withdrawal, an administrator's own new password among them.
 - **A place is taken out** by an entry in the place itself. If it is gone, more than half of the keyholders agree to go on without it (with
   three that is two, and never fewer than two), and that counts after 30 days. If the list itself was being changed just then, it takes more
   than half of the list before and of the one after.
-- **Only one installation can go on from there.** A restore takes over by writing the next number into each place, and a place gives each
-  number once. A change is included if its mark was there before that. Otherwise it is void on both sides, wherever it stands. If two restores
-  begin at once, the one that comes second stops. **Until a restore has every place that is set up, nothing protected changes in it.** A trial
-  of a restore only reads. It takes nothing over, and nobody counts in it.
-- **A server that was replaced closes.** Every minute each server asks the places whether it is still the one. As soon as one of them says no,
-  nobody signs in there any more, nothing about people is opened, nothing is sent, and nothing protected changes. A step that was held up
-  halfway does nothing there, however late it goes on. The restore lets nobody in before the last answer has expired that the old one can have
-  had. So what the new one takes away can't be used on the old one either (companion §6, "The fence").
-- **Nothing about people opens on the new server before the old one is out of the way** *(the maintainer was asked on 2026-12-30, with the two
-  other ways that are under Alternatives)*. A server that can reach none of the places doesn't learn that it was replaced, and a virtual
-  machine that was paused as a whole can need minutes to notice. Work goes on there with the old permissions, though nothing protected changes,
-  and people's information can be opened there for up to 72 hours (0155 §11). So one of these has to show that it is over: a planned stop; its
-  disk or the computer itself, at hand (0177); or a note that it left in a place when it closed. **Where none of them does, two keyholders
-  confirm that it is switched off or gone,** on the page on which they confirm the administrators. Paused isn't off. No administrator, no
-  single keyholder and no wait can stand in for that. Signs, screens and whatever has nothing about people don't wait. **Its limit, said
-  plainly:** both can be wrong. Then somebody whose permission has ended in the new one can go on using it in the old one, for as long as said.
+- **Only one installation can go on from there.** A restore takes over by writing the next number into each place, and begins a new
+  **generation** of authority with it. A place gives each number once. A change is included if its mark was there before that. Otherwise it is
+  void on both sides, wherever it stands. If two restores begin at once, the one that comes second stops. **Until a restore has every place
+  that is set up, nothing protected changes in it.** A trial of a restore only reads. It takes nothing over, and nobody counts in it.
+- **Only one server is active, wherever that is technically possible** *(decided by the maintainer, 2026-12-31, 00:06 UTC; companion §6, "Only
+  one active server")*.
+  - **Its authority comes from the places, and ends by itself.** Every minute each server asks them whether it is still the one. The last
+    answer is good for the **72 hours** that 0155 §11 allows for an outage, and not longer, also if no entry waits. After that it opens nothing
+    about people until a place answers again.
+  - **The old server loses its authority for good** as soon as one place shows it the newer generation, normally within a minute. Nobody signs
+    in there any more, nothing about people is opened, nothing is sent, and nothing protected changes. A step that was held up halfway does
+    nothing there, however late it goes on.
+  - **The new one opens nothing about people before that authority is over.** Where Ekklesia can verify that, nobody is asked: the old one was
+    stopped as planned, its disk or the computer itself is at hand (0177), or it left a note in a place when it closed. **Where it can't, two
+    keyholders authorize the change of server, and the new one waits until the old one's 72 hours have run out,** counted from its last sign of
+    life. It takes both. No administrator, no single keyholder and no longer wait stands in for the two.
+  - Signs, screens and whatever has nothing about people don't wait, and may run on both for a while.
+- **What stays, said plainly.** During the wait an old server that reaches no place still goes by the permissions it had, and the page says
+  until when. And where the restore can't read one of the places, the old server may still have its answers from there, out of sight. After a
+  fire, that is the storage in the building that burned too. Then the two keyholders also confirm that this storage is gone or off. If both are
+  wrong, two servers are open, each with the permissions that it knows, until the old one reaches another place.
 - **A place that is gone for good is the one exception to a single history** *(decided by the maintainer, 2026-12-30, 20:50 UTC)*, for a
   restore and for a server that runs on after its storage broke. More than half of the keyholders agree to go on without it, as above. Everyone
   on the list is told, and any one of them can stop it during the 30 days. **Its limit, said plainly:** if the place isn't gone but only out of
@@ -466,6 +474,7 @@ and §3c hold as soon as they are built,** with keyholders or without.
 | 0078 §10 | A custodian agrees to lower a permission's level | Two keyholders, besides the custodian where there is one |
 | 0078 §1, §11 | Contact details are an example of `sensitive` | `personal`, for adults (§3). It changes nothing about how long entries are kept |
 | 0155 §10 | One period for each class | Entries that name contact details are kept like those about `sensitive` information. The rest of `personal` stays as it is |
+| 0155 §11 | The 72 hours run from the oldest entry without a checked copy. While none waits, there is nothing to count | They also run from the last answer of a place, so that a server's authority has an end that a replacement can know. An outage is allowed as long as before |
 | 0156 §1 | An entry's period follows from the kind's class | A kind may say that its entries are kept like those about `sensitive` information. Core refuses less than its class has, and an update can't lower it |
 | 0080 §9 | Entries about `personal` information are shown in full to whoever reads the audit | Those about contact details stay redacted |
 | 0081 §5 | One administrator allows information to be stored readable | Two keyholders |
@@ -508,8 +517,9 @@ only.
     installation (§6a). 0155 §11 only says that access waits until it is confirmed anew. That nobody can be named for it in the restored
     installation is this decision's own choice, which the maintainer approved with the review of 0157 (2026-12-30, 22:42 UTC). A place for the
     history beside each backup prevents it (§10), and the page says all this before keyholders are named.
-  - A server that was replaced and can't reach the places doesn't know it, and lets people work as before, with people's information for up to
-    72 hours. Two keyholders can confirm by mistake that it is off (§10).
+  - After a loss in which nothing shows that the old server is over, a fire for example, people's information stays closed for up to 72 hours,
+    though everything else is ready (§10).
+  - If a storage that the restore can't read still answers the old server, and two keyholders are wrong about it, both servers are open (§10).
   - After a place was given up as gone, two installations could go on side by side, if somebody hid the place and a keyholder agreed twice (§10).
     The strict way would be never to go on without it. Then one broken storage would end every protected change for good.
   - Whoever confirms somebody can be deceived about who they are. The person is told, and it is in the history who confirmed them and how.
@@ -542,10 +552,12 @@ only.
 - **A keyholder and a long wait where the other one is gone.** Refused by the maintainer on 2026-12-28: a wait doesn't stand in for a
   person.
 - **Keyholders as Accounts without permissions.** Whoever can change an Account could then change a keyholder.
-- **An old server that closes by itself whenever no place answers for five minutes** (§10). Then the new one would need nobody's word, and the
-  two would be open together for minutes at most. But each failure of a storage would close people's information after five minutes, instead of
-  after the 72 hours that the maintainer chose with reasons (0155 §11).
-- **Asking whether the old server is off, and opening at once** (§10). The fastest, and an old server that somebody forgot would let people in
-  whose permission has ended since.
+- **An old server that closes by itself whenever no place answers for five minutes** (§10). Then a new one could open almost at once. The
+  maintainer refused it on 2026-12-31: it would make "ordinary storage outages unnecessarily disruptive".
+- **Two keyholders confirm that the old server is off, and the new one opens at once** (§10). The first proposal. The maintainer added the
+  wait: people's word doesn't stand in for what Ekklesia can enforce.
+- **An authority that ends once any one place has been silent for 72 hours** (§10). Then the wait would show the end also where the restore
+  can't read a place. But a church with two storages would close whenever one of them is broken for three days, though 0155 §11 says that the
+  other one is enough. A second storage would make it more fragile, not less.
 - **Splitting a secret between them (Shamir).** Whoever puts it together holds all of it, and it can't say what was agreed to.
 - **An approval page run by Ekklesia's maker.** An outside service that every church would depend on.
