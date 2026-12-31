@@ -20,7 +20,7 @@
   | [0155](0155-every-opening-is-recorded-and-people-can-see-it.md) §11, *After a restore* | No. 2: erasures are repeated **first**, and then the newest directories are taken over (§9) |
   | [0155](0155-every-opening-is-recorded-and-people-can-see-it.md) §10, [0080](0080-security-audit.md) §2, §6 and §8 | When its period is over, what happened stays, in a sealed list of its month, and the names end. An entry has one period. No church sets one any more ([the history](#12-the-history-entries-stay-names-end)) |
   | [0065](0065-display-setup-phone-forms-and-drawer-scroll-lock.md), [0076](0076-roles-grants-and-effective-authorization.md), [0087](0087-role-and-permission-record-storage.md) §1 | A row about a permission or a display that is over isn't kept for ever as history. It goes with the names of the entry that says the same, and who created or gave something is emptied then (§12) |
-  | [0080](0080-security-audit.md) §9 | Whether an entry about people is shown in full goes by what its task may open, and not by what it did open (§12) |
+  | [0080](0080-security-audit.md) §9 | Whether an entry about people is shown in full, and what is left of a redacted one, goes by what its task may open, and not by what it did open (§12) |
   | [0156](0156-modules-say-what-they-know-about-people.md) §2, §3 | A fourth kind of subject, columns that only name an Account, from when a period counts, which tasks are optional, and which fields are never about somebody else too (§3) |
 
 - The API's login gets `MAINTAIN` on every one of Core's tables that can be about a person, and not only on the two of
@@ -644,12 +644,13 @@ removed one, but a schedule would have.
 
 - **An entry has one period.** Whoever opens a household and a pastoral note in one go makes two entries, one that ends after 3 years and one after 10.
   Neither has whom the other is about. So no name waits for the longer period of somebody else's. **Reading them doesn't give the note away either.**
-  Whoever may not read about `sensitive` information sees every entry of such a page redacted, and one for each opening, whether there was a note or
-  not. Otherwise the entry about the household, in full beside a redacted one, would say who has a note (0080 §9).
+  Whoever may not read about `sensitive` information sees every entry of such a page redacted, without the permission and the class it was opened by,
+  and one for each opening, whether there was a note or not. Otherwise the entry about the household, in full beside a redacted one, would say who
+  has a note (0080 §9).
 - **What stays says little enough.** The entry that still has its names was made by the same person, at the same second, for the same task and often
   about the same number of people. Whatever of these stays in the line leads from one to the other. In [an invented church](#what-was-tried) the name
   was then guessed rightly for 100 of 100 entries with the exact time, for 88 with only the month, the task and the number, and for 46 with what is
-  proposed here. Always naming whoever did the most in that month gives 40. **So what stays of an event says the month and no longer the minute, and
+  decided here. Always naming whoever did the most in that month gives 40. **So what stays of an event says the month and no longer the minute, and
   not which task it was.**
 - **And nothing in it says which module it was,** neither its name nor the exact kind of information, because each kind belongs to one module (0156
   §1). Several things that are kept can give a name away together, though none does alone. The entries about permissions stay for seven years. They
@@ -831,8 +832,9 @@ Through the API, PostgreSQL with its roles, and real module packages. People are
   any other list. It gives no number. Nothing is in use before each was ticked. Ben isn't entered. A column "newsletter: yes" and one "role: planner"
   are left out. Anna, ticked by mistake, has nothing optional open.
 - **Reading the history gives no note away:** Anna has a pastoral note, Bob hasn't, and both are opened from the same page, once in one go and once by
-  asking twice. Whoever reads the audit without the permission for `sensitive` finds no difference between the two in a page, a filter, a count or an
-  export, and doesn't see whom either was about. With a page that may open something under `safeguarding` they see neither.
+  asking twice. Whoever reads the audit without the permission for `sensitive`: in one go, they find no difference between the two in a page, a filter, a
+  count or an export, the permission and the class included. Asked twice, neither is named, and no entry is shown in full. With a page that may open
+  something under `safeguarding` they see neither.
 - **Names end:** the day after a period, by a confirmed time, every entry of that month and rule is gone, and the month's list has a line for each. The
   chain, the checkpoints, the lists and both statements verify. No call, command, setting or permission ends one entry, one person's or one month early,
   for an administrator or for two keyholders.

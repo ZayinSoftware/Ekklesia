@@ -29,7 +29,12 @@ As today ([0080](../decisions/0080-security-audit.md) §2 and §6): one record, 
 **Who reads an entry in full goes by its task, and not by what was opened** ([0080 §9](../decisions/0080-security-audit.md)). Otherwise the split would tell what it is meant to hide. Of a household and a pastoral note, the first entry would stand there in full, "14:05, this pastor, Anna", and beside it one that is redacted: so Anna has a note. And an entry about Bob in full, from the same page, would say that he has none. So:
 
 - every entry of a task that may open something `sensitive` is redacted for whoever reads the audit without the permission for it, whether there was something or not. Those of a task that may open something under `safeguarding` aren't shown to them at all;
-- to them the entries of one opening are **one,** with one time, also in counts and exports. Two at the same moment would say the same as above;
+- what they see of it is who, when, how it ended, and `shownLike`: "something from a page that can open sensitive information". Not the permission, its level or
+  the `retentionClass`, which 0080 §9 shows of other entries. Of Anna's opening these would name the notes, and of Bob's not;
+- to them the entries of one opening are **one,** with one time, also in counts and exports;
+  - *a known limit:* a page that asks twice makes two openings. For Anna there are two entries then, and for Bob one, because the second question opened
+    nothing. Core can't know that they belong together, and guessing would hide openings that really were two. So whoever reads redacted can see that
+    somebody had something at 14:05, and never whom. 0080 §9 promises no more than that;
 - a person sees the entries about themselves as before (0155 §8).
 
 *The price:* administrators see fewer openings with names in them. Whoever needs those has the permission for it.
