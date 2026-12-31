@@ -2577,6 +2577,18 @@ sudo /path/to/its/checkout/deploy/ekklesia-install rollback --instance main
   rollback). The restore point's modules record becomes the installation's again. A restore that
   STOPS (its audit history does not agree with the anchors) is never continued: the installation
   stays isolated, and is investigated (ADR 0102 §15).
+- **Back to 0.2.14, with a module installed,** its installer can stop with `the services did not become
+  healthy`. It gives the database's rights while module storage is still empty, so a module that uses its
+  tables as it starts, as Signage does, stops the API. The restore point is restored by then, and nothing
+  is lost. Give the rights again with that release's own script, then run the same `rollback` again: it
+  goes on. Its `restore --mode in-place` stops the same way, and goes on the same way. Every later release
+  gives them again by itself.
+
+  ```sh
+  sudo bash /path/to/0.2.14/deploy/scripts/provision-database.sh --project-name ekklesia-main \
+    --project-directory /etc/ekklesia/main/compose --env-file /etc/ekklesia/main/compose.env \
+    --file /etc/ekklesia/main/compose/compose.yaml --file /etc/ekklesia/main/resources.yaml
+  ```
 - **The end.** The installation's history gets one `rollback` entry: when the rollback began (as its
   journal records it, so that each attempt at an upgrade has its own), from which release, to which,
   the restore point's run (`-` when it stopped before it had one) and the way (`restart` or

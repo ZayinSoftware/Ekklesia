@@ -24387,6 +24387,9 @@ act_in_place_modules() {
   install -d -m 755 -o root -g root -- "$storage"
   cp -a -- "$(restore_staged modules)/." "$storage/"
   act_restore_modules
+  # The roles were provisioned while no module was there: once more, for each module's login, and what its
+  # tables need.
+  act_provision
 }
 
 verify_in_place_modules() { [[ -z "$(modules_record_problem)" && -z "$(module_storage_problem)" ]]; }
@@ -24454,7 +24457,7 @@ in_place_now() {
     provision) run_step "$step" "the owner, runtime, sealer and backup roles, and each module's own, before the dump (provision-database.sh)" ;;
     restore-database) run_step "$step" "run ${restore_chosen[run]}'s database, as the owner role; then the roles again" ;;
     restore-objects) run_step "$step" "run ${restore_chosen[run]}'s objects, into object storage" ;;
-    in-place-modules) run_step "$step" "run ${restore_chosen[run]}'s module storage, checked by the image's own verifier" ;;
+    in-place-modules) run_step "$step" "run ${restore_chosen[run]}'s module storage, checked by the image's own verifier; then the roles again" ;;
     migrations) run_step "$step" "the migration plan against the restored database, which must be empty" act_restore_migrations ;;
     superuser-password) run_step "$step" "the superuser's network password, removed (remove-superuser-password.sh)" ;;
     restore-anchors) run_step "$step" "every copy in the anchors repository, read with R′, and this host's own checkpoint file" ;;
@@ -24594,6 +24597,10 @@ in_place_put_back() {
   compose_args=("${every[@]}")
   without_compose_file "$overlay"
   restore_isolating=0
+  # The restore provisioned the roles without a module, or with the run's: the install run does it again, with
+  # those that are back.
+  rm -f -- "$(step_marker provision)"
+  sync -- "$(dirname -- "$(step_marker provision)")"
   install_run
   ((!owner_pending && !backup_recovery_pending)) ||
     die "the install run that ends putting it back left a step that needs a terminal pending: run it again at a terminal: $(in_place_next_command --put-back)."

@@ -351,8 +351,13 @@ the API, so install only modules you trust.
 - **Room for connections:** each module may use up to five, beside 30 for everything else. PostgreSQL's
   usual limit of 100 has room for 13 modules. Doctor says when there isn't enough.
 - **Going back a release:** run that release's own provisioning once before you start its API
-  ([how](../../deploy/README.md#rolling-back)). The installer
-  does it.
+  ([how](../../deploy/README.md#rolling-back)). The installer does it, but not 0.2.14's, when a module is
+  installed: next point.
+- **0.2.14's installer can stop when it goes back, or restores in place, with a module installed:** "the
+  services did not become healthy". Nothing is lost. It gave the database's rights before it put the modules
+  back. Run one command, then the same one again
+  ([how](../../deploy/README.md#rolling-an-upgrade-back)). From this release on, the installer does it
+  right by itself.
 - Migration `core:0030_module_transaction_functions` adds one small table and fourteen database functions,
   and changes no row.
 
