@@ -429,6 +429,7 @@ describe("host protocol — bootstrap", () => {
         }),
       "/api/v1/principal": () => jsonResponse({ kind: "authenticated", userId: "user-1" }),
       "/api/v1/account": () => jsonResponse(accountPayload),
+      "/api/v1/installation/time-zone": () => jsonResponse({ timeZone: "America/Denver" }),
     });
 
     const bootstrap = await bootstrapHost({ apiBaseUrl, fetch: implementation });
@@ -438,7 +439,9 @@ describe("host protocol — bootstrap", () => {
       `${apiBaseUrl}/api/v1/dashboard/navigation`,
       `${apiBaseUrl}/api/v1/dashboard/settings`,
       `${apiBaseUrl}/api/v1/account`,
+      `${apiBaseUrl}/api/v1/installation/time-zone`,
     ]);
+    expect(bootstrap.timeZone).toBe("America/Denver");
     expect(bootstrap.account).toEqual(accountPayload);
     expect(bootstrap.principal).toEqual({ kind: "authenticated", userId: "user-1" });
     expect(bootstrap.navigation.groups[0]?.modules[0]?.descriptor).toEqual(exampleDescriptor);
@@ -463,6 +466,8 @@ describe("host protocol — bootstrap", () => {
     const bootstrap = await bootstrapHost({ apiBaseUrl, fetch: implementation });
 
     expect(bootstrap.settings).toBe("unavailable");
+    // Nor when the time zone can't be: "couldn't be read" stays apart from "not set" (ADR 0142).
+    expect(bootstrap.timeZone).toBeUndefined();
     expect(bootstrap.navigation.groups[0]?.modules[0]?.descriptor).toEqual(exampleDescriptor);
     consoleError.mockRestore();
   });

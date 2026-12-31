@@ -18,8 +18,7 @@ import {
   type DiscoveredModule,
   EMPTY_MODULE_REALTIME_REGISTRY,
   isReservedModuleId,
-  type LegacyModuleRuntimeServices,
-  type ModuleDatabase,
+  type ModuleServicesWithoutDatabase,
   type ModuleLifecycleConfiguration,
   RESERVED_DISPLAY_HOST_NAMES,
   RESERVED_MODULE_IDS,
@@ -121,8 +120,8 @@ function fakeStore(): AuthorizationStore {
   };
 }
 
-function fakeModuleServices(): LegacyModuleRuntimeServices {
-  return Object.freeze({ database: Object.freeze({}) as unknown as ModuleDatabase });
+function fakeModuleServices(): ModuleServicesWithoutDatabase {
+  return Object.freeze({});
 }
 
 /** A discovered module as the boot snapshot records it, from a real validated manifest. Only its id

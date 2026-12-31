@@ -284,18 +284,26 @@ function discovered(input: Record<string, unknown>): DiscoveredModule {
   };
 }
 
-/** A version 10 module whose metadata, if anything acted on it, would widen access: `implies`, a
- * role template, scopes, and `relationshipGrantable`. */
-function classifiedPeople(): DiscoveredModule {
+/** A module whose metadata, if anything acted on it, would widen access: `implies`, a role template,
+ * scopes, and `relationshipGrantable`. Version 11 also says where each permission sits. */
+function classifiedPeople(manifestVersion: 10 | 11 = 10): DiscoveredModule {
+  const firstPlatform = manifestVersion === 11 ? "0.2.15" : "0.2.10";
+  const placed = (label: string, access: "read" | "write") =>
+    manifestVersion === 11 ? { access, label } : {};
   return discovered({
-    manifestVersion: 10,
+    ...(manifestVersion === 11 ? { dataReadableBy: [], externalConnections: [] } : {}),
+    manifestVersion,
     id: "people",
     name: "People",
     version: "1.0.0",
-    compatibility: { platform: ">=0.2.10 <0.3.0", moduleSdk: ">=0.2.10 <0.3.0" },
+    compatibility: {
+      platform: `>=${firstPlatform} <0.3.0`,
+      moduleSdk: `>=${firstPlatform} <0.3.0`,
+    },
     scopeTypes: [{ id: "people.team", description: "A team." }],
     permissions: [
       {
+        ...placed("Records", "read"),
         id: "people.records.read",
         baseline: "restricted",
         description: "Read records.",
@@ -303,6 +311,7 @@ function classifiedPeople(): DiscoveredModule {
         scopes: ["people.team"],
       },
       {
+        ...placed("Records", "write"),
         id: "people.records.edit",
         baseline: "restricted",
         description: "Edit records.",
@@ -312,6 +321,7 @@ function classifiedPeople(): DiscoveredModule {
         relationshipGrantable: true,
       },
       {
+        ...placed("Directory", "read"),
         id: "people.directory.view",
         baseline: "authenticated",
         description: "See the directory.",
@@ -352,9 +362,11 @@ function legacySignage(): DiscoveredModule {
   });
 }
 
-describe("manifest version 10 permissions in the platform registry (Stage 2 plan task 5)", () => {
-  it("registers a version 10 permission with exactly the three registered fields", () => {
-    const registry = composePlatformPermissionRegistry([classifiedPeople()]);
+describe.each([
+  10, 11,
+] as const)("manifest version %i permissions in the platform registry (Stage 2 plan task 5)", (manifestVersion) => {
+  it("registers a permission with exactly the three registered fields", () => {
+    const registry = composePlatformPermissionRegistry([classifiedPeople(manifestVersion)]);
 
     for (const id of ["people.records.read", "people.records.edit", "people.directory.view"]) {
       const declaration = registry.get(id);
@@ -367,10 +379,10 @@ describe("manifest version 10 permissions in the platform registry (Stage 2 plan
     expect(registry.has("people.team")).toBe(false);
   });
 
-  it("classifies Core as internal, version 10 permissions by their level, and older ones as unclassified", () => {
+  it("classifies Core as internal, the module's permissions by their level, and older ones as unclassified", () => {
     const classification = composePlatformPermissionClassification([
       legacySignage(),
-      classifiedPeople(),
+      classifiedPeople(manifestVersion),
     ]);
 
     const core = classification.filter((entry) => entry.owner === "core");
@@ -490,5 +502,11 @@ describe("what a start's registry declares, for the permission records (ADR 0087
       moduleId: "people",
       permissionId: "people.records.edit",
     });
+  });
+
+  it("records a version 11 module as it records a version 10 one", () => {
+    expect(composeObservedPermissions([legacySignage(), classifiedPeople(11)])).toEqual(
+      composeObservedPermissions([legacySignage(), classifiedPeople(10)]),
+    );
   });
 });

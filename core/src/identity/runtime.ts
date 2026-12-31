@@ -10,6 +10,7 @@ import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import { APIError } from "better-auth/api";
 import { getCookies } from "better-auth/cookies";
 import { eq, sql } from "drizzle-orm";
+import { clientKindOf, clientNetworkOf } from "../audit/client.js";
 import type { PasswordBreachChecker } from "../password-breach/index.js";
 import { TRUSTED_CLIENT_ADDRESS_HEADER } from "./client-address.js";
 import { readInstallationName } from "../installation/store.js";
@@ -26,6 +27,7 @@ import {
 import { ekklesiaCoreSession, ekklesiaCoreUser, identityAdapterSchema } from "./schema.js";
 import { identityVerificationOptions, RESET_PASSWORD_TOKEN_TTL_SECONDS } from "./reset-token.js";
 import { normalizeSignInEmail } from "./sign-in-email.js";
+import { identityTelemetryOptions } from "./telemetry.js";
 
 export type IdentityRuntimeErrorCode =
   | "AUTH_REQUEST_FAILED"
@@ -383,17 +385,31 @@ export function createIdentityRuntime(
      * to someone without the password. A concurrent deactivation is covered by the session table's
      * own refusal trigger (layer 2), and any session that ever survives by principal resolution
      * (layer 1). A status that cannot be read fails the request; it is never taken as active.
+     *
+     * The row keeps only the client's network and browser family, never its address or user-agent
+     * header (ADR 0081 §1). Rate limiting reads the address from the request, never from this row, and
+     * the security audit describes the sign-in from the row the same as from the full values.
      */
     databaseHooks: {
       session: {
         create: {
-          before: async (session: { readonly userId: string }) => {
+          before: async (session: {
+            readonly ipAddress?: string | null | undefined;
+            readonly userAgent?: string | null | undefined;
+            readonly userId: string;
+          }) => {
             if (await isAccountDeactivated(options.db, session.userId)) {
               throw new APIError("FORBIDDEN", {
                 code: "ACCOUNT_DEACTIVATED",
                 message: "This account cannot sign in.",
               });
             }
+            return {
+              data: {
+                ipAddress: clientNetworkOf(session.ipAddress) ?? null,
+                userAgent: clientKindOf(session.userAgent) ?? null,
+              },
+            };
           },
         },
       },
@@ -402,6 +418,8 @@ export function createIdentityRuntime(
       provider: "pg",
       schema: identityAdapterSchema,
     }),
+    // Better Auth reports nothing about the installation, as in every Core instance.
+    telemetry: identityTelemetryOptions(),
     // A reset link is stored only as a hash (ADR 0121), as in every Core instance.
     verification: identityVerificationOptions(),
     emailAndPassword: {

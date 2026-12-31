@@ -109,10 +109,12 @@ const releasedSql = (async () =>
     path.join(coreMigrationsDirectory, "0027_password_reset_stored_hashed.sql"),
     "utf8",
   )) +
-  // Migration 0029 replaces 0017's capture function for the device and module tables, and adds rooms
+  // Migration 0031 replaces 0012's client-kind function: a kind describes itself (ADR 0081 §1).
+  (await readFile(path.join(coreMigrationsDirectory, "0031_session_client_reduced.sql"), "utf8")) +
+  // Migration 0032 replaces 0017's capture function for the device and module tables, and adds rooms
   // to it (ADR 0138 §12).
   (await readFile(
-    path.join(coreMigrationsDirectory, "0029_rooms_and_device_names.sql"),
+    path.join(coreMigrationsDirectory, "0032_rooms_and_device_names.sql"),
     "utf8",
   )))();
 
@@ -503,9 +505,10 @@ describe("the release is the reference (#189)", () => {
         // (migration 0019) adds account status (an event capture, a TRUNCATE refusal, and an audit
         // capture, the session ending) and the session refusal: 5 triggers, 4 functions, and the status
         // table. Migration 0024 adds the creation rule on the Account table: 1 trigger, 1 function.
-        // Migration 0029 (ADR 0138) adds the two triggers on rooms, one table.
+        // Migration 0030 adds Core's part of a module's transaction: 14 functions (ADR 0153 §4).
+        // Migration 0032 (ADR 0138) adds the two triggers on rooms, one table.
         triggersChecked: 67,
-        functionsChecked: 65,
+        functionsChecked: 79,
         tablesChecked: 34,
         problems: [],
       });
@@ -1354,6 +1357,54 @@ describe("legitimate changes are not reported", () => {
         { kind: "digest-changed", function: "ekklesia_core_security_audit_refuse()" },
       ]);
       expect(await linkHashes(audit)).toEqual(sealed);
+    });
+  });
+
+  it("migration 0031's client-kind function: the release before it reports the change, and so stops sealing until this one runs again", async () => {
+    await withInstallation("kind", async (audit) => {
+      const clientKind = "ekklesia_core_security_audit_client_kind(text)";
+      // The digest every release up to 0.2.14 has built in. 0012 created the function; a session's row
+      // now describes itself (ADR 0081 §1), so 0031 replaced it.
+      const releasedDigest = "37dd28ec0a5f746378a1b691be254a9c13390352771ac4ef9793fd49b97d221b";
+      const earlierRelease = {
+        ...SECURITY_AUDIT_INTEGRITY_EXPECTATIONS,
+        functions: SECURITY_AUDIT_INTEGRITY_EXPECTATIONS.functions.map((f) =>
+          f.signature === clientKind ? { ...f, sha256: releasedDigest } : f,
+        ),
+      };
+      // Writable rollback onto the migrated database isn't supported (deploy/README.md, "Rolling
+      // back"): the sealer stops on any problem, and records wait unsealed.
+      expect((await checkSecurityAuditIntegrity(audit.pool, earlierRelease)).problems).toEqual([
+        { kind: "function-changed", function: clientKind },
+        { kind: "digest-changed", function: clientKind },
+      ]);
+      expect(await checkSecurityAuditIntegrity(audit.pool)).toMatchObject({
+        ok: true,
+        problems: [],
+      });
+
+      // The contract above is the released one: with 0012's own function back, only its recorded
+      // digest differs. Left uncommitted.
+      const released = await readFile(
+        path.join(coreMigrationsDirectory, "0012_security_audit_capture.sql"),
+        "utf8",
+      );
+      const statement =
+        /CREATE FUNCTION "ekklesia_core_security_audit_client_kind"\([\s\S]*?\$\$;/u.exec(
+          released,
+        )?.[0];
+      if (statement === undefined) {
+        throw new HarnessError("Migration 0012 no longer creates the client-kind function.");
+      }
+      await audit.admin.query("BEGIN");
+      try {
+        await audit.admin.query(statement.replace("CREATE FUNCTION", "CREATE OR REPLACE FUNCTION"));
+        expect((await checkSecurityAuditIntegrity(audit.admin, earlierRelease)).problems).toEqual([
+          { kind: "digest-changed", function: clientKind },
+        ]);
+      } finally {
+        await audit.admin.query("ROLLBACK");
+      }
     });
   });
 

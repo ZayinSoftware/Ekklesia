@@ -88,6 +88,27 @@ function envelope(sequence: number, payload: unknown): string {
   return JSON.stringify({ payload, sequence });
 }
 
+describe("what module UI is told about the installation (ADR 0142)", () => {
+  const installation = (timeZone?: string | null) =>
+    createModuleUiContext({
+      config: { apiBaseUrl },
+      descriptor: exampleDescriptor,
+      principal: { kind: "anonymous" },
+      timeZone,
+    });
+
+  it("is the church's time zone, or null while none is set", () => {
+    expect(installation("America/Denver").installation).toEqual({ timeZone: "America/Denver" });
+    expect(installation(null).installation).toEqual({ timeZone: null });
+    expect(Object.isFrozen(installation(null).installation)).toBe(true);
+  });
+
+  it("is left out when the host couldn't read it, so a module can tell that from not set", () => {
+    expect(installation(undefined)).not.toHaveProperty("installation");
+    expect(context(eventSourceHarness().factory)).not.toHaveProperty("installation");
+  });
+});
+
 describe("module UI realtime host adapter", () => {
   it("opens the server-provided module channel URL with host-owned credentials", () => {
     const harness = eventSourceHarness();

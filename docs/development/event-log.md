@@ -93,7 +93,7 @@ This applies to **absent** delivery state only. Check A itself never fails an Ac
 
 ## Who can write what
 
-| | The runtime role (the API, and every module through it) | The owner role (migrations) |
+| | The runtime role (the API) | The owner role (migrations) |
 | --- | --- | --- |
 | The log and the stream heads | Read only | Everything, but `TRUNCATE` is refused by a trigger |
 | Consumers, deferred streams, delivery state, retention snapshots | Read only. The delivery functions of migration 0014 are the only way to change them (ADR 0085 §4, [event-delivery.md](event-delivery.md)). | As above |
@@ -120,14 +120,13 @@ An event proves that **a change to a Core Account table committed**. It does **n
 Core's Account services authorized that change (ADR 0085 §2.7):
 - **The runtime role can change Accounts.** It holds `INSERT`, `UPDATE`, and `DELETE` on
   `ekklesia_core_user`, because Better Auth writes through it.
-- **Modules share that role.** SQL running as it, a module's included, can make a real Account change.
+- **Modules share the API's process.** A module's own SQL reaches neither the Account table nor the log
+  (ADR 0153), but its code can use the API's credential, and so make a real Account change.
 - **Both records stay truthful.** The trigger records that change as it happened, and the security
   audit records it too.
 - **Consumers must never treat an event as evidence that a change was authorized.**
 
-Per-module database roles (track M1) remove this for module SQL. Task 10 does not.
-
-What modules **cannot** do, through supported interfaces or through SQL as the runtime role:
+What modules **cannot** do, not even through SQL as the runtime role:
 - forge an event;
 - change or remove one;
 - reorder a stream;

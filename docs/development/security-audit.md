@@ -120,7 +120,7 @@ task 12's `audit.restore.detected`, `audit.gap.acknowledge`, `audit.signing-key.
 | `module.change.result` | the API that runs after the change | `system` | Once for each request, under its id. `failed` with the server's reason, such as `not-started`. A request without one was never finished. |
 | `module.look` | the API, before it asks the server to look for releases | the Account | Changes nothing. |
 | `module.configuration.change` | the configuration store | the Account | **One record per changed key**, `key` and `change` (`set` or `cleared`), never a value (the envelope's metadata holds scalars only). An unchanged save records nothing. |
-| `settings.identity.update` | the installation store (ADR 0102 §9) | the Account (the platform owner, in Settings) | **One record per changed field**, `field` (`name`, `logo`, or `sidebar`) and `change` (`set` or `cleared`), never the name, a logo's bytes, digest, or type. Target `installation`, with no id. An unchanged save records nothing; a change from a stale view is refused and records nothing. |
+| `settings.identity.update` | the installation store (ADR 0102 §9) | the Account (the platform owner, in Settings) | **One record per changed field**, `field` (`name`, `logo`, `sidebar`, or `time-zone`) and `change` (`set` or `cleared`), never the name, the place, or a logo's bytes, digest, or type. Target `installation`, with no id. An unchanged save records nothing; a change from a stale view is refused and records nothing. |
 | `migrations.apply` | the migration runner, after the run's last migration, in the run's transaction, for an **operator's run** (`pnpm migrations:apply`, the reference deployment's `migrations` service); other callers of the runner (tests, tooling) record nothing | `operator` | **One record per applied migration**, `moduleId` and `migration` (its identity), with the run's correlation id. A run that rolls back records nothing; a record that cannot be written rolls the run back (`MIGRATION_AUDIT_FAILED`). Appended as the migration role (the owner under split roles, who owns the append function). A run that creates the audit store records itself once the store exists. |
 
 Every device and module record outlives the Account that acted: deleting an Account clears the device
@@ -329,7 +329,7 @@ tables.
 
 | Table | Operation | Record |
 | --- | --- | --- |
-| `ekklesia_core_session` | `INSERT` | `auth.signin`: the Account, the session **row id**, and the client network and kind from the row. A trigger cannot tell a Better Auth sign-in from a row inserted by SQL. Updates and deletes record nothing. |
+| `ekklesia_core_session` | `INSERT` | `auth.signin`: the Account, the session **row id**, and the client network and kind from the row, which holds only those two (ADR 0081 §1; migration `core:0031_session_client_reduced` lets the kind describe itself). A trigger cannot tell a Better Auth sign-in from a row inserted by SQL. Updates and deletes record nothing. |
 | `ekklesia_core_account` | `INSERT`, `DELETE` | `account.signin-method.add` / `.remove`, with the provider id only |
 | | `UPDATE` of `password` | `auth.password.changed`. The hash is never copied. Any other update: nothing. The operator's terminal reset (ADR 0117) writes its own `auth.password.changed` as the `operator`, which describes the change, so this trigger stays silent for it. |
 | `ekklesia_core_user` | `INSERT` | `account.created`, how `database` |
@@ -337,7 +337,7 @@ tables.
 | | `DELETE` | `account.deleted`, actor `database` |
 | `ekklesia_core_verification` | `INSERT` of a `reset-password:` row, or of a `reset-password-sha256:` row, the form one is stored in since ADR 0121 | `auth.password.reset.request`, with the Account from the row's value. **The identifier, the token or its hash, is never copied.** Anything else: nothing. The operator's terminal reset (ADR 0117) writes its own `auth.password.reset.request` as the `operator`, so this trigger stays silent for its row. |
 | `ekklesia_core_grant`, `_platform_owner`, `_platform_owner_bootstrap` | `INSERT`, `UPDATE`, `DELETE`, `TRUNCATE` | `database.change.unattributed`: the table, the operation, and the primary key (none for `TRUNCATE`). Never a column value. **A relationship grant's row** (migration `core:0023_relationship_grants`, ADR 0096 §6) is described only by its owning module's own records: its insert by `grant.relationship.create` naming it, from the module whose namespace its `source_ref` carries, as its creating actor; its revocation, changing nothing else, by that module's `grant.relationship.revoke`, or by an operator's or Core's `grant.revoke` (the start-fresh purge, also for an earlier release's row with no reference); its deletion by `grant.revoke`. No relationship record describes an explicit grant, and an explicit grant keeps migration 0021's rules. |
-| `ekklesia_core_device`, `_device_permission`, `_device_pairing_request`, `ekklesia_core_room`, `ekklesia_core_module_state`, `_module_configuration`, `_module_inventory` (migration `core:0017_device_module_audit`, ADR 0086 §4) | `INSERT`, `UPDATE`, `DELETE`, `TRUNCATE` | `database.change.unattributed`, the same way, from a capture function of their own. An update that changes only `last_seen_at` or `updated_at` records nothing. A service record describes its rows by the device, the pairing request, the room, or the module it targets. Since `core:0029_rooms_and_device_names` (ADR 0138 §12), a change to an existing device or room is described only by the record naming what changed: a name by `device.rename` or `room.rename`, a room by `device.move`, a revocation by `device.revoke`, an archiving by `room.archive`. A change of a room's place in the order records nothing. The purge describes pairing-request deletions in its own transaction. A configuration row's key is `<module>:<key>`, the key's name and never its value. |
+| `ekklesia_core_device`, `_device_permission`, `_device_pairing_request`, `ekklesia_core_room`, `ekklesia_core_module_state`, `_module_configuration`, `_module_inventory` (migration `core:0017_device_module_audit`, ADR 0086 §4) | `INSERT`, `UPDATE`, `DELETE`, `TRUNCATE` | `database.change.unattributed`, the same way, from a capture function of their own. An update that changes only `last_seen_at` or `updated_at` records nothing. A service record describes its rows by the device, the pairing request, the room, or the module it targets. Since `core:0032_rooms_and_device_names` (ADR 0138 §12), a change to an existing device or room is described only by the record naming what changed: a name by `device.rename` or `room.rename`, a room by `device.move`, a revocation by `device.revoke`, an archiving by `room.archive`. A change of a room's place in the order records nothing. The purge describes pairing-request deletions in its own transaction. A configuration row's key is `<module>:<key>`, the key's name and never its value. |
 | `ekklesia_core_role`, `_role_permission`, `_role_assignment`, `_permission_record` (migration `core:0018_roles_permission_records`, ADR 0087 §4) | `INSERT`, `UPDATE`, `DELETE`, `TRUNCATE` | `database.change.unattributed`, the same way, from a capture function of their own. **A service record covers only the exact change it names**: its action, the row's owner, and, where it names them, the permission and the kind of change, so adding one permission to a role never covers another permission or a rename beside it. Every column group an `UPDATE` changes must be named (ADR 0087 §4's table). An update that changes only `updated_at` (or `state_changed_at`) records nothing. **A permission record's return to `active`** (from `dormant` or `pending_review`) is described only by `permission.reactivate` for it, in a session whose `session_user` owns the table, and only if the approved declaration does not widen (migration `core:0020_permission_reactivation`, ADR 0089 §4). The runtime role, a session that `SET ROLE` to the owner, and an owner-owned definer function all leave it unattributed. A role permission's key is `<role id>:<permission id>`. An Account's deletion takes its assignments with it unrecorded by any service, so each is recorded here, as its grants are. |
 | `ekklesia_core_account_status` (migration `core:0019_account_status`, ADR 0088 §6) | `INSERT`, `UPDATE`, `DELETE` | `database.change.unattributed`, by Account, from a capture function of its own. A deactivation is left to `account.deactivated` naming that Account, a reactivation to `account.reactivated`, and nothing else names either. A row removed by the Account's own deletion is covered by `account.deleted`. No service updates a row. `TRUNCATE` is refused by the event log's trigger. |
 
@@ -497,8 +497,9 @@ A definer runs with its owner's privileges for whoever may call it, so each of t
 can do as the owner. Restore the release's grants with `pnpm migrations:apply`, which reconciles
 them, or with provisioning.
 
-The API, every module, and the operator commands share **one runtime role** (ADR 0084), or in
-single-role mode one superuser. The audit worker has a role of its own, the **sealer role** (P4). With
+The API and the operator commands share **one runtime role** (ADR 0084), or in single-role mode one
+superuser. Each module has a login of its own (ADR 0153), which may call no audit function and read no
+audit table. The audit worker has a role of its own, the **sealer role** (P4). With
 the roles separated (ADR 0084 P2, migration 0016, and P4):
 - **Records.** The runtime role appends **only** through the `SECURITY DEFINER` append function,
   with a fixed search path. It cannot insert a record directly (`42501`, the function's validation
@@ -1059,15 +1060,23 @@ every audited change, sign-ins included, because restore detection cannot run.
     declaration, and a grant at a type no installed module owns counts again under it. It never
     writes the new action itself. Assess scoped authorization and the module inventory before
     rolling back (`deploy/README.md`, *Rolling back*).
-- **Migration `core:0029_rooms_and_device_names`** (ADR 0138 §12) adds the rooms table with its capture
+- **Migration `core:0029_installation_time_zone`** (ADR 0142) is additive: two columns on the church's
+  identity row, under the privileges the row already has. No function, no trigger, no capture, and no
+  digest: a change is described by its service record, `settings.identity.update` with the field
+  `time-zone`, in the same transaction.
+  - **Shown with the earlier release's own code** (pre-PR `main`, `0ad5369`) by
+    `core/tests/earlier-release-0029.integration.ts`: it runs, reads and saves the church's name, seals
+    and verifies this release's records, passes its role checks, and leaves the time zone alone. It
+    cannot migrate (`MIGRATION_UNKNOWN_APPLIED`). Rolling forward applies nothing new and loses nothing.
+- **Migration `core:0032_rooms_and_device_names`** (ADR 0138 §12) adds the rooms table with its capture
   and its privileges, and replaces migration 0017's capture function, recording its new digest. A
   change to an existing device is now described only by the record naming what changed, where before any
   service record about the device in the same transaction described it. A record's target may be a
   `room`. The migration keys the names of the devices there are, with their capture lifted for that one
   statement: it changes no name, and the run's own `migrations.apply` records it. A history the release
   before sealed keeps every link exactly.
-  - **Shown with the earlier release's own code** (pre-PR `main`, `0ad5369`) by
-    `core/tests/earlier-release-0029.integration.ts`:
+  - **Shown with the earlier release's own code** (pre-PR `main`, `3ff57ef`) by
+    `core/tests/earlier-release-0032.integration.ts`:
     - **It runs.** It lists screens under the names they have now, and pairs and revokes them. One it
       pairs holds no key; where it took a name another has, this release asks for a new one.
     - **Its protection check fails** on the replaced function (`function-changed`, `digest-changed`), so
@@ -1121,6 +1130,22 @@ every audited change, sign-ins included, because restore detection cannot run.
     - **It cannot migrate:** `MIGRATION_UNKNOWN_APPLIED`.
     - **Rolling forward** applies nothing new. Every check passes, every record is sealed, and the
       capture finding has retired.
+- **Migration `core:0030_module_transaction_functions`** (ADR 0153 §4) is additive: one table of the
+  scope types that installed modules declare, which the API writes when it starts, and fourteen
+  functions, Core's part of a module's transaction, with their digests
+  (`EXPECTED_MODULE_FUNCTIONS`). A relationship grant is written and recorded by them instead of by
+  SQL from the API; the records are the same. Modules' logins may execute the five forms for them. The
+  three that take a module's id serve single-role mode, and no other role may execute them.
+  - **Apply it before starting this release:** an image started before it runs, but its startup
+    comparison fails, logs, and retries until the migration is applied. Until then modules can't give
+    or take back access, and an event handler that asks for an Account's state fails and is retried.
+  - **Shown with the earlier release's own code** (`main` before this migration, `2a463c0e`; run by
+    hand):
+    - **It runs** and is ready, and every change its start makes is described.
+    - **Its checks.** Its protection check passes, because it checks only what it knows. Its Doctor
+      fails `database.privileges` and `database.owner-rights`, naming the new table and functions.
+    - **It cannot migrate:** `MIGRATION_UNKNOWN_APPLIED`, nothing changed.
+    - **Rolling forward** applies nothing new. Every check passes, and nothing is unattributed.
 - **Migration `core:0023_relationship_grants`** (task 18c, ADR 0096) adds the permission records'
   relationship-grant flag (`approved_relationship_grantable`, false for every existing record, and
   `pending_relationship_grantable`), lets a grant's creating and revoking actor be a `module`, and
@@ -1201,6 +1226,21 @@ every audited change, sign-ins included, because restore detection cannot run.
       intact, and its Doctor's privilege checks pass.
     - **It cannot migrate:** `MIGRATION_UNKNOWN_APPLIED`.
     - **Rolling forward** applies nothing new; every check passes and every record is sealed.
+- **Migration `core:0031_session_client_reduced`** (task 56a, ADR 0081 §1) replaces the client-kind
+  function, so that a session's row, which now holds only the network and the kind, describes itself. It
+  records the new digest and reduces the sessions already stored.
+  - **Shown with the earlier release's own code** (`v0.2.14`), against a database migrated through 0031:
+    - **It signs people in,** each sign-in recorded as before, and stores the full address and user
+      agent in the session's row.
+    - **Its protection check fails** on the replaced function and its recorded digest, so **its sealer
+      stops** (`integrity-failed`): records are written, not sealed.
+    - **It cannot migrate:** `MIGRATION_UNKNOWN_APPLIED`, nothing changed.
+    - **Rolling forward** applies nothing new. Every record is sealed, and the API reduces the sessions
+      the earlier release stored (`reduceStoredSessionClients`, `core/src/identity/expiry-sweep.ts`).
+  - **Held by tests:** the earlier contract against this database
+    (`core/tests/security-audit-integrity.integration.ts`), and a session an earlier image stored after
+    the migration (`apps/api/tests/upgrade-0.2.8.integration.ts`). That test also shows the supported way
+    back: a restored earlier database, upgraded again, has every session reduced.
 - **Migration `core:0019_account_status`** (task 15, ADR 0088) is additive: the status table, its
   event capture and `TRUNCATE` refusal, its audit capture, its ending of the Account's sessions, the
   session table's refusal of a deactivated Account, and the four functions' digests. The runtime role reads the status table and
@@ -1314,8 +1354,8 @@ every audited change, sign-ins included, because restore detection cannot run.
 
 Stated plainly, as ADR 0080 §6 and §11 and ADR 0084 require:
 
-- **The shared runtime role.** Anything holding it (any in-process module, an injection in one, a
-  holder of `DATABASE_URL`) can append a forged record through the append function, which is sealed
+- **The runtime role.** Anything holding it (module code that takes the API's credential from the process
+  they share, a holder of `DATABASE_URL`) can append a forged record through the append function, which is sealed
   and signed as genuine; P2 removed the direct insert that skipped validation, and P4 every write to
   links, the sealer's progress, and checkpoints. It can still take the sealer's or the worker's
   advisory lock, which needs no privilege, and hold it to stall sealing or signing; it cannot seal or

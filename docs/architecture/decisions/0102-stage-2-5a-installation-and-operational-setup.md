@@ -247,6 +247,13 @@
 - Amended by [0155](0155-every-opening-is-recorded-and-people-can-see-it.md) (2026-12-28), once it is built:
   §13 to §15: the audit's entries are copied to a place the server can't delete from, and a restore brings
   them back.
+- Amended by [0167](0167-changes-reach-the-backup-within-seconds.md) (2026-12-30), once it is built:
+  - §3 and §11: beside the nightly run, a service copies the database's changes to the backup storage within
+    seconds, and **that copy alone is thinned out without an operator;**
+  - §12: its key is kept in the data repository; §15: a restore can begin with it.
+- Amended by [0178](0178-one-devices-install-for-every-managed-computer.md) (2026-12-31), once it is built: §11 to §13: the
+  backup service also takes copies of apps from the church's computers, each in a repository of its own. Those
+  are thinned out without an operator too. §17's rows about an agent on Ekklesia's own server aren't taken up.
 - Date: 2026-11-30
 - Implements:
   - the workspace ROADMAP's Stage 2.5a, and the Stage 2 implementation plan's 2.5a rows (§5);

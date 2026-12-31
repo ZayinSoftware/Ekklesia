@@ -1368,6 +1368,8 @@ The UI uses clear action language such as:
 
 Permissions are grouped by module/domain and capability.
 
+A role is edited as a matrix: one row per area, with a short name, and a **Read** and a **Write** box. Write includes Read, so ticking Write ticks Read, and unticking Read unticks Write. Each permission keeps its own box. Each tick takes effect at once, with Undo. A permission's longer description shows only when asked for.
+
 The exact simplification into combined levels (for example View vs View & Edit) may vary by domain, but the system must not collapse distinct risk boundaries merely for visual simplicity.
 
 Example: a church may need someone who can create/edit livestream schedules but cannot delete media.
@@ -1538,6 +1540,19 @@ A device's page shows, concisely by default (§2.9):
 
 Modules do not manage devices. A module's pages are organized around its operator tasks and refer to devices by their platform names, as Signage assigns content to displays without managing them. An offline device is never shown as still doing what it last reported.
 
+*Updated 2026-12-31 ([ADR 0178](../architecture/decisions/0178-one-devices-install-for-every-managed-computer.md)):* one program, **Devices**, is installed on every managed computer. Its pages follow these rules:
+
+- **Adding a computer** starts with a scan, or a typed code of 8 characters. Then the person confirms who they are, chooses a new computer or one to restore, and gives it a name, a room and its programs.
+- **An ordinary page shows a name, a room, what runs there and whether it is well.** Words such as Linux, certificate or network rule are under **Details**, or appear when somebody has to act on them.
+- **Online is not the same as well.** Online means that the computer answers. Each program has its own state beside it.
+- **Three things stay apart:** what was chosen, what the computer has taken over, and the newest copy that was checked. A failed copy says *Failed*, shows the last good one, and never counts as saved.
+- **Restoring** shows first which point everything comes back to, and at the end what could not be restored. Equipment that the old computer can still reach is listed, and waits until somebody has dealt with it.
+- **Maintenance** holds automatic work and routine messages for a computer or a room, and ends by itself. It never hides anything on the page. Something important that stopped, a copy that failed or is overdue, a failed update and security warnings always come through.
+- **Before a change to sound or picture that is in use,** the page shows Now and After, and it goes back by itself unless somebody keeps it.
+- **What Devices can't know, the page says.** It doesn't call an app's add-ons checked, or a container well when it only knows that it runs.
+
+On a computer without Ekklesia, the same program has a setup page of its own, for that one room. It is called Devices there too.
+
 ## 11.8 Future wayfinding
 
 The room/display model should not prevent future wayfinding features.
@@ -1635,6 +1650,8 @@ If an update requests **new permissions/platform capabilities/direct external co
 Software on managed devices (classroom computers, players, and other on-site agents) is not a module update (#297, decision 4). It follows the device's release channel (Preview or Stable) automatically, outside services and active device use, with verified rollback. Only independently signed releases are installed, and neither the on-site node nor Ekklesia holds the release-authoring signing key. Each device's page shows its channel, version, and last result rather than asking for approval of each release. A device update that would need new access pauses for approval, as a module update does. There is no arbitrary remote command execution.
 
 Updates can be adjusted per computer, with room or group defaults: the update window, the channel (Stable or Preview), a hold until a date or a pinned version, and rolling back to the previously installed version. Rollback is a deliberate action with a confirmation that names the version it returns to. Switching a computer from Preview to Stable returns it to Stable's version only when the version it is on declares that safe; otherwise the page says the computer stays until a newer Stable release replaces it. (#303)
+
+*Updated 2026-12-31 ([ADR 0178](../architecture/decisions/0178-one-devices-install-for-every-managed-computer.md)):* apps by others, and Docker containers that a church lets Devices manage, are on the computer's page too, each with **Automatic**, **Ask me** or **Leave alone**. Containers start on **Ask me**, and what limits their update, such as storage that can't be copied, is shown before anybody agrees. A version approved centrally is only available. Whether and when it is installed stays the church's choice.
 
 An update's review shows, where relevant:
 
@@ -2222,6 +2239,8 @@ Modules supply the details a message can use. There is no fixed list in the prod
 - **Results say what is known, and no more:** Waiting, Sent, Delivered, Not delivered, Not sent with the reason, or We can't tell. *Sent* means that the provider took the message. It is not called delivered.
 - **Every message has a time after which it must not go out,** and staff see it when they approve: "Not after Sunday, 9:00". A message that was held for too long, by a limit or an outage, is shown as *Not sent: its time had passed*. It is never sent late, and never disappears without a word. Mail that has left can still arrive later, so a message that is only true for a day names the day.
 - Before sending, staff see when a limit would hold messages back, how many, and until when.
+- **Opens and clicks are not tracked,** by the product or by a provider for it. Church email goes out only through a service that was checked for this.
+- **An email says how to answer, or says that nobody reads replies.** The church sets one contact for its email: a phone number, an email address, or both, confirmed before an email names it. The address an email was sent from never counts as one. An email that offers no way to answer warns staff before they send it.
 - *We can't tell* stays until there is evidence. Ekklesia does not send such a message again by itself. A person can, after reading that some recipients may get it twice.
 
 ## 18A.6 Approval and scheduled messages
@@ -2246,7 +2265,9 @@ An approval keeps, and the message's history shows:
 **Details have two moments,** shown apart in the editor and the preview:
 
 - **Fixed at approval,** which is the normal case: the month, dates, places, assignments.
-- **Filled in when it is sent,** only for what is meant to be current then, such as the recipient's preferred name.
+- **Filled in when it is sent,** only for what is meant to be current then, such as the recipient's preferred name, or for what nobody else may see before, such as a link that is only for them.
+
+**People who share an address get one email,** with a part for each of them, each as it was approved. The preview shows one person's part at a time and says so. It never shows who shares an address, because that can tell who a young person's guardian is.
 
 **What was approved is what goes out.** The finished message is kept as it was approved, so a later change of a picture, a file, the logo, a template, or a section can't slip into it. What happens with such a change depends on what it means:
 
@@ -2300,7 +2321,7 @@ It does not need the complete email designer. Roster can be finished, released, 
 
 ## 18A.10 Not decided yet
 
-- ADRs 0148 to 0151 are proposals: delivery through the platform, a provider's key, what a message is for and what is recorded, and checking a contact number. Each lists what the maintainer approved and what is still open.
+- ADRs 0148 to 0151 are proposals: delivery through the platform, a provider's key, what a message is for and what is recorded, and checking a contact number. Each lists what the maintainer approved and what is still open. Two more are to come: the blocks and the look of an email, and links that work without an Account.
 - How the designer produces email. MJML is a candidate to be evaluated, not a choice.
 - The contracts between modules for personal details and ready-made sections, and pictures in email.
 - The scope and the date of the first version of Communications.

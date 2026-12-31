@@ -208,8 +208,29 @@
     {
       "idx": 29,
       "version": "7",
-      "when": 1798610217509,
-      "tag": "0029_rooms_and_device_names",
+      "when": 1798384776322,
+      "tag": "0029_installation_time_zone",
+      "breakpoints": true
+    },
+    {
+      "idx": 30,
+      "version": "7",
+      "when": 1798422646567,
+      "tag": "0030_module_transaction_functions",
+      "breakpoints": true
+    },
+    {
+      "idx": 31,
+      "version": "7",
+      "when": 1798712184979,
+      "tag": "0031_session_client_reduced",
+      "breakpoints": true
+    },
+    {
+      "idx": 32,
+      "version": "7",
+      "when": 1798736656023,
+      "tag": "0032_rooms_and_device_names",
       "breakpoints": true
     }
   ]

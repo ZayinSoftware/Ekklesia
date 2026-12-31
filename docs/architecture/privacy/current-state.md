@@ -19,7 +19,7 @@ information, ask for a copy, or be erased. No accepted decision asks for the fir
 | What | Where | Protection today |
 | --- | --- | --- |
 | An Account's name, email, password hash | `ekklesia_core_user`, `ekklesia_core_account` (`core/src/identity/schema.ts`) | Readable in the database. Sign-in needs that, and ADR 0081 §1 lists it as an exception. Passwords are hashed |
-| Sign-in sessions, with the **full** network address and browser text | `ekklesia_core_session.ip_address`, `.user_agent` (`schema.ts:34-35`) | Readable. ADR 0081 §1 decided to reduce both and to delete expired sessions daily. **Not built** (Stage 2 task 56a) |
+| Sign-in sessions | `ekklesia_core_session` (`core/src/identity/schema.ts`) | Readable, with a shortened network (`/24`, `/56`) and a browser family, as in the row below. Expired ones are deleted every hour (ADR 0081 §1, Stage 2 task 56a) |
 | Who did what as an administrator | `ekklesia_core_security_audit` | Account ids, a shortened network (`/24`, `/56`) and a browser family. No names, no content |
 | Preferences, screens, branding | Core's tables | Nothing private about a person |
 | **What people write and upload** in Signage, Announcements and Calendar | Titles, messages, notes, places, names of files, pictures | Readable. **No records about people:** none of the three has a field for a person or stores an account's id (checked in their tables). **But people can be in it:** a name, a face, a phone number, a prayer request. Drafts and uploads are behind permissions. What is published is public. Nobody can say from the database whom it is about ([0154 §3](../decisions/0154-privacy-is-a-property-of-the-platform.md)) |
@@ -92,7 +92,7 @@ People, giving, groups, chat, check-in and rosters don't exist yet. So most of w
 
 | | State | Evidence |
 | --- | --- | --- |
-| Usage statistics, crash reports, tracking | **None** | No such library in Core. The file store's own is switched off (`-master.telemetry=false`, tested in `tests/deploy.test.ts`), and the build tool's (`TURBO_TELEMETRY_DISABLED`). The sign-in library brings a telemetry package that is off unless somebody sets `BETTER_AUTH_TELEMETRY`; Core doesn't check that |
+| Usage statistics, crash reports, tracking | **None** | No such library in Core. The file store's own is switched off (`-master.telemetry=false`, tested in `tests/deploy.test.ts`), and the build tool's (`TURBO_TELEMETRY_DISABLED`). The sign-in library brings a telemetry package that sends nothing unless it is asked to, and Core keeps it from being asked (`core/src/identity/telemetry.ts`, tested in `core/tests/identity-telemetry.test.ts`) |
 | A list of every outside connection | **Missing** as one list | [Below](#outside-connections) |
 | What a module connects to | Written, as a statement by the module | Manifest 11, `externalConnections` |
 | Logs and errors without personal information | Built | `CLAUDE.md`, `core/src/migrations/runner.ts`, request ids |
@@ -153,13 +153,16 @@ These are true today, and most stay true when everything here is built:
 5. **What was given out can't be called back:** a printout, an email, a screenshot.
 6. **Deleting reaches a backup only when that backup expires,** or its key is gone.
 7. **A module's statement about itself is a statement,** wherever Core can't check it.
+8. **Whoever has the whole database can compare times.** What is written about people, and whom a sensitive link is about, can't be read in it.
+   But where a readable row and an entry have the same minute, it can be worked out for some people *that* something sensitive is kept about
+   them, and from the names of kinds, tables and groups also what kind of thing, such as belonging to a recovery group. What a note says can't
+   ([0156 §3](../decisions/0156-modules-say-what-they-know-about-people.md)).
 
 ## Defects found
 
-None that isn't known already. Two known gaps need none of the decisions here, and are approved for 0.2.15 as two
-pull requests of their own:
+None that isn't known already. Two known gaps needed none of the decisions here, and each was closed for 0.2.15 in a
+pull request of its own:
 
-- **Task 56a:** full network addresses and browser texts are kept, and expired sessions stay. The plan allows it
-  "at any milestone".
-- **Nothing checks that the sign-in library's telemetry stays off,** as something does for the file store. No sending was
-  found: it is off unless somebody switches it on. This is a missing guard, not a leak.
+- **Task 56a: built.** Full network addresses and browser texts were kept with a sign-in, and expired sessions stayed.
+- **The guard on the sign-in library's telemetry: built.** Nothing checked that it stays off, as something does for the
+  file store. No sending was found: this was a missing guard, not a leak.

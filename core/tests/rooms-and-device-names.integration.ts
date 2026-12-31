@@ -46,7 +46,7 @@ const coreMigrationsDirectory = path.join(
   "..",
   "drizzle",
 );
-const MIGRATION = "0029_rooms_and_device_names";
+const MIGRATION = "0032_rooms_and_device_names";
 const trackedDatabases = new Set<string>();
 let databaseCounter = 0;
 const administrator: EkklesiaUserId = parseEkklesiaUserId("u_admin");

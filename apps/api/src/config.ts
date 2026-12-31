@@ -3,6 +3,8 @@ import {
   createDatabaseTransportPolicy,
   type DatabaseTransportPolicy,
   type DatabaseTransportPolicyInput,
+  type ModuleDatabaseAccess,
+  moduleDatabaseAccess,
 } from "@ekklesia/core/database";
 import {
   type CreateIdentityConfigOptions,
@@ -63,8 +65,11 @@ const defaultPort = 3000;
 export interface ApiRuntimeConfig {
   readonly clientAddress: ClientAddressConfig;
   readonly databaseUrl: string;
-  /** The one validated PostgreSQL transport policy this runtime's single pool uses. */
+  /** The one validated PostgreSQL transport policy every pool of this runtime uses. */
   readonly databaseTransport: DatabaseTransportPolicy;
+  /** How modules reach the database (ADR 0153 §7): each with its own login when `databaseUrl` is the
+   * runtime role's, or with the one role an installation without separate roles has. */
+  readonly moduleDatabase: ModuleDatabaseAccess;
   readonly host: string;
   readonly identity: IdentityConfig;
   readonly port: number;
@@ -115,6 +120,9 @@ export interface ApiRuntimeConfigInput {
   /** Optional. Defaults to certificate-verified TLS in production and plaintext in development;
    * production can never select plaintext. See `@ekklesia/core/database`'s transport policy. */
   readonly databaseTransport?: DatabaseTransportPolicyInput;
+  /** `EKKLESIA_MODULE_DATABASE_SECRET`, raw (ADR 0153 §2). Required when `databaseUrl` is the runtime
+   * role's. */
+  readonly moduleDatabaseSecret?: string | undefined;
   readonly host?: unknown;
   readonly identity: IdentityConfigInput;
   readonly port?: unknown;
@@ -199,6 +207,9 @@ export function createApiRuntimeConfig(
   // listener — if a production deployment would connect without certificate-verified TLS, or if
   // the URL carries TLS parameters that could override the policy.
   assertProductionDatabaseTransport(databaseUrl, databaseTransport, environment);
+  // And here if modules must sign in as themselves but there is nothing to do it with: they never
+  // get the runtime role's connection instead.
+  const moduleDatabase = moduleDatabaseAccess(databaseUrl, input.moduleDatabaseSecret);
 
   // Validated in the same pass as every other runtime value, before `startApi` constructs a pool,
   // a provider client, or a listener — so a malformed endpoint or a half-supplied credential pair
@@ -224,6 +235,7 @@ export function createApiRuntimeConfig(
     identity,
     mail,
     mailDirectory,
+    moduleDatabase,
     passwordBreachCheck,
     port,
     storage,

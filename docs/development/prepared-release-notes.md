@@ -27,6 +27,40 @@ This entry stays, shortened, until each check below is recorded on #50.
   installer refuses one that doesn't.
 - **Recovering after a break-in** has only been tested automatically.
 
+## The sign-in library's telemetry can't be switched on
+
+**For operators:** Better Auth, the library behind sign-in, can report how it is set up to an address
+given in its environment. It sends nothing unless both a switch and an address are set there, and
+Ekklesia sets neither, so this repairs no leak. Now it can't be switched on either: the server, and the
+two commands that create the first owner and reset an owner's password, ignore every
+`BETTER_AUTH_TELEMETRY…` variable. A test keeps it so when the library is upgraded. Nothing to do.
+
+No migration, and no API, permission, or module contract changes.
+
+## Sign-ins keep less about the device, and expired ones are deleted (ADR 0081 §1)
+
+**For operators. Migration `core:0031_session_client_reduced` is applied by `pnpm migrations:apply`**,
+as every migration is. A signed-in session was stored with the full network address and the browser's
+full description. It now keeps only the network the address belongs to (`203.0.113.0/24` instead of
+`203.0.113.77`) and a short name such as "Firefox on Linux", which is what the security audit already
+recorded. The migration shortens the sessions already stored in the same way; the full values can't be
+brought back, and nothing used them. Nobody is signed out.
+
+Expired sessions, and expired password-reset links, were refused but could stay in the database for
+good. They are now deleted when the server starts and every hour after that.
+
+Backups made before the upgrade still hold the full values until they are deleted. The migration replaces
+one of the security audit's functions, `ekklesia_core_security_audit_client_kind`, so Doctor names it
+between the new image and the migration. There is nothing else to do.
+
+**Going back** to the earlier release means restoring the backup made before the upgrade, which the
+installer's `rollback` does. Running the earlier release against the upgraded database is not supported: it
+signs people in, but its audit worker stops sealing, and it stores the full values again. Once this
+release starts again, it seals what waited and shortens those sign-ins too
+([Rolling back](../../deploy/README.md#rolling-back)).
+
+No API, permission, or module contract changes.
+
 ## Upgrading from 0.2.13, not from 0.2.12
 
 **For operators:** an installation of 0.2.13 upgrades to this release with 0.2.13's own installer:
@@ -55,26 +89,6 @@ other file by its SHA-256. A copy kept earlier still counts. Move `ci/release-to
 before the module's next release.
 
 No migration, and no API, permission, or module contract changes.
-
-## Settings → Displays is now Settings → Devices, with rooms (ADR 0138)
-
-- **Every screen stays paired.** Nothing has to be set up again, and `/settings/displays` opens the new
-  page.
-- **Rooms.** Make a list of your rooms in the order you like, and put each screen in one. Removing a room
-  leaves its screens paired, in no room.
-- **Each screen has its own page,** where its name, its room, and what it shows change and save by
-  themselves. A screen can be renamed without pairing it again.
-- **Names are unique.** Two screens can't share a name any more, whatever its capital letters or spaces.
-  If some already do, the one paired first keeps the name, and the page asks for a new name for the
-  others. Until then they work as before.
-
-**For operators.** Migration `core:0029_rooms_and_device_names` is applied by `pnpm migrations:apply`, as
-every migration is. It adds a table for the rooms and gives each device a room and a kind. It changes no
-credential. If you go back to an earlier version, screens keep working and can still be paired, but the
-security audit isn't sealed until this version runs again.
-
-**For module authors:** `devices` is now a reserved module id. No permission or module contract changes:
-modules can't read rooms or devices yet.
 
 ## A screen no longer gets stuck when it starts at the wrong moment (#402)
 
@@ -122,6 +136,16 @@ or a device, goes in the new `context.whenOpen`
 and writes its own tables, needs no change.
 
 No migration.
+
+## Modules you have keep working until 0.3.0 (ADR 0175)
+
+**For platform owners:** a module that runs on this release runs on every later 0.2 release too. Ekklesia can be
+updated without waiting for a new version of a module. Nothing to do.
+
+**For module authors:** your released package stays good until 0.3.0. Every change to Ekklesia is now tried with
+the published Signage and Calendar as they are.
+
+No migration, and no API, permission, or module contract changes.
 
 ## The first backup always starts when the installer says so (#394)
 
@@ -273,6 +297,29 @@ one* in `docs/module-development/releasing.md`. Without it, a release stops befo
 
 No migration, and no API, permission, or module contract changes.
 
+## Module manifest version 11: a row for each permission, outside services, and going back (ADR 0128, ADR 0143)
+
+**For module authors:** a new module declares manifest version 11. It is version 10 with four required
+fields: each permission's `label` and `access`, its row and box when someone edits a role;
+`externalConnections`, the outside services the module talks to; and `dataReadableBy`, the earlier
+versions that can go on with its data. The module's platform range starts at this release. Modules on
+versions 8 to 10 load as before. The module development guide has the steps, under "Manifest version 11".
+
+**For platform owners:** before a module is installed or updated, the window names the outside services the
+module says it connects to, and what each is for. The pages that use the other fields come in later
+releases.
+
+No migration, and no API or permission changes.
+
+## A move can be cancelled on a release that is an early version
+
+**For operators:** on an installation of 0.2.14, which was published as an early version, *Cancel the
+move* on the setup page and `ekklesia-install move --cancel` or `--back` ended with "installing it needs
+PRERELEASE=yes", and the old server stayed off. Nothing was lost. They now bring the installation back.
+So does `restore --mode in-place`, without `PRERELEASE=yes` in an answers file.
+
+No migration, and no API, permission, or module contract changes.
+
 ## The groundwork for encrypting private records (ADR 0081, Stage 2 plan task 50)
 
 **For operators. Migration `core:0028_encryption_keys` is applied by `pnpm migrations:apply`**, as every
@@ -285,3 +332,99 @@ there are none. When Doctor can't reach the database, it now reports encryption 
 logs one more line when it starts: "Encryption is not activated, and nothing is encrypted".
 
 No HTTP API, permission, or module contract changes.
+
+## The church's time zone (ADR 0142)
+
+**For owners:** Settings → System has a Time zone card. Choose the church's time zone once, and every
+module that uses it follows, with no restart. Nothing is chosen for you: until you choose, it says "Not
+set", and each module keeps using what it uses today.
+
+**For operators:**
+- **One Core migration, `0029_installation_time_zone`,** adds two columns and changes no existing value.
+  Until it is applied, the Time zone card can't be loaded and modules are told nothing; everything else
+  works as before.
+- **New audit field:** a `settings.identity.update` record can name the field `time-zone`, never the
+  place.
+- **Rolling back the Core release after applying it:** the earlier release runs, seals and verifies as
+  before, and leaves the time zone alone. Its `migrations:apply` refuses, and its Doctor fails the
+  migration plan. Roll forward to clear both: nothing is applied again.
+
+**For module authors:** `services.installation.timeZone()` on the server, and `installation.timeZone` in
+the UI context, both optional members. Once the church's time zone is set, it wins over a `timezone`
+setting of a module's own. No manifest or ABI version changes. See "The church's time zone" in the module
+development guide.
+
+## Settings → Displays is now Settings → Devices, with rooms (ADR 0138)
+
+- **Every screen stays paired.** Nothing has to be set up again, and `/settings/displays` opens the new
+  page.
+- **Rooms.** Make a list of your rooms in the order you like, and put each screen in one. Removing a room
+  leaves its screens paired, in no room.
+- **Each screen has its own page,** where its name, its room, and what it shows change and save by
+  themselves. A screen can be renamed without pairing it again.
+- **Names are unique.** Two screens can't share a name any more, whatever its capital letters or spaces.
+  If some already do, the one paired first keeps the name, and the page asks for a new name for the
+  others. Until then they work as before.
+
+**For operators.** Migration `core:0032_rooms_and_device_names` is applied by `pnpm migrations:apply`, as
+every migration is. It adds a table for the rooms and gives each device a room and a kind. It changes no
+credential. If you go back to an earlier version, screens keep working and can still be paired, but the
+security audit isn't sealed until this version runs again.
+
+**For module authors:** `devices` is now a reserved module id. No permission or module contract changes:
+modules can't read rooms or devices yet.
+
+## Each module has its own database login (ADR 0153)
+
+Each module now signs in to the database as itself, and can read and change only its own tables. Before,
+every module could reach every table the API can, Core's included. A mistake in one module, or an SQL
+injection, no longer reaches another module's information. This isn't a sandbox: modules still run inside
+the API, so install only modules you trust.
+
+**For operators:**
+
+- **With the installer, there is nothing to do.** An upgrade makes the new secret, the logins, and starts
+  the API with them. Adding or removing a module does the same.
+- **Without the installer,** follow [Upgrading an installation already on the roles to modules' own
+  database logins](../../deploy/README.md#upgrading-an-installation-already-on-the-roles-to-modules-own-database-logins-adr-0153)
+  before you start this release: one new env file, then provisioning before migrating. From now on, run
+  provisioning again whenever a module is added or removed. The migration step refuses, and says so, when
+  you forget.
+- **Two modules whose ids begin alike** can't be used together when one continues the other after a
+  hyphen, as `songs` and `songs-import` do. Nobody could say whose their tables are. Ekklesia refuses the
+  second one and changes nothing. A removed module counts, because its tables stay. No two modules we
+  publish are like that.
+- **Room for connections:** each module may use up to five, beside 30 for everything else. PostgreSQL's
+  usual limit of 100 has room for 13 modules. Doctor says when there isn't enough.
+- **Going back a release:** run that release's own provisioning once before you start its API
+  ([how](../../deploy/README.md#rolling-back)). The installer does it, but not 0.2.14's, when a module is
+  installed: next point.
+- **0.2.14's installer can stop when it goes back, or restores in place, with a module installed:** "the
+  services did not become healthy". Nothing is lost. It gave the database's rights before it put the modules
+  back. Run one command, then the same one again
+  ([how](../../deploy/README.md#rolling-an-upgrade-back)). From this release on, the installer does it
+  right by itself.
+- Migration `core:0030_module_transaction_functions` adds one small table and fourteen database functions,
+  and changes no row.
+
+**For development:** with separate roles, copy the `EKKLESIA_MODULE_DATABASE_SECRET` line from
+`.env.example` to `.env`, then run `pnpm database:provision`. Run it again after you add a module to
+`modules/`.
+
+**For module authors:** don't choose an id that continues another module's after a hyphen
+([why](../module-development/README.md)). SQL on any table that isn't your module's fails with SQLSTATE
+`42501`. Use a capability to get another module's information. Your module has at most five connections,
+and a transaction holds one until it ends
+([Using it well](../module-development/README.md#using-it-well)).
+Nothing changes in the manifest or in the SDK.
+
+## The old database connection for modules is gone (ADR 0153 §7)
+
+**For operators:** a module that brings database tables but doesn't declare `database: { abi: 1 }` is
+refused, by name, when the API starts and when its package is checked. No module we publish is like that:
+Signage, Announcements and Calendar all declare it. If a module of your own is refused, ask its author
+for a release that declares it, before you install this one.
+
+**For module authors:** `services.database` is the Module Database ABI v1 executor, or it isn't there.
+The older Drizzle database object, which a module got when it had tables and declared nothing, is removed
+([Using it well](../module-development/README.md#using-it-well)).

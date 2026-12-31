@@ -79,8 +79,10 @@ const migrations = async () =>
     path.join(coreRoot, "drizzle", "0027_password_reset_stored_hashed.sql"),
     "utf8",
   )) +
-  // Migration 0029 replaces 0017's capture function and adds rooms to it (ADR 0138 §12).
-  (await readFile(path.join(coreRoot, "drizzle", "0029_rooms_and_device_names.sql"), "utf8"));
+  // Migration 0031 replaces 0012's client-kind function: a kind describes itself (ADR 0081 §1).
+  (await readFile(path.join(coreRoot, "drizzle", "0031_session_client_reduced.sql"), "utf8")) +
+  // Migration 0032 replaces 0017's capture function and adds rooms to it (ADR 0138 §12).
+  (await readFile(path.join(coreRoot, "drizzle", "0032_rooms_and_device_names.sql"), "utf8"));
 /**
  * Triggers a later migration dropped and did not create again: created once, and expected no more.
  * One dropped and then created again is expected, as its newest definition.

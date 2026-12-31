@@ -5,14 +5,7 @@ import {
   moduleTableLocalNameSchema,
   moduleTablePrefix,
   parseModuleSchemaMetadataDefinition,
-  physicalModuleTableNameSchema,
 } from "@ekklesia/contracts";
-import {
-  type ModuleSchemaDefinition,
-  parseModuleSchemaDefinition,
-} from "./legacy-schema-definition.js";
-import { is } from "drizzle-orm";
-import { type AnyPgTable, getTableConfig, PgColumn, PgTable } from "drizzle-orm/pg-core";
 import {
   type DiscoveredModule,
   discoverModules,
@@ -22,13 +15,10 @@ import {
 export type ModuleSchemaDiscoveryIssueCode =
   | "MODULE_SCHEMA_CROSS_MODULE_FOREIGN_KEY"
   | "MODULE_SCHEMA_EXPORT_INVALID"
-  | "MODULE_SCHEMA_FOREIGN_KEY_INVALID"
   | "MODULE_SCHEMA_FOREIGN_KEY_TARGET_MISSING"
   | "MODULE_SCHEMA_IMPORT_FAILED"
   | "MODULE_SCHEMA_MODULE_ID_MISMATCH"
-  | "MODULE_SCHEMA_POSTGRES_SCHEMA_UNSUPPORTED"
   | "MODULE_SCHEMA_TABLE_DUPLICATE"
-  | "MODULE_SCHEMA_TABLE_INVALID"
   | "MODULE_SCHEMA_TABLE_NAME_INVALID"
   | "MODULE_SCHEMA_TABLE_NAMESPACE_INVALID";
 
@@ -41,12 +31,8 @@ export interface ModuleSchemaDiscoveryIssue {
 }
 
 export interface DiscoveredModuleTable {
-  readonly exportName: string;
   readonly moduleId: ModuleId;
   readonly name: string;
-  /** Present only for a temporary legacy-facade module. ABI-v1 schema discovery publishes no ORM
-   * object and contributes nothing to the legacy aggregate below. */
-  readonly table?: AnyPgTable;
 }
 
 export interface DiscoveredModuleSchema {
@@ -56,46 +42,24 @@ export interface DiscoveredModuleSchema {
 
 export interface ModuleSchemaAggregate {
   readonly discoveredModules: readonly DiscoveredModule[];
-  readonly drizzleSchema: Readonly<Record<string, AnyPgTable>>;
   readonly modules: readonly DiscoveredModuleSchema[];
   readonly tables: readonly DiscoveredModuleTable[];
 }
 
-interface LoadedLegacyModuleSchema {
-  readonly definition: ModuleSchemaDefinition;
-  readonly discovered: DiscoveredModule;
-  readonly mode: "legacy";
-}
-
-interface LoadedAbiModuleSchema {
+interface LoadedModuleSchema {
   readonly definition: ModuleSchemaMetadataDefinition;
   readonly discovered: DiscoveredModule;
-  readonly mode: "abi-v1";
 }
 
-type LoadedModuleSchema = LoadedLegacyModuleSchema | LoadedAbiModuleSchema;
-
-interface InspectedModuleSchema {
-  readonly discovered: DiscoveredModule;
-  readonly tables: ModuleTableCandidate[];
-}
-
-interface LegacyModuleTableCandidate extends DiscoveredModuleTable {
-  readonly mode: "legacy";
-  readonly foreignKeys: ReturnType<typeof getTableConfig>["foreignKeys"];
-  readonly path: string;
-  readonly table: AnyPgTable;
-}
-
-interface AbiModuleTableCandidate extends DiscoveredModuleTable {
-  readonly mode: "abi-v1";
+interface ModuleTableCandidate extends DiscoveredModuleTable {
   readonly foreignKeys: ModuleSchemaMetadataDefinition["tables"][number]["foreignKeys"];
   readonly path: string;
 }
 
-type ModuleTableCandidate = LegacyModuleTableCandidate | AbiModuleTableCandidate;
-
-const drizzleTableIsAlias = Symbol.for("drizzle:IsAlias");
+interface InspectedModuleSchema {
+  readonly discovered: DiscoveredModule;
+  readonly tables: readonly ModuleTableCandidate[];
+}
 
 export class ModuleSchemaDiscoveryError extends Error {
   readonly issues: readonly ModuleSchemaDiscoveryIssue[];
@@ -128,17 +92,6 @@ function compareIssues(
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function isUnaliasedPgTable(value: unknown): value is AnyPgTable {
-  try {
-    return (
-      is(value, PgTable) &&
-      (value as unknown as Record<PropertyKey, unknown>)[drizzleTableIsAlias] === false
-    );
-  } catch {
-    return false;
-  }
 }
 
 function defaultExport(moduleNamespace: unknown): unknown {
@@ -181,13 +134,9 @@ async function loadSchemaDefinitions(discoveredModules: readonly DiscoveredModul
       continue;
     }
 
-    let definition: ModuleSchemaDefinition | ModuleSchemaMetadataDefinition;
-    const mode = discovered.manifest.database?.abi === 1 ? "abi-v1" : "legacy";
+    let definition: ModuleSchemaMetadataDefinition;
     try {
-      definition =
-        mode === "abi-v1"
-          ? parseModuleSchemaMetadataDefinition(defaultExport(moduleNamespace))
-          : parseModuleSchemaDefinition(defaultExport(moduleNamespace));
+      definition = parseModuleSchemaMetadataDefinition(defaultExport(moduleNamespace));
     } catch {
       issues.push(
         issue(
@@ -211,11 +160,7 @@ async function loadSchemaDefinitions(discoveredModules: readonly DiscoveredModul
       continue;
     }
 
-    loaded.push(
-      mode === "abi-v1"
-        ? { definition: definition as ModuleSchemaMetadataDefinition, discovered, mode }
-        : { definition: definition as ModuleSchemaDefinition, discovered, mode },
-    );
+    loaded.push({ definition, discovered });
   }
 
   return { issues, loaded };
@@ -230,140 +175,22 @@ function inspectTables(
 
   for (const loaded of loadedSchemas) {
     const moduleId = loaded.discovered.manifest.id;
-    if (loaded.mode === "abi-v1") {
-      const candidates: AbiModuleTableCandidate[] = [];
-      loaded.definition.tables.forEach((table, index) => {
-        const path = `tables.${index}`;
-        const candidate: AbiModuleTableCandidate = {
-          exportName: table.name,
-          foreignKeys: table.foreignKeys,
-          mode: "abi-v1",
-          moduleId,
-          name: table.name,
-          path,
-        };
-        const tablePrefix = moduleTablePrefix(moduleId);
-        if (!table.name.startsWith(tablePrefix)) {
-          issues.push(
-            issue(
-              "MODULE_SCHEMA_TABLE_NAMESPACE_INVALID",
-              moduleId,
-              `Table ${table.name} is not namespaced for module ${moduleId}.`,
-              { path, tableName: table.name },
-            ),
-          );
-        } else if (
-          !moduleTableLocalNameSchema.safeParse(table.name.slice(tablePrefix.length)).success
-        ) {
-          issues.push(
-            issue(
-              "MODULE_SCHEMA_TABLE_NAME_INVALID",
-              moduleId,
-              `Module ${moduleId} has an invalid local table name.`,
-              { path },
-            ),
-          );
-        }
-        const existing = firstTableByName.get(table.name);
-        if (existing) {
-          issues.push(
-            issue(
-              "MODULE_SCHEMA_TABLE_DUPLICATE",
-              moduleId,
-              `Table ${table.name} is declared more than once.`,
-              { path, tableName: table.name },
-            ),
-          );
-        } else {
-          firstTableByName.set(table.name, candidate);
-        }
-        candidates.push(candidate);
-      });
-      inspectedModules.push({ discovered: loaded.discovered, tables: candidates });
-      continue;
-    }
-    const seenTables = new Set<AnyPgTable>();
-    const candidates: ModuleTableCandidate[] = [];
-    const entries = Object.entries(loaded.definition.tables).sort(([left], [right]) =>
-      compareText(left, right),
-    );
-
-    entries.forEach(([exportName, table], index) => {
+    const tablePrefix = moduleTablePrefix(moduleId);
+    const candidates = loaded.definition.tables.map((table, index): ModuleTableCandidate => {
       const path = `tables.${index}`;
-      if (!isUnaliasedPgTable(table)) {
-        issues.push(
-          issue(
-            "MODULE_SCHEMA_TABLE_INVALID",
-            moduleId,
-            `Module ${moduleId} schema contains a non-PostgreSQL table.`,
-            { path },
-          ),
-        );
-        return;
-      }
-      if (seenTables.has(table)) {
-        issues.push(
-          issue(
-            "MODULE_SCHEMA_TABLE_DUPLICATE",
-            moduleId,
-            `Module ${moduleId} schema exports the same table more than once.`,
-            { path },
-          ),
-        );
-        return;
-      }
-      seenTables.add(table);
-
-      let config: ReturnType<typeof getTableConfig>;
-      try {
-        config = getTableConfig(table);
-      } catch {
-        issues.push(
-          issue(
-            "MODULE_SCHEMA_TABLE_INVALID",
-            moduleId,
-            `Module ${moduleId} table metadata could not be inspected.`,
-            { path },
-          ),
-        );
-        return;
-      }
-
-      if (config.schema !== undefined && config.schema !== "public") {
-        issues.push(
-          issue(
-            "MODULE_SCHEMA_POSTGRES_SCHEMA_UNSUPPORTED",
-            moduleId,
-            `Module ${moduleId} tables must use the platform-managed public PostgreSQL schema.`,
-            { path },
-          ),
-        );
-        return;
-      }
-      if (!physicalModuleTableNameSchema.safeParse(config.name).success) {
-        issues.push(
-          issue(
-            "MODULE_SCHEMA_TABLE_NAME_INVALID",
-            moduleId,
-            `Module ${moduleId} has an invalid PostgreSQL table name.`,
-            { path },
-          ),
-        );
-        return;
-      }
-      const tablePrefix = moduleTablePrefix(moduleId);
-      if (!config.name.startsWith(tablePrefix)) {
+      const candidate = { foreignKeys: table.foreignKeys, moduleId, name: table.name, path };
+      if (!table.name.startsWith(tablePrefix)) {
         issues.push(
           issue(
             "MODULE_SCHEMA_TABLE_NAMESPACE_INVALID",
             moduleId,
-            `Table ${config.name} is not namespaced for module ${moduleId}.`,
-            { path, tableName: config.name },
+            `Table ${table.name} is not namespaced for module ${moduleId}.`,
+            { path, tableName: table.name },
           ),
         );
-        return;
-      }
-      if (!moduleTableLocalNameSchema.safeParse(config.name.slice(tablePrefix.length)).success) {
+      } else if (
+        !moduleTableLocalNameSchema.safeParse(table.name.slice(tablePrefix.length)).success
+      ) {
         issues.push(
           issue(
             "MODULE_SCHEMA_TABLE_NAME_INVALID",
@@ -372,132 +199,38 @@ function inspectTables(
             { path },
           ),
         );
-        return;
       }
-
-      const candidate: ModuleTableCandidate = {
-        exportName,
-        foreignKeys: config.foreignKeys,
-        mode: "legacy",
-        moduleId,
-        name: config.name,
-        path,
-        table,
-      };
-      const existing = firstTableByName.get(config.name);
-      if (existing) {
+      if (firstTableByName.has(table.name)) {
         issues.push(
           issue(
             "MODULE_SCHEMA_TABLE_DUPLICATE",
             moduleId,
-            `Table ${config.name} is declared more than once.`,
-            { path, tableName: config.name },
+            `Table ${table.name} is declared more than once.`,
+            { path, tableName: table.name },
           ),
         );
       } else {
-        firstTableByName.set(config.name, candidate);
+        firstTableByName.set(table.name, candidate);
       }
-      candidates.push(candidate);
+      return candidate;
     });
-
     inspectedModules.push({ discovered: loaded.discovered, tables: candidates });
   }
 
   return inspectedModules;
 }
 
-function validForeignKeyTarget(
-  foreignKey: LegacyModuleTableCandidate["foreignKeys"][number],
-  candidate: LegacyModuleTableCandidate,
-): AnyPgTable | undefined {
-  try {
-    const reference = foreignKey.reference();
-    const foreignTable = reference.foreignTable;
-    if (
-      foreignKey.table !== candidate.table ||
-      !Array.isArray(reference.columns) ||
-      !Array.isArray(reference.foreignColumns) ||
-      reference.columns.length === 0 ||
-      reference.columns.length !== reference.foreignColumns.length ||
-      !isUnaliasedPgTable(foreignTable) ||
-      !reference.columns.every(
-        (column) => is(column, PgColumn) && column.table === candidate.table,
-      ) ||
-      !reference.foreignColumns.every(
-        (column) => is(column, PgColumn) && column.table === foreignTable,
-      )
-    ) {
-      return undefined;
-    }
-    return foreignTable;
-  } catch {
-    return undefined;
-  }
-}
-
 function inspectForeignKeys(
   inspectedModules: readonly InspectedModuleSchema[],
   issues: ModuleSchemaDiscoveryIssue[],
 ): void {
-  const ownerByTable = new Map<AnyPgTable, ModuleId>();
-  for (const inspected of inspectedModules) {
-    for (const candidate of inspected.tables) {
-      if (candidate.mode === "legacy") {
-        ownerByTable.set(candidate.table, candidate.moduleId);
-      }
-    }
-  }
-
   for (const inspected of inspectedModules) {
     const moduleId = inspected.discovered.manifest.id;
-    const ownedTables = new Set(inspected.tables.map((candidate) => candidate.table));
+    const ownedNames = new Set(inspected.tables.map((table) => table.name));
     for (const candidate of inspected.tables) {
-      if (candidate.mode === "abi-v1") {
-        const ownedNames = new Set(inspected.tables.map((table) => table.name));
-        candidate.foreignKeys.forEach((foreignKey, foreignKeyIndex) => {
-          const path = `${candidate.path}.foreignKeys.${foreignKeyIndex}`;
-          if (!foreignKey.table.startsWith(moduleTablePrefix(moduleId))) {
-            issues.push(
-              issue(
-                "MODULE_SCHEMA_CROSS_MODULE_FOREIGN_KEY",
-                moduleId,
-                `Table ${candidate.name} has a foreign key outside module ${moduleId}.`,
-                { path, tableName: candidate.name },
-              ),
-            );
-          } else if (!ownedNames.has(foreignKey.table)) {
-            issues.push(
-              issue(
-                "MODULE_SCHEMA_FOREIGN_KEY_TARGET_MISSING",
-                moduleId,
-                `Table ${candidate.name} references a table not exported by module ${moduleId}.`,
-                { path, tableName: candidate.name },
-              ),
-            );
-          }
-        });
-        continue;
-      }
       candidate.foreignKeys.forEach((foreignKey, foreignKeyIndex) => {
         const path = `${candidate.path}.foreignKeys.${foreignKeyIndex}`;
-        const foreignTable = validForeignKeyTarget(foreignKey, candidate);
-        if (!foreignTable) {
-          issues.push(
-            issue(
-              "MODULE_SCHEMA_FOREIGN_KEY_INVALID",
-              moduleId,
-              `Table ${candidate.name} has a foreign key that could not be inspected.`,
-              { path, tableName: candidate.name },
-            ),
-          );
-          return;
-        }
-        if (ownedTables.has(foreignTable)) {
-          return;
-        }
-
-        const knownOwner = ownerByTable.get(foreignTable);
-        if (knownOwner && knownOwner !== moduleId) {
+        if (!foreignKey.table.startsWith(moduleTablePrefix(moduleId))) {
           issues.push(
             issue(
               "MODULE_SCHEMA_CROSS_MODULE_FOREIGN_KEY",
@@ -506,45 +239,16 @@ function inspectForeignKeys(
               { path, tableName: candidate.name },
             ),
           );
-          return;
-        }
-
-        try {
-          const targetName = getTableConfig(foreignTable).name;
-          if (
-            physicalModuleTableNameSchema.safeParse(targetName).success &&
-            !targetName.startsWith(moduleTablePrefix(moduleId))
-          ) {
-            issues.push(
-              issue(
-                "MODULE_SCHEMA_CROSS_MODULE_FOREIGN_KEY",
-                moduleId,
-                `Table ${candidate.name} has a foreign key outside module ${moduleId}.`,
-                { path, tableName: candidate.name },
-              ),
-            );
-            return;
-          }
-        } catch {
+        } else if (!ownedNames.has(foreignKey.table)) {
           issues.push(
             issue(
-              "MODULE_SCHEMA_FOREIGN_KEY_INVALID",
+              "MODULE_SCHEMA_FOREIGN_KEY_TARGET_MISSING",
               moduleId,
-              `Table ${candidate.name} has a foreign key that could not be inspected.`,
+              `Table ${candidate.name} references a table not exported by module ${moduleId}.`,
               { path, tableName: candidate.name },
             ),
           );
-          return;
         }
-
-        issues.push(
-          issue(
-            "MODULE_SCHEMA_FOREIGN_KEY_TARGET_MISSING",
-            moduleId,
-            `Table ${candidate.name} references a table not exported by module ${moduleId}.`,
-            { path, tableName: candidate.name },
-          ),
-        );
       });
     }
   }
@@ -560,10 +264,8 @@ function publishAggregate(
         moduleId: inspected.discovered.manifest.id,
         tables: Object.freeze(
           inspected.tables
-            .map(({ foreignKeys: _foreignKeys, mode: _mode, path: _path, ...table }) =>
-              Object.freeze(table),
-            )
-            .sort((left, right) => compareText(left.exportName, right.exportName)),
+            .map(({ moduleId, name }) => Object.freeze({ moduleId, name }))
+            .sort((left, right) => compareText(left.name, right.name)),
         ),
       }),
     ),
@@ -573,15 +275,8 @@ function publishAggregate(
       .flatMap((module) => module.tables)
       .sort((left, right) => compareText(left.name, right.name)),
   );
-  const drizzleSchema = Object.freeze(
-    Object.fromEntries(
-      tables.flatMap((table) =>
-        table.table === undefined ? [] : [[table.name, table.table] as const],
-      ),
-    ),
-  );
 
-  return Object.freeze({ discoveredModules, drizzleSchema, modules, tables });
+  return Object.freeze({ discoveredModules, modules, tables });
 }
 
 export async function discoverModuleSchemas(

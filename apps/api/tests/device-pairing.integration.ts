@@ -20,6 +20,7 @@ import { Client, type QueryResultRow } from "pg";
 import { afterAll, describe, expect, it } from "vitest";
 import { createApiRuntimeConfig } from "../src/config.js";
 import { type RunningApi, startApi } from "../src/server.js";
+import { provisionInstalledModules } from "./support/installed-modules.js";
 import {
   adminDatabaseUrl,
   assertRestrictedRuntime,
@@ -232,6 +233,7 @@ async function startPlatform(url: string, modulesDirectory: string): Promise<Run
   const config = createApiRuntimeConfig(
     {
       databaseUrl: url,
+      moduleDatabaseSecret: restrictedDatabaseFor(url).moduleDatabaseSecret,
       host: "127.0.0.1",
       identity: {
         baseUrl: identityBaseUrl,
@@ -244,6 +246,7 @@ async function startPlatform(url: string, modulesDirectory: string): Promise<Run
     },
     { environment: "development" },
   );
+  await provisionInstalledModules(url, modulesDirectory);
   return startApi(config, {
     modulesDirectoryOverride: modulesDirectory,
     rateLimitOverride: { max: 1000, window: 1 },
@@ -1892,15 +1895,16 @@ describe.sequential("the module inventory at startup (ADR 0086 §3)", () => {
     const url = await createMigratedDatabase("inventory-startup");
     const modulesDirectory = await createDisplayModuleDirectory({ second: true });
     const owner = ownerUrlFor(url);
+    // In Core's namespace, because provisioning refuses to take over a name it doesn't know.
     await query(
       owner,
-      `CREATE FUNCTION test_refuse_audit() RETURNS trigger LANGUAGE plpgsql AS $$
+      `CREATE FUNCTION ekklesia_core_test_refuse_audit() RETURNS trigger LANGUAGE plpgsql AS $$
          BEGIN RAISE EXCEPTION 'audit store unavailable'; END; $$`,
     );
     await query(
       owner,
       `CREATE TRIGGER test_refuse_audit BEFORE INSERT ON ekklesia_core_security_audit
-         FOR EACH ROW EXECUTE FUNCTION test_refuse_audit()`,
+         FOR EACH ROW EXECUTE FUNCTION ekklesia_core_test_refuse_audit()`,
     );
     const refused = await startPlatform(url, modulesDirectory);
     try {
@@ -1909,7 +1913,7 @@ describe.sequential("the module inventory at startup (ADR 0086 §3)", () => {
     } finally {
       await refused.shutdown();
       await query(owner, "DROP TRIGGER test_refuse_audit ON ekklesia_core_security_audit");
-      await query(owner, "DROP FUNCTION test_refuse_audit()");
+      await query(owner, "DROP FUNCTION ekklesia_core_test_refuse_audit()");
     }
 
     // The next start records each module once, as the system; a third records nothing new.

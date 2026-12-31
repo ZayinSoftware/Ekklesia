@@ -35,6 +35,7 @@ import {
   dropRestrictedDatabase,
   migrationPrivileges,
   modulePrefixesOf,
+  moduleUrlFor,
   provisionDatabaseRoles,
   type RestrictedDatabase,
 } from "./support/restricted-database.js";
@@ -113,7 +114,9 @@ async function migrate(database: RestrictedDatabase, modulesDirectory?: string) 
 }
 
 async function provisioned(label: string, modulesDirectory?: string): Promise<RestrictedDatabase> {
-  const database = await createRestrictedDatabase(trackName(label));
+  const prefixes =
+    modulesDirectory === undefined ? [] : modulePrefixesOf(await aggregateFor(modulesDirectory));
+  const database = await createRestrictedDatabase(trackName(label), prefixes);
   await migrate(database, modulesDirectory);
   return database;
 }
@@ -126,24 +129,25 @@ function trackName(label: string): string {
 
 interface Checks {
   readonly roles: DatabaseRoleCheck;
+  readonly modules: DatabaseRoleCheck;
   readonly privileges: DatabaseRoleCheck;
   readonly ownerRights: DatabaseRoleCheck;
 }
 
-/** Doctor's three database checks, read through `url` exactly as `pnpm doctor` reads them. */
+/** Doctor's database checks, read through `url` exactly as `pnpm doctor` reads them. */
 async function doctor(
   url: string,
   modulePrefixes: readonly string[] = [],
   migrationCredentialInEnvironment = false,
 ): Promise<Checks> {
-  const [roles, privileges, ownerRights] = databaseRoleChecks(
+  const [roles, modules, privileges, ownerRights] = databaseRoleChecks(
     await readDatabaseRoleDiagnosis(url, {
       connectionTimeoutMs: 10_000,
       operationTimeoutMs: 30_000,
     }),
     { migrationCredentialInEnvironment, modulePrefixes },
-  ) as [DatabaseRoleCheck, DatabaseRoleCheck, DatabaseRoleCheck];
-  return { ownerRights, privileges, roles };
+  ) as [DatabaseRoleCheck, DatabaseRoleCheck, DatabaseRoleCheck, DatabaseRoleCheck];
+  return { modules, ownerRights, privileges, roles };
 }
 
 /** Every grant, owner, and role attribute that matters, as one comparable text, read as superuser. */
@@ -282,6 +286,7 @@ describe("provisioning (ADR 0084 §1, §7)", () => {
     });
     const sql = createDatabaseProvisioningSql({
       databaseName: label,
+      moduleDatabaseSecret: "0123456789abcdef".repeat(4),
       modulePrefixes: [],
       ownerPassword: "owner-password-0123456789",
       runtimePassword: "runtime-password-012345",
@@ -366,7 +371,7 @@ describe("the privilege manifest", () => {
   });
 });
 
-describe("the runtime role (ADR 0084 §1, §5.5)", () => {
+describe("the runtime role (ADR 0084 §1, §5.5), and a module's login (ADR 0153 §1)", () => {
   let database: RestrictedDatabase;
   let modules: string;
 
@@ -383,7 +388,7 @@ describe("the runtime role (ADR 0084 §1, §5.5)", () => {
     database = await provisioned("runtime", modules);
   });
 
-  it("does its supported work: sign-in capture, appends, reads, module rows, history", async () => {
+  it("does its supported work: sign-in capture, appends, reads, history; a module's rows are its login's work", async () => {
     await withClient(database.runtimeUrl, async (client) => {
       await client.query("BEGIN");
       try {
@@ -408,12 +413,9 @@ describe("the runtime role (ADR 0084 §1, §5.5)", () => {
           )
         ).rows.map((row) => row.action);
         expect(actions).toEqual(["account.created", "auth.signin", "platform.probe"]);
-        await client.query("INSERT INTO video_clips (title) VALUES ('a'), ('b')");
-        await client.query("UPDATE video_clips SET title = 'c' WHERE title = 'a'");
-        await client.query("DELETE FROM video_clips WHERE title = 'b'");
         expect(
           (await client.query("SELECT count(*)::int AS n FROM ekklesia_core_migrations")).rows,
-        ).toEqual([{ n: 31 }]); // Core's 30 (0025 is S4a's church name and branding, 0026 Dashboard mail's applied-result index, 0027 reset links stored as hashes, 0028 platform encryption's keys, 0029 rooms and device names) and the module's one
+        ).toEqual([{ n: 34 }]); // Core's 33 (0025 is S4a's church name and branding, 0026 Dashboard mail's applied-result index, 0027 reset links stored as hashes, 0028 platform encryption's keys, 0029 the church's time zone, 0030 Core's part of a module's transaction, 0032 sessions' client reduced, 0032 rooms and device names) and the module's one
         expect(
           (await client.query("SELECT count(*)::int AS n FROM ekklesia_core_installation")).rows,
         ).toEqual([{ n: 1 }]);
@@ -421,6 +423,15 @@ describe("the runtime role (ADR 0084 §1, §5.5)", () => {
         await client.query("ROLLBACK");
       }
     });
+    await withClient(moduleUrlFor(database.runtimeUrl, "video"), async (client) => {
+      await client.query("INSERT INTO video_clips (title) VALUES ('a'), ('b')");
+      await client.query("UPDATE video_clips SET title = 'c' WHERE title = 'a'");
+      await client.query("DELETE FROM video_clips WHERE title = 'b'");
+      expect((await client.query("SELECT id, title FROM video_clips")).rows).toEqual([
+        { id: 1, title: "c" },
+      ]);
+    });
+    expect(await sqlState(database.runtimeUrl, "SELECT * FROM video_clips")).toBe("42501");
   });
 
   const refused: readonly (readonly [string, (owner: string) => string])[] = [
@@ -513,7 +524,7 @@ describe("the runtime role (ADR 0084 §1, §5.5)", () => {
       "take ownership of a table",
       (owner) => `ALTER TABLE ekklesia_core_user OWNER TO ${sqlIdentifier(owner)}`,
     ],
-    ["change another module's table", () => "ALTER TABLE video_clips ADD COLUMN spy text"],
+    ["change a module's table", () => "ALTER TABLE video_clips ADD COLUMN spy text"],
     [
       "set default privileges for the owner",
       (owner) =>
@@ -537,7 +548,9 @@ describe("the runtime role (ADR 0084 §1, §5.5)", () => {
 
   for (const [what, statement] of refused) {
     it(`cannot ${what}`, async () => {
-      expect(await sqlState(database.runtimeUrl, statement(database.roles.owner))).toBe("42501");
+      for (const url of [database.runtimeUrl, moduleUrlFor(database.runtimeUrl, "video")]) {
+        expect(await sqlState(url, statement(database.roles.owner))).toBe("42501");
+      }
     });
   }
 
@@ -829,6 +842,7 @@ CREATE TRIGGER video_on_core AFTER INSERT ON public.ekklesia_core_user FOR EACH 
       await client.query("BEGIN");
       await client.query(
         createPrivilegeReconciliationSql({
+          databaseName: database.name,
           modulePrefixes: ["video_"],
           runtimeRole: database.roles.runtime,
           sealerRole: database.roles.sealer,
@@ -866,18 +880,27 @@ CREATE TRIGGER video_on_core AFTER INSERT ON public.ekklesia_core_user FOR EACH 
   });
 
   it("withholds every grant from objects that run with the owner's privileges", async () => {
-    expect(await sqlState(database.runtimeUrl, "SELECT video_disable_audit()")).toBe("42501");
-    expect(await sqlState(database.runtimeUrl, "SELECT * FROM video_sealer_view")).toBe("42501");
-    expect(await sqlState(database.runtimeUrl, "SELECT * FROM video_snapshot")).toBe("42501");
-    expect(await sqlState(database.runtimeUrl, "SELECT * FROM video_invoker_view")).toBeUndefined();
-    expect(await sqlState(database.runtimeUrl, "SELECT * FROM video_clips")).toBeUndefined();
+    const video = moduleUrlFor(database.runtimeUrl, "video");
+    for (const statement of [
+      "SELECT video_disable_audit()",
+      "SELECT * FROM video_sealer_view",
+      "SELECT * FROM video_snapshot",
+    ]) {
+      expect(await sqlState(video, statement), statement).toBe("42501");
+      expect(await sqlState(database.runtimeUrl, statement), statement).toBe("42501");
+    }
+    for (const statement of ["SELECT * FROM video_invoker_view", "SELECT * FROM video_clips"]) {
+      expect(await sqlState(video, statement), statement).toBeUndefined();
+      expect(await sqlState(database.runtimeUrl, statement), statement).toBe("42501");
+    }
   });
 
   it("cannot stop a definer trigger, a rule, a cascade, or an expression index running as the owner, once one is there: Doctor's report is the defense", async () => {
-    await withClient(database.runtimeUrl, async (client) => {
+    const video = moduleUrlFor(database.runtimeUrl, "video");
+    await withClient(video, async (client) => {
       await client.query("BEGIN");
       try {
-        // Directly, the runtime role cannot write the migration history...
+        // Directly, the module's login cannot write the migration history...
         await client.query("SAVEPOINT direct");
         await expect(
           client.query(
@@ -887,13 +910,12 @@ CREATE TRIGGER video_on_core AFTER INSERT ON public.ekklesia_core_user FOR EACH 
         await client.query("ROLLBACK TO SAVEPOINT direct");
         // ...but the module's rule does it for anyone who writes its table.
         await client.query("INSERT INTO video_ruled VALUES (1)");
-        expect(
-          (
-            await client.query(
-              "SELECT count(*)::int AS n FROM ekklesia_core_migrations WHERE identity = 'forged:0000_by_rule'",
-            )
-          ).rows,
-        ).toEqual([{ n: 1 }]);
+        // It can't read that history either, so the rule's key says that the row is there.
+        await client.query("SAVEPOINT forged");
+        await expect(client.query("INSERT INTO video_ruled VALUES (1)")).rejects.toMatchObject({
+          code: "23505",
+        });
+        await client.query("ROLLBACK TO SAVEPOINT forged");
         // A definer trigger, and an ordinary trigger reached through a cascade, run as the owner.
         await client.query("INSERT INTO video_clips VALUES (1, 'x')");
         await client.query("INSERT INTO video_parent VALUES (1)");
@@ -924,9 +946,7 @@ CREATE TRIGGER video_on_core AFTER INSERT ON public.ekklesia_core_user FOR EACH 
       }
     });
     // ANALYZE, which autovacuum also runs, evaluates the expression index as the table's owner.
-    await withClient(database.runtimeUrl, (client) =>
-      client.query("INSERT INTO video_indexed VALUES (1), (2)"),
-    );
+    await withClient(video, (client) => client.query("INSERT INTO video_indexed VALUES (1), (2)"));
     await withClient(database.adminUrl, (client) =>
       client.query("DELETE FROM video_log; ANALYZE video_indexed"),
     );

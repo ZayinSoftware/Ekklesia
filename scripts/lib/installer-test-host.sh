@@ -162,13 +162,14 @@ secrets-absent)
       value="${value#*://*:}"
       values+=("${value%%@*}")
       ;;
-    EKKLESIA_IDENTITY_SECRET | S3_ACCESS_KEY | S3_SECRET_KEY | AWS_ACCESS_KEY_ID | AWS_SECRET_ACCESS_KEY | POSTGRES_PASSWORD)
+    EKKLESIA_IDENTITY_SECRET | EKKLESIA_MODULE_DATABASE_SECRET | S3_ACCESS_KEY | S3_SECRET_KEY | AWS_ACCESS_KEY_ID | \
+      AWS_SECRET_ACCESS_KEY | POSTGRES_PASSWORD)
       values+=("$value")
       ;;
     esac
   done < <(cat "$etc"/env/*.env "$snapshot")
-  # Nine in the env files (the storage keys twice), and the superuser's, kept before its removal.
-  ((${#values[@]} == 10)) || fail "${#values[@]} generated secrets were found to look for, not 10."
+  # Ten in the env files (the storage keys twice), and the superuser's, kept before its removal.
+  ((${#values[@]} == 11)) || fail "${#values[@]} generated secrets were found to look for, not 11."
   for value in "${values[@]}"; do
     ((${#value} >= 16)) || fail "a generated secret is shorter than expected."
     if grep -rqF -- "$value" "$@"; then
@@ -283,7 +284,7 @@ EOF
 secrets-commit)
   etc="$1" state="$2"
   set_digest() {
-    (cd "$1" && for file in ekklesia audit backup migrations postgres object-storage; do
+    (cd "$1" && for file in ekklesia audit backup migrations module-database postgres object-storage; do
       printf '%s\n' "$file"
       cat -- "${file}.env"
     done) | sha256sum | awk '{ print "sha256:" $1 }'
@@ -460,7 +461,7 @@ superuser-password)
   ;;
 
 # rotated <etc directory> <instance> <env directory before> <CA before>: after ekklesia-install rotate
-# (S12-4), all nine generated credentials in the env files are new, each database URL naming the same
+# (S12-4), all ten generated credentials in the env files are new, each database URL naming the same
 # role, host and database as before; PostgreSQL accepts each role's new password over TLS and refuses
 # its old one; and object storage accepts the new keys and refuses the old. The installation CA is a
 # new one, alone in tls/ca.crt: every server certificate on disk is its own, and neither PostgreSQL nor
@@ -474,14 +475,15 @@ rotated)
   shape() { sed 's|^\(postgresql://[^:/@]*:\)[^@]*@|\1@|' <<<"$1"; }
   for entry in "ekklesia DATABASE_URL" "ekklesia EKKLESIA_IDENTITY_SECRET" "ekklesia S3_ACCESS_KEY" \
     "ekklesia S3_SECRET_KEY" "audit EKKLESIA_SEALER_DATABASE_URL" "backup EKKLESIA_BACKUP_DATABASE_URL" \
-    "migrations EKKLESIA_MIGRATION_DATABASE_URL" "object-storage AWS_ACCESS_KEY_ID" "object-storage AWS_SECRET_ACCESS_KEY"; do
+    "migrations EKKLESIA_MIGRATION_DATABASE_URL" "module-database EKKLESIA_MODULE_DATABASE_SECRET" \
+    "object-storage AWS_ACCESS_KEY_ID" "object-storage AWS_SECRET_ACCESS_KEY"; do
     read -r file key <<<"$entry"
     old="$(value "$before/${file}.env" "$key")" new="$(value "$etc/env/${file}.env" "$key")"
     [[ -n "$old" && -n "$new" && "$old" != "$new" ]] || fail "${file}.env's ${key} was not replaced."
     [[ "$key" != *_URL || "$(shape "$old")" == "$(shape "$new")" ]] ||
       fail "${file}.env's ${key} names another role, host or database than before."
   done
-  echo "ok   all nine generated credentials are new; each database URL names the role, host and database it did"
+  echo "ok   all ten generated credentials are new; each database URL names the role, host and database it did"
   work="$(mktemp -d)"
   trap 'rm -rf -- "$work"' EXIT
   for entry in "ekklesia DATABASE_URL" "audit EKKLESIA_SEALER_DATABASE_URL" "backup EKKLESIA_BACKUP_DATABASE_URL" \

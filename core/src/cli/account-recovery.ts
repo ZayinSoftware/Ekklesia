@@ -28,7 +28,7 @@ import {
  * They change every Account, so they run with the API stopped or isolated, where nobody signs in or
  * asks for a reset while they run: a recovery does exactly that. Like `accounts:deactivate`, they
  * connect as the database's **owner** role (`EKKLESIA_MIGRATION_DATABASE_URL` in split-role mode,
- * `DATABASE_URL` in single-role mode), never as the runtime role, which every module shares.
+ * `DATABASE_URL` in single-role mode), never as the runtime role, which the API runs as.
  */
 
 class AccountRecoveryCliError extends Error {

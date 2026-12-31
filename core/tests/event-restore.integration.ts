@@ -19,6 +19,8 @@ import {
   createPrivilegeReconciliationSql,
   createValidatedPostgresPool,
   databaseRoleNames,
+  moduleDatabasePassword,
+  moduleLoginRoleName,
 } from "../src/database/index.js";
 import {
   applyModuleMigrations,
@@ -61,11 +63,12 @@ const roles = databaseRoleNames(databaseName);
 const ownerPassword = `owner-${randomBytes(12).toString("hex")}`;
 const runtimePassword = `runtime-${randomBytes(12).toString("hex")}`;
 const sealerPassword = `sealer-${randomBytes(12).toString("hex")}`;
+const moduleDatabaseSecret = randomBytes(32).toString("hex");
 
 const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const coreMigrationsDirectory = path.join(repositoryRoot, "core", "drizzle");
 const templateModule = path.join(repositoryRoot, "templates", "module");
-const versions = { moduleSdkVersion: "0.2.12", platformVersion: "0.2.12" } as const;
+const versions = { moduleSdkVersion: "0.2.15", platformVersion: "0.2.15" } as const;
 
 const containers: string[] = [];
 const volumes: string[] = [];
@@ -198,6 +201,12 @@ async function query<Row>(url: string, text: string, values: unknown[] = []): Pr
 
 const ownerUrl = (cluster: Cluster) => cluster.url(roles.owner, ownerPassword);
 const runtimeUrl = (cluster: Cluster) => cluster.url(roles.runtime, runtimePassword);
+/** A module's own login (ADR 0153): the same password after a restore, for it is derived. */
+const moduleUrl = (cluster: Cluster, moduleId: string) =>
+  cluster.url(
+    moduleLoginRoleName(databaseName, moduleId),
+    moduleDatabasePassword(moduleDatabaseSecret, databaseName, moduleId),
+  );
 
 /** Provisions the owner and runtime roles for the database, as `pnpm database:provision` does. It is
  * idempotent: run after a restore, it also hands every restored object to the owner role. */
@@ -207,6 +216,7 @@ async function provision(cluster: Cluster): Promise<void> {
     databaseName,
     createDatabaseProvisioningSql({
       databaseName,
+      moduleDatabaseSecret,
       modulePrefixes: prefixes,
       ownerPassword,
       runtimePassword,
@@ -221,6 +231,7 @@ async function reconcilePrivileges(cluster: Cluster): Promise<void> {
   try {
     await owner.query(
       createPrivilegeReconciliationSql({
+        databaseName,
         modulePrefixes: prefixes,
         runtimeRole: roles.runtime,
         sealerRole: roles.sealer,
@@ -275,6 +286,10 @@ interface Process {
 async function startProcess(cluster: Cluster, modulesDirectory: string): Promise<Process> {
   const url = runtimeUrl(cluster);
   const { pool, close } = createValidatedPostgresPool(url);
+  const own = {
+    example: createValidatedPostgresPool(moduleUrl(cluster, "example")),
+    probe: createValidatedPostgresPool(moduleUrl(cluster, "probe")),
+  };
   const runtime = await startModuleRuntime({
     ...versions,
     accountStatus: createAccountStatusLookup(pool),
@@ -282,7 +297,9 @@ async function startProcess(cluster: Cluster, modulesDirectory: string): Promise
     services: new Map([
       [
         "example",
-        Object.freeze({ database: createModuleDatabaseExecutor(pool, { moduleId: "example" }) }),
+        Object.freeze({
+          database: createModuleDatabaseExecutor(own.example.pool, { moduleId: "example" }),
+        }),
       ],
     ]),
   });
@@ -291,9 +308,10 @@ async function startProcess(cluster: Cluster, modulesDirectory: string): Promise
     connect: () => connect(url),
     subscriptions: [...runtime.accountEventSubscriptions, failingProbe()],
     executorFor: (moduleId) =>
-      createModuleDatabaseExecutor(pool, {
+      createModuleDatabaseExecutor(own[moduleId as keyof typeof own].pool, {
         moduleId: moduleId as "example",
       }) as ModuleDatabaseExecutor,
+    moduleAccess: "logins",
     intervalMs: 3_600_000,
     maintenanceIntervalMs: 3_600_000,
     log: () => undefined,
@@ -318,7 +336,7 @@ async function startProcess(cluster: Cluster, modulesDirectory: string): Promise
     async stop() {
       await dispatcher.stop();
       await runtime.stop();
-      await close();
+      await Promise.all([own.example.close(), own.probe.close(), close()]);
     },
   };
 }
@@ -341,7 +359,7 @@ async function insertAccount(cluster: Cluster, id: string): Promise<void> {
 
 /** How many times the template handled `created` for an Account, and the probe saw it. */
 async function deliveries(cluster: Cluster, accountId: string) {
-  const url = runtimeUrl(cluster);
+  const url = ownerUrl(cluster);
   const [template] = await query<{ n: string }>(
     url,
     `SELECT count(*)::text AS n FROM example_handled_account_events AS h
@@ -450,6 +468,7 @@ describe.sequential("restores onto real clusters (ADR 0075 slice 3, plan task 11
       aggregate,
       database: createPostgresMigrationDatabase(ownerUrl(source)),
       privileges: {
+        databaseName,
         modulePrefixes: prefixes,
         ownerRole: roles.owner,
         runtimeRole: roles.runtime,

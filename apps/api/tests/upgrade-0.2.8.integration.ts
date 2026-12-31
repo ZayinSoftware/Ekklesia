@@ -9,7 +9,12 @@ import {
   createDevicePrincipal,
   parseEkklesiaUserId,
 } from "@ekklesia/contracts";
-import { checkSecurityAuditIntegrity, verifySecurityAudit } from "@ekklesia/core/audit";
+import {
+  checkSecurityAuditIntegrity,
+  clientKindOf,
+  clientNetworkOf,
+  verifySecurityAudit,
+} from "@ekklesia/core/audit";
 import {
   CORE_PERMISSION_DECLARATIONS,
   createAuthorizationDrizzleDatabase,
@@ -27,7 +32,7 @@ import {
 } from "@ekklesia/core/migrations";
 import { composeObservedPermissions, createAccountStatusLookup } from "@ekklesia/core/modules";
 import { Pool } from "pg";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createApiRuntimeConfig } from "../src/config.js";
 import { type RunningApi, startApi } from "../src/server.js";
 import {
@@ -39,6 +44,7 @@ import {
   modulePrefixesOf,
   provisionDatabaseRoles,
   type RestrictedDatabase,
+  restrictedDatabaseFor,
 } from "./support/restricted-database.js";
 import {
   compareSchemas,
@@ -111,6 +117,12 @@ const EXPECTED_CHANGES_SINCE_0_2_8: Readonly<Record<string, string>> = Object.fr
     "widened to admit the module actor (migration 0023)",
   "constraint ekklesia_core_grant_revoked_actor_type_check":
     "widened to admit the module actor (migration 0023)",
+  // Migration 0031 (ADR 0081 §1): a stored session's address and user agent are reduced to the
+  // network and browser family. No code reads either column back, 0.2.8's included. "keeps every
+  // session" below holds every other column to what 0.2.8 wrote, and "stored sign-ins" what happens to
+  // a session an earlier image makes after the migration.
+  "rows of ekklesia_core_session":
+    "address and user agent reduced to the network and browser family (migration 0031)",
 });
 
 async function reservePort(): Promise<number> {
@@ -141,6 +153,22 @@ async function migrate(restricted: RestrictedDatabase, modulesDirectory: string)
   };
 }
 
+interface StoredSession {
+  readonly ip_address: string | null;
+  readonly user_agent: string | null;
+  readonly [column: string]: unknown;
+}
+
+/** Every session row, whole. */
+async function storedSessions(databaseUrl: string): Promise<StoredSession[]> {
+  return (
+    await rows<{ session: StoredSession }>(
+      databaseUrl,
+      "select to_jsonb(s) as session from ekklesia_core_session as s order by id",
+    )
+  ).map((row) => row.session);
+}
+
 let loaded: LoadedUpgradeFixture;
 let fixture: UpgradeFixture;
 /** The runtime role: what the upgraded Core, the API included, connects as. */
@@ -154,6 +182,13 @@ let before: SchemaSnapshot;
 let after: SchemaSnapshot;
 let digestsBefore: Map<string, string>;
 let digestsAfter: Map<string, string>;
+let sessionsBefore: StoredSession[];
+let sessionsAfter: StoredSession[];
+let sessionsBeforeStart: StoredSession[];
+const earlierImageClient = {
+  address: "203.0.113.77",
+  agent: "Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0",
+} as const;
 let historyBefore: string[];
 let historyAfter: string[];
 let firstApply: Awaited<ReturnType<typeof migrate>>;
@@ -186,6 +221,7 @@ beforeAll(async () => {
   );
   before = await schemaSnapshot(adminUrl);
   digestsBefore = await tableDigests(adminUrl, before);
+  sessionsBefore = await storedSessions(adminUrl);
   historyBefore = await migrationHistory(adminUrl);
 
   // 2. Convert it to the owner and runtime roles, exactly as an operator does (deploy/README.md):
@@ -199,17 +235,46 @@ beforeAll(async () => {
   await assertRestrictedRuntime(url);
   after = await schemaSnapshot(adminUrl);
   digestsAfter = await tableDigests(adminUrl, before);
+  sessionsAfter = await storedSessions(adminUrl);
   historyAfter = await migrationHistory(adminUrl);
 
   // 4. Only now, the one documented adjustment (see `reviveFixtureSessions`, harness authority), then
   //    the current API, as the runtime role.
   await reviveFixtureSessions(adminUrl, fixture);
+  // What 0.2.8 left behind and nothing ever deleted: a session and a link nobody came back for.
+  await rows(
+    adminUrl,
+    `insert into ekklesia_core_session (id, expires_at, token, created_at, updated_at, user_id)
+     values ('expired-session', (now() at time zone 'utc') - interval '1 minute', $1, now(), now(), $2)`,
+    [randomBytes(16).toString("hex"), fixture.accounts.expired?.userId],
+  );
+  await rows(
+    adminUrl,
+    `insert into ekklesia_core_verification (id, identifier, value, expires_at, created_at, updated_at)
+     values ('expired-link', $1, $2, (now() at time zone 'utc') - interval '1 minute', now(), now())`,
+    [`reset-password:${randomBytes(12).toString("hex")}`, fixture.accounts.expired?.userId],
+  );
+  // What an earlier image stores when it still runs, or runs again, after the migration.
+  await rows(
+    adminUrl,
+    `insert into ekklesia_core_session
+       (id, expires_at, token, created_at, updated_at, user_id, ip_address, user_agent)
+     values ('earlier-image-session', (now() at time zone 'utc') + interval '7 days', $1, now(), now(), $2, $3, $4)`,
+    [
+      randomBytes(16).toString("hex"),
+      fixture.accounts.expired?.userId,
+      earlierImageClient.address,
+      earlierImageClient.agent,
+    ],
+  );
+  sessionsBeforeStart = await storedSessions(adminUrl);
   const port = await reservePort();
   origin = `http://127.0.0.1:${port}`;
   api = await startApi(
     createApiRuntimeConfig(
       {
         databaseUrl: url,
+        moduleDatabaseSecret: restrictedDatabaseFor(url).moduleDatabaseSecret,
         host: "127.0.0.1",
         identity: {
           baseUrl: origin,
@@ -298,6 +363,22 @@ describe("the upgrade itself", () => {
       expect(digestsAfter.has(table.replace(/^public\./u, "")), table).toBe(true);
       expect(count).toBeGreaterThanOrEqual(0);
     }
+  });
+
+  it("keeps every session, and reduces what each says about the client to its network and browser family (ADR 0081 §1)", () => {
+    // 0.2.8 stored the address in full, so this proves something.
+    expect(sessionsBefore.length).toBeGreaterThan(0);
+    for (const session of sessionsBefore) {
+      expect(clientNetworkOf(session.ip_address)).toBeDefined();
+      expect(session.ip_address).not.toBe(clientNetworkOf(session.ip_address));
+    }
+    expect(sessionsAfter).toEqual(
+      sessionsBefore.map((session) => ({
+        ...session,
+        ip_address: clientNetworkOf(session.ip_address),
+        user_agent: clientKindOf(session.user_agent),
+      })),
+    );
   });
 
   it("keeps rollback to 0.2.8 safe: every schema change since 0.2.8 is additive, or a listed widening", () => {
@@ -661,6 +742,64 @@ describe("people and displays keep working through the API", () => {
         [fixture.navigationGroup.id],
       ),
     ).toEqual([{ label: "Worship", module_id: "signage" }]);
+  });
+});
+
+describe("stored sign-ins, once the API runs as its own role (ADR 0081 §1)", () => {
+  it("say no more than the network and browser family, also one an earlier image stored after the migration", async () => {
+    const stored = (sessions: StoredSession[], id: string) =>
+      sessions.find((session) => session.id === id);
+    const before = stored(sessionsBeforeStart, "earlier-image-session");
+    expect(before).toMatchObject({
+      ip_address: earlierImageClient.address,
+      user_agent: earlierImageClient.agent,
+    });
+    await vi.waitFor(
+      async () => {
+        // Nothing else about it changes: nobody is signed out.
+        expect(stored(await storedSessions(url), "earlier-image-session")).toEqual({
+          ...before,
+          ip_address: "203.0.113.0/24",
+          user_agent: "Firefox on Linux",
+        });
+      },
+      { interval: 50, timeout: 10_000 },
+    );
+    // The sessions the migration had reduced say what they said.
+    const now = new Map((await storedSessions(url)).map((session) => [session.id, session]));
+    for (const session of sessionsAfter.filter(({ id }) => now.has(id))) {
+      expect(now.get(session.id)).toMatchObject({
+        ip_address: session.ip_address,
+        user_agent: session.user_agent,
+      });
+    }
+  });
+
+  it("are deleted when they have expired, links too, and those still valid are not", async () => {
+    const ids = async (table: string) =>
+      (await rows<{ id: string }>(url, `select id from ${table}`)).map((row) => row.id);
+    await vi.waitFor(
+      async () => {
+        expect(await ids("ekklesia_core_session")).not.toContain("expired-session");
+        expect(await ids("ekklesia_core_verification")).not.toContain("expired-link");
+      },
+      { interval: 50, timeout: 10_000 },
+    );
+    expect(await ids("ekklesia_core_session")).toEqual(
+      expect.arrayContaining(
+        sessionsAfter
+          .filter((session) =>
+            Object.values(fixture.sessions).some(({ token }) => token === session.token),
+          )
+          .map((session) => session.id),
+      ),
+    );
+    // The pending link is still here; the last test below uses it.
+    expect(
+      await rows(url, "select 1 from ekklesia_core_verification where identifier = $1", [
+        `reset-password:${pendingResetToken}`,
+      ]),
+    ).toHaveLength(1);
   });
 });
 
