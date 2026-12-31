@@ -1,6 +1,6 @@
 import { type ChildProcessWithoutNullStreams, execFile, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -398,6 +398,114 @@ describe("the audit worker process, as the sealer role (ADR 0084 P4)", () => {
     expect(after).toBeGreaterThan(before);
     next.child.kill("SIGTERM");
     expect(await next.exited).toBe(0);
+    await dropRestrictedDatabase(database.name);
+    tracked.delete(database.name);
+  }, 180_000);
+
+  it("behind the installer's closed door, checks that it could begin and changes nothing, in the database or on the host (ADR 0152 §6)", async () => {
+    const database = await installation("door");
+    const requests = await temporaryDirectory("requests");
+    const audit = await temporaryDirectory("dir-door");
+    const keyPath = path.join(await temporaryDirectory("key-door"), "signing-key.pem");
+    await createSecurityAuditSigningKey(keyPath);
+    const door = path.join(requests, "told", "closed");
+    await mkdir(path.dirname(door));
+    const start = () =>
+      startWorker({
+        EKKLESIA_SEALER_DATABASE_URL: database.sealerUrl,
+        EKKLESIA_AUDIT_SIGNING_KEY_FILE: keyPath,
+        EKKLESIA_AUDIT_DIR: audit,
+        EKKLESIA_MODULE_REQUESTS_DIR: requests,
+      });
+    /** Everything a seal, a claim or a checkpoint would change. */
+    const everything = async () => ({
+      files: await Promise.all(
+        (await readdir(audit))
+          .sort()
+          .map(async (name) => [name, await readFile(path.join(audit, name), "utf8")]),
+      ),
+      stored: await rows(
+        database.adminUrl,
+        `SELECT (SELECT count(*)::int FROM ekklesia_core_security_audit) AS records,
+                (SELECT count(*)::int FROM ekklesia_core_security_audit_link) AS links,
+                (SELECT count(*)::int FROM ekklesia_core_security_audit_checkpoint) AS checkpoints,
+                (SELECT row_to_json(s)::text FROM ekklesia_core_security_audit_sealer s) AS sealer,
+                (SELECT row_to_json(c)::text FROM ekklesia_core_security_audit_checkpointer c) AS checkpointer`,
+      ),
+    });
+    const inOrder = "The audit's protections and chain are in order";
+
+    // The version before: it seals and signs, and ends with a checkpoint of all it sealed.
+    const before = start();
+    await append(database.runtimeUrl, 20);
+    await until("everything is sealed", async () => (await unsealed(database.runtimeUrl)) === 0, [
+      before,
+    ]);
+    before.child.kill("SIGTERM");
+    expect(await before.exited).toBe(0);
+
+    // The trial: what starts writes records, and the new worker leaves them as they are.
+    await writeFile(door, "closed\n");
+    await append(database.runtimeUrl, 5);
+    const untouched = await everything();
+    expect(untouched.files.map(([name]) => name)).toContain("checkpoints.json");
+    const waiting = start();
+    await until("it says that it could begin", async () => waiting.output().includes(inOrder), [
+      waiting,
+    ]);
+    await new Promise((resolve) => setTimeout(resolve, 1_500));
+    expect(await heldClaims(database.runtimeUrl)).toEqual([]);
+    expect(await everything()).toEqual(untouched);
+
+    // Stopped there, as an undone update stops it: no last seal, and no last checkpoint.
+    waiting.child.kill("SIGTERM");
+    expect(await waiting.exited).toBe(0);
+    expect(await everything()).toEqual(untouched);
+
+    // Decided: the same worker goes on by itself once the door is open.
+    const decided = start();
+    await until("it waits again", async () => decided.output().includes(inOrder), [decided]);
+    await rm(door);
+    await until("it seals", async () => (await unsealed(database.runtimeUrl)) === 0, [decided]);
+    decided.child.kill("SIGTERM");
+    expect(await decided.exited).toBe(0);
+    await expectSealedOnce(database.runtimeUrl, 25);
+
+    // A chain that doesn't verify is found while undoing is still possible.
+    await append(database.runtimeUrl, 3);
+    const sealing = start();
+    await until("everything is sealed", async () => (await unsealed(database.runtimeUrl)) === 0, [
+      sealing,
+    ]);
+    // Killed, not stopped: no checkpoint covers these three yet.
+    sealing.child.kill("SIGKILL");
+    await sealing.exited;
+    await writeFile(door, "closed\n");
+    const admin = new Client({ connectionString: database.adminUrl });
+    await admin.connect();
+    try {
+      await admin.query(
+        "ALTER TABLE ekklesia_core_security_audit DISABLE TRIGGER ekklesia_core_security_audit_refuse_update",
+      );
+      await admin.query(
+        `UPDATE ekklesia_core_security_audit SET permission_id = 'calendar.events.write'
+          WHERE id = (SELECT record_id FROM ekklesia_core_security_audit_link WHERE seq = 27)`,
+      );
+      await admin.query(
+        "ALTER TABLE ekklesia_core_security_audit ENABLE ALWAYS TRIGGER ekklesia_core_security_audit_refuse_update",
+      );
+    } finally {
+      await admin.end();
+    }
+    const broken = start();
+    await until(
+      "it says that it could not begin",
+      async () => broken.output().includes("could not begin as things are (chain-problem)"),
+      [broken],
+    );
+    expect(broken.output()).not.toContain(inOrder);
+    broken.child.kill("SIGTERM");
+    expect(await broken.exited).toBe(0);
     await dropRestrictedDatabase(database.name);
     tracked.delete(database.name);
   }, 180_000);

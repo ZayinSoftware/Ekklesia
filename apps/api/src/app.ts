@@ -83,6 +83,10 @@ import { createModuleUiInventoryRoutes } from "./module-ui-inventory.js";
 import { createModuleUiRoutes } from "./module-ui-routes.js";
 import { createPermissionCatalogRoutes } from "./permission-catalog-routes.js";
 import { createPermissionReviewRoutes } from "./permission-review-routes.js";
+import {
+  createPlatformUpdateRoutes,
+  type PlatformUpdateOptions,
+} from "./platform-update-routes.js";
 import { getRequestId, requestIdMiddleware } from "./request-id.js";
 import { createRoleRoutes } from "./role-routes.js";
 import type { ScopeDirectoryAccess } from "./scope-directory-access.js";
@@ -272,6 +276,11 @@ export interface CreateApiAppOptions {
    * says. Optional as `system` is. See `./module-installer-routes.js`.
    */
   readonly moduleInstaller?: ModuleInstallerOptions;
+  /**
+   * Updating the platform itself (ADR 0152): what this server has found and prepared, and asking it to
+   * update. Optional as `system` is. See `./platform-update-routes.js`.
+   */
+  readonly platformUpdate?: PlatformUpdateOptions;
   /**
    * The built Dashboard's two files, read once by production startup (ADR 0044). Required rather
    * than optional, unlike `displayHostAssets`: every installation has a Dashboard, and a missing
@@ -904,6 +913,25 @@ export function createApiApp(options: CreateApiAppOptions): Hono {
         snapshot: options.moduleLifecycle.snapshot,
         storage: { providerConfigured: options.moduleStorage.providerConfigured },
         store: options.moduleLifecycle.store,
+        trustedOrigins: allowedOrigins,
+      }),
+    );
+  }
+
+  // Updating the platform itself (ADR 0152). See `./platform-update-routes.js`.
+  if (options.platformUpdate !== undefined) {
+    app.route(
+      "/",
+      createPlatformUpdateRoutes({
+        moduleNames: new Map(
+          options.moduleLifecycle.snapshot.discoveredModules.map(({ manifest }) => [
+            manifest.id,
+            manifest.name,
+          ]),
+        ),
+        platformOwners: options.authorization.store,
+        platformUpdate: options.platformUpdate,
+        runtime,
         trustedOrigins: allowedOrigins,
       }),
     );

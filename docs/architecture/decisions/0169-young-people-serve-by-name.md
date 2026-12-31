@@ -27,7 +27,7 @@
   | [0081](0081-encryption-keys-deletion-and-retention.md) §8 | "Guardian of" is a link that stands readable there. Here it is sealed, under a key of its own record (§2) |
   | [0155](0155-every-opening-is-recorded-and-people-can-see-it.md) §10 | Entries that name people on a roster stay for 10 years, for everybody (§10) |
   | [0080](0080-security-audit.md) §9 | The same entries are redacted for whoever reads the audit without the permission for protected ones, for everybody (§10) |
-  | [0156](0156-modules-say-what-they-know-about-people.md) §2, §3, §4, §8 | `children` gets a third value, `"serving"`, and with it a way out needs a setting (§6). Core's search may cover such records if it leaves out whoever isn't to be found (§7). The review shows it |
+  | [0156](0156-modules-say-what-they-know-about-people.md) §2, §3, §4, §8 | `children: true` stays refused now that the safeguarding design is accepted, until a decision that builds a part of it (§3). `children` gets a third value, `"serving"`, and with it a way out needs a setting (§6). Core's search may cover such records if it leaves out whoever isn't to be found (§7). The review shows it |
   | The [privacy plan](../privacy/implementation-plan.md)'s gate D | A row of its own for young people who serve (§11) |
   | The approved design of People | "Adults only" becomes adults, and young people who serve. People also keeps the teams (§8) |
   | The approved design of Roster | Teams, and who is on them, move to People. Its pages stay as they are (§8) |
@@ -35,15 +35,16 @@
 
 - [0150](0150-what-a-message-is-for-decides-how-it-may-be-sent.md) is still proposed. What this needs from its §3 and §7 is in §9, and is written into
   it before it is accepted.
-- **Leaves unchanged:** `children: true` stays refused, and so does everything else about children until the safeguarding design (pull request #202)
-  is accepted. That design isn't needed for this, and can take this in later: authorities are recorded one by one, by the office, and living together
-  proves nothing there either.
+- **Leaves unchanged:** everything else about children. The safeguarding design ([DESIGN](../../product/DESIGN.md) §20A,
+  [0119](0119-church-configured-safeguarding-rules.md)) was accepted on 2026-12-31, after this was written, and nothing of it is built. So `children:
+  true` stays refused until a decision that builds a part of that design allows it for that part. This one doesn't need it, and fits it: authorities
+  are recorded one by one, by the office, and living together proves nothing there either.
 
 ## Context
 
 In many churches somebody of thirteen runs a camera or helps at the door. Their name stands on the printed roster today, between the adults'. With
-0156 as it is, a module can't hold them at all: records about children are refused until the safeguarding design is accepted. That design is about
-much more: Accounts for children, messages, check-in, custody, incidents. It will take its time.
+0156 as it is, a module can't hold them at all: records about children are refused. The safeguarding design is about much more: Accounts for children,
+messages, check-in, custody, incidents. Building it will take its time.
 
 Without a decision a church would have two bad ways. It could enter young people as if they were adults, so that nothing protects them and nobody
 notices. Or it could keep them off the roster, so that the roster is wrong. Both are worse than a narrow rule.
@@ -364,7 +365,7 @@ Gate D of the privacy plan has conditions for "anything about children". For thi
 | Somebody who knows the law of the place has looked first (0166) | **Stays** | The church's insurer or denomination can be that. They also say whether a guardian's yes through a link is enough there. If not, the church switches it off and asks in person |
 | Every use of a `sensitive` permission is recorded and shown (tasks 41, 42) | **Stays** | Comes with 0.2.23 |
 | The independent security test, before anybody real (0160) | **Stays** | It looks at a guardian's link by name (0171 §7a), and what it finds about it is closed first |
-| The safeguarding design (#202) is accepted | **This decision instead** | For this case and nothing else |
+| The safeguarding design is accepted (DESIGN §20A, 0119) | **Holds** since 2026-12-31. What that design still has to build isn't needed here: this decision stands in for it | For this case and nothing else |
 | Showing an entry can be restricted (0155 §9) | Not needed | Nothing is recorded about somebody who shouldn't learn it (§5) |
 | The way for somebody's safety after the limit (0155 §11) | Not needed | Nobody's safety hangs on opening a roster, and the printed one is still there |
 | Two people named to oversee | Not needed | They decide about the two rows above |

@@ -14,7 +14,6 @@ import {
   tarballName,
 } from "../scripts/package-release.ts";
 import {
-  catchUpEvidence,
   type Actors,
   AUTHORIZATION_BUNDLE,
   type AuthorizationVerifier,
@@ -26,6 +25,7 @@ import {
   authorizedFiles,
   belongsProblems,
   bundleRef,
+  catchUpEvidence,
   checkFinished,
   claimOf,
   classifyRelease,
@@ -81,6 +81,7 @@ import {
   UNFINISHED_RELEASES_FILE,
   unavailableProblems,
   unfinishedReleasesFromFile,
+  updateFacts,
   verifyAuthorizationRulesets,
 } from "../scripts/release.ts";
 import {
@@ -112,6 +113,7 @@ import {
   standInBundle,
   standInVerifier,
   startBench,
+  UPDATE_FACTS,
 } from "./release-test-support.ts";
 
 /**
@@ -2037,6 +2039,7 @@ describe("seal: the release manifest (ADR 0108 §18, §19)", () => {
     expect(manifest.packages.every((entry) => entry.integrity.startsWith("sha512-"))).toBe(true);
     const [reference, digest] = PINNED_IMAGE.split("@");
     expect(manifest.images).toEqual([{ digest, file: "deploy/compose.yaml", reference }]);
+    expect(manifest.update).toEqual(UPDATE_FACTS);
     expect(manifest.main.ci).toMatchObject({ commit: repository.main, kind: "push" });
     expect(manifest.main.rules.map((rule) => rule.type)).toContain("pull_request");
     expect(
@@ -2049,6 +2052,24 @@ describe("seal: the release manifest (ADR 0108 §18, §19)", () => {
     const { manifest, state } = await prepare({ prerelease: false });
     expect(manifest.prerelease).toBe(false);
     expect(state.prerelease).toBe(false);
+  });
+
+  it("states nothing about being updated to where the release has no such file, and refuses one that is wrong", async () => {
+    const facts = async (text: string | undefined) => {
+      const file = path.join(repository.checkout, "deploy/dashboard-update.json");
+      if (text === undefined) await rm(file);
+      else await writeFile(file, text);
+      await runGit(repository.checkout, ["add", "--all"]);
+      const tree = await runGit(repository.checkout, ["write-tree"]);
+      const commit = await runGit(repository.checkout, ["commit-tree", tree.trim(), "-m", "Facts"]);
+      return updateFacts(env(), commit.trim(), "0.2.11");
+    };
+    expect(await facts(undefined)).toBeUndefined();
+    expect(await facts(JSON.stringify(UPDATE_FACTS))).toEqual(UPDATE_FACTS);
+    expect(await refusal(facts("{"))).toMatch(/dashboard-update\.json does not state/u);
+    expect(await refusal(facts(JSON.stringify({ ...UPDATE_FACTS, from: ["0.2.11"] })))).toMatch(
+      /does not state what an update to 0\.2\.11 needs/u,
+    );
   });
 
   it("refuses to seal a release without CI evidence", async () => {

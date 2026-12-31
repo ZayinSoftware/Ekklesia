@@ -75,7 +75,7 @@ describe("what the Dashboard may ask", () => {
     expect((await host.calls()).filter((call) => call.startsWith("compose stop"))).toEqual([]);
     expect(
       (await execFileAsync("ls", ["-A", host.path(`${REQUESTS}/told`)])).stdout.split("\n"),
-    ).toEqual(["modules.json", ""]);
+    ).toEqual(["modules.json", "update.json", ""]);
   });
 
   it("never follows a link among them, nor reads what a request holds", async () => {
@@ -887,6 +887,37 @@ describe("a change that fails, or is cut off", () => {
     }
   });
 
+  // ADR 0152 §8: what lies between the two lines is no state of the database that anything may stop at.
+  it("writes when it began to change the database, and how that ended before anybody is answered", async () => {
+    const MARKS = [
+      "eval \"$(declare -f module_keep_tables | sed '1s/module_keep_tables/kept_tables/')\"",
+      'module_keep_tables() { echo "KEEPS began=$(recorded_module_change began | cut -c1-2)"; kept_tables; }',
+      "eval \"$(declare -f module_open_door | sed '1s/module_open_door/opened_door/')\"",
+      'module_open_door() { echo "OPENS ended=$(recorded_module_change ended)"; opened_door; }',
+      "command_maintenance_modules",
+    ].join("\n");
+    const marks = (output: string) =>
+      output.split("\n").filter((line) => /^(?:KEEPS|OPENS)/u.test(line));
+    for (const [flags, ended, became] of [
+      [[], "decided", DONE],
+      [["does-not-start"], "went-back", failed("NOT_STARTED")],
+    ] as const) {
+      const host = await ModuleHost.create([SIGNAGE]);
+      await host.release({ ...CALENDAR, flags });
+      await host.ask("look");
+      await host.serve();
+      const request = await host.ask("install", "calendar", await host.offer("calendar"));
+      const { code, output } = await host.run(MARKS);
+      expect(code, output).toBe(0);
+      expect(await host.told(request)).toMatchObject(became);
+      expect(marks(output)).toEqual(["KEEPS began=20", `OPENS ended=${ended}`]);
+    }
+    // One that changes nothing in the database has neither.
+    const host = await ModuleHost.create([SIGNAGE]);
+    await host.ask("restart", "signage");
+    expect(marks((await host.run(MARKS)).output)).toEqual(["KEEPS began=", "OPENS ended="]);
+  });
+
   it("keeps a decided change's journal while its record can't be written, and finishes it later", async () => {
     const host = await ModuleHost.create([SIGNAGE]);
     await host.release(CALENDAR);
@@ -1266,13 +1297,16 @@ describe("what answers the Dashboard: a path unit, a timer and their service", (
   const STEP = [
     'systemd_directory="$WORK/systemd"; runner_owner_uid="$(id -u)"',
     'source_revision="$(git -c safe.directory="$checkout" -C "$checkout" rev-parse HEAD)"',
+    'composition_kind="${composition_kind-development}"',
     "act_module_requests && verify_module_requests && echo VERIFIED",
   ].join("\n");
 
   /** The guided setup's pair, on a release under the roots that setup looks in. */
   const SETUP = `ekklesia-main-${INSTALLATION.slice(0, 8)}-setup`;
-  const RELEASE =
-    'setup_installations="$etc_root" setup_states="$state_root" composition_kind=release';
+  const RELEASE = [
+    'setup_installations="$etc_root" setup_states="$state_root" composition_kind=release',
+    'printf "kind=%s\\n" "$composition_kind" >"$(composition_file)"',
+  ].join("\n");
 
   async function withSystemd(): Promise<Installation> {
     const installation = await Installation.create();
@@ -1352,7 +1386,12 @@ describe("what answers the Dashboard: a path unit, a timer and their service", (
   });
 
   it("never replace a unit someone else wrote", async () => {
-    for (const unit of [...UNITS, `${SETUP}.service`, `${SETUP}.path`]) {
+    const updates = ["prepare", "update"].flatMap((kind) =>
+      ["service", "timer"].map(
+        (suffix) => `ekklesia-main-${INSTALLATION.slice(0, 8)}-${kind}.${suffix}`,
+      ),
+    );
+    for (const unit of [...UNITS, `${SETUP}.service`, `${SETUP}.path`, ...updates]) {
       const installation = await withSystemd();
       await writeFile(path.join(installation.work, "systemd", unit), "[Unit]\n");
       const { code, output } = await installation.run(`${RELEASE}\n${STEP}`);
@@ -1383,12 +1422,19 @@ describe("what answers the Dashboard: a path unit, a timer and their service", (
     );
     expect(await installation.exists(`enabled-${SETUP}.path`)).toBe(true);
     expect(await installation.read("state/setup/told/ready")).toBe("ready\n");
+    // So does updating the platform itself (ADR 0152): its timers, and what is known of a newer version.
+    const looks = `ekklesia-main-${INSTALLATION.slice(0, 8)}-prepare`;
+    expect(await installation.exists(`enabled-${looks}.timer`)).toBe(true);
+    expect(await installation.read(`${REQUESTS}/told/update.json`)).toContain('"state":"current"');
     // One that is changed or gone is made again.
     const verify = `${RELEASE}\n${STEP.replace("act_module_requests && ", "")}`;
     for (const gone of [
       `systemd/${SETUP}.path`,
       `enabled-${SETUP}.path`,
       "state/setup/told/ready",
+      `systemd/${looks}.timer`,
+      `enabled-${looks}.timer`,
+      `${REQUESTS}/told/update.json`,
     ]) {
       await rm(path.join(work, gone));
       expect((await installation.run(verify)).output, gone).not.toContain("VERIFIED");
@@ -1401,6 +1447,7 @@ describe("what answers the Dashboard: a path unit, a timer and their service", (
     expect(await readdir(path.join(work, "systemd"))).toEqual([]);
     expect(await installation.exists(`enabled-${SETUP}.path`)).toBe(false);
     expect(await installation.exists("state/setup/told/ready")).toBe(false);
+    expect(await installation.exists(`${REQUESTS}/told/update.json`)).toBe(false);
   });
 
   it("don't offer it where root would run what others could change, or where setup never looks", async () => {

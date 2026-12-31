@@ -10,7 +10,7 @@ function section(title: string, checkIds: readonly DoctorCheckId[]): DoctorSecti
 }
 
 const sections: readonly DoctorSection[] = Object.freeze([
-  section("Platform", ["platform.build", "platform.runtime"]),
+  section("Platform", ["platform.build", "platform.runtime", "platform.update"]),
   section("Modules", [
     "modules.discovery",
     "modules.dependencies",

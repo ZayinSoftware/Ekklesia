@@ -1110,9 +1110,7 @@ describe("compromise recovery: never taken over without its new backups (S12-5b)
 
   it("checks before the publish step and before the record says taken over", async () => {
     const source = await readFile(path.join(repositoryRoot, "deploy", "ekklesia-install"), "utf8");
-    expect(source).toContain(
-      '    publish)\n      refuse_compromise_unwhole "Nothing is published"\n',
-    );
+    expect(source).toContain('  publish)\n    refuse_compromise_unwhole "Nothing is published"\n');
     expect(source).toContain(
       '  [[ -f "$(restore_record_file)" && "$(recorded_restore result)" == taking-over ]] || return 0\n  refuse_compromise_unwhole "It is not recorded as taken over"\n  write_restore_record taken-over',
     );

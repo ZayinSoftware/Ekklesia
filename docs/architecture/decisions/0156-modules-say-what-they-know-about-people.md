@@ -10,7 +10,8 @@
   only name one, the column a period counts from, which tasks are optional, and which fields are never about somebody else too (§2, §3).
 - §2, §3, §4 and §8 amended by [0169](0169-young-people-serve-by-name.md) (2026-12-30), once it is built: `children`
   can also say `"serving"`, for young people who serve. Core then refuses every way out that has no setting of its
-  own, and its search leaves out whoever isn't to be found.
+  own, and its search leaves out whoever isn't to be found. `true` stays refused after the safeguarding design is
+  accepted, until a decision that builds a part of it.
 - §2, §5 and §8 amended by [0171](0171-links-in-emails-without-an-account.md) (2026-12-30), once it is built: a module
   can declare that something ordinary is reached by a link in an email, without a permission of the reader's. Core has
   one use of its own that takes in `sensitive` answers, a guardian's, and no manifest can declare one.
