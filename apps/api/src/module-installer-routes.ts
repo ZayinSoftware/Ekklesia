@@ -292,8 +292,9 @@ export function createModuleInstallerRoutes(options: CreateModuleInstallerRoutes
     manifest: DiscoveredModule["manifest"],
     named: (id: string) => NamedModuleView,
   ): ModuleUpdateView => {
+    // A service that is called something else, or used for something else, is new too.
     const key = (access: ModuleAccess) =>
-      access.kind === "module" ? `module ${access.module}` : access.kind;
+      JSON.stringify(access.kind === "module" ? [access.kind, access.module] : access);
     const now = new Set(moduleAccess(manifest).map(key));
     return {
       ...viewOfPackage(finding),

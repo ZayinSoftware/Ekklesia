@@ -124,6 +124,7 @@ async function staged(
     migrations: [
       "EKKLESIA_MIGRATION_DATABASE_URL=postgres://ekklesia_owner:Owner-1@postgres:5432/ekklesia?sslmode=verify-full",
     ],
+    "module-database": [`EKKLESIA_MODULE_DATABASE_SECRET=${"3c".repeat(32)}`],
     // Removed once the cluster was initialized: never in a backup.
     postgres: ["POSTGRES_USER=postgres", "POSTGRES_DB=postgres"],
     "object-storage": [
@@ -201,11 +202,20 @@ const GENERATED: readonly (readonly [string, string])[] = [
   ["audit", "EKKLESIA_SEALER_DATABASE_URL"],
   ["backup", "EKKLESIA_BACKUP_DATABASE_URL"],
   ["migrations", "EKKLESIA_MIGRATION_DATABASE_URL"],
+  ["module-database", "EKKLESIA_MODULE_DATABASE_SECRET"],
   ["object-storage", "AWS_ACCESS_KEY_ID"],
   ["object-storage", "AWS_SECRET_ACCESS_KEY"],
 ];
 
-const ENV_NAMES = ["ekklesia", "audit", "backup", "migrations", "postgres", "object-storage"];
+const ENV_NAMES = [
+  "ekklesia",
+  "audit",
+  "backup",
+  "migrations",
+  "module-database",
+  "postgres",
+  "object-storage",
+];
 
 function parsed(text: string): Record<string, string> {
   return Object.fromEntries(

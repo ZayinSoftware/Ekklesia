@@ -110,6 +110,7 @@ async function provision(
     admin(database),
     createDatabaseProvisioningSql({
       databaseName: database,
+      moduleDatabaseSecret: "0123456789abcdef".repeat(4),
       modulePrefixes: options.prefixes ?? modulePrefixes,
       ownerPassword: passwordOf("owner", database),
       runtimePassword: passwordOf("runtime", database),
@@ -139,6 +140,7 @@ async function migrate(): Promise<void> {
       database: createPostgresMigrationDatabase(url(roles.owner, passwordOf("owner"))),
       operatorRun: { correlationId: `cli-backup-role-${instance}` },
       privileges: {
+        databaseName,
         modulePrefixes,
         ownerRole: roles.owner,
         runtimeRole: roles.runtime,
@@ -152,7 +154,7 @@ async function migrate(): Promise<void> {
 
 const doctor = async (database = databaseName, prefixes = modulePrefixes) => {
   const names = databaseRoleNames(database);
-  const [rolesCheck, privileges] = databaseRoleChecks(
+  const [rolesCheck, , privileges] = databaseRoleChecks(
     await readDatabaseRoleDiagnosis(
       url(names.runtime, passwordOf("runtime", database), database),
       {},
@@ -208,7 +210,7 @@ beforeAll(async () => {
       await new Promise((resolve) => setTimeout(resolve, 500));
     }
   }
-  await provision({ prefixes: [] });
+  await provision();
   await migrate();
   // A module's objects beside Core's: a table, a sequence it owns, a SECURITY INVOKER routine, and
   // a SECURITY DEFINER one, created by the owner as a module migration would, then reconciled.

@@ -38,6 +38,7 @@ import {
   isUnderRegistry,
   tagsSettled,
 } from "./publish-package-train.ts";
+import { parseReleasedModules } from "./lib/released-modules.mjs";
 import {
   anonymousBytes,
   api,
@@ -68,6 +69,7 @@ import {
   firstPartyModulesFromFile,
   type ModuleRangeContracts,
   moduleReleaseRecordsFromFile,
+  RELEASED_MODULES_FILE,
 } from "./release-module-ranges.ts";
 import { pinnedModuleVerifier } from "./release-module-verifier.ts";
 import {
@@ -5042,6 +5044,7 @@ async function main(argv: readonly string[]): Promise<void> {
           ? { problems: [], records: [], unreleased: [] }
           : moduleReleaseRecordsFromFile(recordText);
       if (records.problems.length > 0) throw new ReleaseRefusal(records.problems);
+      const testedText = await readListedFile(environment, RELEASED_MODULES_FILE);
       const version = (process.env.RELEASE_VERSION ?? "").trim();
       // The pinned verifier and Sigstore's trust state, in a private directory of this run's own,
       // fetched only if a module has a GitHub release to verify.
@@ -5050,6 +5053,7 @@ async function main(argv: readonly string[]): Promise<void> {
       );
       const verdict = await firstPartyModuleRangeVerdict(environment, version, modules, contracts, {
         records: records.records,
+        tested: testedText === "" ? [] : parseReleasedModules(testedText),
         unreleased: records.unreleased,
         verify: pinnedModuleVerifier({ directory: verification }),
       }).finally(() => rm(verification, { force: true, recursive: true }));

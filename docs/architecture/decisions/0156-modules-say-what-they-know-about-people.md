@@ -2,7 +2,12 @@
 
 - Status: Accepted on the maintainer's approval of the pull request that adds it. Not built. The maintainer asked for it first on
   2026-12-28 (21:40 UTC), before any release gives modules calls for protected information.
+- §1 amended by [0162](0162-governance-protects-the-church.md) (2026-12-30), once it is built: a kind may say that its entries are kept like
+  those about `sensitive` information, although its class would keep them for less. Contact details of adults do. Core refuses less than the
+  class has.
 - Date: 2026-12-28.
+- Amended by [0157](0157-a-person-asks-once-and-every-module-answers.md) §3 (2026-12-31), once it is built: a fourth kind of subject for an Account, columns that
+  only name one, the column a period counts from, which tasks are optional, and which fields are never about somebody else too (§2, §3).
 - Carries out [0154](0154-privacy-is-a-property-of-the-platform.md) §3 and §14, and what
   [0155](0155-every-opening-is-recorded-and-people-can-see-it.md) §1, §3, §6 and §11 leave to a module's declaration.
 - **Amends,** each once the part it belongs to is built:

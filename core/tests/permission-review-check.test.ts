@@ -177,7 +177,7 @@ describe("permissions.review", () => {
   });
 
   it("prints nothing of a record whose ids aren't the contract's: no line, command, or link", () => {
-    // The records are written by the runtime role, which modules share: an id is never trusted.
+    // The records are written by the runtime role, which the API runs as: an id is never trusted.
     const planted = [
       item("x.y; rm -rf ~ #", "returned", ["reactivate"]),
       item("example.ok\u001b[31m", "returned", ["reactivate"]),

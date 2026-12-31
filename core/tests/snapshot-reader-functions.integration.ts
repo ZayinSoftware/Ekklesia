@@ -1,4 +1,5 @@
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
+import { databaseRoleNames } from "../src/database/index.js";
 import {
   advanceWindow,
   beginWindow,
@@ -52,7 +53,7 @@ beforeEach(async () => {
   await install.owner.query(`
     CREATE TABLE reader_effect (stream text NOT NULL, version bigint NOT NULL, generation bigint NOT NULL,
       UNIQUE (stream, version));
-    GRANT SELECT, INSERT ON reader_effect TO "${install.runtimeRole}";`);
+    GRANT SELECT, INSERT ON reader_effect TO "${databaseRoleNames(install.name).runtime}";`);
   consumerId = (
     await rows<{ id: number }>(
       install.runtime,

@@ -20,14 +20,15 @@ export interface RelationshipGrantFixtureClient extends RelationshipGrantSession
 /**
  * Through Core's writer, as the module path writes one, in a transaction of its own: refused unless
  * the permission's approved declaration allows it, so a test approves it first (accepting the
- * expansion that declares it). Returns the grant, or throws the writer's refusal.
+ * expansion that declares it). `client` is the owner role's: only it may name the module itself (ADR
+ * 0153 §4). Returns the grant, or throws the writer's refusal.
  */
 export async function writeRelationshipGrant(
   client: RelationshipGrantFixtureClient,
   moduleId: string,
   input: RelationshipGrantWrite,
 ): Promise<{ readonly created: boolean; readonly grantId: GrantId }> {
-  const writer = createRelationshipGrantWriter();
+  const writer = createRelationshipGrantWriter({ access: "shared" });
   await client.query("BEGIN ISOLATION LEVEL READ COMMITTED");
   try {
     const result = await writer.grant(client, moduleId as ModuleId, input);

@@ -56,6 +56,7 @@ No real values are shown here — configure per environment and never commit the
 | Variable | Requirement |
 | --- | --- |
 | `DATABASE_URL` | An absolute `postgres://` or `postgresql://` URL to an already-migrated database. It must **not** carry a TLS parameter (`sslmode`, `ssl`, `sslrootcert`, …) — see [Database transport (TLS)](#database-transport-tls). |
+| `EKKLESIA_MODULE_DATABASE_SECRET` | Exactly 64 lowercase hexadecimal digits (`openssl rand -hex 32`), required when `DATABASE_URL` is the runtime role's. Each installed module's own database password is derived from it, here and by `pnpm database:provision` ([ADR 0153](../architecture/decisions/0153-a-database-user-for-each-module.md) §2). Unused in single-role mode. See [Database roles](database-roles.md). |
 | `EKKLESIA_DATABASE_TLS_MODE` | Optional. Exactly `"verify-full"` or `"disable"`. Defaults to `verify-full` in production and `disable` in development/test. Production refuses `disable`. |
 | `EKKLESIA_DATABASE_CA` | Optional. PEM text of a private certificate authority to trust in addition to the system store, for a database using an internal CA. |
 | `EKKLESIA_API_HOST` | Optional. Listen address. Defaults to loopback (`127.0.0.1`). An explicit non-loopback address is permitted for future deployment. |
@@ -658,9 +659,9 @@ account.
 1. Discover every installed module's manifest exactly once and compose the one immutable platform
    permission registry (Core's own declarations plus every module's) — `prepareStartupModuleInventory`,
    `apps/api/src/platform-permissions.ts`.
-2. Construct the one shared PostgreSQL pool.
-3. Construct the module database facade and the frozen `ModuleRuntimeServices` object from that same
-   pool (see [Module database access](#module-database-access)).
+2. Construct Core's one PostgreSQL pool.
+3. Construct each module's database executor, over a pool of the module's own, and its frozen
+   `ModuleRuntimeServices` object (see [Module database access](#module-database-access)).
 4. Construct the Core identity runtime, authorization store, and evaluator.
 5. Construct the host object-storage provider from validated configuration, if this installation has
    one — building the client opens no connection, so a storage outage can never stop the platform
@@ -850,8 +851,12 @@ Each `POST` needs a trusted `Origin`, answers `202` with the request's `id`, and
 | `503 MODULE_REQUEST_FAILED` | The request could not be recorded in the audit, or left for the server. |
 
 **What `installed` and `found` say beside the module itself:**
+- `access`, of one that can be installed: what it can do, as fixed kinds the Dashboard has words for. A
+  `service` is one outside the installation, with the `name` and the `purpose` the module states in
+  `externalConnections`. Nothing checks or enforces that statement.
 - `update`: the newer version, the approval it takes (`digest`, `sha256`, `repository`, `migrations`), and
-  what the new version can do, each with `isNew`. `null` when there is none.
+  what the new version can do (`access`), each with `isNew`. A service with another name or purpose than
+  before is new. `null` when there is no newer version.
 - `accessGiven` and `accessWaits`, of an installed module: somebody besides an owner can use it now; and
   some of its access waits in Permission review.
 - `accessReturns` and `accessWaits`, of one that isn't installed: whether whoever could use it before it
@@ -2172,28 +2177,26 @@ and Companion integration remain future work.
 ## Module database access
 
 `context.services.database` gives a module's `start`/`stop` lifecycle hooks and every authorized
-HTTP handler a typed Drizzle query surface over its own tables — never during `register`, which
+HTTP handler the Module Database ABI v1 (ADR 0050) for its own tables — never during `register`, which
 stays declarative and database-free. See
 [Module development](../module-development/README.md#module-database-abi-v1) for the
 module-authoring contract; this section covers only how `apps/api` composes and wires it.
 
-- **`ModuleDatabase`.** A restricted, typed view over `NodePgDatabase`
-  (`core/src/modules/database.ts`, Core's own type: no published package references Drizzle, per
-  ADR 0053), exposing exactly `select`, `selectDistinct`,
-  `selectDistinctOn`, `insert`, `update`, `delete`, `execute`, and `transaction`, each preserving
-  Drizzle's own table-aware argument and result inference. It exposes no `$client`, no internal
-  session/dialect state, no schema-bound relational `query` builder, and no connection string,
-  pool, or raw `pg` client — not merely hidden by the TypeScript type, but physically absent from
-  the constructed object at runtime (`core/src/modules/database.ts`'s `createModuleDatabaseView`
-  builds a frozen object with each operation explicitly bound, rather than handing out Drizzle's
-  own instance).
-- **One pool, one facade, one services object.** `apps/api/src/database.ts`'s `createApiDatabase`
-  wraps the one shared PostgreSQL pool in three independent typed Drizzle views — identity,
-  authorization, and now `module` (a `ModuleDatabase`). `startApi` builds one frozen
-  `ModuleRuntimeServices` object (currently just `{ database }`) from that pool and passes the
-  *same* object to every module's `start` and `stop` hook and to every module HTTP handler for the
-  lifetime of one running API — never a fresh object per hook or per request, and never a second
-  pool or facade.
+- **One executor and one services object for each module.** `composeModuleServices`
+  (`apps/api/src/module-services.ts`) builds, for every eligible module that declares
+  `database: { abi: 1 }`, one frozen object with its executor and its relationship-grant service, both
+  bound to that module's id. Its `start` and `stop` hooks and every one of its handlers receive that same
+  object for the lifetime of one running API. A module that declares no database gets an empty one, and a
+  module with tables that declares none is refused at discovery (ADR 0153 §7).
+- **Each module signs in as itself** ([ADR
+  0153](../architecture/decisions/0153-a-database-user-for-each-module.md) §3). Its executor is over a pool
+  of its own, of at most five connections, opened as the module first needs them and closed when idle.
+  PostgreSQL refuses anything but that module's tables and Core's functions for modules. Before any
+  module's code runs, the API signs in once as each eligible module. If the database refuses one, the API
+  stops and names it; it never falls back to its own role. In
+  single-role mode, where one role does everything, modules' executors use Core's pool.
+- **No driver is reachable.** An executor offers `query` and `transaction`, and no `pg` client, pool,
+  connection string, or ORM.
 - **No database access without authorization.** A handler's context — and therefore
   `services.database` — is unreachable until `requirePermission` (and, for a state-changing
   method, `requireTrustedOrigin`) has already succeeded; a denied request, a rejected-Origin
@@ -2203,17 +2206,16 @@ module-authoring contract; this section covers only how `apps/api` composes and 
   `MODULE_HANDLER_FAILED` boundary described above — there is no separate, database-specific public
   error contract. A module that deliberately catches its own database failure may still return any
   valid `Response` of its own choosing.
-- **Migrations stay explicit.** Constructing the facade performs no query and no migration.
+- **Migrations stay explicit.** Constructing an executor performs no query and no migration.
   Module schema and migration changes still follow the existing generation, validation, policy, and
   deployment flow (see [Module development](../module-development/README.md#drizzle-migrations)); nothing
   in module discovery, registration, start, or an HTTP request infers a schema or creates a table
-  automatically. See [ADR 0016](../architecture/decisions/0016-module-database-access.md) for the
-  complete design and its rejected alternatives.
+  automatically.
 
 ## Database connection limits
 
-`apps/api/src/server.ts` configures the one shared PostgreSQL pool (`createApiDatabase`,
-`apps/api/src/database.ts`, built on `createValidatedPostgresPool` from
+`apps/api/src/server.ts` configures Core's PostgreSQL pool and modules' (`createApiDatabase`,
+`apps/api/src/database.ts`, each built on `createValidatedPostgresPool` from
 `core/src/database/pool.ts`) with both a connection timeout and an operation timeout (10 seconds
 each), the same bounded, validated pattern `core/src/migrations/postgres-database.ts` already
 uses. `connectionTimeoutMillis` alone only bounds *establishing* a connection; it does nothing once
@@ -2221,10 +2223,9 @@ a query is already running on one. The operation timeout additionally sets `pg`'
 and `statement_timeout`, so a hung or unexpectedly slow query is aborted rather than holding a pool
 connection (and its caller) indefinitely. An invalid timeout (non-integer, zero, negative, or
 larger than PostgreSQL's own maximum) is rejected as configuration error before any pool is
-constructed, sanitized the same way an invalid connection string already is. The identity,
-authorization, and module domains all read from this one pool through independent typed Drizzle
-views — see [Authorization](authorization.md#shared-database-composition) for why there is exactly
-one pool, not two.
+constructed, sanitized the same way an invalid connection string already is. The identity and
+authorization domains read from Core's one pool, and each module from its own — see
+[Authorization](authorization.md#shared-database-composition).
 
 ## Database transport (TLS)
 
@@ -2311,7 +2312,7 @@ Readiness is `200` only when **both** of the following hold:
   while liveness still reports `200`. It is checked again after the database ping, in case shutdown
   began meanwhile.
 - **The database answered a trivial query within 2 seconds** (`READINESS_DATABASE_TIMEOUT_MS`).
-  The ping runs on the one shared pool as a single message,
+  The ping runs on Core's pool as a single message,
   `BEGIN READ ONLY; SET LOCAL statement_timeout = 2000; SELECT 1; COMMIT`. The transaction-local
   timeout means PostgreSQL cancels a stalled statement itself rather than leaving it running. On
   any failure the pool discards that connection instead of reusing it. The pool's own 10-second
@@ -2337,9 +2338,8 @@ exact same operation, and that operation runs exactly once no matter how many ti
 is called. In order: it refuses new realtime subscribers and closes every existing stream; then
 stops the HTTP listener from accepting new connections and lets finite in-flight requests finish,
 keeping no connection for a next one, so a proxy with an open page behind it can't hold the drain;
-then stops the module runtime in reverse dependency order; then closes storage and the one shared
-PostgreSQL pool (identity, authorization, and the module database facade all read from it — see
-[Authorization](authorization.md#shared-database-composition)). Unlike a startup-failure cleanup
+then stops the module runtime in reverse dependency order; then closes storage and the PostgreSQL pools,
+Core's and modules' (see [Authorization](authorization.md#shared-database-composition)). Unlike a startup-failure cleanup
 path (below), a module-stop failure here is not swallowed — it is a genuine result a caller should
 observe — but pool cleanup always still runs first, so a stop failure never leaves the pool open,
 and no module code can run against it afterward.
@@ -2358,10 +2358,9 @@ wiring is extracted into `installShutdownSignalHandlers(running, exit)` — the 
 composition uses, but independently testable with a fake `running`/`exit` so a test can trigger "a
 signal arrived" without sending a real process signal or invoking the real `process.exit`.
 
-A startup failure after the database pool was already created always closes that pool before the
+A startup failure after the database pools were already created always closes them before the
 failure propagates: module-services/identity/authorization construction failing (no module runtime
-was started yet — the frozen `ModuleRuntimeServices` object is built in the same step, from the
-same pool); the server failing to bind its listen address; or an app-construction failure, both of
+was started yet — the frozen `ModuleRuntimeServices` object is built in the same step); the server failing to bind its listen address; or an app-construction failure, both of
 which also stop the module runtime first, since it may have already started successfully. A module
 load/register/start failure uses Core's own rollback — the module whose `start` hook failed is
 stopped first, through its own `stop` hook, then already-started modules in reverse order, each

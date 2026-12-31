@@ -291,6 +291,10 @@ cp .env.example .env
 pnpm infrastructure:up
 ```
 
+With separate database roles, `infrastructure:up` also makes a database login for each module in
+`modules/`. Run `pnpm database:provision` after you add or remove one, before `pnpm migrations:apply`
+([Database roles](database-roles.md)).
+
 Stop services or follow their logs with:
 
 ```bash

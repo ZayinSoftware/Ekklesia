@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { Client, Pool } from "pg";
 import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
-import { createPrivilegeReconciliationSql } from "../src/database/index.js";
+import { sqlIdentifier } from "../src/database/index.js";
 import {
   advanceWindow,
   appendSeesRestore,
@@ -48,17 +48,14 @@ import {
 const trackedDatabases = new Set<string>();
 
 /**
- * The runtime role's URL (ADR 0084): the reader runs as the API's sealer does. The fixture tables
- * are the owner's, created as a module migration would create them and granted by the same
- * reconciliation, under the prefix `fixture_`.
+ * The runtime role's URL (ADR 0084): the reader runs as the API does. The fixture tables stand for
+ * Core's: the owner's, with the runtime role's rights.
  */
 function databaseUrl(name: string, applicationName: string): string {
   const parsed = new URL(restrictedDatabaseFor(name).runtimeUrl);
   parsed.searchParams.set("application_name", applicationName);
   return parsed.toString();
 }
-
-const fixturePrefixes = ["fixture_"];
 
 const fixtureSchema = `
   CREATE TABLE fixture_head (stream text COLLATE "C" PRIMARY KEY, last_version bigint NOT NULL);
@@ -151,19 +148,18 @@ let scenario: Scenario;
 beforeEach(async () => {
   const name = `ekk_snap_${process.pid}_${randomBytes(5).toString("hex")}`;
   trackedDatabases.add(name);
-  const restricted = await createRestrictedDatabase(name, fixturePrefixes);
+  const restricted = await createRestrictedDatabase(name);
   const owner = new Client({ connectionString: restricted.ownerUrl });
   owner.on("error", () => undefined);
   await owner.connect();
   try {
     await owner.query("BEGIN");
     await owner.query(fixtureSchema);
+    const runtime = sqlIdentifier(restricted.roles.runtime);
     await owner.query(
-      createPrivilegeReconciliationSql({
-        modulePrefixes: fixturePrefixes,
-        runtimeRole: restricted.roles.runtime,
-        sealerRole: restricted.roles.sealer,
-      }),
+      `GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO ${runtime};
+       GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO ${runtime};
+       GRANT EXECUTE ON FUNCTION fixture_append(text, text) TO ${runtime}`,
     );
     await owner.query("COMMIT");
   } finally {
