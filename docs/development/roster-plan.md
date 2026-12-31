@@ -95,7 +95,8 @@ Each line waits for the ones above it:
 - **In-person agreement comes first, the link later.** So Roster never waits for the guardian's link, and a church that switches it off loses nothing
   it needs.
 - **0.2.17 has the least room.** `"children": "serving"` (in 1), step 2, and what step 4 says about a place can come with 0.2.18, and nothing waits
-  for them: step 6 needs them in 0.2.19. Until then Core goes on refusing every record about children.
+  for them: step 6 needs them in 0.2.19. Until then Core goes on refusing every record about children. The People of 0.2.17 then runs on unchanged
+  (0175), and its next version, which uses them, says that it needs 0.2.18.
 - **If a later release is too full,** this gives way, in this order: 14 to 16 from 0.2.20 or 0.2.21 to the next one, then 12 and 13 to 0.2.21, then
   Roster itself (9 to 11, with 7 and 8) to 0.2.20. All of it is there by 0.2.22, so that the independent test has it. If the page (17) can't be, the
   PDF for the website (18) is enough for real use (0169 §11).

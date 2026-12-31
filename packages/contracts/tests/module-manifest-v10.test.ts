@@ -11,7 +11,6 @@ import {
   checkModuleRouteScopeDeclaration,
   isProtectedLevel,
   MODULE_MANIFEST_ISSUE_CODES,
-  MODULE_MANIFEST_VERSION,
   type ModuleManifestIssueCode,
   moduleManifestIssueCode,
   moduleManifestNavigation,
@@ -25,6 +24,7 @@ import {
   SUPPORTED_MODULE_MANIFEST_VERSIONS,
   safeParseModuleManifest,
   safeParseModuleManifestV10,
+  safeParseModuleManifestV11,
 } from "../src/index.js";
 
 const fixtures = path.join(path.dirname(fileURLToPath(import.meta.url)), "fixtures");
@@ -167,6 +167,35 @@ function permissionNamed(manifest: Json, id: string): Json {
   const found = permissions(manifest).find((permission) => permission.id === id);
   if (!found) throw new Error(`No permission ${id} in the fixture.`);
   return found;
+}
+
+/** What version 11 adds to version 10's rules. */
+const VERSION_11_CODES: readonly ModuleManifestIssueCode[] = [
+  "MANIFEST_PERMISSION_ROW_DUPLICATED",
+  "MANIFEST_PERMISSION_ROW_WRITE_MUST_IMPLY_READ",
+  "MANIFEST_EXTERNAL_CONNECTION_DUPLICATED",
+  "MANIFEST_DATA_READABLE_BY_DUPLICATED",
+  "MANIFEST_DATA_READABLE_BY_NOT_EARLIER",
+];
+
+/** The same module as a version 11 manifest: each permission in a row of its own. */
+function asVersion11(manifest: Json): Json {
+  const { platform } = manifest.compatibility as { platform: string };
+  return {
+    ...manifest,
+    manifestVersion: 11,
+    compatibility: {
+      moduleSdk: ">=0.2.15 <0.3.0",
+      platform: platform.replace(">=0.2.10", ">=0.2.15"),
+    },
+    permissions: permissions(manifest).map((permission, index) => ({
+      ...permission,
+      label: `Row ${index}`,
+      access: "read",
+    })),
+    externalConnections: [],
+    dataReadableBy: [],
+  };
 }
 
 describe("manifest version 10: valid declarations", () => {
@@ -657,7 +686,21 @@ describe("manifest version 10: invalid and contradictory declarations", () => {
   it("covers every issue code it defines", () => {
     const covered = new Set(invalidCases.map((invalid) => invalid.code));
     covered.add("MANIFEST_PERMISSION_PROTECTED_BASELINE_NOT_RESTRICTED");
-    expect([...MODULE_MANIFEST_ISSUE_CODES].filter((code) => !covered.has(code))).toEqual([]);
+    // Version 11's own rules have their own tests (module-manifest-v11.test.ts).
+    expect([...MODULE_MANIFEST_ISSUE_CODES].filter((code) => !covered.has(code))).toEqual([
+      ...VERSION_11_CODES,
+    ]);
+  });
+
+  it("is refused for the same reasons as a version 11 manifest", () => {
+    expect(safeParseModuleManifestV11(asVersion11(fullManifest())).error?.issues).toBeUndefined();
+    for (const invalid of invalidCases) {
+      const result = safeParseModuleManifestV11(asVersion11(withChange(invalid.change)));
+      expect(result.success, invalid.description).toBe(false);
+      expect(result.error?.issues.map(moduleManifestIssueCode), invalid.description).toContain(
+        invalid.code,
+      );
+    }
   });
 
   it("explains each failure in a message that names what to change", () => {
@@ -714,9 +757,8 @@ describe("manifest version 10: declaring metadata grants nothing", () => {
     expect(permissionDeclarationSchema.safeParse(classified).success).toBe(false);
   });
 
-  it("is the version the loaded schema reads, with exactly what moduleManifestV10Schema reads", () => {
-    expect(SUPPORTED_MODULE_MANIFEST_VERSIONS).toEqual([8, 9, 10]);
-    expect(MODULE_MANIFEST_VERSION).toBe(10);
+  it("is still read by the loaded schema, with exactly what moduleManifestV10Schema reads", () => {
+    expect(SUPPORTED_MODULE_MANIFEST_VERSIONS).toContain(10);
     const loaded = safeParseModuleManifest(fullManifest());
     expect(loaded.success).toBe(true);
     expect(loaded.success && loaded.data).toEqual(parseModuleManifestV10(fullManifest()));
