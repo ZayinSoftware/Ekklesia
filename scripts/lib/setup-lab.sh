@@ -132,6 +132,10 @@ lab_keep() {
   lab_answers "$1" || return 0
   lab_run "$1" 'journalctl --no-pager --output short-iso' >"$to/journal.log"
   lab_run "$1" 'docker ps --all; systemctl list-timers --all --no-pager; cat /var/lib/ekklesia-setup/state' >"$to/state.log" 2>&1
+  # What a service says that doesn't stay up, or isn't well.
+  lab_run "$1" 'for of in health=unhealthy health=starting status=restarting status=exited; do
+      docker ps --all --filter "name=^ekklesia-main" --filter "$of" --format "{{.Names}}"
+    done | sort -u | while read -r name; do echo "==> $name"; docker logs --tail 40 "$name" 2>&1; done' </dev/null >"$to/services.log"
   lab_run "$1" 'tar -C / -c var/lib/ekklesia-setup/logs 2>/dev/null' | tar -x -C "$to" --strip-components 3
 }
 
@@ -142,7 +146,7 @@ lab_why() {
   lab_say "What ${1}'s own records end with"
   [[ -z "$last" ]] || tail -n 30 "$last"
   grep -E ' (containerd|docker|dockerd|systemd)\[' "$to/journal.log" 2>/dev/null | grep -iE 'docker|containerd|ekklesia|fail' | tail -n 40
-  cat "$to/state.log" 2>/dev/null
+  cat "$to/state.log" "$to/services.log" 2>/dev/null
 }
 
 lab_tap() { printf 'ekl%s%s' "$(($$ % 100000))" "$1" | cut -c1-15; }
