@@ -541,6 +541,29 @@ upgrade_resume_answers() { :; }; resolve_install_answers() { :; }; update_trial_
     expect({ checked, step, decided }).toEqual({ checked: "running api-new now", step: "trial" });
   });
 
+  it("starts the services as this release's own backup overlay says, and makes none where there is none", async () => {
+    const STEP = `install_step() { call "$1 $(sed -n 's/^    command: .*api.*/api/p;s/^as before$/before/p' "$(backup_overlay_file)" 2>/dev/null)"; }`;
+    const steps = await list("UPDATE_TRIAL_STEPS");
+    const first = steps.indexOf("data-services");
+    expect(first).toBeLessThan(steps.indexOf("services"));
+    for (const backups of [true, false]) {
+      const made = await installation("trial");
+      await writeFile(path.join(made.work, "revision"), TO);
+      const before = backups
+        ? 'mkdir -p "$etc_directory/env"; : >"$etc_directory/env/ekklesia.env"; ensure_backup_storage_identity; ensure_backup_identities; echo "as before" >"$(backup_overlay_file)"'
+        : ":";
+      const { code, output } = await run(
+        made,
+        `${CLOSE}\n${before}\n${STEP}\nmodule_started_attempt=x\n${TRIAL}\nif cmp -s "$(backup_overlay_file)" <(backup_overlay_content); then echo CURRENT; fi`,
+      );
+      expect(output.includes("CURRENT"), output).toBe(backups);
+      expect(code, output).toBe(0);
+      expect((await calls(made)).slice(1)).toEqual(
+        steps.map((step, at) => `${step} ${backups ? (at < first ? "before" : "api") : ""}`),
+      );
+    }
+  });
+
   it.each([
     ["the door is open", "module_open_door", TO],
     ["it is another commit", CLOSE, "3".repeat(40)],
