@@ -164,6 +164,9 @@ tables. **The evaluator reads them** (task 16, above), and task 17a's routes wri
 - **What waits for review is current.** A pending declaration follows the installed module's
   description and version (`permission.pending.refreshed`); the approved one stays as it was approved.
   Only a change of meaning (baseline, scope types, `implies`) is a narrowing, an expansion, or a return.
+- **A start that fails takes nobody's access away** (ADR 0143 §6). The comparison runs twice at a start.
+  Before any module starts, it records only what is new. Once every module has started, and before the
+  first request is answered, it records the rest: what became `dormant`, returned, narrowed or widened.
 - **The host operator's way back** (ADR 0087 §8, ADR 0089, task 15a). One start with a different
   registry can make permissions dormant, Core's included, and from task 16 that suspends access. The
   operator's command returns them without any product permission:
@@ -383,6 +386,11 @@ integration layer depends on authorization. The one exception is the relationshi
 `account.displayNames` requests the resolver only: every lookup still evaluates
 `core.accounts.display-names.read` for the request's principal.
 
+**Manifest version 11** adds each permission's `label` and `access`
+(`placedPermissionDeclarationSchema`): its row and box in the matrix a role is edited as (ADR 0128 §2).
+Like a description, they are presentation only, and authorization never reads them. Everything below
+about version 10 holds for version 11 too (`isClassifiedManifest`).
+
 Core reads version 10 (Stage 2 implementation plan, task 5), and **nothing above changes**:
 
 - `composePlatformPermissionRegistry` registers a version 10 permission's `id`, `baseline`, and
@@ -397,11 +405,11 @@ Core reads version 10 (Stage 2 implementation plan, task 5), and **nothing above
   withdrawn.
 - `protectedLevelRefusal` (`core/src/authorization/protection.ts`) says why protected levels cannot
   be used: `owner-bypass` while `OWNER_BYPASS_IN_FORCE` (the evaluator's owner path) is true, and
-  `encryption-inactive` in production until `encryptionActivation()` (`core/src/encryption/`) reports
-  active. In this release it is always `owner-bypass`, so module discovery refuses every protected
+  `encryption-inactive` in production until encryption is active (`encryptionActivationFor`,
+  [Platform encryption](encryption.md)). In this release it is always `owner-bypass`, so module discovery refuses every protected
   level on a permission, bucket, or audit action (`MODULE_PROTECTION_LEVEL_UNAVAILABLE`). Task 27b
-  sets `OWNER_BYPASS_IN_FORCE` to false when it removes the bypass, and task 50 replaces the
-  activation check.
+  sets `OWNER_BYPASS_IN_FORCE` to false when it removes the bypass, and passes the activation read
+  from the database, which discovery does not have.
 
 ## API startup: discovery, composition, and enforcement
 
@@ -415,7 +423,7 @@ else:
 2. Discover installed modules exactly once (`discoverModules`).
 3. Compose the platform permission registry from that exact discovered list
    (`composePlatformPermissionRegistry`).
-4. Construct the shared PostgreSQL pool.
+4. Construct Core's PostgreSQL pool.
 5. Construct Identity, the authorization store, and the evaluator.
 6. Start the module runtime from that same discovered list (`startDiscoveredModuleRuntime`) —
    modules are never rediscovered for this step.
@@ -886,7 +894,7 @@ The role store's codes map as follows:
 
 ## Scoped delegation and scope labels (ADR 0095)
 
-Task 18b. A module that declares scope types (manifest version 10) provides a **scope directory**
+Task 18b. A module that declares scope types (manifest version 10 or later) provides a **scope directory**
 for each during `register` (`context.scopes.directory(type, { labels, contains? })`; see
 [Module development](../module-development/README.md#scope-directories-labels-and-containment)). Core
 stores no hierarchy and no label: it asks the owning module.
@@ -1120,6 +1128,18 @@ The module's side is in [Module development](../module-development/README.md#rel
   while no statement of the module's is in flight through the scope, and only if the transaction
   **is** `read committed` read-write: Core reads `transaction_isolation` and `transaction_read_only`
   in its savepoint, whatever `BEGIN` said, since a module can change them in SQL afterwards. The grant, its record, and the module's row commit, or roll back, together.
+- **One database function for each change** (migration `core:0030_module_transaction_functions`,
+  [ADR 0153](../architecture/decisions/0153-a-database-user-for-each-module.md) §4). Every lock, check,
+  write, and record below is in `ekklesia_core_module_grant_create_as` or `_revoke_as`, so the
+  module's connection needs no right on Core's tables for it. The function checks the module's
+  arguments and the isolation again itself, by exactly the rules of `sourceRefOf` and `scopeOf`: both
+  count a text in UTF-16 units and refuse whatever whitespace JavaScript's `trim()` would remove, so
+  each accepts what the other does. For the scope types that installed modules declare it reads
+  `ekklesia_core_installed_scope_type`, which the API writes when it starts, before any module does, in
+  one transaction with the permission records and with their retries.
+- **For a module's own login** there are forms without a module's id (`ekklesia_core_module_grant_create`
+  and `_revoke`): they take the module from the login that opened the session, never from an argument.
+  Modules' logins may execute these alone. The forms with an id serve single-role mode.
 - **What it checks, in order:** the scope fits a grant's record (#253); the record exists, is the
   module's, and its **approved** declaration allows relationship grants (`not-relationship-grantable`);
   nothing suspended (`permission-suspended`); the scope type is accepted and owned
@@ -1163,9 +1183,36 @@ Every route needs `core.authorization.roles.manage`, and every response is `no-s
 
 | Route | Does |
 | --- | --- |
-| `GET /api/v1/permission-reviews` | `{ "items": [...] }`, every item that waits, in permission-id order |
+| `GET /api/v1/permission-reviews` | `{ "items": [...] }`, every item that waits for somebody, in permission-id order |
 | `GET /api/v1/permission-reviews/:permissionId` | `{ "item": {...} }`, or `404 PERMISSION_REVIEW_NOT_FOUND` |
 | `POST /api/v1/permission-reviews/:permissionId/keep-dormant` | keeps a suspended permission dormant; empty body; `200 { "item" }` |
+
+**What the list holds** (ADR 0143 §8): every `expansion`, and a suspended permission only when
+- its module is installed, enabled or not, or it is Core's: a removed module's permissions come back with
+  the module; and
+- it would give access to somebody: it isn't `restricted`, or a role, a grant or an assignment names it
+  or what implies it.
+
+The single item is found either way, for the pages that link to one permission.
+
+**A removed module that is installed again** from the Dashboard gets back exactly the permissions that
+were active when it was removed there. The owner approves them with the module, by name
+([the server's side](../../deploy/README.md#modules-from-the-dashboard)). The rest waits, and is on this
+list from then on. The server reads which permissions are active with
+`permission-records.js --active --module <id>`, which changes nothing.
+
+**Who can use a module** is what the Dashboard says before and after installing one
+(`core/src/authorization/module-holders.ts`). Both answers apply the rules of the start and of a
+reactivation; neither is a second set of them:
+- **Before:** `returningHolders` works out the records as they will be with what the release to install
+  declares, which may be less or more than the removed one did. `returns` is `all` when whoever could use
+  the module has all of it again, `part` when somebody has less, and `none` when nobody could. `waits`
+  says whether a decision that concerns somebody will wait.
+- **After:** `moduleHolders` reads the records as they are, so an access that couldn't be given back shows
+  as that. `given`: somebody besides an owner can use it.
+
+A platform owner can use everything, so what an owner was given counts for neither `returns` nor `given`.
+`waits` is about what this list holds, and counts it as the list does.
 
 **An item:**
 - **Identity:** `{ permission, moduleId, kind, state, registered }`.
@@ -1479,15 +1526,17 @@ Every response sets `Cache-Control: no-store`.
 ## Shared database composition
 
 `apps/api/src/database.ts`'s `createApiDatabase(databaseUrl, options)` is the one place `apps/api`
-touches PostgreSQL connection setup. It constructs exactly one validated, timeout-bounded
-`pg.Pool` (`createValidatedPostgresPool`, `@ekklesia/core/database`) and wraps it with three
+touches PostgreSQL connection setup. For Core it constructs exactly one validated, timeout-bounded
+`pg.Pool` (`createValidatedPostgresPool`, `@ekklesia/core/database`) and wraps it with
 independent typed Drizzle views — `createIdentityDrizzleView(pool)`,
-`createAuthorizationDrizzleView(pool)`, and `createModuleDatabaseView(pool)` (the `ModuleDatabase`
-facade module code queries through `context.services.database`; see
+`createAuthorizationDrizzleView(pool)`, and the others — rather than separate pools. Each module that
+declares a database has a small pool of its own, signed in as that module
+([ADR 0153](../architecture/decisions/0153-a-database-user-for-each-module.md) §3), behind its Module
+Database ABI executor (what module code reaches through `context.services.database`; see
 [API](api.md#module-database-access) and
-[Module development](../module-development/README.md#database-access)) — rather than three
-separate pools. `close()` on the returned handle is the only thing that ever calls `pool.end()`;
-no domain view owns or closes the pool itself. `apps/api/src/server.ts` calls `createApiDatabase`
+[Module development](../module-development/README.md#module-database-abi-v1)). `close()` on the returned
+handle closes them all and is the only thing that ever calls `pool.end()`;
+no domain view owns or closes a pool itself. `apps/api/src/server.ts` calls `createApiDatabase`
 once during `startApi()`, builds the identity runtime from `.identity`, the
 `AuthorizationStore`/`AuthorizationEvaluator` from `.authorization`, and the frozen
 `ModuleRuntimeServices` from `.module` off that same handle, and closes the handle exactly once —
@@ -1500,7 +1549,7 @@ unaffected and remain available for standalone/testable use — the CLI bootstra
 `createAuthorizationDrizzleDatabase` directly for exactly that reason, since it only ever needs
 the authorization schema and has no reason to share a pool with anything else.
 
-Both the shared pool and the per-domain factories accept the same optional `transport` policy —
+Core's pool, modules' pools, and the per-domain factories accept the same optional `transport` policy —
 Ekklesia's single PostgreSQL TLS decision, described in
 [API § Database transport (TLS)](api.md#database-transport-tls). Every executable that opens a
 connection (the API, both migration commands, the platform-owner bootstrap CLI, and `pnpm doctor`)
@@ -1509,8 +1558,8 @@ built them. Omitting it is a development/test affordance only: no `ssl` option i
 connection is plaintext, which a production configuration refuses outright.
 
 `apps/api/tests/lifecycle.test.ts` proves this composition explicitly: exactly one
-`new Pool(...)` call for a full `startApi()` lifecycle (covering identity, authorization, and
-module database usage), and exactly one `pool.end()` call regardless of how many concurrent
+`new Pool(...)` call for a full `startApi()` lifecycle without separate roles (covering identity,
+authorization, and module database usage), and exactly one `pool.end()` call regardless of how many concurrent
 `shutdown()` callers there are or whether the failure happened during startup.
 
 ## Tests
@@ -1529,7 +1578,7 @@ module database usage), and exactly one `pool.end()` call regardless of how many
   Core-plus-modules composition, deterministic ordering, exact baseline/description preservation,
   duplicate rejection, reserved `core.*` namespace rejection, unknown-permission denial once a
   module is absent from the supplied list, and input/output immutability with no I/O.
-- `core/tests/database-pool.test.ts` — shared pool validation/construction (mirrors the existing
+- `core/tests/database-pool.test.ts` — pool validation/construction (mirrors the existing
   per-domain database tests).
 - `core/tests/authorization-bootstrap.test.ts` — import safety, `PlatformOwnerBootstrapError`
   behavior.

@@ -810,6 +810,75 @@ describe("module migration apply", () => {
     expect(approvals.requests).toEqual([]);
   });
 
+  it("applies an approved plan only when it is exactly what is pending (ADR 0143 §4)", async () => {
+    const first = migration("calendar", 0);
+    const second = migration("calendar", 1);
+    const inventory = aggregate({ id: "calendar", migrations: [first, second] });
+    const grown = new FakeMigrationDatabase();
+
+    const error = await captureRunnerError(
+      applyModuleMigrations({
+        aggregate: inventory,
+        approvals: new CapturingApprovalProvider([approvalFor(first)]),
+        database: grown,
+        exactPlan: true,
+      }),
+      "MIGRATION_APPROVAL_REQUIRED",
+    );
+    expect(error.migrationIdentity).toBe(second.identity);
+    expect(grown.committedHistory).toEqual([]);
+
+    const approved = new FakeMigrationDatabase();
+    const result = await applyModuleMigrations({
+      aggregate: inventory,
+      approvals: new CapturingApprovalProvider([approvalFor(first), approvalFor(second)]),
+      database: approved,
+      exactPlan: true,
+    });
+    expect(result.appliedCount).toBe(2);
+  });
+
+  it.each([
+    ["one of them was applied meanwhile", 1],
+    ["all of them were applied meanwhile", 2],
+  ])("refuses an approved plan when %s", async (_label, appliedMeanwhile) => {
+    const plan = [migration("calendar", 0), migration("calendar", 1)];
+    const inventory = aggregate({ id: "calendar", migrations: plan });
+    const database = new FakeMigrationDatabase();
+    await applyModuleMigrations({
+      aggregate: aggregate({ id: "calendar", migrations: plan.slice(0, appliedMeanwhile) }),
+      database,
+    });
+    const before = [...database.committedHistory];
+    const approvals = new CapturingApprovalProvider(plan.map(approvalFor));
+
+    await captureRunnerError(
+      applyModuleMigrations({ aggregate: inventory, approvals, database, exactPlan: true }),
+      "MIGRATION_PLAN_CHANGED",
+    );
+    expect(database.committedHistory).toEqual(before);
+
+    // Without a whole plan to hold to, as at the terminal, what is still pending is applied.
+    const result = await applyModuleMigrations({ aggregate: inventory, approvals, database });
+    expect(result.appliedCount).toBe(2 - appliedMeanwhile);
+  });
+
+  it("does nothing for an approved plan without migrations, while there is none to apply", async () => {
+    const initial = migration("calendar", 0);
+    const inventory = aggregate({ id: "calendar", migrations: [initial] });
+    const database = new FakeMigrationDatabase();
+    const nothing = {
+      aggregate: inventory,
+      approvals: new CapturingApprovalProvider([]),
+      database,
+      exactPlan: true,
+    };
+
+    await captureRunnerError(applyModuleMigrations(nothing), "MIGRATION_APPROVAL_REQUIRED");
+    await applyModuleMigrations({ aggregate: inventory, database });
+    expect((await applyModuleMigrations(nothing)).noOp).toBe(true);
+  });
+
   it("accepts an exact destructive approval bound to module, identity, and checksum", async () => {
     const destructive = migration("people", 0, { approvalRequired: true });
     const approvals = new CapturingApprovalProvider([approvalFor(destructive)]);
@@ -1158,6 +1227,42 @@ describe("retained history for absent modules (ADR 0048)", () => {
       planModuleMigrations({ aggregate: withDiscovered(aggregate(), "people"), database }),
       "MIGRATION_UNKNOWN_APPLIED",
     );
+  });
+
+  it("refuses a module whose tables' names could be an absent module's, before anything is applied (ADR 0153)", async () => {
+    const kept = migration("songs", 0);
+    const added = migration("songs-import", 0);
+    const database = new FakeMigrationDatabase({ history: [historyRecord(kept, 1)] });
+    const inventory = aggregate({ id: "songs-import", migrations: [added] });
+
+    for (const run of [planModuleMigrations, applyModuleMigrations]) {
+      const error = await captureRunnerError(
+        run({ aggregate: inventory, database }),
+        "MIGRATION_MODULE_IDS_OVERLAP",
+      );
+      expect(error.details).toEqual(["songs and songs-import."]);
+    }
+    expect(database.events).not.toContain("transaction:begin");
+
+    // An installed module without migrations of its own is refused, too.
+    await captureRunnerError(
+      planModuleMigrations({ aggregate: withDiscovered(aggregate(), "songs-import"), database }),
+      "MIGRATION_MODULE_IDS_OVERLAP",
+    );
+  });
+
+  it("lets two absent modules with such names be", async () => {
+    const database = new FakeMigrationDatabase({
+      history: [
+        historyRecord(migration("songs", 0), 1),
+        historyRecord(migration("songs-import", 0), 2),
+      ],
+    });
+    const plan = await planModuleMigrations({
+      aggregate: aggregate({ id: "people", migrations: [] }),
+      database,
+    });
+    expect(plan.retained.map(({ moduleId }) => moduleId)).toEqual(["songs", "songs-import"]);
   });
 
   it("never treats Core's history as an absent module's", async () => {

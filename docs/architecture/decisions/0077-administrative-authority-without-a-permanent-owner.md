@@ -1,10 +1,12 @@
 # 0077: Administrative authority belongs to revocable roles, not to an owner
 
 - Status: Accepted
-- Cross-reference (2026-11-26): the maintainer's Governance & Recovery decision (Stage 2 plan
-  [D7](../../development/stage-2-implementation-plan.md#d7-governance-and-recovery), task 21a)
-  plans an ADR that may amend §1, §6, §7, and §9. This ADR stands unchanged until that ADR is
-  accepted.
+- Amended by [0154](0154-privacy-is-a-property-of-the-platform.md) (2026-12-28), once it is built:
+  §4: somebody else agrees before an administrator gives themselves access to people's information. Where
+  nobody else can, ordinary information opens after 72 announced hours.
+- Amended by [0162](0162-governance-protects-the-church.md) (2026-12-30), once it is built and keyholders are named: §1 and §7, two keyholders make, end and bring back
+  administrators. §4 stays, and administrators may also give somebody else the right to give what they name. §6 and §9, recovery at the
+  server needs the recovery kit's code too, gives 24 hours, and never becomes permanent by waiting.
 - Date: 2026-11-09
 - Supersedes, in part:
   - [0013](0013-core-authorization-and-owner-bootstrap.md): platform-owner authority as a separate

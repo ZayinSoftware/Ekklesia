@@ -19,7 +19,8 @@ import {
  * Run from the platform's root (`/opt/ekklesia` in the image), like every operator command: the
  * platform's own versions are read from there. `--extract-to` writes only after every check passed,
  * into a directory that must not exist yet; it is the staging step of an installation, not the
- * installation itself.
+ * installation itself. The modules a package requires are not looked for: `validate-modules` checks
+ * them once it is beside the modules it is installed with.
  *
  *   node core/dist/cli/verify-module-package.js --installed <module directory> --metadata-sha256 <hex>
  *
@@ -156,19 +157,15 @@ function requiredString(value: unknown): string {
   return value;
 }
 
-/** What this platform is, read from where it is installed. The transitional database runtime is
- * the Drizzle version Core itself depends on (ADR 0049). */
+/** What this platform is, read from where it is installed. */
 export async function readModulePackagePlatform(
   repositoryRoot: string,
 ): Promise<ModulePackagePlatform> {
-  const [root, sdk, core] = await Promise.all([
+  const [root, sdk] = await Promise.all([
     readJson(path.join(repositoryRoot, "package.json")),
     readJson(path.join(repositoryRoot, "packages", "module-sdk", "package.json")),
-    readJson(path.join(repositoryRoot, "core", "package.json")),
   ]);
-  const dependencies = core.dependencies as Record<string, unknown> | undefined;
   return {
-    databaseRuntime: { "drizzle-orm": requiredString(dependencies?.["drizzle-orm"]) },
     moduleSdkVersion: requiredString(sdk.version),
     platformVersion: requiredString(root.version),
   };

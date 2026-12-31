@@ -55,9 +55,7 @@ export function ForgotPasswordForm(props: ForgotPasswordFormProps): ReactElement
       headingId="ekklesia-forgot-heading"
       testId="host-forgot-password"
     >
-      <p style={authStyles.introduction}>
-        Enter the email address for your account and we will send a link to choose a new password.
-      </p>
+      <p style={authStyles.introduction}>We'll email you a link to choose a new password.</p>
       <form
         aria-busy={pending}
         onSubmit={(event) =>

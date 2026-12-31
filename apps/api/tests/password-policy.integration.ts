@@ -218,6 +218,7 @@ async function installation(
     {
       ...(options.clientAddress === undefined ? {} : { clientAddress: options.clientAddress }),
       databaseUrl: url,
+      moduleDatabaseSecret: restrictedDatabaseFor(url).moduleDatabaseSecret,
       host: "127.0.0.1",
       identity: {
         baseUrl: origin,
@@ -327,11 +328,13 @@ async function resetToken(install: Installation, email: string): Promise<string>
   return decodeURIComponent(link.split("/reset-password/")[1] ?? "");
 }
 
+/** The token's reset row, in the only form one is stored in now: hashed (ADR 0121 §1). */
 async function verificationRows(url: string, token: string): Promise<number> {
+  const stored = `reset-password-sha256:${createHash("sha256").update(`reset-password:${token}`, "utf8").digest("base64url")}`;
   const rows = await query<{ count: string }>(
     url,
     "select count(*)::text as count from ekklesia_core_verification where identifier = $1",
-    [`reset-password:${token}`],
+    [stored],
   );
   return Number(rows[0]?.count ?? "0");
 }

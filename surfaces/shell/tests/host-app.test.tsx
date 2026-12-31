@@ -3,7 +3,11 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HostApp } from "../src/browser/HostApp.js";
 import { createBrowserHostHistory } from "../src/browser/host-history.js";
-import type { EkklesiaHostConfig } from "../src/host-protocol.js";
+import {
+  type DashboardSettings,
+  type EkklesiaHostConfig,
+  NO_SETTINGS_ACCESS,
+} from "../src/host-protocol.js";
 import { isolatedMountTarget, isolatedText } from "./support/isolated-dom.js";
 import { act, beginSteps, endSteps } from "./support/react-steps.js";
 
@@ -65,6 +69,8 @@ interface PlatformStub {
   readonly principal?: unknown;
   readonly navigationStatus?: number;
   readonly navigationThrows?: boolean;
+  /** Which Settings destinations the person may see; omitted, Settings can't be read. */
+  readonly settings?: DashboardSettings;
 }
 
 function platformFetch(stub: PlatformStub = {}): typeof fetch {
@@ -86,6 +92,9 @@ function platformFetch(stub: PlatformStub = {}): typeof fetch {
         headers: { "content-type": "application/json" },
         status: stub.navigationStatus ?? 200,
       });
+    }
+    if (url.endsWith("/api/v1/dashboard/settings") && stub.settings !== undefined) {
+      return Response.json(stub.settings);
     }
     return new Response("{}", { status: 404 });
   }) as unknown as typeof fetch;
@@ -283,10 +292,59 @@ describe("Ekklesia shell — bootstrap", () => {
     expect(text()).not.toContain("network down");
   });
 
-  it("says so plainly when no installed module provides a UI", async () => {
+  // The sidebar is navigation only: with no module pages it lists the Overview and Settings, and
+  // says nothing about why. A module can be installed with no page of its own, so the words never
+  // claim that none is installed.
+  it("keeps the sidebar free of words about missing modules", async () => {
     await render({ apiBaseUrl, fetch: platformFetch({ groups: [], ungrouped: [] }) });
 
-    expect(query("host-empty")).not.toBeNull();
+    expect(query("host-overview")).not.toBeNull();
+    expect(query("host-empty")).toBeNull();
+    const sidebar = query("host-sidebar");
+    expect(sidebar?.textContent).toContain("Overview");
+    expect(sidebar?.textContent).not.toMatch(/module/iu);
+    expect(text()).not.toMatch(/no installed module/iu);
+  });
+
+  it("offers Discover on the Overview when no module has a page and the person may open it", async () => {
+    await render({
+      apiBaseUrl,
+      fetch: platformFetch({
+        groups: [],
+        settings: { access: NO_SETTINGS_ACCESS, modules: [], sections: ["discover"], updates: 0 },
+        ungrouped: [],
+      }),
+    });
+
+    const offer = query("host-overview-discover");
+    expect(offer?.getAttribute("href")).toBe("/settings/discover");
+    expect(offer?.textContent).toBe("Open Discover");
+    expect(query("host-overview")?.textContent).not.toMatch(/no installed module|not installed/iu);
+  });
+
+  it("offers no Discover to someone who may not open it", async () => {
+    await render({
+      apiBaseUrl,
+      fetch: platformFetch({
+        groups: [],
+        settings: { access: NO_SETTINGS_ACCESS, modules: [], sections: ["branding"], updates: 0 },
+        ungrouped: [],
+      }),
+    });
+
+    expect(query("host-overview")).not.toBeNull();
+    expect(query("host-overview-discover")).toBeNull();
+  });
+
+  it("offers no Discover on the Overview while the sidebar has module pages", async () => {
+    await render({
+      apiBaseUrl,
+      fetch: platformFetch({
+        settings: { access: NO_SETTINGS_ACCESS, modules: [], sections: ["discover"], updates: 0 },
+      }),
+    });
+
+    expect(query("host-overview-discover")).toBeNull();
   });
 });
 
@@ -494,6 +552,8 @@ describe("Ekklesia shell — browser authentication", () => {
       "/api/v1/dashboard/settings",
       // Who is signed in and their own preferences, asked alongside them too (ADR 0062).
       "/api/v1/account",
+      // The church's time zone, for the module about to be shown (ADR 0142).
+      "/api/v1/installation/time-zone",
       // Nothing else: the sidebar is navigation only, so the shell no longer asks for the device
       // list on every page. Displays are Settings → Displays' own business (ADR 0064).
     ]);
@@ -1069,7 +1129,8 @@ describe("Ekklesia shell — mount lifecycle", () => {
     expect(shell.style.gridTemplateColumns).toBe("auto minmax(0, 1fr)");
     expect(aside.style.width).toBe("16rem");
     expect(main.style.minWidth).toBe("0");
-    expect(main.style.overflowX).toBe("auto");
+    // Clipped, never scrolled here: a scrolling box that never moves would hold every sticky element.
+    expect(main.style.overflowX).toBe("clip");
     expect(frame.style.minWidth).toBe("0");
   });
 

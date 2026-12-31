@@ -126,8 +126,8 @@ const ENCODED_SEPARATOR_PATTERN = /%(?:2f|5c)/iu;
  *
  * **A key can address another bucket unless it is refused here.** The physical bucket comes from
  * the host's binding, but an S3-compatible request carries the bucket and the key in one URL path
- * (`/<bucket>/<key>`), and a server is free to resolve `.` and `..` in that path. The pinned
- * SeaweedFS image does, after it has checked the signature, so `../<other bucket>/<object>` reached
+ * (`/<bucket>/<key>`), and a server is free to resolve `.` and `..` in that path. SeaweedFS 4.28,
+ * pinned until #45, did, after it had checked the signature, so `../<other bucket>/<object>` reached
  * another module's object (#201). The key is therefore treated as a sequence of `/`-separated
  * segments, and every segment must be an ordinary name:
  *

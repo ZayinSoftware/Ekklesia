@@ -128,25 +128,35 @@ describe("reference deployment compose files", () => {
     const fileName = (file: string | { path: string }) =>
       (typeof file === "string" ? file : file.path).replace(/^.*\//u, "");
     const envFiles = (name: string) => (services[name]?.env_file ?? []).map(fileName);
-    // The runtime role: what the API and the operator commands (which load module code) hold.
-    expect(envFiles("api")).toEqual(["ekklesia.env"]);
-    expect(envFiles("migrate")).toEqual(["ekklesia.env"]);
+    // The runtime role, and the secret of modules' logins (ADR 0153): what the API and the operator
+    // commands (which load module code) hold.
+    expect(envFiles("api")).toEqual(["ekklesia.env", "module-database.env"]);
+    expect(envFiles("migrate")).toEqual(["ekklesia.env", "module-database.env"]);
     // The owner role: migrations only, with nothing else from ekklesia.env.
     expect(envFiles("migrations")).toEqual(["migrations.env"]);
     // Provisioning needs the roles' passwords, and has no network to use them on. audit.env comes
-    // first, so ekklesia.env's DATABASE_URL always wins over an earlier audit.env's. backup.env is
-    // optional: an installation made before the backup role has none (ADR 0102 §6).
+    // first, so ekklesia.env's DATABASE_URL always wins over an earlier audit.env's.
     expect(envFiles("provision")).toEqual([
       "audit.env",
       "ekklesia.env",
       "migrations.env",
+      "module-database.env",
       "backup.env",
     ]);
-    expect(
-      (services.provision?.env_file ?? []).find(
-        (file) => typeof file !== "string" && fileName(file) === "backup.env",
-      ),
-    ).toMatchObject({ required: false });
+    // Optional files: an installation made before the backup role has no backup.env (ADR 0102 §6), and
+    // one that uses one database role for everything has no secret for modules' logins (ADR 0084 §7).
+    for (const [name, optional] of [
+      ["api", ["module-database.env"]],
+      ["migrate", ["module-database.env"]],
+      ["provision", ["module-database.env", "backup.env"]],
+    ] as const) {
+      expect(
+        (services[name]?.env_file ?? [])
+          .filter((file) => typeof file !== "string" && file.required === false)
+          .map(fileName),
+        name,
+      ).toEqual(optional);
+    }
     expect(services.provision?.network_mode).toBe("none");
     expect(services.provision?.networks).toBeUndefined();
     // The bootstrap superuser reaches PostgreSQL alone.
@@ -158,6 +168,10 @@ describe("reference deployment compose files", () => {
       // The backup credential: provisioning's to hash, and no running service's in this slice.
       if (name !== "provision") expect(files, name).not.toContain("backup.env");
       if (name !== "postgres") expect(files, name).not.toContain("postgres.env");
+      // The secret of modules' logins: those that sign in as them, and provisioning's to derive from.
+      if (!["api", "migrate", "provision"].includes(name)) {
+        expect(files, name).not.toContain("module-database.env");
+      }
       if (name !== "migrations" && name !== "provision") {
         expect(files, name).not.toContain("migrations.env");
       }
@@ -170,7 +184,7 @@ describe("reference deployment compose files", () => {
         expect(files, name).not.toContain("ekklesia.env");
       }
       expect(JSON.stringify(service.environment ?? {}), name).not.toMatch(
-        /EKKLESIA_MIGRATION_DATABASE_URL|EKKLESIA_SEALER_DATABASE_URL|EKKLESIA_BACKUP_DATABASE_URL|POSTGRES_PASSWORD|DATABASE_URL/u,
+        /EKKLESIA_MIGRATION_DATABASE_URL|EKKLESIA_SEALER_DATABASE_URL|EKKLESIA_BACKUP_DATABASE_URL|EKKLESIA_MODULE_DATABASE_SECRET|POSTGRES_PASSWORD|DATABASE_URL/u,
       );
     }
     // Migrations reach the database and nothing else: no storage, no egress.
@@ -212,6 +226,19 @@ describe("reference deployment compose files", () => {
     expect(migrate?.healthcheck?.disable).toBe(true);
     expect(migrate?.command).toEqual(["node", "core/dist/cli/plan-migrations.js"]);
     expect(JSON.stringify(services)).not.toContain("apply-migrations");
+  });
+
+  it("runs a SeaweedFS that idles after a failed scan and after a restart, and reports nothing to its project (#45)", async () => {
+    const services = (await compose("compose.yaml")).services ?? {};
+    const image = services["object-storage"]?.image ?? "";
+    // Before 4.45, one failed maintenance scan left SeaweedFS scanning once a second, a core busy
+    // for as long as it ran (seaweedfs#10887). Before 4.53, every restart left its master checking
+    // raft quorum every millisecond (seaweedfs#12463). Pinned by digest, as every image here is.
+    const pinned = /^chrislusf\/seaweedfs:4\.([0-9]+)@sha256:[0-9a-f]{64}$/u.exec(image);
+    expect(pinned, image).not.toBeNull();
+    expect(Number(pinned?.[1])).toBeGreaterThanOrEqual(53);
+    // From 4.45 it reports cluster statistics unless told not to.
+    expect(services["object-storage"]?.command).toContain("-master.telemetry=false");
   });
 
   it("serves PostgreSQL and object storage over TLS from the installation-private CA", async () => {
@@ -320,7 +347,7 @@ describe("the backup service (ADR 0102 §11, §12)", () => {
   it("runs a pinned, hardened, append-only REST server over TLS 1.3, on an internal network with no port", async () => {
     const backup = await compose("compose.backup.yaml");
     const services = backup.services ?? {};
-    expect(Object.keys(services).sort()).toEqual(["job", "rest-server", "restic"]);
+    expect(Object.keys(services).sort()).toEqual(["job", "prune", "rest-server", "restic"]);
     expect(backup.networks?.backup?.internal).toBe(true);
     for (const [name, service] of Object.entries(services)) {
       // The job's image is the installation's pinned PostgreSQL image, which the installer names.
@@ -334,8 +361,22 @@ describe("the backup service (ADR 0102 §11, §12)", () => {
       // The job alone reads files other users own, as it stages them (below); nothing else is added.
       expect(service.cap_add, name).toEqual(name === "job" ? ["DAC_READ_SEARCH"] : undefined);
       expect(service.security_opt, name).toContain("no-new-privileges:true");
-      expect(service.network_mode, name).toBeUndefined();
+      // The prune alone has no network at all: it reads the repository on the share directly.
+      expect(service.network_mode, name).toBe(name === "prune" ? "none" : undefined);
     }
+    // Attended pruning (slice S6c): the client's own pinned restic image, only in its own profile, and
+    // given nothing but what the installer mounts and R on its standard input.
+    const prune = services.prune;
+    expect(prune?.image).toBe(services.restic?.image);
+    expect(prune?.profiles).toEqual(["prune"]);
+    expect(prune?.networks).toBeUndefined();
+    expect(prune?.volumes).toBeUndefined();
+    expect(prune?.environment).toEqual({
+      RESTIC_REPOSITORY: "/repository",
+      RESTIC_CACHE_DIR: "/work/cache",
+      TMPDIR: "/work/tmp",
+    });
+    expect(JSON.stringify(prune)).not.toMatch(/PASSWORD|credentials|htpasswd/iu);
     const server = services["rest-server"];
     expect(server?.image).toMatch(/^restic\/rest-server:/u);
     expect(server?.command).toEqual(
@@ -709,6 +750,7 @@ describe("reference deployment env examples", () => {
       ["env/postgres.env.example", ["POSTGRES_PASSWORD"]],
       ["env/migrations.env.example", ["EKKLESIA_DATABASE_CA"]],
       ["env/audit.env.example", ["EKKLESIA_DATABASE_CA"]],
+      ["env/module-database.env.example", ["EKKLESIA_MODULE_DATABASE_SECRET"]],
       ["env/object-storage.env.example", ["AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"]],
     ]);
     for (const [file, keys] of secretKeys) {
@@ -768,6 +810,9 @@ describe("reference deployment env examples", () => {
     // And the backup role's (ADR 0102 §6): it lives in backup.env alone.
     read.delete("EKKLESIA_BACKUP_DATABASE_URL");
     expect(example).not.toContain("EKKLESIA_BACKUP_DATABASE_URL");
+    // The API reads it, but from a file of its own, module-database.env (ADR 0153 §2).
+    read.delete("EKKLESIA_MODULE_DATABASE_SECRET");
+    expect(envAssignments(example).has("EKKLESIA_MODULE_DATABASE_SECRET")).toBe(false);
     // Guards against a pattern that silently stops matching and checks nothing.
     expect(read.size).toBeGreaterThan(20);
     for (const name of read) {

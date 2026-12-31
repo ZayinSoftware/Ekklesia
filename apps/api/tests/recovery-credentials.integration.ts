@@ -192,6 +192,7 @@ async function startOn(url: string, secret: string): Promise<Api> {
   const config = createApiRuntimeConfig(
     {
       databaseUrl: url,
+      moduleDatabaseSecret: restrictedDatabaseFor(url).moduleDatabaseSecret,
       host: "127.0.0.1",
       identity: {
         baseUrl: origin,

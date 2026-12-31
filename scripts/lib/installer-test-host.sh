@@ -72,12 +72,19 @@ case "$command" in
 tree)
   directory="$1"
   # Each run inspects storage, and compares a proxy on another machine's attended check with the
-  # configuration (ADR 0114 §3): when it did is not a change.
+  # configuration (ADR 0114 §3): when it did is not a change. Nor is what an install run was given, and
+  # which installer it was, kept for an upgrade (S9-1): a run with other answers keeps those. Nor is
+  # what the managed proxy's routing service was seen doing (S3b-2b): each run reads its certificate
+  # events since the last (managed-proxy/: the cursor, the failures, what the hourly task reported, the
+  # report section) and its certificates as they are then, and the suite's certificates live 150
+  # seconds, so their state and dates move between two runs. The report keeps that section's phase,
+  # client addresses and number of sites, which a re-run must not change.
   inspected=(storage-encryption.inspection report/installation-report.json installation.json routing/source-assessment)
   find "$directory" \( -path "$directory/logs" -o -path "$directory/audit" \) -prune -o -printf '%y %m %u:%g %P\n' | sort
   find "$directory" \( -path "$directory/logs" -o -path "$directory/audit" \) -prune -o -type f \
     ! -path "$directory/${inspected[0]}" ! -path "$directory/${inspected[1]}" ! -path "$directory/${inspected[2]}" \
-    ! -path "$directory/${inspected[3]}" -print0 |
+    ! -path "$directory/${inspected[3]}" ! -path "$directory/answers" ! -path "$directory/installed-with" \
+    ! -path "$directory/managed-proxy/*" -print0 |
     sort -z | xargs -0 -r sha256sum
   if [[ -f "$directory/${inspected[0]}" ]]; then
     printf '%s  %s, after its time\n' "$(tail -n +2 -- "$directory/${inspected[0]}" | sha256sum | cut -d ' ' -f 1)" "${inspected[0]}"
@@ -85,7 +92,9 @@ tree)
   for file in "${inspected[@]:1:2}"; do
     [[ -f "$directory/$file" ]] || continue
     printf '%s  %s, without its time\n' \
-      "$(jq -S 'del(.storageEncryption.detectedAt, .remoteProxy.checkedAt, .certificates.inspectedAt)' "$directory/$file" | sha256sum | cut -d ' ' -f 1)" "$file"
+      "$(jq -S 'del(.storageEncryption.detectedAt, .remoteProxy.checkedAt, .certificates.inspectedAt) |
+        if .managedProxy then .managedProxy |= {phase, clientAddresses, sites: (.sites | length)} else . end' \
+        "$directory/$file" | sha256sum | cut -d ' ' -f 1)" "$file"
   done
   if [[ -f "$directory/${inspected[3]}" ]]; then
     printf '%s  %s, without its time\n' "$(grep -v '^checked-at=' -- "$directory/${inspected[3]}" | sha256sum | cut -d ' ' -f 1)" "${inspected[3]}"
@@ -153,13 +162,14 @@ secrets-absent)
       value="${value#*://*:}"
       values+=("${value%%@*}")
       ;;
-    EKKLESIA_IDENTITY_SECRET | S3_ACCESS_KEY | S3_SECRET_KEY | AWS_ACCESS_KEY_ID | AWS_SECRET_ACCESS_KEY | POSTGRES_PASSWORD)
+    EKKLESIA_IDENTITY_SECRET | EKKLESIA_MODULE_DATABASE_SECRET | S3_ACCESS_KEY | S3_SECRET_KEY | AWS_ACCESS_KEY_ID | \
+      AWS_SECRET_ACCESS_KEY | POSTGRES_PASSWORD)
       values+=("$value")
       ;;
     esac
   done < <(cat "$etc"/env/*.env "$snapshot")
-  # Nine in the env files (the storage keys twice), and the superuser's, kept before its removal.
-  ((${#values[@]} == 10)) || fail "${#values[@]} generated secrets were found to look for, not 10."
+  # Ten in the env files (the storage keys twice), and the superuser's, kept before its removal.
+  ((${#values[@]} == 11)) || fail "${#values[@]} generated secrets were found to look for, not 11."
   for value in "${values[@]}"; do
     ((${#value} >= 16)) || fail "a generated secret is shorter than expected."
     if grep -rqF -- "$value" "$@"; then
@@ -274,7 +284,7 @@ EOF
 secrets-commit)
   etc="$1" state="$2"
   set_digest() {
-    (cd "$1" && for file in ekklesia audit backup migrations postgres object-storage; do
+    (cd "$1" && for file in ekklesia audit backup migrations module-database postgres object-storage; do
       printf '%s\n' "$file"
       cat -- "${file}.env"
     done) | sha256sum | awk '{ print "sha256:" $1 }'
@@ -450,6 +460,97 @@ superuser-password)
   echo "ok   no superuser password in postgres.env, the container, or pg_authid; only the installation's database accepts its roles"
   ;;
 
+# rotated <etc directory> <instance> <env directory before> <CA before>: after ekklesia-install rotate
+# (S12-4), all ten generated credentials in the env files are new, each database URL naming the same
+# role, host and database as before; PostgreSQL accepts each role's new password over TLS and refuses
+# its old one; and object storage accepts the new keys and refuses the old. The installation CA is a
+# new one, alone in tls/ca.crt: every server certificate on disk is its own, and neither PostgreSQL nor
+# object storage verifies against the old CA any more. <env directory before> is a root-only copy of
+# the env files from before, <CA before> one of tls/ca.crt, on a path the Docker host shares. Every
+# value reaches its container through a root-only file or standard input, never an argument; nothing
+# printed holds one.
+rotated)
+  etc="$1" instance="$2" before="$3" old_ca="$4"
+  value() { KEY="$2" awk 'index($0, ENVIRON["KEY"] "=") == 1 { print substr($0, length(ENVIRON["KEY"]) + 2); exit }' "$1"; }
+  shape() { sed 's|^\(postgresql://[^:/@]*:\)[^@]*@|\1@|' <<<"$1"; }
+  for entry in "ekklesia DATABASE_URL" "ekklesia EKKLESIA_IDENTITY_SECRET" "ekklesia S3_ACCESS_KEY" \
+    "ekklesia S3_SECRET_KEY" "audit EKKLESIA_SEALER_DATABASE_URL" "backup EKKLESIA_BACKUP_DATABASE_URL" \
+    "migrations EKKLESIA_MIGRATION_DATABASE_URL" "module-database EKKLESIA_MODULE_DATABASE_SECRET" \
+    "object-storage AWS_ACCESS_KEY_ID" "object-storage AWS_SECRET_ACCESS_KEY"; do
+    read -r file key <<<"$entry"
+    old="$(value "$before/${file}.env" "$key")" new="$(value "$etc/env/${file}.env" "$key")"
+    [[ -n "$old" && -n "$new" && "$old" != "$new" ]] || fail "${file}.env's ${key} was not replaced."
+    [[ "$key" != *_URL || "$(shape "$old")" == "$(shape "$new")" ]] ||
+      fail "${file}.env's ${key} names another role, host or database than before."
+  done
+  echo "ok   all ten generated credentials are new; each database URL names the role, host and database it did"
+  work="$(mktemp -d)"
+  trap 'rm -rf -- "$work"' EXIT
+  for entry in "ekklesia DATABASE_URL" "audit EKKLESIA_SEALER_DATABASE_URL" "backup EKKLESIA_BACKUP_DATABASE_URL" \
+    "migrations EKKLESIA_MIGRATION_DATABASE_URL"; do
+    read -r file key <<<"$entry"
+    printf 'OLD_URL=%s\nNEW_URL=%s\n' "$(value "$before/${file}.env" "$key")" "$(value "$etc/env/${file}.env" "$key")" >"$work/urls.env"
+    docker run --rm "${label[@]}" --network "ekklesia-${instance}_data" --env-file "$work/urls.env" \
+      -v "$etc/tls/ca.crt:/run/ekklesia/ca.crt:ro" --entrypoint sh "$postgres_image" -ec '
+        tls="sslmode=verify-full&sslrootcert=/run/ekklesia/ca.crt"
+        [ "$(psql --no-psqlrc -Atc "SELECT 1" "${NEW_URL}?${tls}")" = 1 ]
+        if output="$(psql --no-psqlrc -Atc "SELECT 1" "${OLD_URL}?${tls}" 2>&1)"; then
+          echo "installer-test-host: the old password still connects." >&2
+          exit 1
+        fi
+        case "$output" in
+        *"password authentication failed"*) ;;
+        *) echo "installer-test-host: the old password failed for another reason." >&2; exit 1 ;;
+        esac' || fail "${key}: PostgreSQL does not accept the role's new password alone."
+    echo "ok   ${key}: PostgreSQL accepts the role's new password over TLS, and refuses its old one"
+  done
+  region="$(value "$etc/env/ekklesia.env" S3_REGION)"
+  # storage_status <env file> <access key name> <secret key name>: object storage's status for a signed
+  # listing of the buckets, the keys given to curl on its standard input.
+  storage_status() {
+    printf 'user = "%s:%s"\n' "$(value "$1" "$2")" "$(value "$1" "$3")" |
+      docker run --rm -i "${label[@]}" --network "ekklesia-${instance}_storage" \
+        -v "$etc/tls/ca.crt:/run/ekklesia/ca.crt:ro" --entrypoint curl "${EKKLESIA_TEST_PROJECT}:harness" \
+        --silent --output /dev/null --write-out '%{http_code}' --cacert /run/ekklesia/ca.crt \
+        --aws-sigv4 "aws:amz:${region:-us-east-1}:s3" --config - https://object-storage:8443/
+  }
+  status="$(storage_status "$etc/env/ekklesia.env" S3_ACCESS_KEY S3_SECRET_KEY)" || true
+  [[ "$status" == 200 ]] || fail "object storage answered ${status:-nothing} to the new keys, not 200."
+  status="$(storage_status "$before/ekklesia.env" S3_ACCESS_KEY S3_SECRET_KEY)" || true
+  [[ "$status" == 403 ]] || fail "object storage answered ${status:-nothing} to the old keys, not 403."
+  echo "ok   object storage accepts the new keys, and refuses the old ones (403)"
+  # The trust: a new CA, alone, and every server certificate its own and none the old CA's.
+  ! cmp -s -- "$old_ca" "$etc/tls/ca.crt" || fail "tls/ca.crt is the CA from before the rotation."
+  [[ "$(grep -c 'BEGIN CERTIFICATE' "$etc/tls/ca.crt")" == 1 ]] || fail "tls/ca.crt holds more than the new CA."
+  for certificate in "$etc/tls/postgres.crt" "$etc/tls/object-storage.crt" "$etc/routing/routing.crt"; do
+    [[ -f "$certificate" ]] || continue
+    openssl verify -CAfile "$etc/tls/ca.crt" "$certificate" >/dev/null 2>&1 ||
+      fail "${certificate##*/} is not issued by the new CA."
+    if openssl verify -CAfile "$old_ca" "$certificate" >/dev/null 2>&1; then
+      fail "${certificate##*/} still verifies against the old CA."
+    fi
+  done
+  # The old CA is mounted from where the suite left it: only the stage is a path the Docker host shares
+  # with this harness, so a copy in this container's own temporary directory would not reach a container.
+  printf 'NEW_URL=%s\n' "$(value "$etc/env/ekklesia.env" DATABASE_URL)" >"$work/urls.env"
+  docker run --rm "${label[@]}" --network "ekklesia-${instance}_data" --env-file "$work/urls.env" \
+    -v "$old_ca:/run/ekklesia/old-ca.crt:ro" --entrypoint sh "$postgres_image" -ec '
+      if output="$(psql --no-psqlrc -Atc "SELECT 1" "${NEW_URL}?sslmode=verify-full&sslrootcert=/run/ekklesia/old-ca.crt" 2>&1)"; then
+        echo "installer-test-host: PostgreSQL still verifies against the old CA." >&2
+        exit 1
+      fi
+      case "$output" in
+      *"certificate verify failed"*) ;;
+      *) echo "installer-test-host: the connection failed for another reason than the old CA." >&2; exit 1 ;;
+      esac' || fail "PostgreSQL's certificate still verifies against the old CA, or failed otherwise."
+  status="$(docker run --rm "${label[@]}" --network "ekklesia-${instance}_storage" \
+    -v "$old_ca:/run/ekklesia/old-ca.crt:ro" --entrypoint curl "${EKKLESIA_TEST_PROJECT}:harness" \
+    --silent --output /dev/null --write-out '%{http_code}' --cacert /run/ekklesia/old-ca.crt \
+    https://object-storage:8443/ 2>/dev/null)" && fail "object storage's certificate still verifies against the old CA."
+  [[ "$status" == 000 ]] || fail "object storage answered ${status} through the old CA's trust."
+  echo "ok   the installation CA is new and alone trusted; every server certificate is its own, and none verifies against the old CA"
+  ;;
+
 # backup-credential-isolated <etc directory> <instance>: no container that runs Ekklesia's code holds it.
 backup-credential-isolated)
   etc="$1" instance="$2"
@@ -470,7 +571,8 @@ backup-credential-isolated)
 # §16, S10c). Root's, readable, replaced whole in a directory of its own; exactly the record's last
 # inspection, without the verifications' bookkeeping, and its backups section, without the share and
 # the unit; and the certificates as the installer last inspected them (ADR 0112 §8: a fresh
-# installation's, every one valid); no path, storage identity or secret in it. It reaches `migrate` alone, read-only, where Doctor is told where it is.
+# installation's, every one valid); no path, storage identity or secret in it. It reaches `migrate`
+# and `api` alone, read-only, where Doctor and Settings → System (ADR 0130) are told where it is.
 installation-report)
   etc="$1" state="$2" instance="$3" report="$2/report/installation-report.json"
   [[ "$(stat -c '%a %U:%G' -- "$state/report")" == "755 root:root" ]] || fail "the report's directory is not root's, 755."
@@ -491,16 +593,22 @@ installation-report)
   if grep -q -e "$etc" -e "$state" -e sha256 -e /dev/ -- "$report"; then
     fail "the report holds a path or a storage identity."
   fi
-  inside="$(compose_for "$etc" "$instance" run --rm --no-deps -T --entrypoint sh migrate -c '
+  # What a container sees: the report, where its variable says, on a read-only mount it cannot write.
+  look='
     cat "$EKKLESIA_INSTALLATION_REPORT_FILE"
     echo "variable=$EKKLESIA_INSTALLATION_REPORT_FILE"
     awk "\$2 == \"/run/ekklesia/report\" { print \"mount=\" substr(\$4, 1, 3) }" /proc/mounts
     if (: >>"$EKKLESIA_INSTALLATION_REPORT_FILE") 2>/dev/null || touch /run/ekklesia/report/other 2>/dev/null; then
       echo writable
-    fi')" || fail "migrate could not read the report."
-  [[ "$inside" == "$(cat -- "$report")"$'\n'"variable=/run/ekklesia/report/installation-report.json"$'\n'"mount=ro," ]] ||
-    fail "migrate does not see exactly the report, read-only, where its variable says."
-  for service in api audit postgres object-storage; do
+    fi'
+  expected="$(cat -- "$report")"$'\n'"variable=/run/ekklesia/report/installation-report.json"$'\n'"mount=ro,"
+  inside="$(compose_for "$etc" "$instance" run --rm --no-deps -T --entrypoint sh migrate -c "$look")" ||
+    fail "migrate could not read the report."
+  [[ "$inside" == "$expected" ]] || fail "migrate does not see exactly the report, read-only, where its variable says."
+  # Settings → System (ADR 0130): the running API reads the same report, read-only, as it is now.
+  inside="$(compose_for "$etc" "$instance" exec -T api sh -c "$look")" || fail "api could not read the report."
+  [[ "$inside" == "$expected" ]] || fail "api does not see exactly the report, read-only, where its variable says."
+  for service in audit postgres object-storage; do
     id="$(compose_for "$etc" "$instance" ps --quiet "$service")"
     [[ -n "$id" ]] || fail "${service} is not running."
     wiring="$(docker inspect --format '{{range .Mounts}}{{.Source}} {{end}}{{range .Config.Env}}{{.}} {{end}}' "$id")" ||
@@ -508,24 +616,46 @@ installation-report)
     if [[ "$wiring" == *"$state/report"* || "$wiring" == *EKKLESIA_INSTALLATION_REPORT_FILE* ]]; then
       fail "${service} is given the installation report."
     fi
+    if [[ "$wiring" == *"$state/setup"* || "$wiring" == *EKKLESIA_SETUP_DIR* ]]; then
+      fail "${service} is given the setup's directory."
+    fi
   done
-  echo "ok   the report is root's, the record's last inspection, backups section and certificates, holds no path or storage identity, and reaches migrate alone, read-only"
+  # Opening the guided setup from the Dashboard (ADR 0135 §8): the running API can ask, in the one
+  # directory it can write, and can only read what it is told.
+  inside="$(compose_for "$etc" "$instance" exec -T api sh -c '
+    cd "$EKKLESIA_SETUP_DIR" && : >asked/look && rm asked/look && ls told >/dev/null && echo asks
+    if (: >told/look) 2>/dev/null || (: >look) 2>/dev/null || mv told other 2>/dev/null; then echo writable; fi')" ||
+    fail "api could not look at the setup's directory."
+  [[ "$inside" == asks ]] || fail "api cannot ask for the guided setup, or can write more than that."
+  echo "ok   the report is root's, the record's last inspection, backups section and certificates, holds no path or storage identity, and reaches migrate and api alone, read-only"
   ;;
 
-# before-the-report <etc directory> <state directory>: makes an installation look as one made before
-# S10c does: resources.yaml without the report's mount, the steps whose inputs include that file
-# recorded with other inputs, and no storage-encryption inspection or report.
+# before-the-report <etc directory> <state directory> <instance>: makes an installation look as one made
+# before S10c does: resources.yaml without the report's mount and those for the setup and the Dashboard's
+# module requests, which came later, `api` running as it was made from that file, the steps whose inputs
+# include that file recorded with other inputs, and no storage-encryption inspection or report. (An
+# installation from between S10c and ADR 0130 differs only in `migrate`'s mount, which nothing runs
+# with, so `api` is all that changes for either.)
 before-the-report)
-  etc="${1:?}" state="${2:?}"
-  sed '/^    environment:$/,/^          create_host_path: false$/d' "$etc/resources.yaml" >"$etc/resources.yaml.next"
+  etc="${1:?}" state="${2:?}" instance="${3:?}"
+  # A service's environment and volumes end where the next service, or `volumes:`, begins.
+  sed '/^    environment:$/,/^ \{0,2\}[^ ]/{/^ \{0,2\}[^ ]/!d}' "$etc/resources.yaml" >"$etc/resources.yaml.next"
   chmod 600 "$etc/resources.yaml.next"
   mv -f "$etc/resources.yaml.next" "$etc/resources.yaml"
-  ! grep -q EKKLESIA_INSTALLATION_REPORT_FILE "$etc/resources.yaml" || fail "the report's mount is still in resources.yaml."
+  ! grep -q -e EKKLESIA_INSTALLATION_REPORT_FILE -e EKKLESIA_SETUP_DIR -e EKKLESIA_MODULE_REQUESTS_DIR -e create_host_path "$etc/resources.yaml" ||
+    fail "the report's mount, or what came after it, is still in resources.yaml."
+  compose_for "$etc" "$instance" up --detach --no-deps --wait --wait-timeout 300 api >/dev/null 2>&1 ||
+    fail "api did not start again without the report's mount."
+  id="$(compose_for "$etc" "$instance" ps --quiet api)"
+  wiring="$(docker inspect --format '{{range .Mounts}}{{.Source}} {{end}}{{range .Config.Env}}{{.}} {{end}}' "$id")" ||
+    fail "Docker could not inspect api."
+  [[ "$wiring" != *"$state/report"* && "$wiring" != *EKKLESIA_INSTALLATION_REPORT_FILE* ]] ||
+    fail "api still has the report's mount."
   for step in compose data-services services; do
     printf 'inputs=sha256:%s\n' "$(printf 'before the report: %s' "$step" | sha256sum | cut -d ' ' -f 1)" >"$state/steps/$step"
   done
   rm -f -- "$state/report/installation-report.json" "$state/storage-encryption.inspection"
-  rmdir -- "$state/report"
+  rmdir -- "$state/report" "$state/setup/asked" "$state/setup/told" "$state/setup"
   echo "ok   the installation now looks as one made before the report"
   ;;
 
@@ -665,6 +795,21 @@ github-release)
       "https://api.github.com/repos/${repository}/releases?per_page=100" |
     TAG="$tag" jq -r '.[] | select(.tag_name == env.TAG) | "\(.draft) \(.prerelease) \(.immutable)"' ||
     fail "the releases of ${repository} could not be read."
+  ;;
+
+# github-publish <CA file> <owner/name> <tag>: publishes a draft release on the test GitHub, with the
+# writer's token from GITHUB_FIXTURE_TOKEN.
+github-publish)
+  ca="$1" repository="$2" tag="$3"
+  as_writer() {
+    printf 'header = "Authorization: Bearer %s"\n' "${GITHUB_FIXTURE_TOKEN:?}" |
+      curl -fsS --proto =https --cacert "$ca" --config - -H "Accept: application/vnd.github+json" "$@"
+  }
+  id="$(as_writer "https://api.github.com/repos/${repository}/releases?per_page=100" |
+    TAG="$tag" jq -r '.[] | select(.tag_name == env.TAG and .draft) | .id')"
+  [[ "$id" =~ ^[0-9]+$ ]] || fail "${repository} has no draft release ${tag}."
+  as_writer --request PATCH --data '{"draft":false}' "https://api.github.com/repos/${repository}/releases/${id}" >/dev/null ||
+    fail "release ${tag} of ${repository} could not be published."
   ;;
 
 # builder <name> <memory bytes> <CPU quota>: the builder's own container carries those limits, with no

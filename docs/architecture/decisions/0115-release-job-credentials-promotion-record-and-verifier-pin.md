@@ -5,6 +5,8 @@
   maintainer set for each. Publishing stays disabled, and nothing here authorizes a publication, a
   release, a tag, a settings change or a deployment. The first real release (R8) and enabling
   publishing still need the maintainer's separate authorization.
+  - **§1 amended by [0124](0124-npm-approval-wait-runs-in-its-own-job.md) (2026-12-17):** §8's
+    tests also let the `approval` job hold the `release` environment and the App's token.
 - Date: 2026-12-07
 - Amends [0108](0108-github-native-releases-and-npm-staged-publishing.md):
   - §8's tests and §20 step 5: the `abandon` job holds the release App's token and the `release`

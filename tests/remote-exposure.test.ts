@@ -995,6 +995,31 @@ async function gated(options: { guard?: string } = {}): Promise<Gated> {
   };
 }
 
+/** A stalled mount's record: `fifo` is a FIFO, and every read of it is answered `open <digest>`, the
+ * answer that would allow, but only a second after that read began, however late it comes (#194). The
+ * writer opens the FIFO first, which waits for a reader, and only then waits its second. A writer that
+ * waited first and then opened would answer at once a read arriving after its wait. The short pause
+ * before it opens again lets the reader see the end of the answer. */
+function stalledRecord(fifo: string, digest: string): ChildProcess {
+  const writer = spawn(
+    "sh",
+    [
+      "-c",
+      `while :; do { sleep 1; printf 'open %s\\n' "$1"; } >"$2"; sleep 0.2; done`,
+      "writer",
+      digest,
+      fifo,
+    ],
+    { stdio: "ignore", detached: true },
+  );
+  cleanups.push(() => {
+    try {
+      process.kill(-(writer.pid as number), "SIGKILL");
+    } catch {}
+  });
+  return writer;
+}
+
 /** Until nothing accepts on the port: the moment it stopped, from `since`. */
 async function closedWithin(port: number, since: number, what: string): Promise<number> {
   await until(async () => !(await connectable(port)), 10_000);
@@ -1116,34 +1141,36 @@ describe("the exposure gate (ADR 0104 §13): the listener runs only on a fresh l
     expect(container.output()).toContain("the guard's lease is more than its bound stale");
   });
 
+  it("answers every read of a stalled mount's record only a second after it began, however late it comes (#194)", async () => {
+    const fifo = path.join(await temporary(), "state");
+    await execFileAsync("mkfifo", [fifo]);
+    const digest = `sha256:${"0".repeat(64)}`;
+    stalledRecord(fifo, digest);
+    // The guard's own read. The first comes at once; the second after a longer gap than the writer's
+    // wait, which a writer that waited before opening would answer at once.
+    for (const gap of [0, 1_500]) {
+      await sleep(gap);
+      const began = performance.now();
+      const { stdout } = await execFileAsync("head", ["-c", "200", fifo]);
+      const took = performance.now() - began;
+      expect(stdout).toBe(`open ${digest}\n`);
+      expect(took).toBeGreaterThanOrEqual(1_000);
+    }
+  });
+
   it(`ends it within ${CLOSE_BOUND_MS} ms when the guard's reads block (a stalled mount), and a delayed evaluation never renews`, async () => {
     const container = await gated();
     await container.open();
     const connection = await establish(container.port);
     // The record becomes a FIFO: every read of it blocks until a writer comes, as on a stalled mount.
-    // A writer answers each read `open` with the right digest, but only after a second: a delayed
-    // evaluation that would allow.
+    // A writer answers each read `open` with the right digest, but only a second after the read began:
+    // every evaluation is a delayed one that would allow.
     const state = path.join(container.gate, "state");
     await rm(state);
     await execFileAsync("mkfifo", [state]);
     const blocked = performance.now();
     const blockedAt = await uptime();
-    const writer = spawn(
-      "sh",
-      [
-        "-c",
-        `while :; do sleep 1; printf 'open %s\\n' "$1" >"$2"; done`,
-        "writer",
-        container.digest,
-        state,
-      ],
-      { stdio: "ignore", detached: true },
-    );
-    cleanups.push(() => {
-      try {
-        process.kill(-(writer.pid as number), "SIGKILL");
-      } catch {}
-    });
+    const writer = stalledRecord(state, container.digest);
     const leases: number[] = [];
     const sampling = (async () => {
       const until = performance.now() + 5_000;

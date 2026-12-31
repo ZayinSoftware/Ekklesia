@@ -7,6 +7,20 @@
   `CERTIFICATES=private-ca`, he approved on 2026-12-07.
   - D4 of 2026-12-05 gave certificate management and DNS-01 an ADR of their own, outside ADR 0104.
   - Design only. No certificate request to a real CA, and no DNS change.
+  - **Amended by [0125](0125-address-only-trial-installations.md)** (2026-12-19; §2, §3a: a trial's
+    listener publishes a third port, for object storage, and its site CA and site certificate name
+    an address instead of host names).
+  - **Amended by [0126](0126-attended-client-address-check-for-the-managed-proxy.md)** (2026-12-20;
+    §2: how the attended second-machine check runs against this listener, where its result is kept,
+    what makes it stale, and what a passed check changes).
+  - **Amended by [0135](0135-guided-setup-in-the-browser-and-one-recovery-kit.md)** (2026-12-25;
+    §2, §3a, §7: in private mode the managed proxy refuses visitors whose address is not private, the
+    setup page also offers the site CA's certificate, and a restore at another web address makes a new
+    one).
+  - **Amended by [0161](0161-when-the-dashboard-may-have-a-public-address.md)**
+    (2026-12-29; §2, §3a, once it is built: the inside and the public address may each have their own certificate mode, and
+    nobody from outside is let in while visitors' addresses aren't known. 0109's gate stands in front of the listener and hands
+    on the visitor's address).
 - Date: 2026-12-06
 - **Amends [0104](0104-installer-networking-proxy-paths-and-exposure.md):**
   - §2, the answers for `PROXY=caddy`;

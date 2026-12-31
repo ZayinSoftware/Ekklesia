@@ -68,6 +68,7 @@ import {
   assertRestrictedRuntime,
   createRestrictedDatabase,
   dropRestrictedDatabase,
+  moduleUrlFor,
   ownerUrlFor,
   privilegesFor,
 } from "./support/restricted-database.js";
@@ -92,7 +93,7 @@ import {
 const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const coreMigrationsDirectory = path.join(repositoryRoot, "core", "drizzle");
 const templateModule = path.join(repositoryRoot, "templates", "module");
-const versions = { moduleSdkVersion: "0.2.10", platformVersion: "0.2.10" } as const;
+const versions = { moduleSdkVersion: "0.2.15", platformVersion: "0.2.15" } as const;
 const NOTES_READ = parsePermissionId("example.notes.read");
 const SITES_READ = parsePermissionId("sites.read");
 const trustedOrigin = "https://dashboard.example.test";
@@ -223,7 +224,11 @@ beforeAll(async () => {
   await assertRestrictedRuntime(runtimeUrl);
 
   const { pool, close } = createValidatedPostgresPool(runtimeUrl);
-  closePool = close;
+  const own = createValidatedPostgresPool(moduleUrlFor(runtimeUrl, "example"));
+  closePool = async () => {
+    await own.close();
+    await close();
+  };
   db = createAuthorizationDrizzleView(pool);
   const modules = await discoverModules({ ...versions, modulesDirectory });
   registry = composePlatformPermissionRegistry(modules);
@@ -252,29 +257,29 @@ beforeAll(async () => {
       ["adults", "Adults", null],
       ...ALONE.map((id) => [id, id.toUpperCase(), null] as const),
     ] as const) {
-      await client.query("INSERT INTO example_boards (id, name, parent_id) VALUES ($1, $2, $3)", [
+      await own.pool.query("INSERT INTO example_boards (id, name, parent_id) VALUES ($1, $2, $3)", [
         id,
         boardName,
         parent,
       ]);
     }
     // Loop and Back hold each other: a cycle, which no listing may turn into "within itself".
-    await client.query(
+    await own.pool.query(
       "INSERT INTO example_boards (id, name, parent_id) VALUES ('loop', 'Loop', NULL), ('back', 'Back', 'loop')",
     );
-    await client.query("UPDATE example_boards SET parent_id = 'back' WHERE id = 'loop'");
-    await client.query(
+    await own.pool.query("UPDATE example_boards SET parent_id = 'back' WHERE id = 'loop'");
+    await own.pool.query(
       "INSERT INTO example_boards (id, name, parent_id) VALUES ('big', 'Big', NULL)",
     );
     for (const id of BIG) {
-      await client.query(
+      await own.pool.query(
         "INSERT INTO example_boards (id, name, parent_id) VALUES ($1, $2, 'big')",
         [id, id.toUpperCase()],
       );
     }
     // A chain of 17 boards, d01 at the top: one deeper than containment walks.
     for (const [index, id] of CHAIN.entries()) {
-      await client.query("INSERT INTO example_boards (id, name, parent_id) VALUES ($1, $2, $3)", [
+      await own.pool.query("INSERT INTO example_boards (id, name, parent_id) VALUES ($1, $2, $3)", [
         id,
         id.toUpperCase(),
         index === 0 ? null : CHAIN[index - 1],
@@ -448,7 +453,7 @@ beforeAll(async () => {
     [
       "example",
       Object.freeze({
-        database: createModuleDatabaseExecutor(pool, { moduleId: "example" }),
+        database: createModuleDatabaseExecutor(own.pool, { moduleId: "example" }),
       }) as never,
     ],
     ["sites", Object.freeze({ database: Object.freeze({}) }) as never],

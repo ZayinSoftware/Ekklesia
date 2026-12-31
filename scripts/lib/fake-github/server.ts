@@ -41,6 +41,7 @@ import {
   type Repository,
   type RepositoryRoleName,
   type RulesetRule,
+  recordActivity,
   refViolations,
   type UserAccount,
   type WorkflowRun,
@@ -50,6 +51,7 @@ import { type IdTokenClaims, OidcIssuer } from "./oidc.ts";
 import {
   handleApi,
   handleDownload,
+  handlePage,
   handleUpload,
   type Origins,
   type Reply,
@@ -123,6 +125,8 @@ export type FakeEvent =
 
 export interface RulesetInput {
   readonly name: string;
+  /** One of the organization's rulesets that applies to the repository, rather than its own. */
+  readonly organization?: boolean;
   readonly target: "branch" | "tag";
   readonly enforcement?: "active" | "disabled" | "evaluate";
   readonly include: readonly string[];
@@ -172,6 +176,8 @@ const CONTROL_METHODS = [
   "addCheckRun",
   "addWorkflowRun",
   "addPullRequest",
+  "closePullRequest",
+  "retargetPullRequest",
   "addFault",
   "clearFaults",
   "setAnonymousRateLimit",
@@ -223,6 +229,10 @@ export class FakeGitHub {
   #seq = 0;
   /** The last time a ruleset was stamped with: each change gets a later one, as on GitHub. */
   #rulesetStamp = 0;
+  /** The last time anything else was stamped with, in milliseconds: each event gets a later one. */
+  #eventStamp = 0;
+  /** One workflow id per workflow file, as GitHub gives each workflow. */
+  readonly #workflowIds = new Map<string, number>();
   readonly #users = new Map<string, UserAccount>();
   readonly #apps = new Map<string, { slug: string; id: number }>();
   readonly #owners = new Map<string, number>();
@@ -339,11 +349,16 @@ export class FakeGitHub {
 
   addUser(
     login: string,
-    options: { orgAdmin?: boolean } = {},
+    options: { orgAdmin?: boolean; timeZone?: string } = {},
   ): { login: string; id: number; token: string } {
     if (this.#users.has(login)) throw new Error(`user ${login} exists`);
     const id = this.#nextId++;
-    this.#users.set(login, { login, id, orgAdmin: options.orgAdmin === true });
+    this.#users.set(login, {
+      login,
+      id,
+      orgAdmin: options.orgAdmin === true,
+      ...(options.timeZone === undefined ? {} : { timeZone: options.timeZone }),
+    });
     return { login, id, token: this.issueUserToken(login) };
   }
 
@@ -477,6 +492,8 @@ export class FakeGitHub {
       checkRuns: [],
       workflowRuns: [],
       pulls: [],
+      activity: [],
+      issueEvents: new Map(),
       releases: [],
       latestReleaseId: null,
       attestations: [],
@@ -505,6 +522,7 @@ export class FakeGitHub {
     this.#repository(repository).rulesets.push({
       id,
       name: input.name,
+      source_type: input.organization === true ? "Organization" : "Repository",
       target: input.target,
       enforcement: input.enforcement ?? "active",
       conditions: {
@@ -545,6 +563,15 @@ export class FakeGitHub {
   #nextRulesetStamp(): string {
     this.#rulesetStamp = Math.max(Math.floor(Date.now() / 1000), this.#rulesetStamp + 1);
     return new Date(this.#rulesetStamp * 1000).toISOString().replace(/\.000Z$/u, "Z");
+  }
+
+  /**
+   * A time strictly later than every earlier one this fake stamped, so the order of pushes, runs
+   * and pull request events always shows in their times, however fast a test makes them.
+   */
+  #nextEventStamp(): string {
+    this.#eventStamp = Math.max(Date.now(), this.#eventStamp + 1);
+    return new Date(this.#eventStamp).toISOString();
   }
 
   removeRuleset(repository: string, id: number): void {
@@ -599,8 +626,15 @@ export class FakeGitHub {
       runAttempt?: number;
     },
   ): WorkflowRun {
+    const file = input.path.replace(/@.*$/u, "");
+    let workflowId = this.#workflowIds.get(file);
+    if (workflowId === undefined) {
+      workflowId = this.#nextId++;
+      this.#workflowIds.set(file, workflowId);
+    }
     const run: WorkflowRun = {
       id: this.#nextId++,
+      workflow_id: workflowId,
       name: input.name,
       path: input.path,
       event: input.event,
@@ -610,6 +644,7 @@ export class FakeGitHub {
       run_attempt: input.runAttempt ?? 1,
       status: input.conclusion === null ? "in_progress" : "completed",
       conclusion: input.conclusion,
+      created_at: this.#nextEventStamp(),
     };
     this.#repository(repository).workflowRuns.push(run);
     return run;
@@ -625,20 +660,54 @@ export class FakeGitHub {
       baseRef?: string;
       mergeCommitSha?: string | null;
       merged?: boolean;
+      /** Closed without merging. */
+      closed?: boolean;
     },
   ): PullRequest {
     const target = this.#repository(repository);
+    const created = this.#nextEventStamp();
+    const closed = input.merged === true || input.closed === true;
     const pull: PullRequest = {
       number: input.number ?? target.pulls.length + 1,
       title: input.title,
-      state: input.merged === true ? "closed" : "open",
+      state: closed ? "closed" : "open",
       merged: input.merged === true,
       merge_commit_sha: input.mergeCommitSha ?? null,
       head: { ref: input.headRef, sha: input.headSha },
       base: { ref: input.baseRef ?? target.defaultBranch },
+      created_at: created,
+      closed_at: closed ? this.#nextEventStamp() : null,
     };
     target.pulls.push(pull);
     return pull;
+  }
+
+  /** Closes an open pull request; with `mergeCommitSha`, as merged into that commit. */
+  closePullRequest(repository: string, number: number, mergeCommitSha?: string): void {
+    const pull = this.#repository(repository).pulls.find(
+      (candidate) => candidate.number === number,
+    );
+    if (pull === undefined || pull.state !== "open")
+      throw new Error(`no open pull request #${number}`);
+    pull.state = "closed";
+    pull.merged = mergeCommitSha !== undefined;
+    pull.merge_commit_sha = mergeCommitSha ?? null;
+    pull.closed_at = this.#nextEventStamp();
+  }
+
+  /** Changes a pull request's base branch; GitHub records it as a `base_ref_changed` event. */
+  retargetPullRequest(repository: string, number: number, baseRef: string): void {
+    const target = this.#repository(repository);
+    const pull = target.pulls.find((candidate) => candidate.number === number);
+    if (pull === undefined) throw new Error(`no pull request #${number}`);
+    pull.base = { ref: baseRef };
+    const events = target.issueEvents.get(number) ?? [];
+    events.push({
+      created_at: this.#nextEventStamp(),
+      event: "base_ref_changed",
+      id: this.#nextId++,
+    });
+    target.issueEvents.set(number, events);
   }
 
   /** The live state of a repository, for a test's assertions (in-process only). */
@@ -688,6 +757,7 @@ export class FakeGitHub {
       users: this.#users,
       repository: (owner, name) => this.#repositories.get(`${owner}/${name}`.toLowerCase()),
       nextId: () => this.#nextId++,
+      stamp: () => this.#nextEventStamp(),
       signedAssetUrl: (asset) => {
         const key = randomBytes(24).toString("base64url");
         this.#signedObjects.set(key, { asset, expires: Date.now() + SIGNED_URL_SECONDS * 1000 });
@@ -884,7 +954,7 @@ export class FakeGitHub {
       case "uploads":
         return handleUpload(state, request);
       case "web": {
-        const reply = handleDownload(state, request);
+        const reply = handlePage(state, request) ?? handleDownload(state, request);
         if (reply === undefined) throw notFound();
         return reply;
       }
@@ -1054,6 +1124,12 @@ export class FakeGitHub {
         refused: reasons,
       });
       if (reasons.length > 0) refused.push({ ref: change.ref, reasons });
+    }
+    // A push is all or nothing: its changes happen, and show in the activity, only when none is refused.
+    if (refused.length === 0) {
+      for (const change of input.changes as RefChange[]) {
+        recordActivity(repository, change, this.#nextId++, this.#nextEventStamp());
+      }
     }
     return reply(200, { refused });
   }

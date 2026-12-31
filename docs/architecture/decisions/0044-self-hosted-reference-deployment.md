@@ -1,6 +1,12 @@
 # 0044: Ekklesia ships one self-hosted reference deployment, composed from pinned sources
 
 - Status: Accepted
+- Amended by [0143](0143-modules-are-installed-from-the-dashboard.md) (2026-12-26): *Migrations stay
+  explicit*. Approving a module's install or update in the Dashboard is the operator's approval of the
+  plan shown. The `api` service still never applies a migration.
+- Amended by [0152](0152-the-platform-is-updated-from-the-dashboard.md) (2026-12-28), once it is
+  built: *Migrations stay explicit*. Approving a platform update in Settings → System is the operator's
+  approval of exactly the plan it was made with.
 - Cross-reference (2026-11-30): [0102](0102-stage-2-5a-installation-and-operational-setup.md) (**Accepted**, #303) makes *Backups* concrete:
   - encrypted, append-only restic repositories off the host;
   - a consistent restore point before every upgrade;
@@ -47,8 +53,8 @@ Several gaps only become concrete with a real deployment:
 ## Decision
 
 Ekklesia provides **one reference self-hosted deployment**, kept in this repository under
-`deploy/`, that any organization can run on a single Linux host with Docker Compose. River of
-Glory Church is its first instance, but nothing church-specific enters this repository.
+`deploy/`, that any organization can run on a single Linux host with Docker Compose. Its first
+instance is one church's, but nothing church-specific enters this repository.
 
 ### Topology
 

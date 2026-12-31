@@ -16,6 +16,7 @@ import {
   parseDashboardPath,
   parseModuleRoute,
   returnTargetFromSearch,
+  SETTINGS_SECTION_ALIASES,
   SETTINGS_SECTIONS,
 } from "../src/dashboard-routes.js";
 import { parseReturnTarget } from "../src/return-target.js";
@@ -126,7 +127,6 @@ describe("Settings routes (ADR 0061)", () => {
   it("names exactly the platform's own Settings sections, frozen", () => {
     expect(Object.isFrozen(SETTINGS_SECTIONS)).toBe(true);
     expect(SETTINGS_SECTIONS).toEqual([
-      "general",
       "branding",
       "email",
       "accounts",
@@ -137,7 +137,7 @@ describe("Settings routes (ADR 0061)", () => {
       "system",
     ]);
     expect(Object.isFrozen(DISCOVER_VIEWS)).toBe(true);
-    expect(DISCOVER_VIEWS).toEqual(["browse", "installed", "updates"]);
+    expect(DISCOVER_VIEWS).toEqual(["browse", "installed"]);
   });
 
   it("has a landing page of its own, tolerating one trailing slash", () => {
@@ -146,7 +146,7 @@ describe("Settings routes (ADR 0061)", () => {
   });
 
   it("reads each platform section, and nothing else, as a platform section", () => {
-    for (const section of ["general", "branding", "email", "displays", "system"] as const) {
+    for (const section of ["branding", "email", "displays", "system"] as const) {
       expect(parseDashboardPath(`/settings/${section}`), section).toEqual({
         kind: "settings-section",
         section,
@@ -154,8 +154,31 @@ describe("Settings routes (ADR 0061)", () => {
     }
   });
 
-  it("reads Discover's own page at /settings/discover, and Installed and Updates beneath it", () => {
-    expect(DISCOVER_CHILD_VIEWS).toEqual(["installed", "updates"]);
+  it("still reads the earlier /settings/general, as Branding, which the shell respells (ADR 0129)", () => {
+    expect(Object.isFrozen(SETTINGS_SECTION_ALIASES)).toBe(true);
+    expect(SETTINGS_SECTION_ALIASES).toEqual({ general: "branding" });
+    expect(parseDashboardPath("/settings/general")).toEqual({
+      kind: "settings-section",
+      section: "branding",
+    });
+    expect(parseDashboardPath("/settings/general/")).toEqual({
+      kind: "settings-section",
+      section: "branding",
+    });
+    expect(dashboardPath(parseDashboardPath("/settings/general") as never)).toBe(
+      "/settings/branding",
+    );
+    // Only the section's own address: nothing beneath it, and no module of that name.
+    expect(parseDashboardPath("/settings/general/name")).toEqual({ kind: "not-found" });
+    // An inherited property name is no alias.
+    expect(parseDashboardPath("/settings/constructor")).toEqual({
+      kind: "module-settings",
+      moduleId: "constructor",
+    });
+  });
+
+  it("reads Discover's own page at /settings/discover, and Installed beneath it", () => {
+    expect(DISCOVER_CHILD_VIEWS).toEqual(["installed"]);
     // Discover itself is where modules are found and installed (ADR 0064): one canonical address.
     expect(parseDashboardPath("/settings/discover")).toEqual({ kind: "discover", view: "browse" });
     expect(parseDashboardPath("/settings/discover/")).toEqual({ kind: "discover", view: "browse" });
@@ -171,6 +194,7 @@ describe("Settings routes (ADR 0061)", () => {
       "/settings/discover/catalog",
       "/settings/discover/browse/signage",
       "/settings/discover/installed/signage",
+      "/settings/discover/updates/signage",
       "/settings/discover//",
     ]) {
       expect(parseDashboardPath(pathname), pathname).toEqual({ kind: "not-found" });
@@ -186,6 +210,16 @@ describe("Settings routes (ADR 0061)", () => {
     });
     expect(dashboardPath(parseDashboardPath("/settings/discover/browse") as never)).toBe(
       "/settings/discover",
+    );
+  });
+
+  it("still reads the earlier /settings/discover/updates, as Installed, which the shell respells (ADR 0127)", () => {
+    expect(parseDashboardPath("/settings/discover/updates")).toEqual({
+      kind: "discover",
+      view: "installed",
+    });
+    expect(dashboardPath(parseDashboardPath("/settings/discover/updates") as never)).toBe(
+      "/settings/discover/installed",
     );
   });
 

@@ -5,9 +5,14 @@
   maintainer; revised the same day after review: exact attribution, a current pending declaration,
   rollback verified, and §8's prerequisite for task 16; accepted by the maintainer on the reviewed
   implementation at `8fafdc9`, with §8's task 15a approved)
+- Amended by [0157](0157-a-person-asks-once-and-every-module-answers.md) §12 (2026-12-31), once it is built: §1, a role that was taken back goes, and who created or gave something is emptied
+  when the names of the history's entry that says the same have ended.
 - §2 amended by: [0096](0096-relationship-grants-in-the-module-transaction.md) §7: `relationshipGrantable` is part of the compared declaration; turning it
   on is an expansion held for review, turning it off a narrowing applied at once, and a new
   permission's flag is held pending.
+- §3 amended by: [0143](0143-modules-are-installed-from-the-dashboard.md) §6: a start records what is
+  no longer declared, or narrower, only once every module has started and the installer has decided that a
+  module change stays.
 - Implements [0076](0076-roles-grants-and-effective-authorization.md) slice 2 (Stage 2 implementation
   plan, task 14), and settles what 0076 §11 and slice 2 leave open. Amends
   [0080](0080-security-audit.md) §3 (two actions added, and the `role.*` and `permission.*` metadata

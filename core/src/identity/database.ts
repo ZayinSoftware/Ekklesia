@@ -1,5 +1,6 @@
 import { drizzle, type NodePgDatabase } from "drizzle-orm/node-postgres";
 import { Pool, type PoolConfig } from "pg";
+import { guardPostgresPoolErrors } from "../database/pool.js";
 import {
   type DatabaseTransportPolicy,
   databaseTlsConnectionOptions,
@@ -108,12 +109,8 @@ export function createIdentityDrizzleDatabase(
   };
 
   const pool = new Pool(poolConfig);
-  // pg's own documentation requires an error listener on the pool: an idle client can be
-  // terminated by the server (for example, its backend is killed, or the network drops) after
-  // being returned to the pool, and the pool surfaces that as an 'error' event on itself rather
-  // than on any in-flight query. Without a listener, that event is an unhandled Node.js error and
-  // can crash the process even though no caller is doing anything wrong at the time.
-  pool.on("error", () => undefined);
+  // A connection the server ends, idle or inside a transaction, must not crash the process (#229).
+  guardPostgresPoolErrors(pool);
   const db = drizzle(pool, { schema: identityAdapterSchema });
 
   return Object.freeze({

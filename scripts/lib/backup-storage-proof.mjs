@@ -111,6 +111,33 @@ async function refused(name, command) {
   throw new Error(`${name}: the backup identity was allowed to write.`);
 }
 
+/**
+ * A batch delete must be refused, as a whole (403, as SeaweedFS 4.28 answers) or key by key (a 200
+ * whose every key reports AccessDenied and none is deleted, as AWS and SeaweedFS from 4.45 answer).
+ */
+async function refusedEachKey(name, command) {
+  let output;
+  try {
+    output = await backup.send(command);
+  } catch (error) {
+    if (error?.$metadata?.httpStatusCode === 403) {
+      console.error(`refused: ${name}`);
+      return;
+    }
+    throw new Error(`${name}: failed, but not as refused (${error?.name ?? "unknown"}).`);
+  }
+  const asked = command.input.Delete.Objects.map((object) => object.Key).sort();
+  const denied = (output.Errors ?? [])
+    .filter((error) => error.Code === "AccessDenied")
+    .map((error) => error.Key)
+    .sort();
+  if ((output.Deleted ?? []).length === 0 && JSON.stringify(denied) === JSON.stringify(asked)) {
+    console.error(`refused: ${name}`);
+    return;
+  }
+  throw new Error(`${name}: the backup identity was allowed to write.`);
+}
+
 async function refuse() {
   const key = "minutes/2026/annual-meeting.txt";
   await refused(
@@ -130,7 +157,7 @@ async function refuse() {
     }),
   );
   await refused("DeleteObject", new DeleteObjectCommand({ Bucket: buckets.documents, Key: key }));
-  await refused(
+  await refusedEachKey(
     "DeleteObjects",
     new DeleteObjectsCommand({ Bucket: buckets.documents, Delete: { Objects: [{ Key: key }] } }),
   );

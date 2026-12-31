@@ -47,20 +47,27 @@ Rules from those documents that every change here must respect:
 - **Ownership.** Modules own their domain data, behaviour, and UI. Shared resources — displays and
   devices, accounts and identity, roles and authorization, branding, mail, push, storage providers,
   and module installation/lifecycle — belong to the platform, and modules consume them.
+- **Privacy.** A change that touches people's information gets a privacy review: `PRINCIPLES.md` §17B says
+  which changes those are and which five questions the pull request answers. Convenience is not a reason
+  to weaken a promise there.
 - **Branding.** Normal user-facing UI never hard-codes "Ekklesia"; product identity comes from
   installation branding (ADR 0046). Package names, diagnostics, logs, and developer tooling may.
   Existing hard-coded shell strings are known debt for Stage 1, not a pattern to copy.
 - **Visual direction.** Simple, minimal, and calm; responsive for phone, tablet, and desktop; light,
   dark, and system modes. Normal UI colours come only from the shared design tokens
-  (`@ekklesia/design-tokens`, ADR 0039) — never a hard-coded colour.
+  (`@ekklesia/design-tokens`, ADR 0039) — never a hard-coded colour. The look is Windowlight
+  (`DESIGN.md` P1, ADRs 0145 to 0147): it is decided and not built. No page moves to it until the
+  maintainer starts that work, and then in the order `DESIGN.md` P13 gives.
+- **Pages.** Before you build or change a page, read `DESIGN.md` Part 1 (P1 to P14): the page frame,
+  lists, controls, feedback, and which shared component to use. Improve a shared component rather than
+  copy it.
 - **No browser-native dialogs.** `window.alert`, `window.confirm`, and `window.prompt` are prohibited
   in product UI. Destructive actions use in-product confirmation proportional to their impact.
 - **Displays are platform-owned.** A screen starts at the platform's own `/display/setup`, whatever
   modules are installed, and is paired in **Settings → Displays** (ADR 0064, ADR 0065); the sidebar
   is navigation only. Signage's own display roster is still a transitional implementation
   that Stage 1 replaces with the platform's displays. Keep existing paired displays working across
-  any change, and do not build a module installer, theme editor, or display features beyond what a
-  task asks for early.
+  any change, and do not build a theme editor or display features beyond what a task asks for early.
 
 ## ADRs are authoritative
 
@@ -77,7 +84,8 @@ At minimum, read the current versions of:
 
 - `docs/architecture/decisions/README.md` and every ADR relevant to your change
 - `docs/architecture/platform-architecture.md` and `docs/architecture/repository-boundaries.md`
-- `README.md` (current platform status — what is and is not implemented)
+- `README.md` (what Ekklesia is and does today) and `docs/development/progress.md` (what has been
+  built, in detail; add what your change lands there, not to the README)
 - `docs/product/ROADMAP.md`, `docs/product/DESIGN.md`, and `docs/product/PRINCIPLES.md` (current
   product direction; see above)
 - `docs/development/repository-workflow.md` and `docs/development/testing.md`
@@ -93,7 +101,8 @@ your own memory of a prior session** — treat stale assumptions as a bug to cat
   `https://github.com/ZayinSoftware/Ekklesia.git` (this one), `ZayinSoftware/Signage`, and
   `ZayinSoftware/Ekklesia-Module-Template` (ADR 0105). A local clone may be behind the server:
   `git fetch --prune --tags` and branch from `origin/main`, never from whatever is checked out.
-  Publishing is disabled until GitHub-native publishing is ready (ADR 0105 §3).
+  Publishing happens only through the `Release Ekklesia` workflow, started by a listed maintainer
+  (ADR 0108).
 - One branch per PR, off an up-to-date `origin/main`. Never commit or push directly to `main`, never
   merge a PR, and never change branch-protection settings. `main` merges only through its merge
   queue (ADR 0110). Add a PR to the queue only as ADR 0110 §4 allows: the maintainer has approved its
@@ -107,10 +116,13 @@ your own memory of a prior session** — treat stale assumptions as a bug to cat
   overlaps with everything merged since the branch last took `main` and with every PR ahead of it in
   the queue; where they overlap, wait for the other to merge, bring `main` into the branch, and
   resolve and review them. The queue then runs the complete required CI suite on the resulting
-  commit (ADR 0106 rule 5, as ADR 0110 §3 meets it). How many tasks run at once follows CI, resource,
-  and review capacity. This governs scheduling only: it authorizes no work (Stage 2.6's module implementation
-  still waits for Stage 2.5a to be complete and released), and every security, review,
-  verification, and release requirement here still applies.
+  commit, or reuses a pull request run that passed it on exactly the same files (ADR 0106 rule 5, as
+  ADR 0110 §3 and ADR 0120 meet it). How many tasks run at once follows CI, resource,
+  and review capacity. This governs scheduling only: it authorizes no work (Stage 2.6's module
+  implementation, and Stage 2 tasks 50, 51 and 53, start once Core 0.2.12 is published, pre-release
+  as it is; the Dashboard module installer comes next in Core; the rest of Track A no longer waits
+  for Stage 2.5a, but a church's use of an installation does; ADR 0137, ADR 0140, ADR 0143, ADR 0160),
+  and every security, review, verification, and release requirement here still applies.
 - Never create or push a release tag, and never start the `Release Ekklesia` workflow. A release is
   made only by that workflow, started by hand by a maintainer listed in
   `.github/release-maintainers.txt` (ADR 0070): there is no version-bump pull request and no manual
@@ -163,7 +175,9 @@ ever disagree:
   without the user's explicit intent.
 - `pnpm test:release-automation` — runs every phase of the release automation against a fake GitHub
   with the real rulesets and the npm staging registry (Docker). Run it for any change to
-  `scripts/release*.ts`, `.github/workflows/release.yml`, or the version files they edit.
+  `scripts/release*.ts`, `.github/workflows/release.yml`, or the version files they edit. It includes
+  `pnpm test:module-release`, the proof of the release tool first-party modules run
+  (`scripts/module-release/`, ADR 0141), which needs Python and no Docker.
 - `pnpm doctor` — read-only local readiness report. Never treat it as a substitute for `pnpm
   verify` or the integration suite.
 - `pnpm migrations:plan` / `pnpm migrations:apply` — read-only planning vs. mutating execution

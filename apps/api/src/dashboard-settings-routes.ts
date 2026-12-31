@@ -12,7 +12,7 @@ import {
   CORE_MODULES_UI_READ,
   type DelegationAuthority,
 } from "@ekklesia/core/authorization";
-import type { ModuleLifecycleSnapshot } from "@ekklesia/core/modules";
+import type { ModuleLifecycleSnapshot, ModuleRequests } from "@ekklesia/core/modules";
 import { SETTINGS_SECTION_NAMES, type SettingsSectionName } from "@ekklesia/shell/dashboard-routes";
 import { Hono } from "hono";
 import {
@@ -25,6 +25,7 @@ import {
   getAuthorizedPrincipal,
   requirePermission,
 } from "./authorization-middleware.js";
+import { moduleUpdate } from "./module-installer-routes.js";
 
 export const DASHBOARD_SETTINGS_PATH = "/api/v1/dashboard/settings";
 
@@ -66,15 +67,19 @@ export interface DashboardSettingsResponse {
   readonly modules: readonly DashboardSettingsModuleView[];
   /** The Roles & Access views this viewer may use. */
   readonly access: DashboardSettingsAccessView;
+  /** How many installed modules have an update this viewer may install: the platform owner's alone
+   * (ADR 0143). */
+  readonly updates: number;
 }
 
 /**
  * Who may see each platform section (ADR 0061).
  *
  * A section whose administration already has a Core permission uses it, so it is delegable today.
- * General, Branding, and System have no permission yet — nothing in them exists to authorize — so
- * they are shown only to the **platform owner**, the one principal who already holds every
- * permission; each gains its own delegable permission in the work that builds it. Email is the
+ * Branding (which holds the church's name since General joined it, ADR 0129) and System have no
+ * permission yet — nothing in them exists to authorize — so they are shown only to the **platform
+ * owner**, the one principal who already holds every permission; each gains its own delegable
+ * permission in the work that builds it. Email is the
  * owner's by decision, not for want of a permission (ADR 0107 §1): every mail route is behind the
  * platform-owner gate (`platform-owner-gate.ts`), so the section is shown to exactly the people
  * those routes admit.
@@ -88,7 +93,6 @@ const SECTION_ACCESS: Readonly<
   discover: CORE_MODULES_LIFECYCLE_MANAGE,
   displays: CORE_DEVICES_MANAGE,
   email: "platform-owner",
-  general: "platform-owner",
   // How modules are organized in everyone's Dashboard (ADR 0067): the permission ADR 0027
   // created for exactly that, never a module's.
   navigation: CORE_DASHBOARD_NAVIGATION_MANAGE,
@@ -100,6 +104,8 @@ export interface CreateDashboardSettingsRoutesOptions extends AuthorizationMiddl
    * settings exist when its manifest declares configuration (ADR 0029). */
   readonly snapshot: ModuleLifecycleSnapshot;
   readonly platformOwners: AuthorizationPlatformOwnerPort;
+  /** What the server found of modules' releases (ADR 0143), where it can install any. */
+  readonly moduleRequests?: Pick<ModuleRequests, "findings" | "listens">;
   /** Management reach (ADR 0095 §5), for the Roles & Access views. */
   readonly delegation: Pick<DelegationAuthority, "reach">;
   /** The directory's authority: {@link ACCOUNT_DIRECTORY_AUTHORITY} unless a test swaps it. */
@@ -131,6 +137,17 @@ export function createDashboardSettingsRoutes(options: CreateDashboardSettingsRo
     .filter((module) => module.manifest.configuration.length > 0)
     .map((module) => ({ id: module.manifest.id, name: module.manifest.name }))
     .sort((left, right) => compareText(left.name, right.name) || compareText(left.id, right.id));
+
+  const countUpdates = async (): Promise<number> => {
+    const requests = options.moduleRequests;
+    if (requests === undefined || !(await requests.listens())) {
+      return 0;
+    }
+    const findings = await requests.findings();
+    return options.snapshot.discoveredModules.filter(
+      ({ manifest }) => moduleUpdate(findings, manifest) !== undefined,
+    ).length;
+  };
 
   const holds = async (
     principal: EkklesiaPrincipal,
@@ -200,7 +217,11 @@ export function createDashboardSettingsRoutes(options: CreateDashboardSettingsRo
       const modules = (await holds(principal, CORE_MODULES_CONFIGURATION_MANAGE))
         ? modulesWithSettings.map((module) => ({ ...module, available: started.has(module.id) }))
         : [];
-      return c.json({ access, modules, sections } satisfies DashboardSettingsResponse, 200);
+      const updates = (await isOwner()) ? await countUpdates() : 0;
+      return c.json(
+        { access, modules, sections, updates } satisfies DashboardSettingsResponse,
+        200,
+      );
     } catch {
       return c.json({ code: "AUTHORIZATION_EVALUATION_FAILED" }, 503);
     }

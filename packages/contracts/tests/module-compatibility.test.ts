@@ -92,34 +92,35 @@ describe("manifest version and platform range are checked independently", () => 
       8: "0.2.0",
       9: "0.2.6",
       10: "0.2.10",
+      11: "0.2.15",
     });
   });
 
   it("refuses an unsupported manifest version whatever its range says", async () => {
     const manifest = await released("released-v9-signage-0.2.0.module.json");
-    for (const manifestVersion of [7, 11]) {
+    for (const manifestVersion of [7, 12]) {
       const result = safeParseModuleManifest({ ...manifest, manifestVersion });
       expect(result.success, String(manifestVersion)).toBe(false);
     }
   });
 
-  it("refuses a version 10 range that admits a platform too old to read version 10", async () => {
+  it("refuses a version 11 range that admits a platform too old to read version 11", async () => {
     const template = JSON.parse(await readFile(templateManifest, "utf8")) as Record<
       string,
       unknown
     >;
     for (const platform of [
       "^0.2.0",
-      "^0.2.9",
-      ">=0.2.9 <0.3.0",
+      "^0.2.14",
+      ">=0.2.14 <0.3.0",
       "*",
-      "0.2.10 || 0.2.5",
-      "^0.2.10-0",
-      ">=0.2.11 <0.2.10",
+      "0.2.15 || 0.2.5",
+      "^0.2.15-0",
+      ">=0.2.16 <0.2.15",
     ]) {
       const result = safeParseModuleManifest({
         ...template,
-        compatibility: { moduleSdk: ">=0.2.10 <0.3.0", platform },
+        compatibility: { moduleSdk: ">=0.2.15 <0.3.0", platform },
       });
       expect(result.success, platform).toBe(false);
       const codes = result.success ? [] : result.error.issues.map(moduleManifestIssueCode);
@@ -127,15 +128,40 @@ describe("manifest version and platform range are checked independently", () => 
         "MANIFEST_COMPATIBILITY_PLATFORM_PRECEDES_MANIFEST_VERSION",
       );
       const message = result.success ? "" : (result.error.issues[0]?.message ?? "");
-      expect(message, platform).toContain("0.2.10");
+      expect(message, platform).toContain("0.2.15");
     }
-    for (const platform of [">=0.2.10 <0.3.0", "^0.2.10", "0.2.10", ">=0.2.10", "~0.2.11"]) {
+    for (const platform of [">=0.2.15 <0.3.0", "^0.2.15", "0.2.15", ">=0.2.15", "~0.2.16"]) {
       expect(
-        safeParseModuleManifest({ ...template, compatibility: { moduleSdk: "^0.2.10", platform } })
+        safeParseModuleManifest({ ...template, compatibility: { moduleSdk: "^0.2.15", platform } })
           .success,
         platform,
       ).toBe(true);
     }
+  });
+
+  it("still holds version 10 to the platforms that read version 10", async () => {
+    const template = JSON.parse(await readFile(templateManifest, "utf8")) as Record<
+      string,
+      unknown
+    >;
+    const { dataReadableBy: _data, externalConnections: _connections, ...shared } = template;
+    const version10 = (platform: string) =>
+      safeParseModuleManifest({
+        ...shared,
+        manifestVersion: 10,
+        permissions: (template.permissions as Record<string, unknown>[]).map(
+          ({ access: _access, label: _label, ...permission }) => permission,
+        ),
+        compatibility: { moduleSdk: "^0.2.10", platform },
+      });
+    expect(version10(">=0.2.10 <0.3.0").success).toBe(true);
+    const refused = version10(">=0.2.9 <0.3.0");
+    expect(refused.error?.issues.map(moduleManifestIssueCode)).toEqual([
+      "MANIFEST_COMPATIBILITY_PLATFORM_PRECEDES_MANIFEST_VERSION",
+    ]);
+    expect(refused.error?.issues[0]?.message).toContain(
+      "manifest version 10 is read only from 0.2.10",
+    );
   });
 
   it("does not refuse an older manifest version for a range wider than its version", async () => {
@@ -152,19 +178,18 @@ describe("manifest version and platform range are checked independently", () => 
 });
 
 describe("the module template", () => {
-  it("declares exactly the platforms that read its manifest version: 0.2.10 up to the next minor", async () => {
+  it("declares exactly the platforms that provide what it uses: 0.2.15 up to the next minor", async () => {
     const manifest = parseModuleManifest(JSON.parse(await readFile(templateManifest, "utf8")));
-    expect(manifest.manifestVersion).toBe(10);
-    // The platform range decides where it loads: 0.2.10, the first platform that reads manifest 10.
-    // The Module SDK range is the oldest SDK whose API its code uses (every import exists from 0.2.6);
-    // at runtime the SDK is always the platform's own version, so the platform floor governs.
+    expect(manifest.manifestVersion).toBe(11);
+    // The platform range decides where it loads. Everything its code uses is in 0.2.12, and 0.2.15 is
+    // the first release that reads manifest 11.
     expect(manifest.compatibility).toEqual({
-      moduleSdk: ">=0.2.6 <0.3.0",
-      platform: ">=0.2.10 <0.3.0",
+      moduleSdk: ">=0.2.15 <0.3.0",
+      platform: ">=0.2.15 <0.3.0",
     });
     expect(manifestPlatformRangePrecedesManifestVersion(manifest)).toBeUndefined();
-    expect(isVersionCompatible("0.2.9", manifest.compatibility.platform)).toBe(false);
-    expect(isVersionCompatible("0.2.10", manifest.compatibility.platform)).toBe(true);
+    expect(isVersionCompatible("0.2.14", manifest.compatibility.platform)).toBe(false);
+    expect(isVersionCompatible("0.2.15", manifest.compatibility.platform)).toBe(true);
     expect(isVersionCompatible("0.3.0", manifest.compatibility.platform)).toBe(false);
   });
 });
@@ -186,18 +211,30 @@ describe("development versions (ADR 0082)", () => {
 
   it("are checked as their explicit compatibility target, exactly as that release would be", () => {
     const development = "0.2.0-development";
-    expect(developmentCompatibilityTarget(development)).toBe("0.2.10");
-    // Signage 0.3.0, the manifest 10 template, Signage 0.2.0 (manifest 9), and SDK ranges.
-    for (const range of [">=0.2.10 <0.3.0", ">=0.2.10", "^0.2.6", ">=0.2.6 <0.3.0", "0.2.x"]) {
+    expect(developmentCompatibilityTarget(development)).toBe("0.2.15");
+    // The template, modules built on earlier npm releases, Signage 0.3.0, Signage 0.2.0 (manifest
+    // 9), and SDK ranges.
+    for (const range of [
+      ">=0.2.15 <0.3.0",
+      ">=0.2.14 <0.3.0",
+      "^0.2.14",
+      ">=0.2.13 <0.3.0",
+      ">=0.2.12 <0.3.0",
+      ">=0.2.10 <0.3.0",
+      ">=0.2.10",
+      "^0.2.6",
+      ">=0.2.6 <0.3.0",
+      "0.2.x",
+    ]) {
       expect(isVersionCompatible(development, range), range).toBe(true);
     }
     // A future release's capabilities are never assumed (fail closed), nor another line, nor an
     // exact other version.
     for (const range of [
       ">=0.2.99 <0.3.0",
-      ">=0.2.11",
-      ">0.2.10",
-      "0.2.12",
+      ">=0.2.16",
+      ">0.2.15",
+      "0.2.16",
       "^0.3.0",
       ">=0.3.0",
       "^0.1.0",
@@ -221,7 +258,7 @@ describe("development versions (ADR 0082)", () => {
   it("say what a development build is checked as", () => {
     expect(describeCompatibilityVersion("0.2.11")).toBe("0.2.11");
     expect(describeCompatibilityVersion("0.2.0-development")).toBe(
-      "0.2.0-development (a development build, checked as 0.2.10)",
+      "0.2.0-development (a development build, checked as 0.2.15)",
     );
     expect(describeCompatibilityVersion("0.3.0-development")).toBe(
       "0.3.0-development (a development build with no valid compatibility target)",

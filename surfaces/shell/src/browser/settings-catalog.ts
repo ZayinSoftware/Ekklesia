@@ -1,6 +1,5 @@
 import type {
   DashboardDestination,
-  DiscoverChildView,
   DiscoverView,
   SettingsPageSection,
   SettingsSection,
@@ -26,87 +25,47 @@ export const SETTINGS_SECTION_COPY: Readonly<
     label: "Roles & Access",
   },
   accounts: {
-    description: "Everyone who can sign in, and whether they can.",
+    description: "Who can sign in.",
     icon: "settingsAccounts",
     label: "Accounts",
   },
   branding: {
-    description: "Your church's logo, and what the top of the sidebar shows.",
+    description: "Your church's name and logo.",
     icon: "settingsBranding",
     label: "Branding",
   },
   email: {
-    description: "How this installation sends email, and a test message to check it.",
+    description: "How email is sent.",
     icon: "settingsEmail",
     label: "Email",
   },
   displays: {
-    description: "Screens paired with this installation.",
+    description: "Paired screens.",
     icon: "settingsDisplays",
     label: "Displays",
   },
-  general: {
-    description: "Your church's name, wherever this installation shows it.",
-    icon: "settingsGeneral",
-    label: "General",
-  },
   navigation: {
-    description: "Organize how modules appear in the Dashboard.",
+    description: "The sidebar and its groups.",
     icon: "settingsNavigation",
     label: "Navigation",
   },
   discover: {
-    description: "Find, install, and manage the modules your church uses.",
+    description: "Find and install modules.",
     icon: "settingsDiscover",
     label: "Discover",
   },
   system: {
-    description: "Version, health, and diagnostics for this installation.",
+    description: "Version, modules, backups and certificates.",
     icon: "settingsSystem",
     label: "System",
   },
 });
 
-/**
- * Discover's views (ADR 0061, ADR 0064). "Discover" is where module lifecycle lives in the
- * navigation, and its own page — `browse` — is where modules are found and installed; inside it the
- * pages speak of modules — "Discover modules", "Installed modules", "Module updates" — because
- * Modules is the product's word for them. Only Installed and Updates are named in the navigation,
- * beneath Discover; Discover's own page is Discover's item itself.
- */
-export const DISCOVER_VIEW_COPY: Readonly<
-  Record<
-    DiscoverView,
-    {
-      readonly title: string;
-      readonly description: string;
-      readonly notYet: string;
-    }
-  >
-> = Object.freeze({
-  browse: {
-    description:
-      "Modules add capabilities to your church's Dashboard. Install and manage the modules your church uses.",
-    notYet: "Finding and installing modules will happen here.",
-    title: "Discover modules",
-  },
-  installed: {
-    description: "The modules installed for your church.",
-    notYet:
-      "Seeing your installed modules, turning them on or off, inspecting them, and removing them will happen here.",
-    title: "Installed modules",
-  },
-  updates: {
-    description: "Updates for your modules and for this installation.",
-    notYet: "Checking for and applying module and platform updates will happen here.",
-    title: "Module updates",
-  },
-});
-
-/** How Discover's children are named beneath it in the navigation. */
-export const DISCOVER_CHILD_LABEL: Readonly<Record<DiscoverChildView, string>> = Object.freeze({
+/** Discover's pages (ADR 0064, ADR 0127): Discover itself, where modules are found and installed, and
+ * Installed beneath it, which the navigation names as its page does. */
+export const DISCOVER_VIEW_TITLE: Readonly<Record<DiscoverView, string>> = Object.freeze({
+  browse: "Discover",
   installed: "Installed",
-  updates: "Updates",
 });
 
 /** Where a platform section's navigation item leads: its page — for Discover, Discover's own page,
@@ -198,7 +157,7 @@ export function opensAccountAccess(settings: DashboardSettings): boolean {
 export type SettingsPage =
   | { readonly kind: "home"; readonly settings: DashboardSettings }
   | { readonly kind: "section"; readonly section: SettingsPageSection }
-  | { readonly kind: "discover"; readonly view: DiscoverView }
+  | { readonly kind: "discover"; readonly view: DiscoverView; readonly settings: DashboardSettings }
   | { readonly kind: "module"; readonly module: DashboardSettingsModule }
   | {
       readonly kind: "account-details";
@@ -270,7 +229,7 @@ export function resolveSettingsPage(
   }
   if (route.kind === "discover") {
     return settings.sections.includes("discover")
-      ? { kind: "discover", view: route.view }
+      ? { kind: "discover", settings, view: route.view }
       : { kind: "unavailable", reason: "no-access" };
   }
   if (route.kind === "settings-section") {
@@ -362,7 +321,7 @@ export function settingsPageTitle(page: SettingsPage): string {
     case "section":
       return `${SETTINGS_SECTION_COPY[page.section].label} settings`;
     case "discover":
-      return DISCOVER_VIEW_COPY[page.view].title;
+      return DISCOVER_VIEW_TITLE[page.view];
     case "module":
       return `${page.module.name} settings`;
     // Generic on purpose: a tab's title reaches history and other tabs' lists, so it never holds an

@@ -2,35 +2,52 @@ import {
   ArrowDown,
   ArrowLeft,
   ArrowUp,
+  ArrowUpRight,
   Blocks,
+  Check,
   ChevronRight,
+  CircleAlert,
   CircleUserRound,
+  Clock,
   Compass,
+  DatabaseBackup,
   EllipsisVertical,
   Folder,
   FolderInput,
   FolderOutput,
   FolderPlus,
   FolderTree,
+  Globe,
   GripVertical,
+  Image,
+  ImagePlus,
   KeyRound,
   LayoutDashboard,
+  LoaderCircle,
+  LockKeyhole,
   LogOut,
   type LucideIcon,
   Mail,
   Menu,
+  MonitorPlay,
   MonitorSmartphone,
   Palette,
   PanelLeftClose,
   PanelLeftOpen,
   Pencil,
   Plus,
+  Power,
+  RotateCw,
   Server,
   Settings,
   ShieldCheck,
-  SlidersHorizontal,
   SunMoon,
+  Tag,
   Trash2,
+  Undo2,
+  Upload,
+  UserPlus,
+  UserRound,
   UsersRound,
   X,
 } from "lucide-react";
@@ -49,16 +66,31 @@ import type { ReactElement } from "react";
  * module should own.
  */
 export const SHELL_ICONS = Object.freeze({
+  /** What a module can do (ADR 0143 §9): each beside its words, in Install's window. */
+  accessAccounts: UserRound,
+  accessFiles: Image,
+  accessNames: UsersRound,
+  accessScreens: MonitorPlay,
+  accessService: Globe,
+  accessSignUp: UserPlus,
   account: CircleUserRound,
   addDisplay: Plus,
   /** Leaving a module's own navigation for the list of every module. */
   allModules: ArrowLeft,
   appearance: SunMoon,
+  /** Something is wrong, or missing, beside the words that say what. */
+  attention: CircleAlert,
+  /** The Dashboard is away for a moment. */
+  briefly: Clock,
+  /** The server is doing it now. Turns, unless motion is reduced. */
+  busy: LoaderCircle,
   closeNavigation: X,
   collapseSidebar: PanelLeftClose,
   /** A navigation item that opens in place into the pages beneath it: points right while closed,
    * down while open. */
   disclosure: ChevronRight,
+  /** On the Overview: a part of setup that is done. */
+  done: Check,
   /** Grabbing an item to drag it to a new place (Settings → Navigation). */
   dragHandle: GripVertical,
   /** Opening a menu of actions on one item. */
@@ -69,13 +101,31 @@ export const SHELL_ICONS = Object.freeze({
   groupDelete: Trash2,
   groupEdit: Pencil,
   groupNew: FolderPlus,
+  /** The box a church's logo is dropped on or chosen through (Settings → Branding). */
+  logoUpload: ImagePlus,
+  /** On a logo in Settings → Branding: upload another, and remove it. */
+  logoChoose: Upload,
+  logoRemove: Trash2,
   module: Blocks,
   moveDown: ArrowDown,
   moveIntoGroup: FolderInput,
   moveOutOfGroup: FolderOutput,
   moveUp: ArrowUp,
+  /** Beside the church's name in Settings → Branding, which is edited where it is shown. */
+  nameEdit: Pencil,
   openNavigation: Menu,
   overview: LayoutDashboard,
+  /** A link that leaves the Dashboard, in a tab of its own. */
+  opensElsewhere: ArrowUpRight,
+  /** What an update can't undo; turning a module on or off, and removing it. */
+  noWayBack: Undo2,
+  power: Power,
+  remove: Trash2,
+  restart: RotateCw,
+  /** A change stored on the server: beside the word Saved, never instead of it. */
+  saved: Check,
+  /** The picked pill of a group of choices, before its name (`PillChoiceGroup`). */
+  selectedChoice: Check,
   settings: Settings,
   /** Accounts, the directory of everyone who can sign in (ADR 0097 design §3.2). */
   settingsAccounts: UsersRound,
@@ -86,9 +136,13 @@ export const SHELL_ICONS = Object.freeze({
   settingsDiscover: Compass,
   /** Email, how the installation sends it (ADR 0107). */
   settingsEmail: Mail,
-  settingsGeneral: SlidersHorizontal,
   settingsNavigation: FolderTree,
   settingsSystem: Server,
+  /** Settings → System's facts (ADR 0130): backups, certificates, and the version. */
+  systemBackups: DatabaseBackup,
+  systemCertificates: LockKeyhole,
+  systemTimeZone: Clock,
+  systemVersion: Tag,
   signOut: LogOut,
   /** Your access, in the account area (ADR 0097 design §3.13). */
   yourAccess: KeyRound,

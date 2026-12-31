@@ -144,7 +144,7 @@ describe("CI scripts on a shared Docker daemon", () => {
       >;
     };
     const startsStacks =
-      /smoke-infrastructure\.sh|test-postgres-readiness\.sh|test:migrations:integration|smoke-deploy\.sh|check-image\.sh|test-package-publication\.sh|test-npm-staging\.sh|test-installer\.sh|docker build/u;
+      /smoke-infrastructure\.sh|test-postgres-readiness\.sh|test:migrations:integration|smoke-deploy\.sh|check-image\.sh|test-setup-page\.sh|test-package-publication\.sh|test-npm-staging\.sh|test-installer\.sh|docker build/u;
     const jobs = Object.entries(workflow.jobs).filter(([, job]) =>
       job.steps.some((step) => startsStacks.test(step.run ?? "")),
     );
@@ -165,7 +165,9 @@ describe("CI scripts on a shared Docker daemon", () => {
       const firstStack = runs.findIndex((run) => startsStacks.test(run));
       const own = job.steps.findIndex(
         (step) =>
-          step.if === "always()" && (step.run ?? "").includes("bash scripts/ci-sweep.sh --job"),
+          // Always, unless a queue run reused a passing run and so started nothing (ADR 0120).
+          step.if === "always() && needs.queue-reuse.outputs.reuse != 'true'" &&
+          (step.run ?? "").includes("bash scripts/ci-sweep.sh --job"),
       );
       // GitHub-hosted runners give every job a fresh machine: there is no shared daemon to sweep.
       expect(

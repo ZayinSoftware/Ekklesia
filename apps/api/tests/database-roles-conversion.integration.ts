@@ -18,6 +18,7 @@ import {
   databaseUrl,
   dropRestrictedDatabase,
   migrationPrivileges,
+  moduleUrlFor,
   provisionDatabaseRoles,
   type RestrictedDatabase,
 } from "./support/restricted-database.js";
@@ -105,8 +106,9 @@ afterAll(async () => {
 
 describe("converting a 0.2.8 installation to the owner and runtime roles (ADR 0084 §7)", () => {
   it("starts in single-role mode, which Doctor warns about", async () => {
-    const [roles, privileges] = await doctor(databaseUrl(name));
+    const [roles, modules, privileges] = await doctor(databaseUrl(name));
     expect(roles?.status).toBe("warning");
+    expect(modules?.status).toBe("skipped");
     expect(privileges?.status).toBe("skipped");
   });
 
@@ -151,36 +153,37 @@ describe("converting a 0.2.8 installation to the owner and runtime roles (ADR 00
       "core:0024_account_identifier_alignment",
       "core:0025_installation_identity_branding",
       "core:0026_security_audit_mail_applied",
+      "core:0027_password_reset_stored_hashed",
+      "core:0028_encryption_keys",
+      "core:0029_installation_time_zone",
+      "core:0030_module_transaction_functions",
     ]);
     expect(result.retained).toEqual([{ appliedCount: 1, moduleId: "signage" }]);
     await assertRestrictedRuntime(database.runtimeUrl);
-    const [roles, privileges, ownerRights] = await doctor(database.runtimeUrl);
-    expect([roles?.status, privileges?.status, ownerRights?.status]).toEqual([
-      "pass",
-      "pass",
-      "pass",
+    expect((await doctor(database.runtimeUrl)).map((check) => [check.id, check.status])).toEqual([
+      ["database.roles", "pass"],
+      ["database.modules", "pass"],
+      ["database.privileges", "pass"],
+      ["database.owner-rights", "pass"],
     ]);
   });
 
-  it("keeps Signage's 0.2.0 content readable and writable by the runtime role", async () => {
+  it("keeps Signage's 0.2.0 content readable and writable by Signage's own login, and nobody else's (ADR 0153)", async () => {
+    const signage = moduleUrlFor(database.runtimeUrl, "signage");
     for (const [table, count] of Object.entries(loaded.fixture.tables)) {
       if (!table.startsWith("public.signage_")) continue;
-      const rows = await query<{ n: number }>(
-        database.runtimeUrl,
-        `SELECT count(*)::int AS n FROM ${table}`,
-      );
+      const rows = await query<{ n: number }>(signage, `SELECT count(*)::int AS n FROM ${table}`);
       expect(rows, table).toEqual([{ n: count }]);
+      expect(await sqlState(database.runtimeUrl, `SELECT 1 FROM ${table}`), table).toBe("42501");
     }
     expect(
       await sqlState(
-        database.runtimeUrl,
+        signage,
         "UPDATE signage_timelines SET description = 'converted', revision = revision + 1",
       ),
     ).toBeUndefined();
-    // Signage's tables are its own; the runtime role cannot change their shape.
-    expect(
-      await sqlState(database.runtimeUrl, "ALTER TABLE signage_timelines ADD COLUMN x int"),
-    ).toBe("42501");
+    // The owner role made its tables: its login cannot change their shape.
+    expect(await sqlState(signage, "ALTER TABLE signage_timelines ADD COLUMN x int")).toBe("42501");
   });
 
   it("captures a sign-in, reads the owner path, and cannot touch the imported audit", async () => {

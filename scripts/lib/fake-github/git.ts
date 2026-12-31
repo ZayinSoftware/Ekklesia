@@ -68,6 +68,30 @@ export function isAncestor(gitDir: string, ancestor: string, descendant: string)
   }
 }
 
+/** How many commits each side has that the other lacks, or undefined when either is unknown. */
+export function divergence(
+  gitDir: string,
+  base: string,
+  head: string,
+): { ahead: number; behind: number } | undefined {
+  try {
+    const [behind, ahead] = git(gitDir, [
+      "rev-list",
+      "--left-right",
+      "--count",
+      `${base}...${head}`,
+    ])
+      .trim()
+      .split(/\s+/u)
+      .map(Number);
+    if (behind === undefined || ahead === undefined || Number.isNaN(behind + ahead))
+      return undefined;
+    return { ahead, behind };
+  } catch {
+    return undefined;
+  }
+}
+
 export function writeRef(gitDir: string, ref: string, sha: string): void {
   git(gitDir, ["update-ref", ref, sha]);
 }

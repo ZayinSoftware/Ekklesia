@@ -15,13 +15,15 @@
 #     never overwritten.
 #
 # First it proves the release authorization's verifier (`pnpm test:release-authorization`): the real
-# pinned GitHub CLI against bundles signed by a test Sigstore instance.
+# pinned GitHub CLI against bundles signed by a test Sigstore instance. Then the release tool that every
+# first-party module runs (`pnpm test:module-release`, ADR 0141), which signs with the same code.
 #
 #   bash scripts/test-release-automation.sh
 #
 # It builds the release trains from the committed tree, so it works on any commit, including a
-# release commit: the seeded main always states 0.2.0-development. It needs Docker for Verdaccio, the
-# network to fetch npm once, and a pnpm store populated by `pnpm install` (it installs offline).
+# release commit: the seeded main always states 0.2.0-development. It needs Docker for Verdaccio,
+# Python 3.11 or later for the module release tool, the network to fetch npm and the GitHub CLI once, and
+# a pnpm store populated by `pnpm install` (it installs offline).
 set -Eeuo pipefail
 
 repository_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -66,6 +68,9 @@ trap 'exit 143' TERM
 echo "==> Proving the release authorization's verifier with the pinned GitHub CLI and a test Sigstore instance"
 pnpm test:release-authorization
 
+echo "==> Proving the module release tool against a fake GitHub, with the same verifier"
+pnpm test:module-release
+
 echo "==> Taking this tree at main's development version as the repository to release"
 seed="$work/seed"
 mkdir -p "$seed"
@@ -78,6 +83,11 @@ current_version="$(node -p 'JSON.parse(require("fs").readFileSync(process.argv[1
 if [[ "$current_version" != "$base_version" ]]; then
   (cd "$seed" && node "$repository_root/scripts/release-version.ts" 0.2 >/dev/null)
 fi
+# The fake GitHub starts with none of this repository's own releases, so the seed starts with none of
+# its records of versions resolved unfinished either (ADR 0108 §20): only the record's description is
+# kept, and the proof writes the records its own history needs. A real record, such as 0.2.11
+# abandoned, would otherwise spend the versions the proof releases.
+sed -i '/^[^#]/d' "$seed/.github/unfinished-releases.txt"
 
 echo "==> Fetching npm $NPM_STAGING_NPM_VERSION and checking it against its published integrity"
 npm_staging_fetch_npm "$work"

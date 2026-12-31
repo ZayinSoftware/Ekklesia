@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -385,6 +385,35 @@ describe("every row of the coverage table, operation by operation (ADR 0080 §5)
         }),
       ]);
       expect(await everything(audit)).not.toContain(token);
+    } finally {
+      await audit.close();
+    }
+  });
+
+  it("ekklesia_core_verification: a reset row stored as a hash is recorded the same way, never with its stored form (ADR 0121 §3)", async () => {
+    const audit = await installation("verification-hashed");
+    try {
+      await attributedUser(audit, "u_reset");
+      const token = randomBytes(18).toString("base64url");
+      const stored = `reset-password-sha256:${createHash("sha256").update(`reset-password:${token}`, "utf8").digest("base64url")}`;
+      await audit.admin.query(
+        `INSERT INTO ekklesia_core_verification (id, identifier, value, expires_at, created_at, updated_at)
+         VALUES ('v_1', $1, 'u_reset', now() + interval '1 hour', now(), now())`,
+        [stored],
+      );
+      await audit.admin.query("DELETE FROM ekklesia_core_verification");
+
+      expect(await records(audit)).toEqual([
+        expect.objectContaining({
+          action: "auth.password.reset.request",
+          actor_kind: "anonymous",
+          subject_account_id: "u_reset",
+          metadata: {},
+        }),
+      ]);
+      const everyRecord = await everything(audit);
+      expect(everyRecord).not.toContain(token);
+      expect(everyRecord).not.toContain(stored.slice("reset-password-sha256:".length));
     } finally {
       await audit.close();
     }

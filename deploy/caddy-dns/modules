@@ -1,0 +1,3 @@
+# The modules this build adds to Caddy's standard ones, one per line; the installer checks the image
+# it built lists exactly these (deploy/ekklesia-install, managed_dns_image).
+dns.providers.cloudflare

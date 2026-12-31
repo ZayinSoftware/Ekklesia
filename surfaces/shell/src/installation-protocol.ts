@@ -1,9 +1,9 @@
 import { type EkklesiaHostConfig, resolveApiUrl } from "./host-protocol.js";
 
 /**
- * How the shell reads the church's name and logo, and how Settings → General and Branding change them
+ * How the shell reads the church's name and logo, how Settings → Branding changes them
  * (ADR 0102 §9, ADR 0046; the routes are slice S4b's, `apps/api/src/installation-routes.ts` and
- * `apps/api/src/installation-settings-routes.ts`).
+ * `apps/api/src/installation-settings-routes.ts`), and what Settings → System shows (ADR 0130).
  *
  * Part of the shell's protocol boundary, beside `host-protocol.ts` and `mail-protocol.ts`: framework
  * free, touching no browser global, every URL resolved through {@link resolveApiUrl}, and every
@@ -25,6 +25,7 @@ export const INSTALLATION_SETTINGS_PATHS = Object.freeze({
   name: "/api/v1/installation/settings/name",
   settings: "/api/v1/installation/settings",
   sidebar: "/api/v1/installation/settings/sidebar",
+  timeZone: "/api/v1/installation/settings/time-zone",
 });
 
 /** What the sidebar shows (ADR 0102 §9, DESIGN.md §4.2): `hidden` is a sidebar preference only. */
@@ -66,7 +67,7 @@ export const NEUTRAL_PRESENTATION: InstallationPresentation = Object.freeze({
   sidebar: "name",
 });
 
-/** Settings → General and Branding's view: the presentation, with each field's revision. */
+/** Settings → Branding's view: the presentation, with each field's revision. */
 export interface InstallationSettings extends InstallationPresentation {
   readonly nameRevision: number;
   readonly logoRevision: number;
@@ -131,10 +132,11 @@ type RequestBody =
   | { readonly kind: "json"; readonly value: unknown }
   | { readonly kind: "file"; readonly value: Blob; readonly mediaType: InstallationLogoMediaType };
 
-/** One request. A `2xx` answers its JSON; anything else throws a {@link HostInstallationError}. */
-async function request(
+/** One request. A `2xx` answers its JSON; anything else throws a {@link HostInstallationError}. Also
+ * for the module installer's requests (`module-installer-protocol.ts`). */
+export async function request(
   config: EkklesiaHostConfig,
-  method: "GET" | "PUT" | "DELETE",
+  method: "GET" | "POST" | "PUT" | "DELETE",
   rootRelativePath: string,
   body: RequestBody,
   cache: RequestCache,
@@ -186,12 +188,12 @@ async function request(
   return payload;
 }
 
-function invalid(): HostInstallationError {
+export function invalid(): HostInstallationError {
   return new HostInstallationError({ code: "HOST_RESPONSE_INVALID", status: 200 });
 }
 
 /** A plain object with exactly these keys. */
-function exact(value: unknown, keys: readonly string[]): Record<string, unknown> {
+export function exact(value: unknown, keys: readonly string[]): Record<string, unknown> {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
     throw invalid();
   }
@@ -261,7 +263,7 @@ export function parseInstallationPresentation(
   });
 }
 
-/** Strict, total validation of Settings → General and Branding's view. */
+/** Strict, total validation of Settings → Branding's view. */
 export function parseInstallationSettings(
   config: EkklesiaHostConfig,
   value: unknown,
@@ -310,7 +312,7 @@ export async function readInstallationPresentation(
   );
 }
 
-/** `GET`: what Settings → General and Branding show. The platform owner's alone (`403` otherwise). */
+/** `GET`: what Settings → Branding shows. The platform owner's alone (`403` otherwise). */
 export async function readInstallationSettings(
   config: EkklesiaHostConfig,
   signal?: AbortSignal,
@@ -412,4 +414,293 @@ export async function removeInstallationLogo(
       signal,
     ),
   );
+}
+
+/**
+ * The church's time zone, as Settings → System reads and changes it (ADR 0142): an IANA name, or
+ * `null` while none is set, with its own revision. A resource of its own, apart from the settings
+ * above, so neither answer carries the other.
+ */
+export interface TimeZoneSettings {
+  readonly timeZone: string | null;
+  readonly revision: number;
+}
+
+export function parseTimeZoneSettings(value: unknown): TimeZoneSettings {
+  const settings = exact(value, ["revision", "timeZone"]);
+  return Object.freeze({
+    revision: parseRevision(settings.revision),
+    timeZone: settings.timeZone === null ? null : shortText(settings.timeZone, 64),
+  });
+}
+
+/** `GET`: the time zone with its revision. The platform owner's alone (`403` otherwise). */
+export async function readTimeZoneSettings(
+  config: EkklesiaHostConfig,
+  signal?: AbortSignal,
+): Promise<TimeZoneSettings> {
+  return parseTimeZoneSettings(
+    await request(
+      config,
+      "GET",
+      INSTALLATION_SETTINGS_PATHS.timeZone,
+      { kind: "none" },
+      "no-store",
+      signal,
+    ),
+  );
+}
+
+/** `PUT`: sets the time zone, or clears it with `null`, against the revision the page read. */
+export async function saveTimeZone(
+  config: EkklesiaHostConfig,
+  revision: number,
+  timeZone: string | null,
+  signal?: AbortSignal,
+): Promise<TimeZoneSettings> {
+  return parseTimeZoneSettings(
+    await request(
+      config,
+      "PUT",
+      INSTALLATION_SETTINGS_PATHS.timeZone,
+      { kind: "json", value: { revision, timeZone } },
+      "no-store",
+      signal,
+    ),
+  );
+}
+
+/** Settings → System (ADR 0130, `apps/api/src/installation-system-routes.ts`). */
+export const INSTALLATION_SYSTEM_PATH = "/api/v1/installation/system";
+
+/** What this process did with a module: started it, left it off, or could not start it. */
+export type SystemModuleState = "running" | "disabled" | "blocked";
+const SYSTEM_MODULE_STATES: readonly SystemModuleState[] = ["running", "disabled", "blocked"];
+
+export interface SystemModule {
+  readonly id: string;
+  readonly name: string;
+  readonly version: string;
+  readonly state: SystemModuleState;
+  /** A change waits for the server to restart. */
+  readonly restartRequired: boolean;
+}
+
+/** How well backups protect the installation (ADR 0135 §9), and two that say nothing about them. */
+const SYSTEM_BACKUPS_STATES = [
+  "not-set-up",
+  "place-set",
+  "first-running",
+  "backed-up",
+  "failed",
+  "overdue",
+  "not-reported",
+  "unreadable",
+] as const;
+export type SystemBackupsState = (typeof SYSTEM_BACKUPS_STATES)[number];
+
+export interface SystemBackups {
+  readonly state: SystemBackupsState;
+  /** With `failed` and `overdue`, and only then: the backup itself, or the check of one. */
+  readonly problem?: "backup" | "check";
+  readonly lastSuccessAt?: string;
+}
+export type SystemCertificatesState = "ok" | "attention" | "not-reported";
+const SYSTEM_CERTIFICATES_STATES: readonly SystemCertificatesState[] = [
+  "ok",
+  "attention",
+  "not-reported",
+];
+
+export interface InstallationSystem {
+  /** The build, as one line: a release's version, or a development build's with its revision. */
+  readonly version: string;
+  readonly channel: "release" | "development";
+  readonly modules: readonly SystemModule[];
+  readonly backups: SystemBackups;
+  readonly certificates: { readonly state: SystemCertificatesState; readonly validUntil?: string };
+  /** Whether this server can open the guided setup from here (ADR 0135 §8). */
+  readonly setup: boolean;
+}
+
+/** A plain object holding every required key, and no key outside required and optional. */
+function within(
+  value: unknown,
+  required: readonly string[],
+  optional: readonly string[],
+): Record<string, unknown> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw invalid();
+  }
+  const record = value as Record<string, unknown>;
+  if (
+    !required.every((key) => Object.hasOwn(record, key)) ||
+    !Object.keys(record).every((key) => required.includes(key) || optional.includes(key))
+  ) {
+    throw invalid();
+  }
+  return record;
+}
+
+/** Short text: a module's id, name or version, or the build's version. */
+function shortText(value: unknown, maximum: number): string {
+  if (typeof value !== "string" || value.trim() === "" || value.length > maximum) {
+    throw invalid();
+  }
+  return value;
+}
+
+function oneOf<T extends string>(value: unknown, allowed: readonly T[]): T {
+  if (typeof value !== "string" || !(allowed as readonly string[]).includes(value)) {
+    throw invalid();
+  }
+  return value as T;
+}
+
+/** A time the server wrote: RFC 3339 in UTC, as the installer records it. */
+function instant(value: unknown): string {
+  if (
+    typeof value !== "string" ||
+    !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/u.test(value) ||
+    Number.isNaN(Date.parse(value))
+  ) {
+    throw invalid();
+  }
+  return value;
+}
+
+function parseSystemModule(value: unknown): SystemModule {
+  const record = exact(value, ["id", "name", "version", "state", "restartRequired"]);
+  if (typeof record.restartRequired !== "boolean") {
+    throw invalid();
+  }
+  return Object.freeze({
+    id: shortText(record.id, 64),
+    name: shortText(record.name, 200),
+    restartRequired: record.restartRequired,
+    state: oneOf(record.state, SYSTEM_MODULE_STATES),
+    version: shortText(record.version, 128),
+  });
+}
+
+function parseSystemBackups(value: unknown): SystemBackups {
+  const backups = within(value, ["state"], ["problem", "lastSuccessAt"]);
+  const state = oneOf(backups.state, SYSTEM_BACKUPS_STATES);
+  if ((backups.problem !== undefined) !== (state === "failed" || state === "overdue")) {
+    throw invalid();
+  }
+  return Object.freeze({
+    ...(backups.lastSuccessAt === undefined
+      ? {}
+      : { lastSuccessAt: instant(backups.lastSuccessAt) }),
+    ...(backups.problem === undefined
+      ? {}
+      : { problem: oneOf(backups.problem, ["backup", "check"] as const) }),
+    state,
+  });
+}
+
+export function parseInstallationSystem(value: unknown): InstallationSystem {
+  const record = exact(value, [
+    "version",
+    "channel",
+    "modules",
+    "backups",
+    "certificates",
+    "setup",
+  ]);
+  if (
+    !Array.isArray(record.modules) ||
+    record.modules.length > 500 ||
+    typeof record.setup !== "boolean"
+  ) {
+    throw invalid();
+  }
+  const certificates = within(record.certificates, ["state"], ["validUntil"]);
+  return Object.freeze({
+    backups: parseSystemBackups(record.backups),
+    certificates: Object.freeze({
+      state: oneOf(certificates.state, SYSTEM_CERTIFICATES_STATES),
+      ...(certificates.validUntil === undefined
+        ? {}
+        : { validUntil: instant(certificates.validUntil) }),
+    }),
+    channel: oneOf(record.channel, ["release", "development"] as const),
+    modules: Object.freeze(record.modules.map(parseSystemModule)),
+    setup: record.setup,
+    version: shortText(record.version, 200),
+  });
+}
+
+/** `GET`: what Settings → System shows. The platform owner's alone (`403` otherwise). */
+export async function readInstallationSystem(
+  config: EkklesiaHostConfig,
+  signal?: AbortSignal,
+): Promise<InstallationSystem> {
+  return parseInstallationSystem(
+    await request(config, "GET", INSTALLATION_SYSTEM_PATH, { kind: "none" }, "no-store", signal),
+  );
+}
+
+export const INSTALLATION_SETUP_PATH = "/api/v1/installation/setup";
+
+export type SetupRequestState =
+  | { readonly state: "waiting" }
+  | { readonly state: "failed" }
+  /** `link` opens the guided setup, for whoever has it: it holds the pairing code. */
+  | { readonly state: "opened"; readonly link: string };
+
+/**
+ * `POST`: asks the server to open the guided setup (ADR 0135 §8), with the owner's password again. The
+ * answer is the request's id; a wrong password is `PASSWORD_WRONG`, and too many are `TOO_MANY_TRIES`.
+ */
+export async function requestSetup(
+  config: EkklesiaHostConfig,
+  password: string,
+  signal?: AbortSignal,
+): Promise<string> {
+  const { id } = exact(
+    await request(
+      config,
+      "POST",
+      INSTALLATION_SETUP_PATH,
+      { kind: "json", value: { password } },
+      "no-store",
+      signal,
+    ),
+    ["id"],
+  );
+  if (typeof id !== "string" || !/^[0-9a-f]{32}$/u.test(id)) {
+    throw invalid();
+  }
+  return id;
+}
+
+/** `GET`: how far that is. */
+export async function readSetupRequest(
+  config: EkklesiaHostConfig,
+  id: string,
+  signal?: AbortSignal,
+): Promise<SetupRequestState> {
+  const record = within(
+    await request(
+      config,
+      "GET",
+      `${INSTALLATION_SETUP_PATH}/${id}`,
+      { kind: "none" },
+      "no-store",
+      signal,
+    ),
+    ["state"],
+    ["link", "code"],
+  );
+  const state = oneOf(record.state, ["waiting", "failed", "opened"] as const);
+  if (state !== "opened") {
+    return Object.freeze({ state });
+  }
+  // It becomes a link, so nothing but an address of the web's.
+  if (typeof record.link !== "string" || !/^https:\/\/[!-~]{1,600}$/u.test(record.link)) {
+    throw invalid();
+  }
+  return Object.freeze({ link: record.link, state });
 }

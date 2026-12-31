@@ -1,6 +1,3 @@
-import { eq, sql } from "drizzle-orm";
-import { records } from "../schema/index.js";
-
 // A fixed (not per-run-random) globalThis symbol key: this fixture is a static, committed file
 // (not a per-test generated template string), so it cannot bake a unique key into itself the way
 // every other dynamically-written fixture in this codebase does. A fixed key is safe here because
@@ -15,6 +12,8 @@ const RECORDER_KEY = "ekklesia.integration.db-facade.recorder";
 // side channel to learn a generated id.
 export const STARTUP_RECORD_ID = "11111111-1111-1111-1111-111111111111";
 
+const INSERT = 'INSERT INTO "db_facade_records" ("id", "value") VALUES ($1::uuid, $2)';
+
 function recordEvent(event) {
   const globalValues = globalThis;
   if (!Array.isArray(globalValues[RECORDER_KEY])) {
@@ -26,6 +25,7 @@ function recordEvent(event) {
 export default {
   id: "db-facade",
   version: "0.1.0",
+  database: { abi: 1 },
 
   register({ http }) {
     // Registration is declarative and database-free: there is no `services` field on this
@@ -45,10 +45,12 @@ export default {
           type: "handler",
           route: "GET /records/:id",
         });
-        const [row] = await context.services.database
-          .select({ id: records.id, value: records.value })
-          .from(records)
-          .where(eq(records.id, context.params.id));
+        const {
+          rows: [row],
+        } = await context.services.database.query({
+          text: 'SELECT "id", "value" FROM "db_facade_records" WHERE "id" = $1::uuid',
+          values: [context.params.id],
+        });
         if (!row) {
           return Response.json({ code: "RECORD_NOT_FOUND" }, { status: 404 });
         }
@@ -71,11 +73,10 @@ export default {
           type: "handler",
           route: "GET /records-count",
         });
-        const result = await context.services.database.execute(
-          sql`select count(*)::int as count from ${records}`,
-        );
-        const row = Array.isArray(result) ? result[0] : result.rows?.[0];
-        return Response.json({ count: row?.count ?? 0 }, { status: 200 });
+        const { rows } = await context.services.database.query({
+          text: 'SELECT count(*)::integer AS "count" FROM "db_facade_records"',
+        });
+        return Response.json({ count: rows[0].count }, { status: 200 });
       },
     });
 
@@ -92,7 +93,7 @@ export default {
           route: "POST /records",
         });
         const { id, value } = await request.json();
-        await context.services.database.insert(records).values({ id, value });
+        await context.services.database.query({ text: INSERT, values: [id, value] });
         return Response.json({ id, value }, { status: 201 });
       },
     });
@@ -110,11 +111,10 @@ export default {
           route: "PATCH /records/:id",
         });
         const { value } = await request.json();
-        const updated = await context.services.database
-          .update(records)
-          .set({ value })
-          .where(eq(records.id, context.params.id))
-          .returning({ id: records.id, value: records.value });
+        const { rows: updated } = await context.services.database.query({
+          text: 'UPDATE "db_facade_records" SET "value" = $2 WHERE "id" = $1::uuid RETURNING "id", "value"',
+          values: [context.params.id, value],
+        });
         if (updated.length === 0) {
           return Response.json({ code: "RECORD_NOT_FOUND" }, { status: 404 });
         }
@@ -137,19 +137,29 @@ export default {
         const { id, value, conflictId } = await request.json();
         try {
           await context.services.database.transaction(async (tx) => {
-            await tx.insert(records).values({ id, value });
+            await tx.query({ text: INSERT, values: [id, value] });
             if (conflictId) {
               // The same primary key inserted twice inside one transaction: PostgreSQL rejects
               // the second insert with a unique-violation, and the whole transaction — including
               // the first, otherwise-valid insert above — must roll back atomically.
-              await tx.insert(records).values({ id: conflictId, value: "conflict" });
-              await tx.insert(records).values({ id: conflictId, value: "conflict-again" });
+              await tx.query({ text: INSERT, values: [conflictId, "conflict"] });
+              await tx.query({ text: INSERT, values: [conflictId, "conflict-again"] });
             }
           });
           return Response.json({ committed: true }, { status: 201 });
         } catch {
           return Response.json({ committed: false }, { status: 409 });
         }
+      },
+    });
+
+    http.route({
+      method: "GET",
+      path: "/church-time-zone",
+      permission: "db-facade.records.read",
+      maxBodyBytes: 0,
+      async handler(_request, context) {
+        return Response.json({ timeZone: await context.services.installation.timeZone() });
       },
     });
 
@@ -167,7 +177,7 @@ export default {
         });
         // Deliberately uncaught: a real PostgreSQL error (division by zero) must escape this
         // handler so the platform's own sanitization boundary is exercised end to end.
-        await context.services.database.execute(sql`select 1/0`);
+        await context.services.database.query({ text: "SELECT 1/0" });
         return Response.json({ unreachable: true });
       },
     });
@@ -185,7 +195,7 @@ export default {
           route: "GET /safe-boom",
         });
         try {
-          await context.services.database.execute(sql`select 1/0`);
+          await context.services.database.query({ text: "SELECT 1/0" });
           return Response.json({ unreachable: true });
         } catch {
           // A module deliberately catching its own database failure and returning a valid,
@@ -198,21 +208,21 @@ export default {
 
   async start(context) {
     recordEvent({ services: context.services, type: "start" });
-    // `onConflictDoNothing` makes repeated startups against an already-started database safe —
+    // `ON CONFLICT DO NOTHING` makes repeated startups against an already-started database safe —
     // a real module's own idempotency choice, not a platform requirement — so a test can start
     // the same migrated database more than once without `start()` itself failing on the fixed
     // `STARTUP_RECORD_ID` row a previous run already inserted.
-    await context.services.database
-      .insert(records)
-      .values({ id: STARTUP_RECORD_ID, value: "startup-value" })
-      .onConflictDoNothing();
+    await context.services.database.query({
+      text: `${INSERT} ON CONFLICT DO NOTHING`,
+      values: [STARTUP_RECORD_ID, "startup-value"],
+    });
   },
 
   async stop(context) {
     recordEvent({ services: context.services, type: "stop" });
-    await context.services.database
-      .update(records)
-      .set({ value: "stopped-by-shutdown" })
-      .where(eq(records.id, STARTUP_RECORD_ID));
+    await context.services.database.query({
+      text: 'UPDATE "db_facade_records" SET "value" = $2 WHERE "id" = $1::uuid',
+      values: [STARTUP_RECORD_ID, "stopped-by-shutdown"],
+    });
   },
 };

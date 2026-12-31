@@ -85,9 +85,12 @@ describe("the installer adds no mechanism of its own (ADR 0102 §3)", () => {
         "gen-secrets.sh",
         "init-tls.sh",
         "isolate-cluster.sh",
+        "module-tables.sh",
         "provision-database.sh",
         "remove-superuser-password.sh",
+        "restore-database.sh",
         "server-certificate.sh",
+        "set-aside-database.sh",
         "storage-encryption-report.sh",
         "storage-encryption.sh",
       ].sort(),
@@ -156,17 +159,30 @@ describe("the installer adds no mechanism of its own (ADR 0102 §3)", () => {
 
   it("holds the builder's own lock from creating or replacing it to the end of the build (S2a)", async () => {
     const code = await installerCode();
-    const actImage = code.slice(code.indexOf("act_image() {"), code.indexOf("verify_image() {"));
-    const locked = actImage.indexOf("take_builder_lock");
-    expect(locked).toBeGreaterThan(0);
-    expect(actImage.indexOf("ensure_builder")).toBeGreaterThan(locked);
-    // Released only after the build and its memory check, never before.
-    expect(actImage.lastIndexOf("release_builder_lock")).toBeGreaterThan(
-      actImage.lastIndexOf("builder_oom_kills"),
-    );
-    expect(actImage.indexOf("release_builder_lock")).toBe(
-      actImage.lastIndexOf("release_builder_lock"),
-    );
+    // Every build, the install's and an upgrade plan's, is build_composition_image's.
+    expect(
+      code.slice(code.indexOf("act_image() {"), code.indexOf("build_composition_image() {")),
+    ).toContain('build_composition_image "$checkout" "$image_tag"');
+    // The one other build is the managed proxy's DNS build (ADR 0112 §1), under the same lock.
+    expect(code.match(/docker buildx build /gu)).toHaveLength(2);
+    const builds = [
+      code.slice(code.indexOf("build_composition_image() {"), code.indexOf("verify_image() {")),
+      code.slice(code.indexOf("ensure_dns_image() {"), code.indexOf("verify_dns_image() {")),
+    ];
+    for (const build of builds) {
+      expect(build.match(/docker buildx build /gu)).toHaveLength(1);
+      const locked = build.indexOf("take_builder_lock");
+      expect(locked).toBeGreaterThan(0);
+      expect(build.indexOf("ensure_builder")).toBeGreaterThan(locked);
+      expect(build.indexOf("docker buildx build ")).toBeGreaterThan(
+        build.indexOf("ensure_builder"),
+      );
+      // Released only after the build and its memory check, never before.
+      expect(build.lastIndexOf("release_builder_lock")).toBeGreaterThan(
+        build.lastIndexOf("builder_oom_kills"),
+      );
+      expect(build.indexOf("release_builder_lock")).toBe(build.lastIndexOf("release_builder_lock"));
+    }
     // ensure_builder never runs without it. The build inherits it, so an installer killed mid-build
     // leaves the builder locked until its build ends; the instance's lock is never inherited.
     expect(code).toContain(`[[ -n "$builder_lock_fd" ]] || die "the builder's lock is not held."`);
@@ -196,6 +212,35 @@ describe("the installer adds no mechanism of its own (ADR 0102 §3)", () => {
     for (const state of ["foreign)", "another-root)", "orphaned-cache)"]) {
       expect(code.slice(code.indexOf("refuse_builder_state() {"))).toContain(state);
     }
+  });
+
+  it("documents removing the builder where the installer keeps it, under its lock (#176)", async () => {
+    const code = await installerCode();
+    const readme = await readFile(path.join(repositoryRoot, "deploy", "README.md"), "utf8");
+    // The installer keeps its builders in a buildx configuration of its own, under the root, and
+    // locks each with a file beside it: the documented command must reach both.
+    expect(code).toContain('export BUILDX_CONFIG="${etc_root}/.buildx"');
+    expect(code).toContain(
+      'builder_lock_file() { printf \'%s/.builder.%s.lock\' "$etc_root" "$builder_name"; }',
+    );
+    // The defaults the answers give them, which the README's example uses.
+    const etcRoot = /^\s*answer ETC_ROOT "Configuration root" (\S+)$/mu.exec(code)?.[1];
+    const builder = /^\s*answer BUILDER "" (\S+)$/mu.exec(code)?.[1];
+    expect([etcRoot, builder]).toEqual(["/etc/ekklesia", "ekklesia-install"]);
+    expect(readme).toContain(
+      [
+        `  sudo flock -n ${etcRoot}/.builder.${builder}.lock \\`,
+        `    env BUILDX_CONFIG=${etcRoot}/.buildx docker buildx rm ${builder}`,
+      ].join("\n"),
+    );
+    // No instruction to remove it with a plain `docker buildx rm`, which looks in the operator's own
+    // configuration and removes nothing.
+    const plain = readme
+      .split("\n")
+      .filter((line) => /docker buildx rm/u.test(line) && !/BUILDX_CONFIG=/u.test(line));
+    expect(plain).toEqual([
+      "  `docker buildx rm <name>` looks in your own configuration and finds nothing (#176). Remove it there,",
+    ]);
   });
 
   it("verifies a release from GitHub alone, never local references or configuration (S2a, ADR 0108 §18)", async () => {
@@ -261,6 +306,14 @@ describe("the installer adds no mechanism of its own (ADR 0102 §3)", () => {
 });
 
 describe("the installer keeps what it must never make again", () => {
+  it("defines each of its functions once: a later definition would silently replace the earlier one", async () => {
+    const names = [...(await installer()).matchAll(/^([A-Za-z_][A-Za-z0-9_]*)\(\) \{/gmu)].map(
+      (match) => match[1],
+    );
+    expect(names.length).toBeGreaterThan(100);
+    expect(names.filter((name, index) => names.indexOf(name) !== index)).toEqual([]);
+  });
+
   it("never redirects its own error output away for good (`exec … 2>/dev/null`)", async () => {
     expect(await installerCode()).not.toMatch(/^\s*exec\s[^\n]*2>\/dev\/null/mu);
   });
@@ -370,11 +423,164 @@ describe("the account fence (deploy/scripts/account-fence.sh)", () => {
 });
 
 describe("the installer refuses before it needs root", () => {
-  it("says a later slice's command is not in this release", async () => {
-    for (const command of ["upgrade", "rollback", "restore", "fence", "rotate", "keys"]) {
-      const result = await run([command]);
-      expect(result.code, command).toBe(64);
-      expect(result.output).toContain(`'${command}' is not in this release of the installer`);
+  it("takes `keys` alone as no command", async () => {
+    // Every command of ADR 0102's slices is in this release now: `fence` and `maintenance keys` are
+    // S12-3's (tests/installer-fence.test.ts, tests/installer-backup-keys.test.ts), `rotate` S12-4's
+    // (tests/installer-rotate.test.ts), `upgrade` S9-1's and S9-2's, and `rollback` S9-3's
+    // (tests/installer-upgrade.test.ts), below. `keys` alone is no command.
+    const keys = await run(["keys"]);
+    expect(keys.code).toBe(64);
+    expect(keys.output).toContain(
+      "ekklesia-install maintenance keys [--answers FILE] [--instance NAME]",
+    );
+    expect(keys.output).not.toContain("is not in this release");
+  });
+
+  it("rolls an upgrade back, with its answers, instance and confirmation, and nothing else", async () => {
+    for (const args of [
+      ["rollback", "--answers", "/nonexistent"],
+      ["rollback", "--answers", "/nonexistent", "--instance", "main", "--confirm", "main"],
+    ]) {
+      const result = await run(args);
+      expect(result.code, args.join(" ")).toBe(1);
+      expect(result.output, args.join(" ")).toContain("the answers file cannot be read.");
+      expect(result.output).not.toContain("is not in this release of the installer");
+    }
+    for (const args of [
+      ["rollback", "--plan"],
+      ["rollback", "--to", "0.3.0"],
+      ["rollback", "--confirm"],
+      ["rollback", "--put-back"],
+    ]) {
+      const refused = await run(args);
+      expect(refused.code, args.join(" ")).toBe(64);
+      expect(refused.output, args.join(" ")).toContain(
+        "ekklesia-install rollback [--answers FILE] [--instance NAME] [--confirm NAME]",
+      );
+    }
+  });
+
+  it("plans an upgrade, and upgrades, and takes a confirmation only for the upgrade itself", async () => {
+    // The upgrade itself (slice S9-2) goes on to read its answers, as its plan does.
+    for (const args of [
+      ["upgrade", "--answers", "/nonexistent"],
+      [
+        "upgrade",
+        "--answers",
+        "/nonexistent",
+        "--instance",
+        "main",
+        "--to",
+        "0.3.0",
+        "--confirm",
+        "main",
+      ],
+    ]) {
+      const result = await run(args);
+      expect(result.code, args.join(" ")).toBe(1);
+      expect(result.output, args.join(" ")).toContain("the answers file cannot be read.");
+      expect(result.output).not.toContain("is not in this release of the installer");
+    }
+    // A plan changes nothing, so it takes no confirmation.
+    for (const args of [
+      ["upgrade", "--plan", "--confirm", "main"],
+      ["upgrade", "--confirm"],
+    ]) {
+      const refused = await run(args);
+      expect(refused.code, args.join(" ")).toBe(64);
+      expect(refused.output, args.join(" ")).toContain(
+        "ekklesia-install upgrade [--answers FILE] [--instance NAME] [--to VERSION] [--confirm NAME]",
+      );
+    }
+    // Its plan is: it goes on to read its answers.
+    const plan = await run([
+      "upgrade",
+      "--plan",
+      "--answers",
+      "/nonexistent",
+      "--to",
+      "0.3.0-rc.1",
+    ]);
+    expect(plan.code).toBe(1);
+    expect(plan.output).toContain("the answers file cannot be read.");
+    expect(plan.output).not.toContain("is not in this release of the installer");
+    const misnamed = await run(["upgrade", "--plan", "--to", "v0.3.0"]);
+    expect(misnamed.code).toBe(1);
+    expect(misnamed.output).toContain(
+      "--to must name a release version, such as 0.3.0 or 0.3.0-rc.1.",
+    );
+    for (const args of [
+      ["upgrade", "--plan", "--to"],
+      ["upgrade", "--plan", "--to", ""],
+      ["install", "--to", "0.3.0"],
+      ["status", "--plan"],
+      ["upgrade", "--plan", "--mode", "proof"],
+    ]) {
+      const refused = await run(args);
+      expect(refused.code, args.join(" ")).toBe(64);
+      expect(refused.output, args.join(" ")).toContain(
+        "ekklesia-install upgrade --plan [--answers FILE] [--instance NAME] [--to VERSION]",
+      );
+    }
+  });
+
+  it("takes a restore with its mode and answers, an in-place one with its instance alone", async () => {
+    // Every mode is in this release (slices S8-3, S8-4, S8-5): each goes on to read its answers, an
+    // in-place restore its instance's.
+    for (const args of [
+      ["restore", "--mode", "proof", "--answers", "/nonexistent"],
+      ["restore", "--mode", "takeover", "--answers", "/nonexistent"],
+      ["restore", "--mode", "in-place", "--answers", "/nonexistent"],
+      ["restore", "--mode", "in-place", "--plan", "--answers", "/nonexistent"],
+      ["restore", "--mode", "in-place", "--instance", "main"],
+      ["restore", "--mode", "in-place", "--instance", "main", "--put-back"],
+      ["restore", "--mode", "in-place", "--instance", "main", "--put-back", "--confirm", "main"],
+      [
+        "restore",
+        "--mode",
+        "in-place",
+        "--instance",
+        "main",
+        "--remove-replaced",
+        "--confirm",
+        "main",
+      ],
+    ]) {
+      const restore = await run(args);
+      expect(restore.code, args.join(" ")).not.toBe(64);
+      expect(restore.output, args.join(" ")).not.toContain(
+        "is not in this release of the installer",
+      );
+    }
+    for (const args of [
+      ["restore", "--mode", "in-place"],
+      ["restore", "--mode", "proof", "--instance", "main"],
+      ["restore", "--mode", "proof", "--answers", "/nonexistent", "--put-back"],
+      ["restore", "--mode", "takeover", "--answers", "/nonexistent", "--confirm", "main"],
+      ["restore", "--mode", "in-place", "--instance", "main", "--confirm", "main"],
+      ["restore", "--mode", "in-place", "--instance", "main", "--put-back", "--remove-replaced"],
+      ["restore", "--mode", "in-place", "--instance", "main", "--put-back", "--plan"],
+      [
+        "restore",
+        "--mode",
+        "in-place",
+        "--instance",
+        "main",
+        "--remove-replaced",
+        "--run",
+        "20261201T020000Z-0a1b2c3d",
+      ],
+      ["status", "--put-back"],
+      ["restore", "--plan", "--answers", "/nonexistent"],
+      ["restore", "--mode", "proof", "--plan"],
+      ["restore", "--mode", "elsewhere", "--plan", "--answers", "/nonexistent"],
+      ["restore", "--mode", "proof", "--run", "latest", "--plan", "--answers", "/nonexistent"],
+      ["backup", "--plan"],
+      ["backup", "--mode", "proof"],
+    ]) {
+      const refused = await run(args);
+      expect(refused.code, args.join(" ")).toBe(64);
+      expect(refused.output, args.join(" ")).toContain("Usage: ekklesia-install");
     }
   });
 
@@ -538,19 +744,19 @@ describe("a first install's checkout: verify-release, from main (ADR 0108 §18)"
       code.indexOf("\n}\n", code.indexOf("command_verify_release() {")),
     );
     const verified = command.indexOf("verify_release_on_github");
-    const cloned = command.indexOf("clone --quiet --no-checkout --single-branch");
+    const cloned = command.indexOf('clone_verified_release "$incoming/checkout"');
     expect(verified).toBeGreaterThan(0);
     expect(cloned).toBeGreaterThan(verified);
     expect(command.indexOf("take_lock")).toBeLessThan(verified);
+    expect(command.indexOf('mv -T -- "$incoming/checkout" "$verify_into"')).toBeGreaterThan(cloned);
     // The clone's commit is compared with the verified one before any of its files is written.
-    const compared = command.indexOf('[[ "$head" == "$source_revision" ]]');
-    expect(compared).toBeGreaterThan(cloned);
-    expect(command.indexOf('checkout --quiet --detach "$source_revision"')).toBeGreaterThan(
-      compared,
+    const clone = code.slice(
+      code.indexOf("clone_verified_release() {"),
+      code.indexOf("\n}\n", code.indexOf("clone_verified_release() {")),
     );
-    expect(command.indexOf('mv -T -- "$incoming/checkout" "$verify_into"')).toBeGreaterThan(
-      compared,
-    );
+    const compared = clone.indexOf('[[ "$head" == "$source_revision" ]]');
+    expect(compared).toBeGreaterThan(clone.indexOf("clone --quiet --no-checkout --single-branch"));
+    expect(clone.indexOf('checkout --quiet --detach "$source_revision"')).toBeGreaterThan(compared);
     // It says the release verified only once the checkout is in place.
     expect(command.indexOf('say "$release_verified"')).toBeGreaterThan(
       command.indexOf('mv -T -- "$incoming/checkout" "$verify_into"'),
@@ -565,6 +771,36 @@ describe("a first install's checkout: verify-release, from main (ADR 0108 §18)"
     expect(code.slice(code.indexOf("remove_run_files() {"))).toContain(
       'if [[ -n "$verify_incoming" && -d "$verify_incoming" ]]; then rm -rf -- "$verify_incoming"; fi',
     );
+  });
+});
+
+describe("a verified release's checkout is readable, as any clone is", () => {
+  it("is made with umask 022 under the installer's own umask 077, which it then keeps", async () => {
+    const { code, output } = await withInstaller(
+      [
+        "set -Eeuo pipefail",
+        "exec {operator_input}</dev/null",
+        'printf "BEFORE %s\\n" "$(umask)"',
+        'git init -q "$WORK/source" && mkdir -p "$WORK/source/deploy/scripts"',
+        'printf "x\\n" >"$WORK/source/deploy/scripts/check.mjs"',
+        'git -C "$WORK/source" add . && git -C "$WORK/source" -c user.name=t -c user.email=t@t commit -qm t',
+        'git -C "$WORK/source" tag v1.2.3 && git clone -q --bare "$WORK/source" "$WORK/origin.git"',
+        'release_version=1.2.3 release_repository="$WORK/origin" release_ca_file=""',
+        'source_revision="$(git -C "$WORK/source" rev-parse HEAD)"',
+        // Git itself, without the HTTPS-only settings that refuse this local origin.
+        'release_git() { shift; git -c protocol.file.allow=always "$@"; }',
+        'clone_verified_release "$WORK/checkout"',
+        'stat -c "MODE %a %n" "$WORK/checkout" "$WORK/checkout/deploy/scripts" "$WORK/checkout/deploy/scripts/check.mjs"',
+        'printf "AFTER %s\\n" "$(umask)"',
+      ].join("\n"),
+    );
+    expect(code, output).toBe(0);
+    expect(output).toContain("BEFORE 0077");
+    expect(output).toMatch(/^MODE 755 .*\/checkout$/mu);
+    expect(output).toMatch(/^MODE 755 .*\/checkout\/deploy\/scripts$/mu);
+    expect(output).toMatch(/^MODE 644 .*\/checkout\/deploy\/scripts\/check\.mjs$/mu);
+    // Only the clone: the rest of the run keeps its own umask.
+    expect(output).toContain("AFTER 0077");
   });
 });
 
@@ -594,6 +830,56 @@ describe("what a verified release is said to be", () => {
       expect(output).toContain(expected);
       expect(output).toContain("AFTER");
     }
+  });
+});
+
+describe("a reader that stops at its first match never meets a closed pipe (#238)", () => {
+  // Bash writes a pipe one line at a time. A reader that stops early, fed that way, can leave the next
+  // line a closed pipe: SIGPIPE, which pipefail and errexit turn into the installer ending with status
+  // 141 and no word. A value longer than a pipe's buffer makes that certain, not a race.
+  const long = 'long="$(seq 1 100000 | sed "s/^/filler=/")"';
+
+  it("reads a release check's field and an asset's digest at the head of a long result", async () => {
+    const digest = "d".repeat(64);
+    const { code, output } = await withInstaller(
+      [
+        "set -Eeuo pipefail",
+        long,
+        `checked="$(printf 'version=1.2.3\\nasset= deploy.tar.gz\\nasset=deploy.tar.gz ${digest}\\n%s' "$long")"`,
+        'version="$(field_of "$checked" version)"',
+        'digest="$(verified_digest "$checked" deploy.tar.gz)"',
+        'printf "AFTER %s %s\\n" "$version" "$digest"',
+      ].join("\n"),
+    );
+    expect(code, output).toBe(0);
+    expect(output).toContain(`AFTER 1.2.3 ${digest}`);
+  });
+
+  it("reads the builder's mark at the head of a long environment", async () => {
+    // Run in the shell itself, as errexit holds it: the installer's own callers read it through a
+    // command substitution, where errexit does not reach, so this one was latent.
+    const { code, output } = await withInstaller(
+      [
+        "set -Eeuo pipefail",
+        long,
+        'etc_root="$WORK/etc"; builder_name=ekklesia',
+        'docker() { case "$1" in ps) builder_container ;; inspect) printf "EKKLESIA_INSTALL_BUILDER=%s\\n%s\\n" "$etc_root" "$long" ;; esac; }',
+        'builder_state >"$WORK/state"',
+        'printf "AFTER %s\\n" "$(cat "$WORK/state")"',
+      ].join("\n"),
+    );
+    expect(code, output).toBe(0);
+    expect(output).toContain("AFTER ours");
+  });
+
+  it("feeds no reader that stops early from printf or echo through a pipe", async () => {
+    const early = (await installerCode()).split("\n").filter((line) => {
+      const piped = /\b(?:printf|echo)\b[^|]*\|([^|]*)/u.exec(line);
+      if (piped === null) return false;
+      const reader = (piped[1] ?? "").replace(/END\s*\{[^}]*\}/gu, "");
+      return /\bhead\b|\bgrep\s+-[a-zA-Z]*[qm]|\bexit\b/u.test(reader);
+    });
+    expect(early).toEqual([]);
   });
 });
 
@@ -670,11 +956,33 @@ describe("the installer's first use (ADR 0102 §8, S2b)", () => {
     for (const line of wrapper.split("\n").filter((candidate) => candidate.includes('"$@"'))) {
       expect(line).toContain("{operator_input}<&-");
     }
-    // Exactly one child reads it: the initial-owner command, with no password in its arguments.
-    const readers = code.split("\n").filter((line) => line.includes('<&"$operator_input"'));
-    expect(readers.map((line) => line.trim())).toEqual([
+    // Exactly two children read it: the initial-owner command and, in a compromise recovery's
+    // takeover, the owner's reset (ADR 0117), each with no password in its arguments. An upgrade
+    // hands it on only to the new release's installer, which runs in the installer's place and
+    // keeps it on its own descriptor in turn (slice S9-2).
+    const lines = code.split("\n");
+    const readers = lines.flatMap((line, index) =>
+      line.includes('<&"$operator_input"') ? [{ line: line.trim(), index }] : [],
+    );
+    expect(readers.map(({ line }) => line)).toEqual([
       '<&"$operator_input" {operator_input}<&- {lock_fd}>&- || status=$?',
+      '<&"$operator_input" {operator_input}<&- {lock_fd}>&- || status=$?',
+      'exec <&"$operator_input" {operator_input}<&-',
     ]);
+    expect(lines.slice((readers[0]?.index ?? 0) - 2, readers[0]?.index).join("\n")).toContain(
+      'node core/dist/cli/create-initial-owner.js --email "${answers[OWNER_EMAIL]}"',
+    );
+    const reset = lines.slice((readers[1]?.index ?? 0) - 3, readers[1]?.index).join("\n");
+    // The address the owner signs in with now, given or typed before the command starts
+    // (compromise_owner_address), not necessarily the bootstrap's OWNER_EMAIL.
+    expect(reset).toContain(
+      'node core/dist/cli/reset-owner-password.js --email "$owner" --reason compromise',
+    );
+    expect(reset).not.toMatch(/--password|PASSWORD=/u);
+    const handOver = code.slice(code.indexOf('exec <&"$operator_input" {operator_input}<&-'));
+    expect(handOver.split("\n")[1]?.trim()).toBe(
+      'exec bash "${1}/deploy/ekklesia-install" upgrade "${options[@]}"',
+    );
     const ownerStart = code.indexOf("act_owner() {");
     const owner = code.slice(ownerStart, code.indexOf("\n}\n", ownerStart));
     expect(code.slice(code.indexOf("act_owner() {"))).toContain(
@@ -721,8 +1029,11 @@ describe("the installer's first use (ADR 0102 §8, S2b)", () => {
     expect(steps.at(-1)).toBe("publish");
     // Doctor's step stops the run when a required check fails, so the owner step is never reached.
     expect(code).toContain(
-      'die "Doctor did not pass the checks an installation needs (${DOCTOR_GATE}).',
+      'die "Doctor did not pass the checks an installation needs (${gate})${doctor_refusal_note}.',
     );
+    // Its gate is the installation's, and an upgrade's adds the audit's and the event log's protections.
+    expect(code).toContain('local waited=0 output status=0 gate="$DOCTOR_GATE"');
+    expect(code).toContain('((!upgrading)) || gate+=",audit.capture,events.log"');
     // Pins and packages are judged before anything is made, after the composition is verified.
     const install = code.slice(code.indexOf("command_install() {"));
     expect(install.indexOf("fetch_modules")).toBeGreaterThan(install.indexOf("verify_composition"));
@@ -730,8 +1041,13 @@ describe("the installer's first use (ADR 0102 §8, S2b)", () => {
       install.indexOf("refuse_foreign_directories"),
     );
     // The digest is checked before the image's verifier ever opens the package, and handed to it.
-    expect(code).toContain("does not have its pinned SHA-256; nothing was opened or made.");
-    expect(code).toContain('--sha256 "$sha256" --extract-to "/staging/$id"');
+    const fetch = code.slice(code.indexOf("\nfetch_modules() {"));
+    expect(fetch).toMatch(
+      /\[\[ "\$module_digest" == "\$sha256" \]\] \|\|\n\s+die "[^\n]* does not have its pinned SHA-256; nothing was opened or made\."/u,
+    );
+    expect(code).toMatch(
+      /module_package_command verify-module-package "\$packages" "\$staging" "\/package\/\$file" (?:\\\n\s+)?--sha256 "\$sha256" (?:\\\n\s+)?--extract-to "\/staging\/\$id"/u,
+    );
     // The catalog comes from the verified commit, never the working tree.
     expect(code).toContain('show "${source_revision}:deploy/module-catalog"');
   });
@@ -780,12 +1096,34 @@ describe("the installer's first use (ADR 0102 §8, S2b)", () => {
     expect(code).not.toMatch(/sed -n "s\/\^package=\$\{id\}/u);
     expect(modules).toContain('if [[ "${recorded_ids[$index]}" == "$1" ]]; then');
     // Module storage is listed only through a listing whose failure is a refusal, never "empty"; so
-    // is the keys repository on the backup share, which discard reads (keys_repository_snapshots).
-    const listings = code.split("\n").filter((line) => line.includes("-mindepth 1 -maxdepth 1"));
+    // are the recovery kits' records (kit_records) and the keys repositories on the backup share, which
+    // discard reads (keys_repository_snapshots). What the Dashboard asked for and was told, and kept
+    // offers (ADR 0143), are listed in their own part, where nothing is decided by one being empty.
+    const listings = code
+      .slice(0, code.indexOf("\nmodule_requests_directory() {"))
+      .split("\n")
+      .filter((line) => line.includes("-mindepth 1 -maxdepth 1"));
     expect(listings.map((line) => line.trim())).toEqual([
       "find \"$storage\" -mindepth 1 -maxdepth 1 -printf '%f\\n'",
-      'found="$(find "$directory" -mindepth 1 -maxdepth 1 -name "$part" -print 2>/dev/null)" || return 1',
-      'found="$(find "$directory" -mindepth 1 -maxdepth 1 -print -quit 2>/dev/null)" || return 1',
+      // directory_entries: one `/` for each entry, whatever its name (the backup and restore mount
+      // points, the restore's key directory).
+      "find \"$1\" -mindepth 1 -maxdepth 1 -printf '%f/' 2>/dev/null",
+      // The claims (ADR 0136 §1): one claim by its name, all of them, and a server's sign of life. A
+      // look that fails says so, and is never "none".
+      'there="$(find . -mindepth 1 -maxdepth 1 -name "$name" -printf x)" || exit 1',
+      `find . -mindepth 1 -maxdepth 1 "(" -name "*.claim" -o -name "*.outcome" ")" -printf "%y %f\\n"' sh "$claims_root" "$install_id" 2>/dev/null)" ||`,
+      'seen="$(find "$1" -mindepth 1 -maxdepth 1 -name "$2.alive" -printf "%Ts")" || exit 1',
+      'find "$1" -mindepth 1 -maxdepth 1 -name "*.alive" ! -name "$2.alive" -printf "%Ts\\n" || exit 1',
+      'there="$(find "$1" -mindepth 1 -maxdepth 1 -name "$2.alive" -printf x)" || exit 1',
+      'found="$(find "$1" -mindepth 1 -maxdepth 1 -type f -print 2>/dev/null)" || return 1',
+      // keys_places: the keys repositories' places.
+      "found=\"$(find \"$1\" -mindepth 1 -maxdepth 1 -name 'ekklesia*' -printf '%f\\n' 2>/dev/null)\" || return 1",
+      'found="$(find "$part" -mindepth 1 -maxdepth 1 -print -quit 2>/dev/null)" || return 1',
+      'found="$(find "$1" -mindepth 1 -maxdepth 1 -name "$2" -print 2>/dev/null)" || return 1',
+      // kit_last_number: whatever is named as a kit's record, for a number no kit has yet.
+      'records="$([[ ! -d "$(kit_records_directory)" ]] || find "$(kit_records_directory)" -mindepth 1 -maxdepth 1 -printf \'%f\\n\' 2>/dev/null)" &&',
+      // share_answers: only whether the share answers at all.
+      'timeout -k 5 "$CLAIMS_READ_SECONDS" find "$(backup_mount_point)" -mindepth 1 -maxdepth 1 -print >/dev/null 2>&1',
     ]);
     expect(code).toContain('[[ -d "$storage" && ! -L "$storage" ]] || return 1');
     for (const call of code
@@ -972,31 +1310,43 @@ describe("searching command output in the installer test (#352)", () => {
 
 /**
  * A compatibility fixture's golden.txt as this installer prints it: since S10c, `migrate` mounts the
- * installation report read-only (ADR 0102 §16, D4), in resources.yaml and so in the compose step's
- * inputs. That is the one difference a fixture allows. The next run rewrites resources.yaml; `migrate`
- * never runs as a service, so no container is recreated (scripts/test-installer.sh, "an installation
- * from before the report"). `count` is how many `migrate` definitions the fixture prints.
+ * installation report read-only (ADR 0102 §16, D4), and since ADR 0130 `api` does too, for Settings →
+ * System, in resources.yaml and so in the compose step's inputs. `api` has the setup's directory beside
+ * it (ADR 0135 §8). The next run rewrites resources.yaml; `migrate` never runs as a service, and `api`
+ * is recreated once to gain the mounts (scripts/test-installer.sh, "an installation from before the
+ * report"). `count` is how many `migrate` definitions the fixture prints, and as many `api` ones.
  */
 function withReportMount(golden: string, count: number): string {
-  const migrate =
-    /^( {2}migrate:\n {4}labels:\n {6}org\.ekklesia\.install\.id: "[^"\n]+"\n {6}org\.ekklesia\.install\.instance: "([^"\n]+)"\n {4}deploy:\n {6}resources:\n {8}limits:\n {10}cpus: "1\.0"\n {10}memory: 768M\n)/gmu;
-  expect(golden.match(migrate)).toHaveLength(count);
-  return golden.replaceAll(
-    migrate,
-    (_, definition: string, instance: string) =>
-      `${definition}${[
-        "    environment:",
-        "      EKKLESIA_INSTALLATION_REPORT_FILE: /run/ekklesia/report/installation-report.json",
-        "    volumes:",
-        "      - type: bind",
-        `        source: <work>/state/${instance}/report`,
-        "        target: /run/ekklesia/report",
-        "        read_only: true",
-        "        bind:",
-        "          create_host_path: false",
-        "",
-      ].join("\n")}`,
-  );
+  const mounted =
+    /^( {2}(?:api|migrate):\n {4}labels:\n {6}org\.ekklesia\.install\.id: "[^"\n]+"\n {6}org\.ekklesia\.install\.instance: "([^"\n]+)"\n {4}deploy:\n {6}resources:\n {8}limits:\n {10}cpus: "1\.0"\n {10}memory: 768M\n)/gmu;
+  const found = golden.match(mounted) ?? [];
+  expect(found.filter((definition) => definition.startsWith("  migrate:"))).toHaveLength(count);
+  expect(found.filter((definition) => definition.startsWith("  api:"))).toHaveLength(count);
+  return golden.replaceAll(mounted, (_, definition: string, instance: string) => {
+    const api = definition.startsWith("  api:");
+    return `${definition}${[
+      "    environment:",
+      "      EKKLESIA_INSTALLATION_REPORT_FILE: /run/ekklesia/report/installation-report.json",
+      ...(api ? ["      EKKLESIA_SETUP_DIR: /run/ekklesia/setup"] : []),
+      "    volumes:",
+      "      - type: bind",
+      `        source: <work>/state/${instance}/report`,
+      "        target: /run/ekklesia/report",
+      "        read_only: true",
+      "        bind:",
+      "          create_host_path: false",
+      ...(api
+        ? [
+            "      - type: bind",
+            `        source: <work>/state/${instance}/setup`,
+            "        target: /run/ekklesia/setup",
+            "        bind:",
+            "          create_host_path: false",
+          ]
+        : []),
+      "",
+    ].join("\n")}`;
+  });
 }
 
 /**
@@ -1011,6 +1361,35 @@ function withMailDirectory(golden: string, instances: readonly string[]): string
   return golden.replaceAll(
     auditDirectory,
     (line, instance: string) => `${line}EKKLESIA_MAIL_HOST_DIR=<work>/state/${instance}/mail\n`,
+  );
+}
+
+/**
+ * What modules added in the Dashboard give `api` (ADR 0143): where it asks, which it may write, and where
+ * it is told, which it may only read. Applied to golden output from before it, with the report mount
+ * already added (withReportMount), once for each instance's `api` and to nothing else.
+ */
+function withModuleRequests(golden: string, count: number): string {
+  const api =
+    /^( {2}api:\n(?: {4}.*\n)*? {4}environment:\n {6}EKKLESIA_INSTALLATION_REPORT_FILE: .*\n(?: {6}.*\n)*)( {4}volumes:\n {6}- type: bind\n {8}source: <work>\/state\/([a-z]+)\/report\n(?: {6,}.*\n)*)/gmu;
+  expect(golden.match(api) ?? []).toHaveLength(count);
+  return golden.replaceAll(
+    api,
+    (_, environment: string, volumes: string, instance: string) =>
+      `${environment}      EKKLESIA_MODULE_REQUESTS_DIR: /run/ekklesia/module-requests\n${volumes}${[
+        "      - type: bind",
+        `        source: <work>/state/${instance}/module-requests/asked`,
+        "        target: /run/ekklesia/module-requests/asked",
+        "        bind:",
+        "          create_host_path: false",
+        "      - type: bind",
+        `        source: <work>/state/${instance}/module-requests/told`,
+        "        target: /run/ekklesia/module-requests/told",
+        "        read_only: true",
+        "        bind:",
+        "          create_host_path: false",
+        "",
+      ].join("\n")}`,
   );
 }
 
@@ -1029,11 +1408,14 @@ describe("an installation made before S3a, re-run by this installer (ADR 0102 S3
     // difference means an installation made before S3a would have its settings, its steps' inputs, or
     // its Compose project changed by the next run, with no networking answer given.
     //
-    // Two differences are intended, and are the only ones allowed, each applied here rather than by
-    // editing golden.txt, so the evidence stays exactly what that installer printed: `migrate`'s report
-    // mount (withReportMount), and Dashboard mail's host directory in compose.env (withMailDirectory).
+    // Three differences are intended, and are the only ones allowed, each applied here rather than by
+    // editing golden.txt, so the evidence stays exactly what that installer printed: `migrate`'s and
+    // `api`'s report mount, with the setup's directory for `api` (withReportMount), what `api` asks of
+    // the server for modules (withModuleRequests), and Dashboard mail's host directory in compose.env (withMailDirectory).
     const golden = await readFile(path.join(fixture, "golden.txt"), "utf8");
-    expect(stdout).toBe(withMailDirectory(withReportMount(golden, 2), ["main", "main"]));
+    expect(stdout).toBe(
+      withMailDirectory(withModuleRequests(withReportMount(golden, 2), 2), ["main", "main"]),
+    );
   });
 });
 
@@ -1051,10 +1433,14 @@ describe("an installation made with an existing proxy by S3a part 1, re-run by t
     // golden.txt is what the installer on main at 569ba12 (S3a part 1) printed from the same inputs and
     // the `network` file it recorded. A difference means an installation made with PROXY=existing would
     // have its networking record, its ingress network, its proxy's routes, or its steps' inputs changed
-    // by the next run. The differences allowed are `migrate`'s report mount (withReportMount) and
-    // Dashboard mail's host directory in compose.env (withMailDirectory), once for each instance.
+    // by the next run. The differences allowed are `migrate`'s and `api`'s report mount, with the setup's
+    // directory for `api` (withReportMount), what `api` asks of the server for modules
+    // (withModuleRequests), and Dashboard mail's host directory in compose.env (withMailDirectory), once
+    // for each instance.
     const golden = await readFile(path.join(fixture, "golden.txt"), "utf8");
-    expect(stdout).toBe(withMailDirectory(withReportMount(golden, 2), ["x", "m"]));
+    expect(stdout).toBe(
+      withMailDirectory(withModuleRequests(withReportMount(golden, 2), 2), ["x", "m"]),
+    );
   });
 });
 
@@ -1106,7 +1492,7 @@ describe("the installer's networking checks, with Docker and the host stubbed (A
 
   it("reads the host name registry under the root, and fails closed on what it cannot read", async () => {
     const setup = [
-      'etc_root="$WORK/etc"; instance=new; etc_directory="$etc_root/new"; MARKER="$MARKER_NAME"',
+      'etc_root="$WORK/etc"; instance=new; install_id=""; etc_directory="$etc_root/new"; MARKER="$MARKER_NAME"',
       'mkdir -p "$etc_root/one" "$etc_root/old/env" "$etc_root/env" "$etc_root/new"',
       'touch "$etc_root/one/$MARKER" "$etc_root/old/$MARKER" "$etc_root/new/$MARKER"',
       "printf 'hostnames=one.example.org storage.one.example.org\\n' >\"$etc_root/one/network\"",
@@ -1193,7 +1579,9 @@ describe("the installer's networking checks, with Docker and the host stubbed (A
 
   it("serves every site of the routes on the group-only socket, with the routing certificate, and nothing else", async () => {
     for (const origins of ["same", "split"] as const) {
-      const result = await withInstaller(`${otherSetup(origins)}\nrouting_caddyfile_content`);
+      const result = await withInstaller(
+        `${otherSetup(origins)}\nhost_identity() { echo sha256:this-server; }\nrouting_caddyfile_content`,
+      );
       expect(result.code, result.output).toBe(0);
       const config = result.output;
       const sites = [...config.matchAll(/^(\S+) \{$/gmu)].map((match) => match[1]);
@@ -1207,7 +1595,7 @@ describe("the installer's networking checks, with Docker and the host stubbed (A
         const block = config.slice(config.indexOf(`${site} {\n`));
         expect(block).toMatch(
           new RegExp(
-            `^${site.replaceAll(".", "\\.")} \\{\\n\\tbind unix//run/ekklesia-routing/routing\\.sock\\|0220\\n\\ttls /etc/caddy/routing/routing\\.crt /etc/caddy/routing/routing\\.key\\n`,
+            `^${site.replaceAll(".", "\\.")} \\{\\n\\tbind unix//run/ekklesia-routing/routing\\.sock\\|0220\\n\\ttls /etc/caddy/routing/routing\\.crt /etc/caddy/routing/routing\\.key\\n\\theader Ekklesia-Server [0-9a-f]{32}\\n`,
             "u",
           ),
         );
@@ -1224,6 +1612,28 @@ describe("the installer's networking checks, with Docker and the host stubbed (A
       expect(config).toContain("header_up X-Forwarded-For {client_ip}");
       expect(config).toContain("tls_trust_pool file /etc/caddy/ekklesia-ca.crt");
     }
+  });
+
+  it("says with each answer which server it came from, the same on every run, and nothing that tells more", async () => {
+    const said = async (host: string, instance = "main") => {
+      const result = await withInstaller(
+        `${otherSetup("same")}\nhost_identity() { echo ${host}; }\ninstance=${instance}\nrouting_caddyfile_content`,
+      );
+      expect(result.code, result.output).toBe(0);
+      return [...result.output.matchAll(/^\theader Ekklesia-Server (\S+)$/gmu)].map(
+        (one) => one[1],
+      );
+    };
+    const here = await said("sha256:one");
+    expect(here).toHaveLength(2);
+    expect(new Set(here).size).toBe(1);
+    expect(await said("sha256:one")).toEqual(here);
+    expect("sha256:one").not.toContain(here[0]);
+    // Another server, also one with everything of this one restored, and another installation on this one.
+    expect((await said("sha256:two"))[0]).not.toBe(here[0]);
+    expect((await said("sha256:one", "chapel"))[0]).not.toBe(here[0]);
+    // No answer claims a server that can't be told from others.
+    expect(await said("unstable")).toEqual([]);
   });
 
   it("records the group only for PROXY=other, and resolves PROXY_GROUP to its number", async () => {
@@ -1446,6 +1856,35 @@ describe("the installer's networking checks, with Docker and the host stubbed (A
   });
 });
 
+describe("starting services on a slow server", () => {
+  // Each `compose up` and each wait is one line of $WORK/calls; `up` succeeds once $WORK/well exists.
+  const start = (looks: string) =>
+    withInstaller(
+      [
+        'state_directory="$WORK"; mkdir "$WORK/logs"; require_data_volumes() { :; }',
+        'without_lock() { "$@"; }; sleep() { echo "wait $*" >>"$WORK/calls"; }',
+        `compose() { case "$1" in up) echo up >>"$WORK/calls"; [[ -f "$WORK/well" ]] || { echo "container api is unhealthy" >&2; return 1; } ;; ps) ${looks} ;; esac; }`,
+        'compose_up services && echo started || echo "not started"; cat "$WORK/calls"',
+      ].join("\n"),
+    );
+
+  it("gives a container that missed its first health checks the time to pass one", async () => {
+    const result = await start(
+      'if (( $(grep -c wait "$WORK/calls") < 3 )); then printf "healthy\\nunhealthy\\n"; else touch "$WORK/well"; printf "healthy\\nhealthy\\n"; fi',
+    );
+    expect(result.output).toBe("started\nup\nwait 5\nwait 5\nwait 5\nup\n");
+  });
+
+  it("tries again at once when nothing runs, and gives up a minute later on what stays unhealthy", async () => {
+    const nothing = await start(":");
+    expect(nothing.output).toBe("not started\nup\nwait 5\nup\ncontainer api is unhealthy\n");
+    const never = await start("echo unhealthy");
+    expect(never.output).toBe(
+      `not started\nup\n${"wait 5\n".repeat(13)}up\ncontainer api is unhealthy\n`,
+    );
+  });
+});
+
 describe("the image builder's memory: BUILD_MEMORY, with no swap, as the kernel applies it (#68)", () => {
   const BUILDER =
     "BUILD_MEMORY=256M; BUILD_CPUS=2; answers[BUILD_MEMORY]=256M; answers[BUILD_CPUS]=2; builder_name=b";
@@ -1466,8 +1905,9 @@ describe("the image builder's memory: BUILD_MEMORY, with no swap, as the kernel 
     expect(code).toContain(
       '"$(builder_memory_bytes) $(builder_memory_bytes) $(builder_cpu_quota) 100000"',
     );
+    // The kernel's, after a restart when it no longer holds them, last.
     expect(ensure).toMatch(
-      /docker buildx inspect --bootstrap "\$builder_name"[^\n]*\n\s*builder_effective_limits_hold\n\}/u,
+      /docker buildx inspect --bootstrap "\$builder_name"[^\n]*\n(\s*#[^\n]*\n)*\s*if ! builder_effective_limits_match; then\n[^\n]*\n\s*docker restart "\$\(builder_container\)"[^\n]*\n\s*docker buildx inspect --bootstrap "\$builder_name"[^\n]*\n\s*fi\n\s*builder_effective_limits_hold\n\}/u,
     );
     // Never the host's swap: the installer changes no swap setting.
     expect(code).not.toMatch(/swapoff|swapon|vm\.swappiness/u);
@@ -1501,6 +1941,93 @@ describe("the image builder's memory: BUILD_MEMORY, with no swap, as the kernel 
       "unreadable",
       "",
     ]);
+  });
+
+  it("restarts a builder the kernel no longer holds to its limits once, and builds only if it then does", async () => {
+    // Each `docker exec` answers with the next line of $WORK/probes; restarts are logged.
+    const run = (probes: string[]) =>
+      withInstaller(
+        [
+          BUILDER,
+          `printf '%s\\n' ${probes.map((probe) => `'${probe}'`).join(" ")} >"$WORK/probes"`,
+          'etc_root="$WORK/etc"; mkdir -p "$etc_root/.buildx"',
+          "builder_lock_fd=9; builder_state() { echo ours; }; builder_limits_hold() { :; }",
+          'docker() { case "$1" in',
+          "  info) echo true ;;",
+          '  exec) n=$(($(cat "$WORK/probed" 2>/dev/null || echo 0) + 1)); echo "$n" >"$WORK/probed"; line="$(sed -n "${n}p" "$WORK/probes")"; [[ "$line" != fail ]] && echo "$line" ;;',
+          '  restart) echo "restart $2" >>"$WORK/restarts" ;;',
+          "  buildx) : ;;",
+          "  *) return 1 ;;",
+          "esac; }",
+          'ensure_builder && echo built; cat "$WORK/restarts" 2>/dev/null || echo "no restart"',
+        ].join("\n"),
+      );
+    const held = await run(["268435456 0 200000 100000", "268435456 0 200000 100000"]);
+    expect(held.output).toBe("built\nno restart\n");
+    // A reload of systemd took its swap limit away: a restart gives it back.
+    const restored = await run([
+      "268435456 max 200000 100000",
+      "268435456 0 200000 100000",
+      "268435456 0 200000 100000",
+    ]);
+    expect(restored.output).toContain(
+      "The kernel no longer holds the builder to its limits: restarting it, so that they apply again.",
+    );
+    expect(restored.output).toContain("built\nrestart buildx_buildkit_b0\n");
+    // Still not held after the restart: refused, never restarted again.
+    for (const after of ["268435456 max 200000 100000", "fail"]) {
+      const refused = await run(["268435456 max 200000 100000", after]);
+      expect(refused.code, after).toBe(1);
+      expect(refused.output).not.toMatch(/^built$/mu);
+      expect(refused.output.match(/restarting it/gu)).toHaveLength(1);
+    }
+  });
+
+  it.each([
+    "instances",
+    "activity",
+  ])("makes a builder again after a power cut left buildx's record of it empty (%s)", async (record) => {
+    // As buildx does: with an empty record, nothing about that builder works, its removal included.
+    const run = (made: string) =>
+      withInstaller(
+        [
+          BUILDER,
+          `etc_root="$WORK/etc" made=${made}; mkdir -p "$etc_root/.buildx/${record}"`,
+          `: >"$etc_root/.buildx/${record}/b"; echo '{}' >"$etc_root/.buildx/${record}/another"`,
+          'builder_lock_fd=9; builder_state() { [[ -f "$WORK/made" ]] && echo ours || echo "$made"; }',
+          "builder_limits_hold() { :; }; builder_effective_limits_match() { :; }; builder_effective_limits_hold() { :; }",
+          'docker() { case "$1 ${2-}" in',
+          '  "info "*) echo true ;;',
+          '  "buildx "*)',
+          `    [[ ! -e "$BUILDX_CONFIG/${record}/b" || -s "$BUILDX_CONFIG/${record}/b" ]] || { echo "ERROR: unexpected end of JSON input"; return 1; }`,
+          '    case "$2" in',
+          '    create) echo "{}" >"$BUILDX_CONFIG/instances/b" || return 1; : >"$WORK/made" ;;',
+          '    inspect) [[ -f "$BUILDX_CONFIG/instances/b" ]] ;;',
+          "    esac ;;",
+          "  *) return 1 ;;",
+          "esac; }",
+          'mkdir -p "$etc_root/.buildx/instances"',
+          `ensure_builder && echo built; cat "$etc_root/.buildx/${record}/another"`,
+        ].join("\n"),
+      );
+    for (const container of ["absent", "ours"]) {
+      expect(await run(container), container).toEqual({ code: 0, output: "built\n{}\n" });
+    }
+  });
+
+  it("says why Docker made no builder", async () => {
+    const result = await withInstaller(
+      [
+        BUILDER,
+        'builder_lock_fd=9; etc_root="$WORK/etc"; mkdir -p "$etc_root/.buildx"; builder_state() { echo absent; }',
+        'docker() { [[ "$1" != info ]] || { echo true; return; }; echo "ERROR: no space left on device" >&2; return 1; }',
+        "ensure_builder",
+      ].join("\n"),
+    );
+    expect(result.code).toBe(1);
+    expect(result.output).toBe(
+      "ERROR: no space left on device\nekklesia-install: the builder could not be created.\n",
+    );
   });
 
   it("builds only when the kernel applies exactly BUILD_MEMORY, no swap and BUILD_CPUS", async () => {

@@ -56,11 +56,13 @@ No real values are shown here — configure per environment and never commit the
 | Variable | Requirement |
 | --- | --- |
 | `DATABASE_URL` | An absolute `postgres://` or `postgresql://` URL to an already-migrated database. It must **not** carry a TLS parameter (`sslmode`, `ssl`, `sslrootcert`, …) — see [Database transport (TLS)](#database-transport-tls). |
+| `EKKLESIA_MODULE_DATABASE_SECRET` | Exactly 64 lowercase hexadecimal digits (`openssl rand -hex 32`), required when `DATABASE_URL` is the runtime role's. Each installed module's own database password is derived from it, here and by `pnpm database:provision` ([ADR 0153](../architecture/decisions/0153-a-database-user-for-each-module.md) §2). Unused in single-role mode. See [Database roles](database-roles.md). |
 | `EKKLESIA_DATABASE_TLS_MODE` | Optional. Exactly `"verify-full"` or `"disable"`. Defaults to `verify-full` in production and `disable` in development/test. Production refuses `disable`. |
 | `EKKLESIA_DATABASE_CA` | Optional. PEM text of a private certificate authority to trust in addition to the system store, for a database using an internal CA. |
 | `EKKLESIA_API_HOST` | Optional. Listen address. Defaults to loopback (`127.0.0.1`). An explicit non-loopback address is permitted for future deployment. |
 | `EKKLESIA_API_PORT` | Optional. Listen port, `0`–`65535` (`0` requests an OS-assigned port). Defaults to `3000`. |
 | `EKKLESIA_MODULES_DIR` | Optional. The installed-modules directory, as an absolute path ([ADR 0048](../architecture/decisions/0048-generic-image-and-installed-module-storage.md)). Unset means the checkout's own `modules/`, where a missing directory is simply zero modules. Set, the directory must exist: a relative, blank, or unreadable value, or a missing directory, stops startup before any database connection with a sanitized `MODULES_DIRECTORY_INVALID` or `MODULES_DIRECTORY_UNREADABLE` that never contains the value. The production image sets `/var/lib/ekklesia/modules`. Every operator command and Doctor read the same value. |
+| `EKKLESIA_MODULE_REQUESTS_DIR` | Optional, set by the installer for its own installations. The directory in which this server's installer is asked to change modules and answers, as an absolute path (ADR 0143). Unset means nothing on this server changes them. |
 | `EKKLESIA_IDENTITY_SECRET` | At least 32 characters, high entropy (for example `openssl rand -base64 32`). Same requirement as Phase 4A. |
 | `EKKLESIA_IDENTITY_BASE_URL` | Exactly one canonical `http`/`https` origin — scheme, host, and non-default port only, with no path, trailing slash, query, fragment, credentials, or explicit default port. `https` is required in production; loopback and unspecified hosts are rejected in production. |
 | `EKKLESIA_IDENTITY_TRUSTED_ORIGINS` | Comma-separated list of canonical origins, validated identically to the base URL (no wildcards). Used for both Better Auth's own CSRF/origin checks and the API's CORS policy — there is only one trusted-origin list. The base URL's own origin is always trusted as well and need not be listed ([ADR 0045](../architecture/decisions/0045-split-dashboard-and-api-origins.md)). |
@@ -94,7 +96,9 @@ No real values are shown here — configure per environment and never commit the
 | `GET /api/v1/dashboard/settings` | Ekklesia | The Settings sections the viewer may open, and the access flags (ADR 0061, ADR 0097 §9). Presentation hints only. See [Settings sections](#settings-sections). |
 | `GET\|PUT\|DELETE /api/v1/installation/mail`, `POST /api/v1/installation/mail/{test,discard}` | Ekklesia | Settings → Email (ADR 0107, ADR 0102 §10): the installation's outbound email, read, saved, removed and tested without a restart. The platform owner only. The password is write-only; the test message is fixed text to the owner's own verified address, at most 3 an hour. See [Settings → Email](#settings--email-adr-0107). |
 | `GET /api/v1/installation/presentation`, `GET /api/v1/installation/logo/<digest>` | Ekklesia | The church's name, the sidebar's choice, and the current logo (ADR 0102 §9), public because sign-in shows them. The presentation is `no-cache` with a strong `ETag`; the logo is served only as an image, `immutable`, and an old digest is the ordinary `404`. See [Church identity and branding](#church-identity-and-branding-adr-0102-9). |
-| `GET /api/v1/installation/settings`, `PUT /api/v1/installation/settings/{name,sidebar,logo}`, `DELETE /api/v1/installation/settings/logo` | Ekklesia | Settings → General and Branding (ADR 0102 §9): each field read and changed against its own revision, without a restart, and each change audited. The platform owner only; a change also needs a trusted `Origin`. See [Church identity and branding](#church-identity-and-branding-adr-0102-9). |
+| `GET /api/v1/installation/settings`, `PUT /api/v1/installation/settings/{name,sidebar,logo}`, `DELETE /api/v1/installation/settings/logo` | Ekklesia | Settings → Branding (ADR 0102 §9, ADR 0129) and, for the sidebar choice, Settings → Navigation (ADR 0134): each field read and changed against its own revision, without a restart, and each change audited. The platform owner only; a change also needs a trusted `Origin`. See [Church identity and branding](#church-identity-and-branding-adr-0102-9). |
+| `GET /api/v1/installation/time-zone`, `GET\|PUT /api/v1/installation/settings/time-zone` | Ekklesia | The church's time zone (ADR 0142): public to read, set by the platform owner alone on Settings → System, and audited. See [The church's time zone](#the-churchs-time-zone-adr-0142). |
+| `GET /api/v1/installation/system` | Ekklesia | Settings → System (ADR 0130): the build's version, the installed modules, and whether backups and certificates are fine, from the installer's report. The platform owner only. See [Settings → System](#settings--system-adr-0130). |
 | `GET\|POST\|PATCH\|PUT\|DELETE /api/v1/roles*`, `/api/v1/role-assignments*` | Ekklesia | Role and assignment administration, gated by `core.authorization.roles.manage` (roles) or `core.authorization.roles.assign` (assignments, held unscoped or at a scope, ADR 0095; either reads roles), and each change by ADR 0076 §6 (ADR 0091). A scoped assigner's listing answers `503 {"code":"SCOPE_COVERAGE_UNAVAILABLE"}` when their coverage cannot all be known from their own scopes. Nothing new is given while a permission it involves is suspended (`409 ROLE_PERMISSION_NOT_ACTIVE`, ADR 0091 §5). See [Authorization](authorization.md#role-and-assignment-http-api). |
 | `/api/v1/modules/<module-id>/*` | Installed modules | Every route an installed module registered during its `register` hook, gated by that route's own declared permission. See [Module HTTP routes](#module-http-routes). |
 | `GET /api/v1/module-realtime/<module-id>/<channel>` | Installed modules | Snapshot-first Server-Sent Events for one registered module-local channel, gated by that channel's declared permission. See [Module realtime](#module-realtime). |
@@ -109,6 +113,7 @@ No real values are shown here — configure per environment and never commit the
 | `GET /display/<module-id>` | Ekklesia | Stable, full-viewport display page with no Dashboard chrome. Requires the module-owned permission declared beside `entrypoints.display`. See [Module display host](#module-display-host). |
 | `GET /api/v1/module-displays/<module-id>` | Ekklesia | Protected descriptor for one display page: exact artifact, module API/realtime roots, and presentation-only permission hints. Requires that display's module-owned permission. See [Module display host](#module-display-host). |
 | `GET /api/v1/module-lifecycle` | Ekklesia | Which installed modules are enabled, what this process actually did with each, and whether a restart is pending. Requires `core.modules.lifecycle.manage` (baseline `restricted`). See [Module lifecycle](#module-lifecycle). |
+| `/api/v1/module-installer` and beneath it | Ekklesia | Discover and Installed: which modules there are, and asking this server to install, update or remove one. See [Installing, updating and removing modules](#installing-updating-and-removing-modules). |
 | `PUT /api/v1/module-lifecycle/<module-id>/enabled` | Ekklesia | Enable or disable one installed module. Takes effect at the next API start. Requires `core.modules.lifecycle.manage` and a trusted `Origin`. See [Module lifecycle](#module-lifecycle). |
 | `GET /api/v1/module-configuration/<module-id>` | Ekklesia | One module's declared configuration schema, its stored values, and whether a restart is pending. Never returns a secret value. Requires `core.modules.configuration.manage` (baseline `restricted`). See [Module configuration](#module-configuration). |
 | `PUT /api/v1/module-configuration/<module-id>` | Ekklesia | Replace one module's stored configuration. Takes effect at the next API start. Requires `core.modules.configuration.manage` and a trusted `Origin`. See [Module configuration](#module-configuration). |
@@ -651,9 +656,9 @@ account.
 1. Discover every installed module's manifest exactly once and compose the one immutable platform
    permission registry (Core's own declarations plus every module's) — `prepareStartupModuleInventory`,
    `apps/api/src/platform-permissions.ts`.
-2. Construct the one shared PostgreSQL pool.
-3. Construct the module database facade and the frozen `ModuleRuntimeServices` object from that same
-   pool (see [Module database access](#module-database-access)).
+2. Construct Core's one PostgreSQL pool.
+3. Construct each module's database executor, over a pool of the module's own, and its frozen
+   `ModuleRuntimeServices` object (see [Module database access](#module-database-access)).
 4. Construct the Core identity runtime, authorization store, and evaluator.
 5. Construct the host object-storage provider from validated configuration, if this installation has
    one — building the client opens no connection, so a storage outage can never stop the platform
@@ -669,7 +674,13 @@ account.
 7. Create the Hono application, mounting the started module runtime's HTTP routes and realtime
    channels, publishing UI for that same eligible set, and passing the identical scoped runtime
    objects to module HTTP handlers.
-8. Bind the HTTP server.
+8. While this server's installer changes a module, say that every module has started, and wait for it to
+   decide that the change stays (`createModuleDoor`,
+   [ADR 0143 §5](../architecture/decisions/0143-modules-are-installed-from-the-dashboard.md)). Until then
+   what a module changes in its files or in people's access waits, and so does the work it gave
+   `whenOpen` (`createModuleHold`, §6). Only then are permissions a module no longer declares recorded
+   as such.
+9. Bind the HTTP server.
 
 Discovery and permission composition happen before any pool, Better Auth instance, module
 entrypoint import, or HTTP server exists, so a discovery or composition failure (an invalid
@@ -807,6 +818,56 @@ modules that are no longer deployed are retained and ignored, so redeploying res
 
 No response carries a filesystem path, package name, manifest path, entrypoint, caught error, or
 stack.
+
+### Installing, updating and removing modules
+
+Settings → Discover and Installed (ADR 0143, `apps/api/src/module-installer-routes.ts`). The API installs
+nothing: it leaves this server a request, and reads what the server says
+([the server's side](../../deploy/README.md#modules-from-the-dashboard)).
+
+| Route | Who | What it does |
+| --- | --- | --- |
+| `GET /api/v1/module-installer` | `core.modules.lifecycle.manage` | `installed`; `found`, the other modules of the last look; `lookedAt` and `completeAt`; `open`, what the server is doing; `available`, whether it listens; `owner`, whether the viewer may install and remove |
+| `GET …/requests/<id>` | the same | Where one request stands: `waiting`, `working` with its `step`, `done`, or `failed` with a `reason` and what is `blockedBy` |
+| `POST …/look` | the same | Looks for releases now. One that is open already is answered instead of a second |
+| `POST …/modules/<id>/restart` | the same | Starts the API again, after a module was turned on or off with `PUT /api/v1/module-lifecycle/<id>/enabled` |
+| `POST …/modules/<id>/install` | a platform owner | `{"digest"}`: installs exactly the offer with that digest, which `found` gave |
+| `POST …/modules/<id>/update` | a platform owner | `{"digest"}`: updates to exactly the offer with that digest, which the module's `update` gave |
+| `POST …/modules/<id>/remove` | a platform owner | Removes the module and keeps its data |
+
+Each `POST` needs a trusted `Origin`, answers `202` with the request's `id`, and is refused with:
+
+| Refused with | When |
+| --- | --- |
+| `400 INVALID_REQUEST` | The body is anything but a digest. |
+| `403 AUTHORIZATION_DENIED` | The viewer may not, or the request isn't the Dashboard's own. |
+| `404 MODULE_NOT_INSTALLED` | Nothing of that name to update, remove or restart for. |
+| `409 OFFER_CHANGED` | The module has no offer, or another one by now. |
+| `409 MODULE_CHANGE_OPEN` | A change is waiting or being made. |
+| `409 MODULE_INSTALLER_UNAVAILABLE` | This server doesn't listen: a manual deployment, or one without systemd. |
+| `503 MODULE_REQUEST_FAILED` | The request could not be recorded in the audit, or left for the server. |
+
+**What `installed` and `found` say beside the module itself:**
+- `access`, of one that can be installed: what it can do, as fixed kinds the Dashboard has words for. A
+  `service` is one outside the installation, with the `name` and the `purpose` the module states in
+  `externalConnections`. Nothing checks or enforces that statement.
+- `update`: the newer version, the approval it takes (`digest`, `sha256`, `repository`, `migrations`), and
+  what the new version can do (`access`), each with `isNew`. A service with another name or purpose than
+  before is new. `null` when there is no newer version.
+- `accessGiven` and `accessWaits`, of an installed module: somebody besides an owner can use it now; and
+  some of its access waits in Permission review.
+- `accessReturns` and `accessWaits`, of one that isn't installed: whether whoever could use it before it
+  was removed can again (`all`, `part` or `none`), by what its new release declares; and whether some of
+  its access will wait then ([who can use a module](authorization.md)).
+
+**How it is asked.** `EKKLESIA_MODULE_REQUESTS_DIR` holds `asked`, where a request is an empty file whose
+name is all of it, and `told`, which only root writes. The request is recorded first, as
+`module.change.request`. The server stops the API to make the change, so `module.change.result` is written
+by whichever API runs next, once for each request (`core/src/modules/module-request-results.ts`).
+
+`core/tests/module-requests.test.ts` and `apps/api/tests/module-installer-routes.test.ts` cover this side,
+`tests/installer-modules.test.ts` and `tests/installer-module-updates.test.ts` the server's, and
+`core/tests/module-tables.integration.ts` the copy of the modules' tables.
 
 ### Recovering from a module that breaks startup
 
@@ -1086,7 +1147,8 @@ In the split-origin topology a trusted Dashboard origin reads the presentation t
 CORS policy ([Origin, CORS, and cookies](#origin-cors-and-cookies)), and loads the logo as an
 ordinary cross-origin image.
 
-**Settings → General and Branding** (`apps/api/src/installation-settings-routes.ts`). Every route is
+**Settings → Branding** (`apps/api/src/installation-settings-routes.ts`; the name was on Settings →
+General until it joined Branding, ADR 0129). Every route is
 the **platform owner's alone**, through the one owner gate (`403 AUTHORIZATION_DENIED` for anyone else,
 a sanitized `503` when the principal or ownership can't be determined), behind the cross-site
 refusal. A change also needs a trusted `Origin`. Every answer is `no-store`, `Vary: Origin, Cookie`,
@@ -1130,21 +1192,23 @@ without a restart:
 - the browser tab as "*page* · *name*", and a display's pairing screen with the name as its heading.
 
 A presentation that can't be read is neutral wording, as no name is. The logo is only ever an
-`<img>`. Settings → General (`GeneralSettingsPage.tsx`) and Branding (`BrandingSettingsPage.tsx`)
-change them, and the tab that saved a change shows it at once; other tabs and displays see it on
-their next load. Every settings answer either page sees, a read or a change, reaches the shell, which
-takes each field from it only when that field's revision is at least the one shown, so an answer
-that arrives after the owner has left its page never puts back an older name, logo, or choice. A
+`<img>`. Settings → Branding (`BrandingSettingsPage.tsx`) changes the name once it is complete,
+when the owner leaves its field or presses Enter, and the logo (ADR 0129); the top of Settings →
+Navigation (`SidebarChoiceSection.tsx`, shown to the owner only) changes the sidebar choice as it is
+picked (ADR 0134, issue #296). The tab that saved a change shows it at once; other tabs and displays see it on their
+next load. Every settings answer the page sees, a read or a change, reaches the shell, which takes
+each field from it only when that field's revision is at least the one shown, and so does the page,
+so an answer that arrives late, after the owner has changed another field or left the page, never
+puts back an older name, logo, or choice. A
 failure the client reports carries only the status, the server's code and its refusal code, never a
 caught cause, and the pages put each refusal in words. Only an explicit list of status and code pairs
 (`identity-settings.ts`), each a refusal the routes above make before writing anything, says that
 nothing changed. Anything else, a `4xx` with a code not on the list included, as well as no answer,
 an unreadable `2xx`, a `5xx`, or a proxy's page, is reported as possibly made, and the shell, not
 the page, reads the settings again (`useSharedIdentity`). That read outlives the page, so it happens
-even when the owner has left the page before the answer was lost: until it answers, whichever of
-General and Branding shows, or is opened next, shows nothing that could change anything, and offers
-only Retry if it fails; its settings reach the sidebar and the tab title wherever the owner is. The
-page that made the change is never brought back. A notice that a change was saved is shown only
+even when the owner has left the page before the answer was lost: until it answers, Branding or
+Navigation's sidebar choice, whichever shows or is opened next, shows nothing that could change
+anything, and offers only Retry if it fails; its settings reach the sidebar and the tab title wherever the owner is. A notice that a change was saved is shown only
 while the page shows the revision it was about.
 
 `apps/api/tests/installation-routes.test.ts` covers each answer with a fake store and, composed
@@ -1152,7 +1216,96 @@ into the whole app, CORS across origins; `apps/api/tests/installation-http.integ
 real store, a real owner and a real member against one running API. The shell's
 `installation-protocol.test.ts`, `installation-identity.test.tsx` (every sidebar choice against every
 combination of a name and a logo, sign-in, the tab and the pairing screen) and
-`identity-settings.test.tsx` (both pages, through the real `HostApp`) cover the Dashboard's side.
+`identity-settings.test.tsx` (Branding and Navigation's sidebar choice, through the real `HostApp`) cover the Dashboard's side.
+
+## The church's time zone (ADR 0142)
+
+One IANA name of a place (`America/Denver`), or `null` until the platform owner chooses it. An offset,
+`UTC`, an `Etc/…` name, and a place the server's own time zone data doesn't have are refused, and a
+stored name it can't calculate with is answered as `null`. Every answer is `no-store`.
+
+| Route | Does |
+| --- | --- |
+| `GET /api/v1/installation/time-zone` | `{timeZone}`, for anyone; it reads no session. A failed read is `503 INSTALLATION_READ_FAILED`. It has a route of its own because the presentation and a display's descriptor are read by scripts that refuse a field they don't know, and a display keeps its script for months. |
+| `GET /api/v1/installation/settings/time-zone` | `{revision, timeZone}`, for the platform owner alone, through the same gate as the other [installation settings](#church-identity-and-branding-adr-0102-9). |
+| `PUT /api/v1/installation/settings/time-zone` | `{revision, timeZone}`: sets it, or clears it with `null`, and answers with what is now stored. A name that isn't allowed is `400 INSTALLATION_TIME_ZONE_INVALID`, and a stale revision `409 INSTALLATION_CHANGED`. The revision is its own, so a change to the name or the logo never refuses this one. |
+
+A change commits with its `settings.identity.update` audit record (`field: "time-zone"`), which never
+holds the place. Modules read it through `services.installation` and the UI context's `installation`
+([module development](../module-development/README.md#the-churchs-time-zone)).
+
+`core/tests/installation-time-zone.test.ts` covers which names are allowed,
+`core/tests/installation-store.integration.ts` and `apps/api/tests/installation-http.integration.ts` the
+store and the routes on PostgreSQL, `apps/api/tests/module-database.integration.ts` a module reading it,
+and the shell's `time-zone-card.test.tsx` and `display-app.test.tsx` the page and a running display.
+
+## Settings → System (ADR 0130)
+
+`GET /api/v1/installation/system` (`apps/api/src/installation-system-routes.ts`) is the **platform
+owner's alone**, through the one owner gate, behind the cross-site refusal, and answered `no-store`,
+`Vary: Origin, Cookie`. It changes nothing. It answers exactly:
+
+| Field | Holds |
+| --- | --- |
+| `version`, `channel` | The build (ADR 0082): a release's version, or a development build's with its revision, and which it is. |
+| `modules` | Each installed module's `id`, `name`, `version`, `state` (`running`, `disabled` or `blocked`, as this process left it) and `restartRequired`, by name. |
+| `backups` | `state` (below); `problem`, `backup` or `check`, with `failed` and `overdue`; `lastSuccessAt` when a backup has succeeded. |
+| `certificates` | `state`: `ok`, `attention` or `not-reported`; `validUntil`, the earliest expiry, when known. |
+| `setup` | Whether this server opens the guided setup for an owner who asks here ([below](#opening-the-guided-setup)). |
+
+**The six states of backups** (ADR 0135 §9). Only a backup that was restored once to check it protects
+the installation:
+
+| `state` | Means |
+| --- | --- |
+| `not-set-up` | There is no backup place. |
+| `place-set` | There is one, and no backup has started. |
+| `first-running` | The first backup is being made, has not been checked yet, or waits for that copy (below), which takes a few minutes. |
+| `backed-up` | The newest backup succeeded and is recent, a backup was restored to check it, and a copy of an audit checkpoint is beside it. A restore stops without one. |
+| `failed` | The newest backup, or the newest check of one, failed. |
+| `overdue` | No backup, or no check of one, has succeeded for longer than it may. |
+
+`not-reported` and `unreadable` say nothing about backups: there is no report, as in a manual
+deployment, or there is one that can't be read.
+
+Both parts come from Core's `installationSystemSummary`, which reads the installer's report as Doctor
+does. One function, `backupStanding`, judges backups for System and for Doctor's `backup.recent`, and
+certificates are judged by Doctor's own checks (`certificates.internal`, `certificates.public`), so
+System never says something Doctor doesn't. The API reads the report named by
+`EKKLESIA_INSTALLATION_REPORT_FILE` on each request, mounted read-only by the installer; with none,
+both are `not-reported`, and with an unreadable one backups are `unreadable` and certificates
+`attention`. Nothing of the report itself, no reason, path or run, is in the answer.
+A failure to read the module records is `503 INSTALLATION_SYSTEM_READ_FAILED`.
+
+`apps/api/tests/installation-system-routes.test.ts` covers each answer, and
+`installation-http.integration.ts` the real composition; the shell's `system-settings.test.tsx` covers
+the page.
+
+### Opening the guided setup
+
+A platform owner can have the server open its guided setup from the Dashboard (ADR 0135 §8).
+
+`POST /api/v1/installation/setup` takes `{"password"}`, the owner's own again, and answers `202` with
+the request's `id`. `GET /api/v1/installation/setup/:id` answers `{"state":"waiting"}`,
+`{"state":"failed"}`, or `{"state":"opened","link","code"}`, where `link` is `code`'s own. Only the
+owner who asked is told, and only until somebody has used the code or a newer request replaces it.
+
+| Refused with | When |
+| --- | --- |
+| `400 INVALID_REQUEST` | The body is anything but a password. |
+| `403 AUTHORIZATION_DENIED` | Not an active platform owner, or not from the Dashboard's own origin. |
+| `403 PASSWORD_WRONG` | Five of these in 15 minutes, and the account waits: `429 TOO_MANY_TRIES`. |
+| `409 SETUP_UNAVAILABLE` | This server doesn't listen: a manual deployment, or one installed before. |
+| `503 SETUP_REQUEST_FAILED` | The request could not be recorded in the audit, or left for the server. |
+
+`settings.setup.open` is recorded before the server is asked, and for a refused password with its
+reason, never with anything typed. The API leaves an empty file named by the request's `id` in
+`EKKLESIA_SETUP_DIR`'s `asked`, and reads `told`, which only root writes; `deploy/ekklesia-setup`'s
+`dashboard` does the rest ([deployment](../../deploy/README.md)). It gives the API no way to answer for
+the owner: the setup's page asks for the password or the recovery kit again for what it does.
+
+`apps/api/tests/installation-setup-routes.test.ts`, `core/tests/setup-opener.test.ts` and
+`tests/installer-setup.test.ts` cover the three sides.
 
 ## Outbound email
 
@@ -1679,20 +1832,24 @@ Dashboard which Settings sections the viewer may open, and, since ADR 0097 §9, 
     "manageGrants": false,
     "inspect": false,
     "review": false
-  }
+  },
+  "updates": 0
 }
 ```
 
 - **`sections`** lists the sections the viewer may use, in navigation order. Since ADR 0097 §9 that
   includes `accounts` when the directory's gate admits the viewer (the owner, today), and `access`
   when any of the `access` flags is `true`. Roles & Access ships in task 19b, and Accounts in 19c.
-  Listing a section says what the viewer is authorized for, not that a page exists.
+  Listing a section says what the viewer is authorized for, not that a page exists. `general` is
+  no longer listed: it joined Branding, and `/settings/general` opens Branding (ADR 0129).
 - **`access`** is seven booleans, each decided by the same check as the route it stands for:
   `assignRoles` and `manageGrants` by `roles.assign` and `grants.manage` reach from a delegable
   source, at any scope; `editRoles` and `review` by `roles.manage`; `roles` by either `roles.manage`
   or `roles.assign` reach; `findAccount` by the lookup's admission; `inspect` by
   `core.authorization.access.inspect`. The owner's bypass is reach everywhere, so an owner's flags
   are all `true`.
+- **`updates`** is how many modules can be updated, for the count in the navigation. Always 0 for anyone
+  but an owner, who alone can update them, and when what the server found can't be read.
 - **Presentation hints, never authority:** every route behind a flag keeps its own check.
 - **The Dashboard's parser** accepts the earlier `{modules, sections}` response and the new one, and
   keeps only the sections its build ships, so an authorized but unshipped section has no link, and
@@ -1906,28 +2063,26 @@ and Companion integration remain future work.
 ## Module database access
 
 `context.services.database` gives a module's `start`/`stop` lifecycle hooks and every authorized
-HTTP handler a typed Drizzle query surface over its own tables — never during `register`, which
+HTTP handler the Module Database ABI v1 (ADR 0050) for its own tables — never during `register`, which
 stays declarative and database-free. See
 [Module development](../module-development/README.md#module-database-abi-v1) for the
 module-authoring contract; this section covers only how `apps/api` composes and wires it.
 
-- **`ModuleDatabase`.** A restricted, typed view over `NodePgDatabase`
-  (`core/src/modules/database.ts`, Core's own type: no published package references Drizzle, per
-  ADR 0053), exposing exactly `select`, `selectDistinct`,
-  `selectDistinctOn`, `insert`, `update`, `delete`, `execute`, and `transaction`, each preserving
-  Drizzle's own table-aware argument and result inference. It exposes no `$client`, no internal
-  session/dialect state, no schema-bound relational `query` builder, and no connection string,
-  pool, or raw `pg` client — not merely hidden by the TypeScript type, but physically absent from
-  the constructed object at runtime (`core/src/modules/database.ts`'s `createModuleDatabaseView`
-  builds a frozen object with each operation explicitly bound, rather than handing out Drizzle's
-  own instance).
-- **One pool, one facade, one services object.** `apps/api/src/database.ts`'s `createApiDatabase`
-  wraps the one shared PostgreSQL pool in three independent typed Drizzle views — identity,
-  authorization, and now `module` (a `ModuleDatabase`). `startApi` builds one frozen
-  `ModuleRuntimeServices` object (currently just `{ database }`) from that pool and passes the
-  *same* object to every module's `start` and `stop` hook and to every module HTTP handler for the
-  lifetime of one running API — never a fresh object per hook or per request, and never a second
-  pool or facade.
+- **One executor and one services object for each module.** `composeModuleServices`
+  (`apps/api/src/module-services.ts`) builds, for every eligible module that declares
+  `database: { abi: 1 }`, one frozen object with its executor and its relationship-grant service, both
+  bound to that module's id. Its `start` and `stop` hooks and every one of its handlers receive that same
+  object for the lifetime of one running API. A module that declares no database gets an empty one, and a
+  module with tables that declares none is refused at discovery (ADR 0153 §7).
+- **Each module signs in as itself** ([ADR
+  0153](../architecture/decisions/0153-a-database-user-for-each-module.md) §3). Its executor is over a pool
+  of its own, of at most five connections, opened as the module first needs them and closed when idle.
+  PostgreSQL refuses anything but that module's tables and Core's functions for modules. Before any
+  module's code runs, the API signs in once as each eligible module. If the database refuses one, the API
+  stops and names it; it never falls back to its own role. In
+  single-role mode, where one role does everything, modules' executors use Core's pool.
+- **No driver is reachable.** An executor offers `query` and `transaction`, and no `pg` client, pool,
+  connection string, or ORM.
 - **No database access without authorization.** A handler's context — and therefore
   `services.database` — is unreachable until `requirePermission` (and, for a state-changing
   method, `requireTrustedOrigin`) has already succeeded; a denied request, a rejected-Origin
@@ -1937,17 +2092,16 @@ module-authoring contract; this section covers only how `apps/api` composes and 
   `MODULE_HANDLER_FAILED` boundary described above — there is no separate, database-specific public
   error contract. A module that deliberately catches its own database failure may still return any
   valid `Response` of its own choosing.
-- **Migrations stay explicit.** Constructing the facade performs no query and no migration.
+- **Migrations stay explicit.** Constructing an executor performs no query and no migration.
   Module schema and migration changes still follow the existing generation, validation, policy, and
   deployment flow (see [Module development](../module-development/README.md#drizzle-migrations)); nothing
   in module discovery, registration, start, or an HTTP request infers a schema or creates a table
-  automatically. See [ADR 0016](../architecture/decisions/0016-module-database-access.md) for the
-  complete design and its rejected alternatives.
+  automatically.
 
 ## Database connection limits
 
-`apps/api/src/server.ts` configures the one shared PostgreSQL pool (`createApiDatabase`,
-`apps/api/src/database.ts`, built on `createValidatedPostgresPool` from
+`apps/api/src/server.ts` configures Core's PostgreSQL pool and modules' (`createApiDatabase`,
+`apps/api/src/database.ts`, each built on `createValidatedPostgresPool` from
 `core/src/database/pool.ts`) with both a connection timeout and an operation timeout (10 seconds
 each), the same bounded, validated pattern `core/src/migrations/postgres-database.ts` already
 uses. `connectionTimeoutMillis` alone only bounds *establishing* a connection; it does nothing once
@@ -1955,10 +2109,9 @@ a query is already running on one. The operation timeout additionally sets `pg`'
 and `statement_timeout`, so a hung or unexpectedly slow query is aborted rather than holding a pool
 connection (and its caller) indefinitely. An invalid timeout (non-integer, zero, negative, or
 larger than PostgreSQL's own maximum) is rejected as configuration error before any pool is
-constructed, sanitized the same way an invalid connection string already is. The identity,
-authorization, and module domains all read from this one pool through independent typed Drizzle
-views — see [Authorization](authorization.md#shared-database-composition) for why there is exactly
-one pool, not two.
+constructed, sanitized the same way an invalid connection string already is. The identity and
+authorization domains read from Core's one pool, and each module from its own — see
+[Authorization](authorization.md#shared-database-composition).
 
 ## Database transport (TLS)
 
@@ -2045,7 +2198,7 @@ Readiness is `200` only when **both** of the following hold:
   while liveness still reports `200`. It is checked again after the database ping, in case shutdown
   began meanwhile.
 - **The database answered a trivial query within 2 seconds** (`READINESS_DATABASE_TIMEOUT_MS`).
-  The ping runs on the one shared pool as a single message,
+  The ping runs on Core's pool as a single message,
   `BEGIN READ ONLY; SET LOCAL statement_timeout = 2000; SELECT 1; COMMIT`. The transaction-local
   timeout means PostgreSQL cancels a stalled statement itself rather than leaving it running. On
   any failure the pool discards that connection instead of reusing it. The pool's own 10-second
@@ -2069,10 +2222,10 @@ executable entry point and tests) returns `{app, server, shutdown}`. `shutdown()
 shared promise the first time it is called: every caller, concurrent or sequential, awaits the
 exact same operation, and that operation runs exactly once no matter how many times `shutdown()`
 is called. In order: it refuses new realtime subscribers and closes every existing stream; then
-stops the HTTP listener from accepting new connections and lets finite in-flight requests finish;
-then stops the module runtime in reverse dependency order; then closes storage and the one shared
-PostgreSQL pool (identity, authorization, and the module database facade all read from it — see
-[Authorization](authorization.md#shared-database-composition)). Unlike a startup-failure cleanup
+stops the HTTP listener from accepting new connections and lets finite in-flight requests finish,
+keeping no connection for a next one, so a proxy with an open page behind it can't hold the drain;
+then stops the module runtime in reverse dependency order; then closes storage and the PostgreSQL pools,
+Core's and modules' (see [Authorization](authorization.md#shared-database-composition)). Unlike a startup-failure cleanup
 path (below), a module-stop failure here is not swallowed — it is a genuine result a caller should
 observe — but pool cleanup always still runs first, so a stop failure never leaves the pool open,
 and no module code can run against it afterward.
@@ -2091,10 +2244,9 @@ wiring is extracted into `installShutdownSignalHandlers(running, exit)` — the 
 composition uses, but independently testable with a fake `running`/`exit` so a test can trigger "a
 signal arrived" without sending a real process signal or invoking the real `process.exit`.
 
-A startup failure after the database pool was already created always closes that pool before the
+A startup failure after the database pools were already created always closes them before the
 failure propagates: module-services/identity/authorization construction failing (no module runtime
-was started yet — the frozen `ModuleRuntimeServices` object is built in the same step, from the
-same pool); the server failing to bind its listen address; or an app-construction failure, both of
+was started yet — the frozen `ModuleRuntimeServices` object is built in the same step); the server failing to bind its listen address; or an app-construction failure, both of
 which also stop the module runtime first, since it may have already started successfully. A module
 load/register/start failure uses Core's own rollback — the module whose `start` hook failed is
 stopped first, through its own `stop` hook, then already-started modules in reverse order, each
@@ -2144,7 +2296,7 @@ Cookie: better-auth.session_token=<redacted, now revoked>
 
 ## What's next
 
-See the repository root [README](../../README.md#current-status) and
+See [Development progress](progress.md) and
 [platform architecture](../architecture/platform-architecture.md#current-implementation-status)
 for what has landed across every phase and what remains. Surface work is underway; the API now
 serves the built Dashboard ([Dashboard host](#dashboard-host)) in either topology, while the full

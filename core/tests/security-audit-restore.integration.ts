@@ -6,12 +6,13 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { Client } from "pg";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import { formatSecurityAuditAssurance } from "../src/audit/assurance-report.js";
 import { SECURITY_AUDIT_CHECKPOINT_FILE } from "../src/audit/checkpoint-file.js";
 import { readSecurityAuditHostEvidence } from "../src/audit/host-evidence.js";
 import {
   appendSecurityAuditRecordWith,
+  classifySecurityAuditRestore,
   startSecurityAuditCheckpointer,
   verifySecurityAudit,
 } from "../src/audit/index.js";
@@ -25,6 +26,8 @@ import {
   createSecurityAuditSigningKey,
   loadSecurityAuditSigningKey,
 } from "../src/audit/signing-key.js";
+import { loadSuppliedEvidence } from "../src/audit/supplied-evidence.js";
+import { main as auditVerify } from "../src/cli/audit-verify.js";
 import {
   createDatabaseProvisioningSql,
   createPrivilegeReconciliationSql,
@@ -187,6 +190,7 @@ async function provision(cluster: Cluster): Promise<void> {
     databaseName,
     createDatabaseProvisioningSql({
       databaseName,
+      moduleDatabaseSecret: "0123456789abcdef".repeat(4),
       modulePrefixes: [],
       ownerPassword,
       runtimePassword,
@@ -199,6 +203,7 @@ async function reconcile(cluster: Cluster): Promise<void> {
   await query(
     ownerUrl(cluster),
     createPrivilegeReconciliationSql({
+      databaseName,
       modulePrefixes: [],
       runtimeRole: roles.runtime,
       sealerRole: roles.sealer,
@@ -223,6 +228,7 @@ async function createInstallation(cluster: Cluster): Promise<void> {
     aggregate,
     database: createPostgresMigrationDatabase(ownerUrl(cluster)),
     privileges: {
+      databaseName,
       modulePrefixes: [],
       ownerRole: roles.owner,
       runtimeRole: roles.runtime,
@@ -519,6 +525,9 @@ describe.sequential("audit restores onto real clusters (ADR 0080 slice 3, plan t
       await sealAll(cluster);
       const newer = await checkpoint();
       const newerSeq = newer.status === "checkpointed" ? newer.checkpoint.seq : "";
+      // What the anchors repository holds by then: a copy made with the backup, and a newer one.
+      const newerCopy = path.join(work, "newer-copy.json");
+      await copyFile(path.join(directory, SECURITY_AUDIT_CHECKPOINT_FILE), newerCopy);
       await close();
 
       await restore(cluster, older);
@@ -584,6 +593,92 @@ describe.sequential("audit restores onto real clusters (ADR 0080 slice 3, plan t
         expect(words).toContain("unless it was restored from the same backup");
         expect(words).toContain("never independent of this server");
         expect(words).not.toContain("independent of the host");
+
+        // `audit:verify --restore-check` (ADR 0102 §15, slice S7): only the copies given count. The
+        // copy made with the backup verifies the restore; with the newer one, the links after the
+        // restored head are the expected truncation, and nothing the database has disagrees.
+        const offHost = async (files: readonly string[]) => {
+          const supplied = await loadSuppliedEvidence({
+            anchorPaths: files,
+            publicKeyPaths: [`${keyPath}.pub`],
+          });
+          // As the command runs: with the runtime role, as `verify` above.
+          const runtime = createValidatedPostgresPool(runtimeUrl(cluster));
+          const result = await verifySecurityAudit(runtime.pool, {
+            anchors: supplied.anchors,
+            trustedKeys: supplied.trustedKeys,
+          }).finally(() => runtime.close());
+          return classifySecurityAuditRestore(result, {
+            integrityOk: result.integrity.ok,
+            legacyNotImported: result.legacyNotImported,
+            unusableEvidence: supplied.problems.length,
+          });
+        };
+        expect(await offHost([restoredWithTheDatabase])).toMatchObject({
+          result: "verified",
+          head: oldHead,
+          verifiedThrough: oldHead,
+        });
+        expect(await offHost([restoredWithTheDatabase, newerCopy])).toMatchObject({
+          result: "expected-truncation",
+          head: oldHead,
+          truncatedThrough: newerSeq,
+          reasons: [],
+        });
+
+        // The command itself names the gap by its record, for a restore to acknowledge (slice S8-3):
+        // the newer copy's checkpoint is the one the worker recorded above, so it is the same record.
+        const printed: string[] = [];
+        const log = vi.spyOn(console, "log").mockImplementation((line?: unknown) => {
+          printed.push(String(line));
+        });
+        const saved = {
+          url: process.env.DATABASE_URL,
+          directory: process.env.EKKLESIA_AUDIT_DIR,
+          publicKey: process.env.EKKLESIA_AUDIT_PUBLIC_KEY_FILE,
+          environment: process.env.NODE_ENV,
+          exitCode: process.exitCode,
+        };
+        process.env.DATABASE_URL = url;
+        // This harness's disposable cluster has no TLS: the development transport, as every other
+        // command the integration suite runs against it.
+        process.env.NODE_ENV = "development";
+        delete process.env.EKKLESIA_AUDIT_DIR;
+        delete process.env.EKKLESIA_AUDIT_PUBLIC_KEY_FILE;
+        let exitCode: typeof process.exitCode;
+        try {
+          await auditVerify([
+            "--restore-check",
+            "--anchors",
+            restoredWithTheDatabase,
+            newerCopy,
+            "--public-key",
+            `${keyPath}.pub`,
+          ]);
+          exitCode = process.exitCode;
+        } finally {
+          log.mockRestore();
+          for (const [name, value] of [
+            ["DATABASE_URL", saved.url],
+            ["EKKLESIA_AUDIT_DIR", saved.directory],
+            ["EKKLESIA_AUDIT_PUBLIC_KEY_FILE", saved.publicKey],
+            ["NODE_ENV", saved.environment],
+          ] as const) {
+            if (value === undefined) {
+              delete process.env[name];
+            } else {
+              process.env[name] = value;
+            }
+          }
+          process.exitCode = saved.exitCode;
+        }
+        expect(exitCode).toBe(0);
+        const recordId = gap.status === "restore-gap" ? gap.recordId : "";
+        expect(printed).toContain(
+          `  Restore gap recorded: audit.restore.detected ${recordId}, for newer-copy.json.`,
+        );
+        expect(printed.filter((line) => line.includes("Restore gap recorded"))).toHaveLength(1);
+        expect(printed.at(-1)).toBe("Restore check: expected-truncation");
       } finally {
         await closeRestored();
       }

@@ -33,7 +33,7 @@ says what exists today, how to use it, and what it does **not** yet do.
 | The audit worker: the sealer, and checkpoints signed with a host key only it holds, as the sealer role (ADR 0084 P4) | `core/src/audit/sealer.ts`, `core/src/audit/checkpointer.ts`, `core/src/cli/audit-worker.ts`, `core/src/audit/worker-status.ts`; the reference deployment's `audit` service |
 | The signing key's host file, and its public half | `core/src/audit/signing-key.ts`, `pnpm audit:signing-key`, `deploy/scripts/create-audit-key.sh` |
 | The host's checkpoint file, and files it retained | `core/src/audit/checkpoint-file.ts`, in `EKKLESIA_AUDIT_DIR` |
-| A quiesced backup's check of its copy of the checkpoint file, with the same reader | `core/src/cli/audit-checkpoint-file.ts` (`deploy/ekklesia-install` runs it in the installation's image) |
+| A quiesced backup's check of its copy of the checkpoint file, and the off-host anchors uploader's of each copy, bound with `--key` to the installation's own public key, with the same reader | `core/src/cli/audit-checkpoint-file.ts` (`deploy/ekklesia-install` runs it in the installation's image) |
 | The checkpoint, anchor, and printed-reference formats | `core/src/audit/checkpoint-format.ts` |
 | The one verification engine (chain, checkpoints, anchors, trusted keys, assurance) | `core/src/audit/assurance.ts` |
 | The verifier against the database | `core/src/audit/verify.ts`, `pnpm audit:verify` |
@@ -112,8 +112,11 @@ task 12's `audit.restore.detected`, `audit.gap.acknowledge`, `audit.signing-key.
 | `device.permission.revoke`, `device.permission.grant` | the device store, when a display's target changes | the Account | One record per permission ended, then one for the one granted. |
 | `device.revoke` | the device store, with the device and its permissions, in **one** transaction | the Account | `permissionsRevoked` counts what it ended. Revoking again changes nothing and records nothing. |
 | `module.enable`, `module.disable` | the lifecycle store | the Account (Settings) or `operator` (`set-module-enabled`) | Only when the stored decision changes. |
+| `module.change.request` | the API, before it asks the server (ADR 0143) | the Account: a platform owner, or for `restart` whoever may turn modules on and off | `change` (`install`, `update`, `remove`, `restart`), the request's id, and for an install or an update the version and the package's SHA-256. A request that can't be recorded isn't made. |
+| `module.change.result` | the API that runs after the change | `system` | Once for each request, under its id. `failed` with the server's reason, such as `not-started`. A request without one was never finished. |
+| `module.look` | the API, before it asks the server to look for releases | the Account | Changes nothing. |
 | `module.configuration.change` | the configuration store | the Account | **One record per changed key**, `key` and `change` (`set` or `cleared`), never a value (the envelope's metadata holds scalars only). An unchanged save records nothing. |
-| `settings.identity.update` | the installation store (ADR 0102 §9) | the Account (the platform owner, in Settings) | **One record per changed field**, `field` (`name`, `logo`, or `sidebar`) and `change` (`set` or `cleared`), never the name, a logo's bytes, digest, or type. Target `installation`, with no id. An unchanged save records nothing; a change from a stale view is refused and records nothing. |
+| `settings.identity.update` | the installation store (ADR 0102 §9) | the Account (the platform owner, in Settings) | **One record per changed field**, `field` (`name`, `logo`, `sidebar`, or `time-zone`) and `change` (`set` or `cleared`), never the name, the place, or a logo's bytes, digest, or type. Target `installation`, with no id. An unchanged save records nothing; a change from a stale view is refused and records nothing. |
 | `migrations.apply` | the migration runner, after the run's last migration, in the run's transaction, for an **operator's run** (`pnpm migrations:apply`, the reference deployment's `migrations` service); other callers of the runner (tests, tooling) record nothing | `operator` | **One record per applied migration**, `moduleId` and `migration` (its identity), with the run's correlation id. A run that rolls back records nothing; a record that cannot be written rolls the run back (`MIGRATION_AUDIT_FAILED`). Appended as the migration role (the owner under split roles, who owns the append function). A run that creates the audit store records itself once the store exists. |
 
 Every device and module record outlives the Account that acted: deleting an Account clears the device
@@ -281,6 +284,22 @@ address, a sender, the password, or anything else from the settings, and none na
 | `settings.mail.test` | each test message, committed durably before the relay is reached (refused when PostgreSQL runs with `fsync` off) | `attemptId`, `source` (`host` or `dashboard`), and the Dashboard settings' `revision` (`none` for host mail): the one revision the message may be sent with. A test whose attempt can't be recorded is not sent. |
 | `settings.mail.test.result` | each test message's outcome | `attemptId`, `result` (`accepted` by the relay, which is not delivery to an inbox; `rejected`; `not-sent`; or `unknown`), and a fixed mail error `code` (`none` when accepted; `MAIL_SETTINGS_CHANGED` when the settings changed after the attempt was recorded). `failed`, with the result as its reason code, unless accepted. Durable like the attempt, but best effort: the message may already have gone. |
 
+### Platform encryption's keys (ADR 0081 §10)
+
+Five records, each in the `platform` category, `administrative`, with the installation as target. None
+holds a key, a value, or whose data it is. Reading an encrypted value writes none of them
+([encryption.md](encryption.md)).
+
+| Action | Written for | What it holds |
+| --- | --- | --- |
+| `encryption.root.create` | the root key, by the host's command, with the `--operator` label | `version`, `provider` (`local`), and `fingerprint`, which reveals nothing about the key |
+| `encryption.key.create` | a domain's first domain key or data key, in the transaction that stores it | `keyId`, `purpose`, `domain`, `dataClass`, `version` |
+| `encryption.key.rotate` | a new data key in place of one that reached its limit or a year | the same |
+| `encryption.key.unavailable` | a recorded key that cannot be used, once each time that begins (`failed`; the reason code says why) | nothing else |
+| `encryption.integrity.failure` | five stored values in one domain failing their integrity check within ten minutes (`failed`) | `domain`, `failures` |
+
+The last two are boundary records: best effort, written after the call that met the failure.
+
 ### The operator's terminal reset of an owner's password (ADR 0117)
 
 `pnpm accounts:reset-owner-password` writes three records in its own transaction, each as the
@@ -312,7 +331,7 @@ tables.
 | `ekklesia_core_user` | `INSERT` | `account.created`, how `database` |
 | | `UPDATE` of `email` / `email_verified` | `account.email.changed`; `auth.email.verified` or `account.email.unverified`. Neither address is copied. Name, image, `updated_at`: nothing. |
 | | `DELETE` | `account.deleted`, actor `database` |
-| `ekklesia_core_verification` | `INSERT` of a `reset-password:` row | `auth.password.reset.request`, with the Account from the row's value. **The identifier holds the token and is never copied.** Anything else: nothing. The operator's terminal reset (ADR 0117) writes its own `auth.password.reset.request` as the `operator`, so this trigger stays silent for its row. |
+| `ekklesia_core_verification` | `INSERT` of a `reset-password:` row, or of a `reset-password-sha256:` row, the form one is stored in since ADR 0121 | `auth.password.reset.request`, with the Account from the row's value. **The identifier, the token or its hash, is never copied.** Anything else: nothing. The operator's terminal reset (ADR 0117) writes its own `auth.password.reset.request` as the `operator`, so this trigger stays silent for its row. |
 | `ekklesia_core_grant`, `_platform_owner`, `_platform_owner_bootstrap` | `INSERT`, `UPDATE`, `DELETE`, `TRUNCATE` | `database.change.unattributed`: the table, the operation, and the primary key (none for `TRUNCATE`). Never a column value. **A relationship grant's row** (migration `core:0023_relationship_grants`, ADR 0096 §6) is described only by its owning module's own records: its insert by `grant.relationship.create` naming it, from the module whose namespace its `source_ref` carries, as its creating actor; its revocation, changing nothing else, by that module's `grant.relationship.revoke`, or by an operator's or Core's `grant.revoke` (the start-fresh purge, also for an earlier release's row with no reference); its deletion by `grant.revoke`. No relationship record describes an explicit grant, and an explicit grant keeps migration 0021's rules. |
 | `ekklesia_core_device`, `_device_permission`, `_device_pairing_request`, `ekklesia_core_module_state`, `_module_configuration`, `_module_inventory` (migration `core:0017_device_module_audit`, ADR 0086 §4) | `INSERT`, `UPDATE`, `DELETE`, `TRUNCATE` | `database.change.unattributed`, the same way, from a capture function of their own. An update that changes only `last_seen_at` or `updated_at` records nothing. A service record describes its rows by the device, the pairing request, or the module it targets; the purge describes pairing-request deletions in its own transaction. A configuration row's key is `<module>:<key>`, the key's name and never its value. |
 | `ekklesia_core_role`, `_role_permission`, `_role_assignment`, `_permission_record` (migration `core:0018_roles_permission_records`, ADR 0087 §4) | `INSERT`, `UPDATE`, `DELETE`, `TRUNCATE` | `database.change.unattributed`, the same way, from a capture function of their own. **A service record covers only the exact change it names**: its action, the row's owner, and, where it names them, the permission and the kind of change, so adding one permission to a role never covers another permission or a rename beside it. Every column group an `UPDATE` changes must be named (ADR 0087 §4's table). An update that changes only `updated_at` (or `state_changed_at`) records nothing. **A permission record's return to `active`** (from `dormant` or `pending_review`) is described only by `permission.reactivate` for it, in a session whose `session_user` owns the table, and only if the approved declaration does not widen (migration `core:0020_permission_reactivation`, ADR 0089 §4). The runtime role, a session that `SET ROLE` to the owner, and an owner-owned definer function all leave it unattributed. A role permission's key is `<role id>:<permission id>`. An Account's deletion takes its assignments with it unrecorded by any service, so each is recorded here, as its grants are. |
@@ -474,8 +493,9 @@ A definer runs with its owner's privileges for whoever may call it, so each of t
 can do as the owner. Restore the release's grants with `pnpm migrations:apply`, which reconciles
 them, or with provisioning.
 
-The API, every module, and the operator commands share **one runtime role** (ADR 0084), or in
-single-role mode one superuser. The audit worker has a role of its own, the **sealer role** (P4). With
+The API and the operator commands share **one runtime role** (ADR 0084), or in single-role mode one
+superuser. Each module has a login of its own (ADR 0153), which may call no audit function and read no
+audit table. The audit worker has a role of its own, the **sealer role** (P4). With
 the roles separated (ADR 0084 P2, migration 0016, and P4):
 - **Records.** The runtime role appends **only** through the `SECURITY DEFINER` append function,
   with a fixed search path. It cannot insert a record directly (`42501`, the function's validation
@@ -584,6 +604,13 @@ superseded generation, a link that is not sealed with that hash, and a checkpoin
 one by sequence number and time, or more than ten minutes ahead of the database's clock. The runtime
 role can neither insert a checkpoint nor change the claim directly.
 
+**Taking the claim back (#154).** A database restart ends every session, and the claim's lock with
+it. The worker does not wait for its next minute's pass to take it back: once the claim's connection
+ends or fails, it tries after 1 s, then 2, 4 and 8 s, and every 10 s while the database stays away. So
+the claim is held again within seconds of the database's return, and Doctor's `audit.worker` passes
+without the worker being restarted. The lock still decides who holds it: a worker that finds another
+holding it keeps its usual pass. The sealer's claim needs nothing more, since it passes every 5 s.
+
 ## Anchors, and what each proves
 
 | Evidence | What it proves | What it cannot prove |
@@ -602,8 +629,12 @@ key is a problem; one by an untrusted key is reported and relied on for nothing.
 
 **Stage 2.5 owns the rest:** generating the key at installation and putting its fingerprint in the
 recovery kit, an off-host destination for checkpoint copies, and backup and restore procedures that
-keep anchors apart from database dumps. Until then the host's file is the only anchor Ekklesia keeps
-by itself, and Doctor's `audit.anchors` never passes. **Keep your own:**
+keep anchors apart from database dumps. **Off-host anchors** (ADR 0102 §14, slice S7): an
+installation with a backup share copies this file to its own anchors repository on the share every 5
+minutes when it changes, apart from the database's backups (`deploy/README.md`, *Off-host anchors*).
+Doctor's `audit.anchors` reports those copies as the installer recorded them, and says *reported*,
+never *verified*. Without them, the host's file is the only anchor Ekklesia keeps by itself, and
+`audit.anchors` never passes. **Keep your own** as well, or instead:
 
 - `pnpm audit:checkpoint -- --print` after a week's activity, on paper or anywhere off this server;
 - `pnpm audit:export` periodically, stored apart from database backups;
@@ -777,6 +808,18 @@ forward: the restored chain is internally consistent, so no transaction-id check
   the one the record names, by sequence, time **and** link hash (the record's idempotency key holds
   its first 16 hex digits): a later file that ends at the same sequence, or any later contradiction,
   fails again.
+- **A later restore check and history an earlier restore lost** (ADR 0122). After a takeover that
+  continued in the same repositories, the old host's anchors copies still hold the checkpoints the
+  takeover lost, and the new host reuses their sequence numbers. `audit-verify --restore-check`
+  compares such a copy only through that takeover's head when the restored database records the
+  takeover (`audit.restore.detected`, unique per anchor checkpoint, with a `restored-from-backup`
+  acknowledgement) and the signed copies bear it out: no restore recorded before it with a later head;
+  every copy ending at its anchor holds the same checkpoints past the head, under a key the
+  verification trusted, none matching the restored chain; and a copy outside them verifies the chain
+  through both records. Such a copy records no gap, even while it is still ahead of the head: its gap
+  was the earlier restore's. A copy holding anything else past the head is compared whole, and
+  everything at or before any restore's head counts as before (`securityAuditAbandonedBranches`,
+  `readSecurityAuditRecordedRestores`).
 - **The command classifies the gap for every reason** before it records anything. It compares the
   gap's own anchor with the database's links at or before the recorded head, and each signature with
   this server's public key, as the audit service's database role. The result is one of:
@@ -829,6 +872,23 @@ forward: the restored chain is internally consistent, so no transaction-id check
   that anchor, so give the same files to the acknowledgement with `--anchors` (and `--public-key`, as
   `audit:verify` takes them). Acknowledging again reclassifies an older acknowledgement: the marker
   stays as it was, and the new acknowledgement's classification is its own.
+- **An earlier restore's acknowledgement, after a restore onto another host** (#240). A backup
+  carries the database, never the audit directory. So when a run of an installation that was
+  restored before is restored onto another host, or as another instance, the database holds the
+  earlier acknowledgement and the new host has no marker for it, and Doctor fails it as
+  acknowledged in the database only. `pnpm audit:acknowledge-gap -- --acknowledged-elsewhere
+  --reason restored-from-backup --operator <label> --anchors <files>` acknowledges again, on this
+  host, every anchor gap the database holds acknowledged with no acknowledgement of it marked here,
+  one after another, each exactly as `--record` would: checked against its anchor among the files
+  given, and refused, recording nothing, unless it is an expected truncation. Only
+  `restored-from-backup` is accepted with it, and only a gap every earlier acknowledgement of which
+  was `restored-from-backup` is made again: one an operator acknowledged as `investigated` or `other`
+  records a decision the command does not make for them, so it is named ("Left for an operator"),
+  with nothing recorded or marked, and Doctor reports it until an operator acknowledges it here. A
+  gap the database never acknowledged stays open, and a gap already marked here is left as it is,
+  so on the host that made the acknowledgements it records nothing. The installer's restore runs it in the audit service right after its check, with
+  the same anchors copies, whatever the result; a gap it cannot check stops the restore before
+  anything starts.
 - **One limit of the position rule:** links written between the restore and the worker's first pass
   count as at or before the recorded head, so a lost checkpoint among them reads as a disagreement.
   The rule fails closed; let the audit worker run its first pass before anything writes.
@@ -901,7 +961,7 @@ only such checkpoints is not relied on. A checkpoint's own time never decides.
 | Check | Pass | Warning | Failure |
 | --- | --- | --- | --- |
 | `audit.checkpoints` | The newest checkpoint is signed by this server's key, recent, and the file agrees with the database; a note names each key the marker records as suspect, with how many of its checkpoints were relied on | Unsigned, no public key to check against, signed by another key, no checkpoint or a stale worker, no file, a file behind the database, an acknowledged gap's expected truncation (findings after the head the restore left, or a checked classification where Doctor cannot classify it), an `audit.signing-key.suspect` record this server's marker does not name, or a marker of another installation | An anchor ahead of or disagreeing with the database not yet acknowledged, an acknowledged gap's anchor disagreeing at or before that head, a recorded *disagrees*, or an acknowledgement Doctor cannot classify that was never checked (each acknowledged but unresolved), a signature failing against a trusted key, a suspect-key marker that cannot be read, or this server's own key recorded as suspect |
-| `audit.anchors` | Never, in this release: Doctor sees only this server's evidence, and off-host anchors are Stage 2.5's | Always, saying what is verified and against what, or that nothing is | — (reduced assurance never stops the platform) |
+| `audit.anchors` | Only with off-host anchors (ADR 0102 §14): the installer reports a copy holding every checkpoint older than 30 minutes, and the operator confirmed the storage's deletion protection, so the copies are independent of this server. It says *reported*: Doctor never reads the repository | Off-host anchors with none copied yet, behind, or with that protection unconfirmed; without them, always, saying what is verified and against what, or that nothing is | — (reduced assurance never stops the platform) |
 | `audit.privileges` | The API's role can modify no audit table, and can call none of the sealer's functions (ADR 0084 P4) | The role owns the audit: single-role mode (D6) | The role can write any audit table or call the re-baseline, claim, or checkpoint function (`database.privileges` names each grant); or it owns a converted installation's audit (the owner role, or a superuser in recovery mode) |
 | `audit.worker` | The sealer's and the audit worker's claims are both held by the sealer role (in single-role mode, the one role) | A claim nobody holds: the worker is stopped or cannot connect; records wait | A claim held by another role: an earlier release's API, or a session holding the lock to stall sealing |
 
@@ -996,6 +1056,14 @@ every audited change, sign-ins included, because restore detection cannot run.
     declaration, and a grant at a type no installed module owns counts again under it. It never
     writes the new action itself. Assess scoped authorization and the module inventory before
     rolling back (`deploy/README.md`, *Rolling back*).
+- **Migration `core:0029_installation_time_zone`** (ADR 0142) is additive: two columns on the church's
+  identity row, under the privileges the row already has. No function, no trigger, no capture, and no
+  digest: a change is described by its service record, `settings.identity.update` with the field
+  `time-zone`, in the same transaction.
+  - **Shown with the earlier release's own code** (pre-PR `main`, `0ad5369`) by
+    `core/tests/earlier-release-0029.integration.ts`: it runs, reads and saves the church's name, seals
+    and verifies this release's records, passes its role checks, and leaves the time zone alone. It
+    cannot migrate (`MIGRATION_UNKNOWN_APPLIED`). Rolling forward applies nothing new and loses nothing.
 - **Migration `core:0025_installation_identity_branding`** (ADR 0102 §9, slice S4a) is additive: two
   tables for the church's name and branding, each seeded with one row, and their privileges (the
   runtime role reads and updates them, and can't insert, delete, or truncate). No function, no
@@ -1039,6 +1107,22 @@ every audited change, sign-ins included, because restore detection cannot run.
     - **It cannot migrate:** `MIGRATION_UNKNOWN_APPLIED`.
     - **Rolling forward** applies nothing new. Every check passes, every record is sealed, and the
       capture finding has retired.
+- **Migration `core:0030_module_transaction_functions`** (ADR 0153 §4) is additive: one table of the
+  scope types that installed modules declare, which the API writes when it starts, and fourteen
+  functions, Core's part of a module's transaction, with their digests
+  (`EXPECTED_MODULE_FUNCTIONS`). A relationship grant is written and recorded by them instead of by
+  SQL from the API; the records are the same. Modules' logins may execute the five forms for them. The
+  three that take a module's id serve single-role mode, and no other role may execute them.
+  - **Apply it before starting this release:** an image started before it runs, but its startup
+    comparison fails, logs, and retries until the migration is applied. Until then modules can't give
+    or take back access, and an event handler that asks for an Account's state fails and is retried.
+  - **Shown with the earlier release's own code** (`main` before this migration, `2a463c0e`; run by
+    hand):
+    - **It runs** and is ready, and every change its start makes is described.
+    - **Its checks.** Its protection check passes, because it checks only what it knows. Its Doctor
+      fails `database.privileges` and `database.owner-rights`, naming the new table and functions.
+    - **It cannot migrate:** `MIGRATION_UNKNOWN_APPLIED`, nothing changed.
+    - **Rolling forward** applies nothing new. Every check passes, and nothing is unattributed.
 - **Migration `core:0023_relationship_grants`** (task 18c, ADR 0096) adds the permission records'
   relationship-grant flag (`approved_relationship_grantable`, false for every existing record, and
   `pending_relationship_grantable`), lets a grant's creating and revoking actor be a `module`, and
@@ -1232,8 +1316,8 @@ every audited change, sign-ins included, because restore detection cannot run.
 
 Stated plainly, as ADR 0080 §6 and §11 and ADR 0084 require:
 
-- **The shared runtime role.** Anything holding it (any in-process module, an injection in one, a
-  holder of `DATABASE_URL`) can append a forged record through the append function, which is sealed
+- **The runtime role.** Anything holding it (module code that takes the API's credential from the process
+  they share, a holder of `DATABASE_URL`) can append a forged record through the append function, which is sealed
   and signed as genuine; P2 removed the direct insert that skipped validation, and P4 every write to
   links, the sealer's progress, and checkpoints. It can still take the sealer's or the worker's
   advisory lock, which needs no privilege, and hold it to stall sealing or signing; it cannot seal or
@@ -1248,8 +1332,9 @@ Stated plainly, as ADR 0080 §6 and §11 and ADR 0084 require:
   checkpoints are distrusted is implemented ([above](#a-signing-key-suspected-exposed)); rotation
   signed by the outgoing key and escrow in the recovery kit are **not implemented**. A lost key means new checkpoints are signed by a new key that verifiers must be told
   to trust; nothing records that hand-over yet.
-- **Off-host anchors and the restore procedure** are Stage 2.5's. Until then, the anchors that count
-  against a compromised host are only the ones operators keep themselves.
+- **The restore procedure** is Stage 2.5's (ADR 0102 §15, slice S8). Off-host anchors exist where
+  backups are configured (slice S7); elsewhere, the anchors that count against a compromised host are
+  only the ones operators keep themselves.
 
 ## What later tasks add
 

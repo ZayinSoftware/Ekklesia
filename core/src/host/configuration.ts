@@ -69,9 +69,15 @@ export interface HostConfiguration {
   readonly databaseUrl: string | undefined;
   readonly identity: HostIdentityEnvironmentInput;
   /**
+   * `EKKLESIA_ENCRYPTION_KEY_DIR`, raw and unvalidated: the host directory that holds the root key
+   * file (ADR 0081 §4). `undefined` when unset, as on every installation that has no root key. The
+   * path only: nothing that reads the environment reads the key.
+   */
+  readonly encryptionKeyDirectory: string | undefined;
+  /**
    * `EKKLESIA_INSTALLATION_REPORT_FILE`, raw and unvalidated: the installer's credential-free report
-   * on this host (ADR 0102 §3), mounted read-only where Doctor runs. `undefined` when unset, as in a
-   * manual deployment. Only Doctor reads it.
+   * on this host (ADR 0102 §3), mounted read-only where Doctor runs and into the API, where Settings →
+   * System reads it (ADR 0130). `undefined` when unset, as in a manual deployment.
    */
   readonly installationReportFile: string | undefined;
   readonly mail: MailProviderConfigInput;
@@ -81,6 +87,16 @@ export interface HostConfiguration {
    * `resolveMailDirectorySetting`, the one place it is interpreted.
    */
   readonly mailDirectory: string | undefined;
+  /**
+   * `EKKLESIA_SETUP_DIR`, raw: where the API asks this server to open the guided setup (ADR 0135 §8).
+   * `undefined` in a manual deployment, which has none.
+   */
+  readonly setupDirectory: string | undefined;
+  /**
+   * `EKKLESIA_MODULE_REQUESTS_DIR`, raw: where the API asks this server to install and remove modules
+   * (ADR 0143 §3). `undefined` in a manual deployment, which has nothing that listens.
+   */
+  readonly moduleRequestsDirectory: string | undefined;
   /**
    * Whether `EKKLESIA_MIGRATION_DATABASE_URL`, the owner role's credential, is set (ADR 0084 §6).
    * Only whether: the value is never carried here. The API refuses to start with it, and Doctor
@@ -100,6 +116,12 @@ export interface HostConfiguration {
    * table.
    */
   readonly backupCredentialPresent: boolean;
+  /**
+   * `EKKLESIA_MODULE_DATABASE_SECRET`, raw and unvalidated: what each module's database password is
+   * derived from (ADR 0153 §2). `moduleDatabaseAccess` interprets it, and needs it only where the
+   * database has separate roles.
+   */
+  readonly moduleDatabaseSecret: string | undefined;
   /** The deployment's module secrets, resolvable only under names Core derives from a module's own
    * declared keys — there is no arbitrary variable lookup. */
   readonly moduleSecrets: ModuleSecretSource;
@@ -200,7 +222,9 @@ export function loadHostConfiguration(environment: HostEnvironment): HostConfigu
       secret: environment.EKKLESIA_IDENTITY_SECRET,
       trustedOrigins: splitList(environment.EKKLESIA_IDENTITY_TRUSTED_ORIGINS),
     },
+    encryptionKeyDirectory: environment.EKKLESIA_ENCRYPTION_KEY_DIR,
     installationReportFile: environment.EKKLESIA_INSTALLATION_REPORT_FILE,
+    moduleDatabaseSecret: environment.EKKLESIA_MODULE_DATABASE_SECRET,
     // Names follow the platform's own `EKKLESIA_<DOMAIN>_<FIELD>` convention rather than a
     // provider's. Absent host means this installation sends no outbound email, which is a complete
     // deployment (ADR 0037); username and password are optional as a pair, because a relay
@@ -219,6 +243,8 @@ export function loadHostConfiguration(environment: HostEnvironment): HostConfigu
       username: environment.EKKLESIA_SMTP_USERNAME,
     },
     mailDirectory: environment.EKKLESIA_MAIL_DIR,
+    setupDirectory: environment.EKKLESIA_SETUP_DIR,
+    moduleRequestsDirectory: environment.EKKLESIA_MODULE_REQUESTS_DIR,
     moduleSecrets: createEnvironmentModuleSecretSource(environment),
     modulesDirectory: environment.EKKLESIA_MODULES_DIR,
     passwordBreachCheck: environment.EKKLESIA_PASSWORD_BREACH_CHECK,

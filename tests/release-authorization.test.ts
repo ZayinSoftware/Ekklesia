@@ -554,7 +554,11 @@ describe("the pinned verifier", () => {
     expect(environment.XDG_CACHE_HOME).toBe("/state/verifier");
     expect(environment.NO_PROXY).toBe("tuf-repo-cdn.sigstore.dev");
     expect(environment.HTTPS_PROXY).toBe("http://127.0.0.1:0");
-    expect(Object.keys(environment).filter((key) => /TOKEN|AUTH|SSL|CERT/u.test(key))).toEqual([]);
+    // Its own list of public authorities, never one that a caller or the system names.
+    expect(environment.SSL_CERT_FILE).toBe("/w/home/certificate-authorities.pem");
+    expect(Object.keys(environment).filter((key) => /TOKEN|AUTH|SSL|CERT/u.test(key))).toEqual([
+      "SSL_CERT_FILE",
+    ]);
   });
 
   it("names no other trust root, credential or identity anywhere in its source", async () => {
@@ -695,6 +699,20 @@ describe("the pinned verifier", () => {
     for (const signer of Object.values(SIGNERS)) {
       expect(signer.repositoryId).toMatch(/^[1-9][0-9]*$/u);
       expect(signer.ownerId).toBe("364608089");
+    }
+    const ids = Object.values(SIGNERS).map((signer) => signer.repositoryId);
+    expect(new Set(ids).size).toBe(ids.length);
+    for (const repository of listed) {
+      expect(SIGNERS[repository as keyof typeof SIGNERS], repository).toMatchObject({
+        checks: [
+          "release-commit",
+          "module-package",
+          "integration",
+          "corresponding-source",
+          "published-bytes",
+        ],
+        packages: [],
+      });
     }
   });
 });

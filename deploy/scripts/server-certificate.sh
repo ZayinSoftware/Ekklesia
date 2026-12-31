@@ -26,8 +26,17 @@
 # new-authority makes a CA, ca.key and ca.crt in <directory>, for 3650 days: a CA's first (init-tls.sh
 # for the installation CA), or the next one a rotation brings in. An existing ca.key is kept, and its
 # certificate made; an existing ca.crt is never replaced. With permitted host names, the certificate
-# carries a critical Name Constraints extension permitting exactly those names, so whoever trusts it
-# trusts it for them alone.
+# carries a critical Name Constraints extension permitting exactly those names and excluding every IP
+# address, IPv4 and IPv6, so whoever trusts it trusts it for them alone. The exclusion is needed: by
+# RFC 5280 a name form with no subtree of its own is not constrained at all, so a CA that permits only
+# host names could otherwise sign for any address (a router's or a NAS's admin page).
+#
+# An address-only trial (ADR 0125) is reached by an IPv4 address, not host names. Wherever a host name
+# is given, an IPv4 address, with or without `:<port>`, stands for that address: a certificate names it
+# as an IP subject alternative name (a port is no part of a certificate's name), and a CA permitted it
+# permits that one address alone, as a subtree with a 32-bit mask. A CA that permits an address and no
+# host name permits the host name `invalid` too, which never exists (RFC 6761), so it signs for no host
+# name at all.
 #
 # authority prints one line, `<state> <reason> <not before> <not after> <certificates in ca.crt>`: the
 # state is `valid`, `keyless` (ca.key is not there: nothing can be issued) or `damaged`, the dates the
@@ -116,15 +125,25 @@ field() { # field <certificate> <startdate|enddate>
 certificate_key() { openssl x509 -noout -pubkey -in "$1" 2>/dev/null; }
 private_key() { openssl pkey -pubout -in "$1" 2>/dev/null; }
 
-# names <certificate>: its DNS names, sorted, comma-separated.
+# address <host name>: the IPv4 address that stands for a host name, without its port (ADR 0125), or
+# nothing when the host name is one.
+address() {
+	printf '%s\n' "$1" | sed -n 's/^\([0-9]\{1,3\}\.[0-9]\{1,3\}\.[0-9]\{1,3\}\.[0-9]\{1,3\}\)\(:[0-9]\{1,5\}\)\{0,1\}$/\1/p'
+}
+
+# names <certificate>: its DNS names and IP addresses, sorted, comma-separated.
 names() {
 	openssl x509 -noout -ext subjectAltName -in "$1" 2>/dev/null |
-		tr ',' '\n' | sed -n 's/^[[:space:]]*\(DNS:[^[:space:]]*\)[[:space:]]*$/\1/p' | sort -u | paste -sd, -
+		tr ',' '\n' | sed -n -e 's/^[[:space:]]*\(DNS:[^[:space:]]*\)[[:space:]]*$/\1/p' \
+		-e 's/^[[:space:]]*IP Address:\([^[:space:]]*\)[[:space:]]*$/IP:\1/p' | sort -u | paste -sd, -
 }
 
 # wanted_names <host name>...: in the same form.
 wanted_names() {
-	for host in "$@"; do printf 'DNS:%s\n' "$host"; done | sort -u | paste -sd, -
+	for host in "$@"; do
+		ip=$(address "$host")
+		if [ -n "$ip" ]; then printf 'IP:%s\n' "$ip"; else printf 'DNS:%s\n' "$host"; fi
+	done | sort -u | paste -sd, -
 }
 
 # split_bundle <bundle> <directory>: each certificate in it as <directory>/<n>.pem; prints the count.
@@ -170,7 +189,26 @@ new_authority() {
 	shift 2
 	[ ! -e "$directory/ca.crt" ] || fail "$directory/ca.crt exists; a CA's certificate is never replaced."
 	constraints=""
-	for host in "$@"; do constraints="${constraints:+$constraints,}permitted;DNS:$host"; done
+	permitted_hosts=""
+	permitted_addresses=""
+	for host in "$@"; do
+		ip=$(address "$host")
+		if [ -z "$ip" ]; then
+			permitted_hosts="${permitted_hosts:+$permitted_hosts,}permitted;DNS:$host"
+		else
+			case ",$permitted_addresses," in
+			*",permitted;IP:$ip/255.255.255.255,"*) ;;
+			*) permitted_addresses="${permitted_addresses:+$permitted_addresses,}permitted;IP:$ip/255.255.255.255" ;;
+			esac
+		fi
+	done
+	if [ -n "$permitted_addresses" ]; then
+		# Its addresses alone, and no host name unless one is permitted (ADR 0125).
+		constraints="${permitted_hosts:-permitted;DNS:invalid},$permitted_addresses"
+	elif [ -n "$permitted_hosts" ]; then
+		# Every IPv4 and IPv6 address excluded, written as OpenSSL reads an address and its mask.
+		constraints="$permitted_hosts,excluded;IP:0.0.0.0/0.0.0.0,excluded;IP:::/::"
+	fi
 	set -- "$directory" "$common"
 	mkdir -p "$1"
 	if [ ! -e "$1/ca.key" ]; then

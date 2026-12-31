@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { access, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -13,6 +13,7 @@ import { Pool } from "pg";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { createApiRuntimeConfig } from "../src/config.js";
 import { type RunningApi, startApi } from "../src/server.js";
+import { provisionInstalledModules } from "./support/installed-modules.js";
 import {
   assertRestrictedRuntime,
   createRestrictedDatabase,
@@ -20,12 +21,14 @@ import {
   migrationPrivileges,
   modulePrefixesOf,
   type RestrictedDatabase,
+  restrictedDatabaseFor,
 } from "./support/restricted-database.js";
 
 /**
  * ADR 0087 §3 with the real API: an image started ahead of migration 0018 still starts and is ready,
  * logs one sanitized line, and records the permission records once the migration is applied, without
- * a restart.
+ * a restart. And ADR 0143 §6: a start whose modules don't all start, or whose change of modules isn't decided to
+ * stay, takes nobody's access away.
  */
 
 const coreMigrationsDirectory = path.join(
@@ -92,6 +95,7 @@ describe("an API started ahead of migration 0018 (ADR 0087 §3)", () => {
         createApiRuntimeConfig(
           {
             databaseUrl: restricted.runtimeUrl,
+            moduleDatabaseSecret: restrictedDatabaseFor(restricted.runtimeUrl).moduleDatabaseSecret,
             host: "127.0.0.1",
             identity: {
               baseUrl: origin,
@@ -107,6 +111,8 @@ describe("an API started ahead of migration 0018 (ADR 0087 §3)", () => {
         { modulesDirectoryOverride: modules },
       );
       expect((await fetch(`${origin}/api/v1/health/ready`)).status).toBe(200);
+      // Nothing else speaks of what the comparison writes, the installed scope types included.
+      expect(lines.filter((line) => /scope type/iu.test(line))).toEqual([]);
       const comparison = lines.filter((line) => line.includes("permission records"));
       expect(comparison).toHaveLength(1);
       // Sanitized: no SQL, no driver message, no relation name.
@@ -130,6 +136,180 @@ describe("an API started ahead of migration 0018 (ADR 0087 §3)", () => {
       logged.mockRestore();
       await pool.end();
       await rm(modules, { force: true, recursive: true });
+    }
+  }, 120_000);
+});
+
+/**
+ * A modules directory of its own, since this process imports a server's file once, with a module that
+ * declares `permissions`, and `scopeType`, whose server throws at registration unless `starts`.
+ */
+async function modulesWith(
+  root: string,
+  permissions: readonly string[],
+  {
+    scopeType,
+    starts,
+    version,
+  }: { readonly scopeType: string; readonly starts: boolean; readonly version: string },
+): Promise<string> {
+  const modulesDirectory = path.join(root, version);
+  const moduleDirectory = path.join(modulesDirectory, "people");
+  await mkdir(path.join(moduleDirectory, "dist/server"), { recursive: true });
+  await Promise.all([
+    writeFile(
+      path.join(moduleDirectory, "package.json"),
+      JSON.stringify({
+        ekklesia: { layer: "module" },
+        name: "@test/module-people",
+        type: "module",
+        version,
+      }),
+    ),
+    writeFile(
+      path.join(moduleDirectory, "ekklesia.module.json"),
+      JSON.stringify({
+        compatibility: { moduleSdk: ">=0.2.9 <0.3.0", platform: ">=0.2.10 <0.3.0" },
+        entrypoints: { server: "./dist/server/index.js" },
+        id: "people",
+        manifestVersion: 10,
+        name: "People",
+        permissions: permissions.map((id) => ({
+          baseline: "restricted",
+          description: `Allows ${id}.`,
+          id,
+          protection: "internal",
+        })),
+        scopeTypes: [{ description: "Some people.", id: scopeType }],
+        version,
+      }),
+    ),
+    writeFile(
+      path.join(moduleDirectory, "dist/server/index.js"),
+      `export default { id: "people", version: ${JSON.stringify(version)}, register({ scopes }) {${
+        starts ? "" : ' throw new Error("not today");'
+      }
+         scopes.directory(${JSON.stringify(scopeType)}, {
+           labels: ({ scopes }) => scopes.map(() => ({ label: "Some" })),
+         });
+       } };`,
+    ),
+  ]);
+  return modulesDirectory;
+}
+
+describe("a start whose module doesn't start, or may not stay (ADR 0143 §6)", () => {
+  it("records a new permission, and what a module no longer declares only once the change stays", async () => {
+    const name = `ekk_failstart_${process.pid}_${randomBytes(3).toString("hex")}`;
+    databases.add(name);
+    const restricted = await createRestrictedDatabase(name);
+    const root = await mkdtemp(path.join(tmpdir(), "ekklesia-failed-start-modules-"));
+    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const pool = new Pool({ connectionString: restricted.runtimeUrl });
+    const start = async (modules: string, moduleRequestsDirectory?: string) => {
+      const port = await reservePort();
+      const origin = `http://127.0.0.1:${port}`;
+      await provisionInstalledModules(restricted.runtimeUrl, modules);
+      return startApi(
+        createApiRuntimeConfig(
+          {
+            databaseUrl: restricted.runtimeUrl,
+            moduleDatabaseSecret: restrictedDatabaseFor(restricted.runtimeUrl).moduleDatabaseSecret,
+            host: "127.0.0.1",
+            identity: {
+              baseUrl: origin,
+              dashboardOrigin: origin,
+              publicSignupEnabled: false,
+              secret: "integration-test-secret-0123456789abcdefgh",
+              trustedOrigins: [origin],
+            },
+            port,
+          },
+          { environment: "development" },
+        ),
+        { moduleRequestsDirectory, modulesDirectoryOverride: modules },
+      );
+    };
+    const states = async () =>
+      Object.fromEntries(
+        (
+          await pool.query<{ permission_id: string; state: string }>(
+            `SELECT permission_id, state FROM ekklesia_core_permission_record
+              WHERE module_id = 'people' ORDER BY permission_id`,
+          )
+        ).rows.map((row) => [row.permission_id, row.state]),
+      );
+    // What a module's relationship grant is checked against in the database (ADR 0153 §4).
+    const scopeTypes = async () =>
+      (
+        await pool.query<{ scope_type: string }>(
+          "SELECT scope_type FROM ekklesia_core_installed_scope_type ORDER BY scope_type",
+        )
+      ).rows.map((row) => row.scope_type);
+    try {
+      await mkdir(path.join(root, "none"));
+      await migrate(restricted, path.join(root, "none"));
+      const first = await modulesWith(root, ["people.notes", "people.read"], {
+        scopeType: "people.team",
+        starts: true,
+        version: "1.0.0",
+      });
+      await (await start(first)).shutdown();
+      expect(await states()).toEqual({ "people.notes": "active", "people.read": "active" });
+      expect(await scopeTypes()).toEqual(["people.team"]);
+
+      // An update that no longer declares people.notes, and never comes up.
+      const next = ["people.read", "people.write"];
+      const broken = await modulesWith(root, next, {
+        scopeType: "people.group",
+        starts: false,
+        version: "2.0.0",
+      });
+      await expect(start(broken)).rejects.toThrow();
+      // The scope types are of what this start found, and were there before its module started. The
+      // start that undoes it writes its own again.
+      expect(await scopeTypes()).toEqual(["people.group"]);
+      expect(await states()).toEqual({
+        "people.notes": "active",
+        "people.read": "active",
+        "people.write": "active",
+      });
+
+      // One that comes up and isn't decided to stay yet (ADR 0143 §5): the same.
+      const requests = path.join(root, "module-requests");
+      await Promise.all(
+        ["asked", "told"].map((part) => mkdir(path.join(requests, part), { recursive: true })),
+      );
+      await writeFile(path.join(requests, "told", "closed"), "closed\n");
+      const undecided = start(
+        await modulesWith(root, next, {
+          scopeType: "people.team",
+          starts: true,
+          version: "2.0.1",
+        }),
+        requests,
+      );
+      await vi.waitFor(() => access(path.join(requests, "asked", "started")), 30_000);
+      expect(await states()).toMatchObject({ "people.notes": "active" });
+      expect(await scopeTypes()).toEqual(["people.team"]);
+
+      // Once it does: recorded before the API answers.
+      await rm(path.join(requests, "told", "closed"));
+      const running = await undecided;
+      expect(await states()).toEqual({
+        "people.notes": "dormant",
+        "people.read": "active",
+        "people.write": "active",
+      });
+      await running.shutdown();
+
+      // Removed: no installed module owns its type any more.
+      await (await start(path.join(root, "none"))).shutdown();
+      expect(await scopeTypes()).toEqual([]);
+    } finally {
+      logged.mockRestore();
+      await pool.end();
+      await rm(root, { force: true, recursive: true });
     }
   }, 120_000);
 });

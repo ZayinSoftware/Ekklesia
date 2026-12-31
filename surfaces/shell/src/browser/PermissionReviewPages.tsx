@@ -228,7 +228,7 @@ export function PermissionReviewPage(props: { readonly back: PageHeaderBack }): 
     <div className="ek-shell-access-page" data-testid="permission-review">
       <PageHeader
         back={props.back}
-        description="Permissions that changed with the installed software, and wait for a decision."
+        description="Changes that wait for a decision."
         title="Permission review"
       />
       {reviews.state.kind === "loading" || reviews.state.kind === "idle" ? (

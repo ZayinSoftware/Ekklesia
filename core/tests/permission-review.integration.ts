@@ -321,7 +321,7 @@ async function withHolders(install: Installation) {
     sourceKind: "explicit",
     userId: lee,
   });
-  const relationship = await writeRelationshipGrant(install.runtime, "people", {
+  const relationship = await writeRelationshipGrant(install.owner, "people", {
     account: lee,
     permission: READ,
     sourceRef: "roster:1",
@@ -353,12 +353,13 @@ describe.sequential("the administrator's review (ADR 0093)", () => {
           declared(NOTES),
           declared(EXPORT, { implies: [NOTES], scopes: ["people.team"], version: "2.0.0" }),
         ],
+        installedModules: new Set(["people"]),
         scopeTypeOwners: new Set(),
       });
 
       const items = await review.list();
+      // Nobody ever had people.export, so it waits for nobody (ADR 0143 §8); it is still found.
       expect(items.map((item) => [item.permission, item.kind, item.state])).toEqual([
-        [EXPORT, "returned", "pending_review"],
         [READ, "dormant", "dormant"],
       ]);
       const read = items.find((item) => item.permission === READ);
@@ -384,8 +385,10 @@ describe.sequential("the administrator's review (ADR 0093)", () => {
         impliedBy: [],
         registered: false,
       });
-      const exported = items.find((item) => item.permission === EXPORT);
+      const exported = await review.get(EXPORT);
       expect(exported).toMatchObject({
+        kind: "returned",
+        state: "pending_review",
         changes: {
           baseline: "same",
           impliesAdded: [NOTES],
@@ -397,8 +400,237 @@ describe.sequential("the administrator's review (ADR 0093)", () => {
         scopeTypesWithoutOwner: ["people.team"],
       });
       // No Account id anywhere: counts only.
-      expect(JSON.stringify(items)).not.toMatch(/u_ada|u_sam|u_lee/u);
+      expect(JSON.stringify([items, exported])).not.toMatch(/u_ada|u_sam|u_lee/u);
       expect(await review.get(NOTES)).toBeUndefined();
+    } finally {
+      await install.close();
+    }
+  });
+
+  it("lists a suspended permission only while its module is installed and it would give access to anyone", async () => {
+    const install = await installation("waits");
+    try {
+      await withHolders(install);
+      const open = P("people.open");
+      const Y = P("people.y");
+      const PRINT = P("people.print");
+      const all = [
+        ...core,
+        declared(NOTES),
+        declared(WRITE),
+        declared(PRINT),
+        declared(EXPORT, { implies: [Y] }),
+        declared(Y),
+        declared(open, { baseline: "authenticated" }),
+      ];
+      await install.reconcile(all, "startup-all");
+      const roles = createRoleStore(install.db, { registry: registryOf(all) });
+      await roles.createRole({ actor, name: "Writers", permissions: [WRITE] });
+      const exporters = await roles.createRole({
+        actor,
+        name: "Exporters",
+        permissions: [EXPORT],
+      });
+      await roles.assignRole({ actor, roleId: exporters.id, userId: lee });
+      // The whole module is away, but for people.notes: everything else is dormant.
+      const left = [...core, declared(NOTES)];
+      await install.reconcile(left, "startup-left");
+      const listed = async (
+        installedModules: ReadonlySet<string>,
+        observed: readonly ObservedPermission[] = left,
+      ) =>
+        (
+          await createPermissionReview({
+            db: install.db,
+            installedModules,
+            observed,
+            scopeTypeOwners: new Set(),
+          }).list()
+        ).map((item) => item.permission);
+
+      // people.print: nobody ever had it. people.open: everyone signed in, with nothing naming it.
+      // people.write is on a role nobody has been given yet, and people.y came with people.export.
+      const waiting = [EXPORT, open, READ, WRITE, Y];
+      expect(await listed(new Set(["people"]))).toEqual(waiting);
+      // A module that declares no permission any more is still installed; one that is away is not.
+      expect(await listed(new Set(["people"]), core)).toEqual(waiting);
+      expect(await listed(new Set(["calendar"]))).toEqual([]);
+      expect(await listed(new Set())).toEqual([]);
+      // A link from the role still opens it, and it can still be kept switched off.
+      const away = createPermissionReview({
+        db: install.db,
+        installedModules: new Set(),
+        observed: core,
+        scopeTypeOwners: new Set(),
+      });
+      expect((await away.get(READ))?.state).toBe("dormant");
+      expect((await away.keepDormant({ permission: READ, reviewer: ada })).state).toBe("dormant");
+    } finally {
+      await install.close();
+    }
+  });
+
+  it("knows who can use a removed module once it is back, and whose access still waits then", async () => {
+    const install = await installation("again");
+    try {
+      const LEAD = P("teams.lead");
+      const SING = P("songs.sing");
+      const SEE = P("songs.see");
+      const all = [
+        ...core,
+        declared(LEAD, { scopes: ["teams.team"] }),
+        declared(SING),
+        declared(SEE, { baseline: "authenticated" }),
+        declared(NOTES),
+      ];
+      await install.reconcile(all, "startup-all");
+      const roles = createRoleStore(install.db, {
+        installedScopeTypes: new Set(["teams.team"]),
+        registry: registryOf(all),
+      });
+      const leaders = await roles.createRole({
+        actor,
+        name: "Leaders",
+        permissions: [LEAD],
+        scopeType: "teams.team",
+      });
+      const lees = await roles.assignRole({
+        actor,
+        roleId: leaders.id,
+        scope: "teams.team:1",
+        userId: lee,
+      });
+      // Nobody was given this one, and everyone signed in has the other without being given it.
+      await roles.createRole({ actor, name: "Singers", permissions: [SING] });
+      const readers = await roles.createRole({ actor, name: "Readers", permissions: [NOTES] });
+      const sams = await roles.assignRole({ actor, roleId: readers.id, userId: sam });
+      const review = createPermissionReview({
+        db: install.db,
+        installedModules: new Set(["people"]),
+        observed: [...core, declared(NOTES)],
+        scopeTypeOwners: new Set(),
+      });
+      /** Each comes back as it was, with these permissions given back. */
+      const returning = async (modules: Readonly<Record<string, readonly string[]>>) =>
+        Object.fromEntries(
+          await review.returningHolders(
+            new Map(
+              Object.entries(modules).map(([id, returns]) => [
+                id,
+                { declares: all.filter(({ moduleId }) => moduleId === id), returns },
+              ]),
+            ),
+          ),
+        );
+      const everything = { calendar: [], people: [NOTES], songs: [SING, SEE], teams: [LEAD] };
+      expect(await returning(everything)).toEqual({});
+      await install.reconcile([...core, declared(NOTES)], "startup-without");
+      expect(await returning(everything)).toEqual({
+        songs: { returns: "all", waits: false },
+        teams: { returns: "all", waits: false },
+      });
+      // What wasn't active when its module was removed waits on.
+      expect(await returning({ songs: [SING], teams: [] })).toEqual({
+        songs: { returns: "none", waits: true },
+        teams: { returns: "none", waits: true },
+      });
+      expect(await returning({})).toEqual({});
+      // Access taken away while the module was gone doesn't come back with it.
+      await roles.revokeAssignment({ actor, assignmentId: lees.id });
+      expect(await returning({ teams: [LEAD] })).toEqual({
+        teams: { returns: "none", waits: false },
+      });
+      // Only of what is installed, and only of what has a permission.
+      const notes = async () => Object.fromEntries(await review.moduleHolders());
+      expect(await notes()).toEqual({ people: { given: true, waits: false } });
+      // An owner can use everything: the role an owner has too says nothing about anybody else.
+      const grants = createAuthorizationStore(install.db);
+      await grants.grantPlatformOwner(ada, actor);
+      await roles.assignRole({ actor, roleId: readers.id, userId: ada });
+      expect(await notes()).toEqual({ people: { given: true, waits: false } });
+      await roles.revokeAssignment({ actor, assignmentId: sams.id });
+      expect(await notes()).toEqual({ people: { given: false, waits: false } });
+      await install.reconcile(core, "startup-without-people");
+      expect(await returning({ people: [NOTES] })).toEqual({
+        people: { returns: "none", waits: false },
+      });
+      // Somebody who is an owner no more has only what they were given.
+      await grants.revokePlatformOwner(ada, actor);
+      expect(await returning({ people: [NOTES] })).toEqual({
+        people: { returns: "all", waits: false },
+      });
+    } finally {
+      await install.close();
+    }
+  });
+
+  it("says beforehand what a newer release's narrower and wider permissions then do, and afterwards what they did", async () => {
+    const install = await installation("newer");
+    try {
+      const [SING, LEAD, PLAN] = [P("songs.sing"), P("songs.lead"), P("songs.plan")];
+      const [team, choir] = ["songs.team", "songs.choir"];
+      const both = [...core, declared(SING), declared(LEAD, { scopes: [team, choir] })];
+      const first = [...both, declared(PLAN, { scopes: [team] })];
+      await install.reconcile(first, "startup-first");
+      const grants = createAuthorizationStore(install.db, {
+        installedScopeTypes: new Set([team, choir]),
+      });
+      for (const [permission, userId, scope] of [
+        [SING, ada, undefined],
+        [LEAD, sam, `${team}:1`],
+        [PLAN, lee, `${team}:1`],
+      ] as const) {
+        await grants.createGrant({
+          actor,
+          permission,
+          sourceKind: "explicit",
+          userId,
+          ...(scope === undefined ? {} : { scope: scope as AuthorizationScope }),
+        });
+      }
+      await install.reconcile(core, "startup-without");
+
+      const reviewOf = (observed: readonly ObservedPermission[], modules: readonly string[]) =>
+        createPermissionReview({
+          db: install.db,
+          installedModules: new Set(modules),
+          observed,
+          scopeTypeOwners: new Set(modules.length === 0 ? [] : [team, choir]),
+        });
+      const returns = [SING, LEAD, PLAN];
+      const newer = (observed: readonly ObservedPermission[]) => ({
+        declares: observed.filter(({ moduleId }) => moduleId === "songs"),
+        returns,
+      });
+      const beforehand = async (observed: readonly ObservedPermission[]) =>
+        (await reviewOf(core, []).returningHolders(new Map([["songs", newer(observed)]]))).get(
+          "songs",
+        );
+      expect(await beforehand(first)).toEqual({ returns: "all", waits: false });
+      // songs.sing is gone, songs.lead is narrower, and songs.plan is wider.
+      const second = [
+        ...core,
+        declared(LEAD, { scopes: [choir], version: "2.0.0" }),
+        declared(PLAN, { scopes: [team, choir], version: "2.0.0" }),
+      ];
+      expect(await beforehand(second)).toEqual({ returns: "part", waits: true });
+
+      // It is installed, and nothing is given back yet: what the owner sees if that never works.
+      await install.reconcile(second, "startup-second");
+      const review = reviewOf(second, ["songs"]);
+      expect((await review.moduleHolders()).get("songs")).toEqual({ given: false, waits: true });
+      await reactivatePermissionRecords(install.owner, {
+        observed: second,
+        selection: { permissionIds: returns },
+      });
+      expect((await review.moduleHolders()).get("songs")).toEqual({ given: true, waits: true });
+      expect((await review.list()).map(({ kind, permission }) => [permission, kind])).toEqual([
+        [PLAN, "expansion"],
+        [SING, "dormant"],
+      ]);
+      expect(await install.holds(ada, SING)).toBe(false);
+      expect(await install.holds(sam, LEAD, `${team}:1`)).toBe(false);
+      expect(await install.holds(lee, PLAN, `${team}:1`)).toBe(true);
     } finally {
       await install.close();
     }
@@ -411,6 +643,7 @@ describe.sequential("the administrator's review (ADR 0093)", () => {
       const review = createPermissionReview({
         db: install.db,
         observed: [...core, declared(NOTES)],
+        installedModules: new Set(["people"]),
         scopeTypeOwners: new Set(),
       });
       const before = JSON.stringify(await stateOf(install, READ));
@@ -469,6 +702,7 @@ describe.sequential("the administrator's review (ADR 0093)", () => {
       const review = createPermissionReview({
         db: install.db,
         observed: [...core, ...people],
+        installedModules: new Set(["people"]),
         scopeTypeOwners: new Set(),
       });
       // The recovery holds its lock, waiting on a row this session holds.
@@ -1002,7 +1236,12 @@ describe.sequential("who may decide, and on what (ADR 0093)", () => {
       // people.export, which this start records for the first time.
       await install.reconcile(wider, "startup-wider");
       const review = (observed: readonly ObservedPermission[]) =>
-        createPermissionReview({ db: install.db, observed, scopeTypeOwners: new Set() });
+        createPermissionReview({
+          db: install.db,
+          installedModules: new Set(["people"]),
+          observed,
+          scopeTypeOwners: new Set(),
+        });
 
       const items = await review(wider).list();
       expect(items.map((item) => [item.permission, item.kind, item.hostActions])).toEqual([
@@ -1190,6 +1429,7 @@ describe.sequential("impact, baseline eligibility, and scope disclosure (review 
       const review = createPermissionReview({
         db: install.db,
         observed: declarations,
+        installedModules: new Set(["people"]),
         scopeTypeOwners: new Set(),
       });
 
@@ -1263,6 +1503,7 @@ describe.sequential("impact, baseline eligibility, and scope disclosure (review 
       const review = createPermissionReview({
         db: install.db,
         observed: declarations,
+        installedModules: new Set(["people"]),
         scopeTypeOwners: new Set(["people.team"]),
       });
 
@@ -1326,6 +1567,7 @@ describe.sequential("impact, baseline eligibility, and scope disclosure (review 
       const review = createPermissionReview({
         db: install.db,
         observed: narrowed,
+        installedModules: new Set(["people"]),
         scopeTypeOwners: new Set([team, site]),
       });
 
@@ -1373,6 +1615,7 @@ describe.sequential("impact, baseline eligibility, and scope disclosure (review 
       const review = createPermissionReview({
         db: install.db,
         observed: wider,
+        installedModules: new Set(["people"]),
         scopeTypeOwners: new Set(),
       });
 
@@ -1429,9 +1672,12 @@ describe.sequential("impact, baseline eligibility, and scope disclosure (review 
       const review = createPermissionReview({
         db: install.db,
         observed,
+        installedModules: new Set(["people"]),
         scopeTypeOwners: new Set(),
       });
-      const items = await review.list();
+      const items = (
+        await Promise.all([EXPORT, open, READ, TOP, WRITE, Y].map((id) => review.get(id)))
+      ).filter((item) => item !== undefined);
       expect(items.map((item) => [item.permission, item.hostActions])).toEqual([
         [EXPORT, ["reactivate", "start-fresh"]],
         [open, ["reactivate"]],
@@ -1488,7 +1734,12 @@ describe.sequential("impact, baseline eligibility, and scope disclosure (review 
       await install.reconcile([...core, ...people], "startup-open-gone");
       const returned = [...core, ...people, declared(open, { baseline })];
       const review = (observed: readonly ObservedPermission[]) =>
-        createPermissionReview({ db: install.db, observed, scopeTypeOwners: new Set() });
+        createPermissionReview({
+          db: install.db,
+          installedModules: new Set(["people"]),
+          observed,
+          scopeTypeOwners: new Set(),
+        });
       const snapshot = async () => JSON.stringify(await readPermissionRecords(install.db));
       const before = await snapshot();
       for (const dryRun of [true, false]) {

@@ -84,11 +84,13 @@ import {
   moduleUiArtifactUrl,
 } from "../src/module-ui-routes.js";
 import { type NodeServerTimeouts, type RunningApi, startApi } from "../src/server.js";
+import { provisionInstalledModules } from "./support/installed-modules.js";
 import {
   adminDatabaseUrl,
   assertRestrictedRuntime,
   createRestrictedDatabase,
   dropRestrictedDatabase,
+  moduleAccessFor,
   ownerUrlFor,
   privilegesFor,
   restrictedDatabaseFor,
@@ -295,6 +297,10 @@ async function applyCoreMigrations(url: string): Promise<void> {
       "core:0024_account_identifier_alignment",
       "core:0025_installation_identity_branding",
       "core:0026_security_audit_mail_applied",
+      "core:0027_password_reset_stored_hashed",
+      "core:0028_encryption_keys",
+      "core:0029_installation_time_zone",
+      "core:0030_module_transaction_functions",
     ]);
     expect(aggregate.migrations[0]?.checksum).toBe(
       "f8f2086ef06f7a6943e8ffc4350bb010b37aed04c0a72030d2b153c986b1325f",
@@ -705,6 +711,7 @@ async function startConfiguredApi(
     {
       ...(options.clientAddress === undefined ? {} : { clientAddress: options.clientAddress }),
       databaseUrl: url,
+      moduleDatabaseSecret: restrictedDatabaseFor(url).moduleDatabaseSecret,
       host: "127.0.0.1",
       identity: {
         baseUrl: identityBaseUrl,
@@ -716,6 +723,9 @@ async function startConfiguredApi(
     },
     { environment },
   );
+  if (options.modulesDirectoryOverride !== undefined) {
+    await provisionInstalledModules(url, options.modulesDirectoryOverride);
+  }
   const running = await startApi(config, {
     ...("rateLimitOverride" in options
       ? { ...(options.rateLimitOverride ? { rateLimitOverride: options.rateLimitOverride } : {}) }
@@ -1914,6 +1924,7 @@ describe.sequential("live API — startup and migration guarantees", () => {
       const config = createApiRuntimeConfig(
         {
           databaseUrl: database.url,
+          moduleDatabaseSecret: restrictedDatabaseFor(database.url).moduleDatabaseSecret,
           host: "127.0.0.1",
           identity: {
             baseUrl: identityBaseUrl,
@@ -2959,6 +2970,22 @@ describe.sequential("live API — explicit-grant invariants over real HTTP", () 
   });
 });
 
+/** A role holding restricted module permissions that are active now: a suspended permission waits for
+ * a decision only while something gives it (ADR 0143 §8). */
+async function roleHolding(
+  db: Parameters<typeof createRoleStore>[0],
+  permissions: readonly string[],
+): Promise<void> {
+  const ids = permissions.map(parsePermissionId);
+  const roles = createRoleStore(db, {
+    registry: createPermissionRegistry([
+      ...CORE_PERMISSION_DECLARATIONS,
+      ...ids.map((id) => ({ baseline: "restricted" as const, description: `${id}.`, id })),
+    ]),
+  });
+  await roles.createRole({ actor: SYSTEM_ACTOR, name: "Holds them", permissions: ids });
+}
+
 /**
  * Doctor's `permissions.review` and the review route agree (task 19d, ADR 0097 design §10): on one
  * migrated database with a real installed module, each waiting permission's kind, module, and first
@@ -3010,6 +3037,7 @@ describe.sequential("live API — Doctor's permission review agrees with the rou
           declared("chores.tasks.edit"),
         ],
       });
+      await roleHolding(db, ["boards.removed", "boards.back", "chores.tasks.edit"]);
       await reconcilePermissionRecords(db, {
         actor: { kind: "system" },
         observed: [...base, declared("boards.removed"), declared("boards.view")],
@@ -3019,7 +3047,7 @@ describe.sequential("live API — Doctor's permission review agrees with the rou
     }
     // Installed now: `boards.back` again, `boards.view` with a looser baseline, and no
     // `boards.removed`, which the installed module no longer declares. The `chores` module is
-    // removed altogether.
+    // removed altogether, so its permission waits for nobody: it comes back with the module.
     modulesDirectory = await createFixtureModulesDirectory();
     await createFixtureModule(
       modulesDirectory,
@@ -3048,7 +3076,6 @@ describe.sequential("live API — Doctor's permission review agrees with the rou
       ["boards.back", "returned", ["reactivate", "start-fresh"]],
       ["boards.removed", "dormant", []],
       ["boards.view", "expansion", ["accept-expansion"]],
-      ["chores.tasks.edit", "dormant", []],
     ]);
 
     const versions = async (file: string) =>
@@ -3058,6 +3085,7 @@ describe.sequential("live API — Doctor's permission review agrees with the rou
       coreMigrationsDirectory,
       databaseEnvironment: "development",
       databaseUrl: database.url,
+      moduleDatabaseSecret: restrictedDatabaseFor(database.url).moduleDatabaseSecret,
       identityConfiguration: {
         baseUrl: "http://127.0.0.1:3000",
         dashboardOrigin: "http://127.0.0.1:5173",
@@ -3075,13 +3103,11 @@ describe.sequential("live API — Doctor's permission review agrees with the rou
     });
     const review = report.checks.find((entry) => entry.id === "permissions.review");
     expect(review?.status).toBe("pass");
-    expect(review?.summary).toBe("Permission review: 4 waiting (information only)");
-    // A removed module's permission and one an installed module no longer declares read alike,
-    // and neither as a removal: the review can't tell the two apart.
+    expect(review?.summary).toBe("Permission review: 3 waiting (information only)");
+    // One an installed module no longer declares isn't called a removal.
     expect(review?.details).toEqual(
       expect.arrayContaining([
         "dormant boards.removed: module boards: no longer declared — http://127.0.0.1:5173/settings/access/review/boards.removed",
-        "dormant chores.tasks.edit: module chores: no longer declared — http://127.0.0.1:5173/settings/access/review/chores.tasks.edit",
         "returned boards.back: module boards: declared again, waiting for recovery — host: permission-records.js --reactivate --permission boards.back — http://127.0.0.1:5173/settings/access/review/boards.back",
       ]),
     );
@@ -3727,8 +3753,8 @@ describe.sequential("live API — health", () => {
     await applyCoreMigrations(database.url);
     // The runtime role owns nothing, so the API does not start its sealer; a role that owns the audit
     // (single-role mode, here its owner) would.
-    const runtimeHandle = createApiDatabase(database.url);
-    const ownerHandle = createApiDatabase(ownerUrlFor(database.url));
+    const runtimeHandle = createApiDatabase(database.url, moduleAccessFor(database.url));
+    const ownerHandle = createApiDatabase(ownerUrlFor(database.url), { kind: "shared" });
     try {
       expect(await runtimeHandle.ownsSecurityAudit()).toBe(false);
       expect(await ownerHandle.ownsSecurityAudit()).toBe(true);
@@ -3763,7 +3789,7 @@ describe.sequential("live API — health", () => {
 
   it("pings through the shared pool, and PostgreSQL itself cancels a statement that outlives the ping's transaction-local timeout", async () => {
     const database = await createDisposableDatabase("health_ping");
-    const handle = createApiDatabase(database.url);
+    const handle = createApiDatabase(database.url, moduleAccessFor(database.url));
     try {
       await expect(handle.ping(READINESS_DATABASE_TIMEOUT_MS)).resolves.toBeUndefined();
     } finally {
@@ -4125,6 +4151,7 @@ describe.sequential("live API — Node header/request timeouts and client errors
     const config = createApiRuntimeConfig(
       {
         databaseUrl: database.url,
+        moduleDatabaseSecret: restrictedDatabaseFor(database.url).moduleDatabaseSecret,
         host: "127.0.0.1",
         identity: {
           baseUrl: identityBaseUrl,
@@ -5126,13 +5153,16 @@ describe.sequential("live API — the shell's access client against the real rou
   let samId: string;
   let roleId: string;
   let ownerFetch: typeof fetch;
+  let modulesDirectory: string;
   const password = "correct horse battery staple";
   const samEmail = `sam-${randomBytes(6).toString("hex")}@example.test`;
 
   it("starts a migrated API with an owner and an ordinary Account, both signed in through the shell", async () => {
     database = await createDisposableDatabase("access_client");
     await applyCoreMigrations(database.url);
-    running = await startMigratedApi(database.url);
+    modulesDirectory = await createFixtureModulesDirectory();
+    await createFixtureModule(modulesDirectory, "boards", createEventRecorder());
+    running = await startMigratedApi(database.url, modulesDirectory);
     origin = apiOrigin(running);
     const ownerEmail = `owner-${randomBytes(6).toString("hex")}@example.test`;
     ownerId = (await signUp(origin, ownerEmail, password)).body.user.id;
@@ -5507,6 +5537,7 @@ describe.sequential("live API — the shell's access client against the real rou
           observed: [...base, ...observed],
         });
       await reconcile([removed, back, view]);
+      await roleHolding(db, ["boards.removed", "boards.back"]);
       await reconcile([back, wider]);
       await reconcile([wider]);
       await reconcile([back, wider]);

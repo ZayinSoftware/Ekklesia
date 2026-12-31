@@ -268,6 +268,86 @@ check(
   "the session cookie is host-only on the API hostname, and the Dashboard hostname holds none",
 );
 
+// --- The published modules, and nothing else (EKKLESIA_SMOKE_SCENARIO=released, ADR 0175) ---------
+// SMOKE_RELEASED_MODULES is a directory: the list, each module's own manifest as `<module id>.json`, and
+// released-modules.mjs, which says what has to be there. This is only its hands in the browser.
+if (process.env.SMOKE_RELEASED_MODULES) {
+  const { readFile } = await import("node:fs/promises");
+  const directory = process.env.SMOKE_RELEASED_MODULES;
+  const readText = (file) => readFile(`${directory}/${file}`, "utf8");
+  const released = await import(`${directory}/released-modules.mjs`);
+  const modules = released.parseReleasedModules(await readText("released-modules.json"));
+  const manifests = {};
+  for (const { module: moduleId } of modules) {
+    manifests[moduleId] = JSON.parse(await readText(`${moduleId}.json`));
+  }
+  /** What the page threw and nobody caught. Only the first line, which names what was missing. */
+  const thrown = [];
+  cdp.on((message) => {
+    if (message.sessionId === sessionId && message.method === "Runtime.exceptionThrown") {
+      const { exception, text } = message.params.exceptionDetails;
+      thrown.push(
+        String(exception?.description ?? text)
+          .split("\n")[0]
+          .slice(0, 200),
+      );
+    }
+  });
+  const request = (url, init = {}) =>
+    evaluate(`fetch(${JSON.stringify(url)}, ${JSON.stringify({ ...init, credentials: "include" })})
+      .then(async (response) => ({
+        body: await response.json().catch(() => null),
+        status: response.status,
+      }))`);
+  /** Opens one address, and says whether the module is there and works as far as a page can show it. */
+  const open = async (moduleId, { id, kind, path }) => {
+    responses.length = 0;
+    failed.length = 0;
+    thrown.length = 0;
+    await navigate(`${kind === "display" ? apiOrigin : dashboardOrigin}${path}`);
+    const shown = await waitFor(
+      kind === "display"
+        ? `${selector("display-module-container")}?.childElementCount > 0 && !${selector("display-error")}`
+        : `${selector("module-container")}?.childElementCount > 0 && !${selector("module-loading")} && !${selector("module-error")} && ${selector(`select-${moduleId}${id === null ? "" : `-${id}`}`)}?.getAttribute("aria-current") === "page"`,
+      `${moduleId} at ${path}`,
+    );
+    // The module's first requests come after it is on the page.
+    await new Promise((resolve) => setTimeout(resolve, 1_000));
+    const refused = responses.filter(
+      ({ status, url: address }) =>
+        status >= 400 &&
+        (address.includes(`/modules/${moduleId}/`) || address.includes(`/module-ui/${moduleId}/`)),
+    );
+    for (const { status, url: address } of refused) {
+      console.log(`info ${status} ${new URL(address).pathname}`);
+    }
+    for (const line of thrown) {
+      console.log(`info ${line}`);
+    }
+    // A request the page itself gave up on, as when it moves on, is not a failure.
+    const broken = failed.filter((failure) => !failure.canceled);
+    return shown && refused.length === 0 && broken.length === 0 && thrown.length === 0;
+  };
+  await released.checkReleasedModules({
+    ask: (moduleId, method, path, body) =>
+      request(`${apiOrigin}/api/v1/modules/${moduleId}${path}`, {
+        method,
+        ...(body === undefined
+          ? {}
+          : { body: JSON.stringify(body), headers: { "content-type": "application/json" } }),
+      }),
+    check,
+    manifests,
+    modules,
+    navigation: (await request(`${apiOrigin}/api/v1/dashboard/navigation`)).body,
+    open,
+    store: Boolean(process.env.SMOKE_RELEASED_STORE),
+  });
+  await cdp.send("Target.closeTarget", { targetId });
+  cdp.close();
+  process.exit(failures > 0 ? 1 : 0);
+}
+
 // --- A module UI, imported from the API's origin -------------------------------------------------
 // The first module link — never the Overview, which is the Dashboard's own landing page (ADR 0057).
 const moduleButton =
@@ -763,7 +843,7 @@ await waitFor(`!${selector("add-display-dialog")}`, "the Add display dialog clos
 // the page reads that state through the API, in this topology, and offers no form ---------------
 check(
   await evaluate(
-    `[...document.querySelectorAll('[data-testid^="select-settings-"]')].map((item) => item.dataset.testid).filter((id) => id !== "select-settings-disclosure").slice(0, 3).join() === "select-settings-general,select-settings-branding,select-settings-email"`,
+    `[...document.querySelectorAll('[data-testid^="select-settings-"]')].map((item) => item.dataset.testid).filter((id) => id !== "select-settings-disclosure").slice(0, 2).join() === "select-settings-branding,select-settings-email"`,
   ),
   "the owner's Settings lists Email right after Branding",
 );
@@ -776,11 +856,12 @@ check(
   "Settings → Email says email can't be set up until the server's mail folder is prepared",
 );
 
-// --- Settings → General and Branding (ADR 0102 §9, slice S4c): the owner sets the church's name and
-// logo through the pages, across origins in this topology, and the sidebar and the tab show them at
-// once, the logo an image from the API's origin. The sidebar's choice is the sidebar's alone: with it
-// Hidden, sign-in in a browser with no session still names the church and shows its logo. Everything
-// is put back as it was, so the rest of the run sees an installation with no name and no logo -----
+// --- Settings → Branding (ADR 0102 §9, slice S4c; ADR 0129): the owner sets the church's name and
+// logo through the page, across origins in this topology, and the sidebar and the tab show them at
+// once, the logo an image from the API's origin. What the sidebar shows is picked at the top of
+// Settings → Navigation (ADR 0134), and is the sidebar's alone: with it Hidden, sign-in in a browser
+// with no session still names the church and shows its logo. Everything is put back as it was, so
+// the rest of the run sees an installation with no name and no logo -------------------------------
 {
   const churchName = "Smoke Church";
   // A 64×64 PNG: small enough to carry here, and real enough for the server's own check.
@@ -789,42 +870,62 @@ check(
   const brand = selector("shell-brand");
   const loaded = (image) =>
     `(() => { const image = ${image}; return Boolean(image?.complete && image.naturalWidth > 0); })()`;
+  // Types the name and leaves the field, which saves it: there is no Save button (ADR 0129).
   const setName = (value) =>
     evaluate(`(() => {
-      const input = ${selector("general-name")};
+      const input = ${selector("branding-name")};
+      input.focus();
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, ${JSON.stringify(value)});
       input.dispatchEvent(new Event("input", { bubbles: true }));
+      input.blur();
     })()`);
+  // Picking a choice saves it: there is no Save button (issue #296).
   const chooseSidebar = async (choice, shown, description) => {
+    await waitFor(`${selector("sidebar-choice")}?.disabled === false`, `the sidebar choice`);
     await evaluate(
-      `document.querySelector('[data-testid="branding-sidebar-${choice}"] input').click()`,
+      `document.querySelector('[data-testid="sidebar-choice-${choice}"] input').click()`,
     );
-    await waitFor(`!${selector("branding-sidebar-save")}?.disabled`, `Save for "${choice}"`);
-    await evaluate(`${selector("branding-sidebar-save")}.click()`);
-    return waitFor(`${selector("branding-sidebar-saved")} && ${shown}`, description);
+    return waitFor(
+      `${selector("sidebar-choice-saved")} && document.querySelector('[data-testid="sidebar-choice-${choice}"] input')?.checked && ${shown}`,
+      description,
+    );
   };
-
-  await evaluate(`${selector("select-settings-general")}.click()`);
-  await waitFor(
-    `location.pathname === "/settings/general" && ${selector("general-name")}?.disabled === false`,
-    "Settings → General",
-  );
-  await setName(churchName);
-  await waitFor(`${selector("general-name-save")}?.disabled === false`, "Save for the name");
-  await evaluate(`${selector("general-name-save")}.click()`);
-  check(
-    await waitFor(
-      `${selector("general-name-saved")} && ${selector("shell-brand-name")}?.textContent === ${JSON.stringify(churchName)} && document.title.endsWith(${JSON.stringify(` · ${churchName}`)})`,
-      "the saved name in the sidebar and the tab",
-    ),
-    "Settings → General saves the church's name, and the sidebar and the tab show it at once",
-  );
 
   await evaluate(`${selector("select-settings-branding")}.click()`);
   await waitFor(
-    `location.pathname === "/settings/branding" && ${selector("branding-logo-file")}?.disabled === false`,
+    `location.pathname === "/settings/branding" && ${selector("branding-name")}?.disabled === false`,
     "Settings → Branding",
   );
+  // While the name is typed, its field keeps one width and shows the words from their start: it
+  // never grows key by key, which left a browser scrolling the first letters out of view.
+  const typed = await evaluate(`(async () => {
+    const input = ${selector("branding-name")};
+    input.focus();
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
+    const name = ${JSON.stringify(churchName)};
+    const seen = [];
+    for (let end = 1; end <= name.length; end += 1) {
+      setter.call(input, name.slice(0, end));
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      await new Promise((resolve) => requestAnimationFrame(() => resolve()));
+      seen.push(Math.round(input.getBoundingClientRect().width) + ":" + input.scrollLeft);
+    }
+    return seen;
+  })()`);
+  check(
+    typed.length === churchName.length && new Set(typed).size === 1 && typed[0].endsWith(":0"),
+    "while the church's name is typed, its field keeps one width and shows the name from its start",
+  );
+  await setName(churchName);
+  check(
+    await waitFor(
+      `${selector("branding-name-saved")} && ${selector("shell-brand-name")}?.textContent === ${JSON.stringify(churchName)} && document.title.endsWith(${JSON.stringify(` · ${churchName}`)})`,
+      "the saved name in the sidebar and the tab",
+    ),
+    "Settings → Branding saves the church's name once its field is left, and the sidebar and the tab show it at once",
+  );
+
+  await waitFor(`${selector("branding-logo-file")}?.disabled === false`, "the logo box");
   await evaluate(`(() => {
     const bytes = Uint8Array.from(atob(${JSON.stringify(logoPng)}), (character) => character.charCodeAt(0));
     const transfer = new DataTransfer();
@@ -839,6 +940,14 @@ check(
       "the uploaded logo's preview",
     ),
     "Settings → Branding uploads a PNG across origins, and shows it as an image",
+  );
+  await evaluate(`${selector("select-settings-navigation")}.click()`);
+  check(
+    await waitFor(
+      `location.pathname === "/settings/navigation" && ${selector("sidebar-choice")} && ${selector("group-new")}`,
+      "Settings → Navigation with the sidebar choice",
+    ),
+    "the owner picks what the sidebar shows at the top of Settings → Navigation, above the groups",
   );
   check(
     await chooseSidebar(
@@ -857,9 +966,34 @@ check(
     ),
     "the logo is loaded as an image from the API's origin",
   );
+  // Collapsing and expanding change the sidebar's width at once: a sliding width laid the card out
+  // again at every step, so the name and logo seemed to redraw themselves.
+  const widths = await evaluate(`(async () => {
+    const sidebar = ${selector("host-sidebar")};
+    const frame = () => new Promise((resolve) => requestAnimationFrame(() => resolve()));
+    const seen = [];
+    for (let toggle = 0; toggle < 2; toggle += 1) {
+      ${selector("sidebar-toggle")}.click();
+      await frame();
+      const first = sidebar.getBoundingClientRect().width;
+      await new Promise((resolve) => setTimeout(resolve, 600));
+      seen.push([Math.round(first), Math.round(sidebar.getBoundingClientRect().width)]);
+    }
+    return seen;
+  })()`);
   check(
-    await chooseSidebar("hidden", `!${brand}`, "no identity card in the sidebar"),
-    "with Hidden, the sidebar shows no identity card at all",
+    widths.length === 2 &&
+      widths.every(([first, settled]) => first === settled) &&
+      widths[0][1] < widths[1][1],
+    "collapsing and expanding the sidebar take its new width at once, with no slide",
+  );
+  check(
+    await chooseSidebar(
+      "hidden",
+      `!${brand} && !${selector("sidebar-top")} && ${selector("sidebar-toggle-row")}?.contains(${selector("sidebar-toggle")})`,
+      "no identity card or row in the sidebar",
+    ),
+    "with Hidden, the sidebar keeps no row for the identity card: its collapse button sits above the account area",
   );
 
   // Sign-in, in a second browser context that holds no session, while the sidebar is Hidden.
@@ -899,7 +1033,12 @@ check(
       `${brand}?.dataset.brand === "name" && !${selector("shell-brand-logo")}`,
       "the name alone in the sidebar",
     ),
-    "with Name only, the sidebar shows the name and not the logo",
+    "with Name, the sidebar shows the name and not the logo",
+  );
+  await evaluate(`${selector("select-settings-branding")}.click()`);
+  await waitFor(
+    `location.pathname === "/settings/branding" && ${selector("branding-logo-remove")}`,
+    "Settings → Branding again",
   );
   await evaluate(`${selector("branding-logo-remove")}.click()`);
   await waitFor(selector("branding-remove-dialog"), "the confirmation to remove the logo");
@@ -908,19 +1047,16 @@ check(
   );
   check(
     await waitFor(
-      `${selector("branding-logo-removed")} && ${selector("branding-logo-none")}`,
+      `${selector("branding-logo-removed")} && !${selector("branding-logo-preview")}`,
       "the logo removed",
     ),
     "removing the logo asks first, in the page, then removes it",
   );
-  await evaluate(`${selector("select-settings-general")}.click()`);
-  await waitFor(`${selector("general-name")}?.disabled === false`, "Settings → General again");
+  await waitFor(`${selector("branding-name")}?.disabled === false`, "the name's field again");
   await setName("");
-  await waitFor(`${selector("general-name-save")}?.disabled === false`, "Save for no name");
-  await evaluate(`${selector("general-name-save")}.click()`);
   check(
     await waitFor(
-      `${selector("general-name-cleared")} && !${brand} && !document.title.includes(" · ")`,
+      `${selector("branding-name-saved")} && ${selector("branding-name")}?.value === "" && !${brand} && !document.title.includes(" · ")`,
       "no name anywhere",
     ),
     "clearing the name leaves the sidebar with no card and the tab with no name",
@@ -1333,18 +1469,32 @@ check(
   ),
   "the phone header keeps the menu in reach after scrolling, with no horizontal overflow",
 );
-const scrolledTo = await evaluate("scrollY");
-await evaluate(`${selector("mobile-navigation-trigger")}.click()`);
+// ADR 0065: the page behind the open drawer is locked where it was, and only the drawer scrolls. Read
+// in the same moment as the click that opens it: while the page is still being told what to show, a
+// line that arrives above moves the scroll position, so that what is on the screen stays where it is,
+// and that is not the lock's doing (#61).
+const lock = await evaluate(`(async () => {
+  const before = scrollY;
+  ${selector("mobile-navigation-trigger")}.click();
+  // The page draws a click at once, before anything else it is waiting for.
+  await Promise.resolve();
+  const root = getComputedStyle(document.documentElement);
+  return {
+    drawer: Boolean(${selector("navigation-drawer")}),
+    moved: scrollY - before,
+    overflow: root.overflowY,
+    overscroll: root.overscrollBehaviorY,
+  };
+})()`);
+const locked =
+  lock.drawer && lock.moved === 0 && lock.overflow === "hidden" && lock.overscroll === "none";
+check(
+  locked,
+  `opening the phone drawer locks the page behind it in place${locked ? "" : `: ${JSON.stringify(lock)}`}`,
+);
 await waitFor(
   `${selector("navigation-drawer")}?.querySelector('[data-testid="select-settings-system"]')`,
   "Settings in the phone drawer",
-);
-// ADR 0065: the page behind the open drawer is locked where it was, and only the drawer scrolls.
-check(
-  await evaluate(
-    `getComputedStyle(document.documentElement).overflowY === "hidden" && getComputedStyle(document.documentElement).overscrollBehaviorY === "none" && scrollY === ${Number(scrolledTo)}`,
-  ),
-  "opening the phone drawer locks the page behind it in place",
 );
 await evaluate(`${selector("select-settings-system")}.click()`);
 check(

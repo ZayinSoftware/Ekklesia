@@ -2,6 +2,8 @@
 
 - Status: Accepted
 - Date: 2026-08-22
+- Amended by [0147](0147-keeping-your-place-and-your-work.md): once it is built, a module with unsaved work is set aside instead of unmounted
+  when another is chosen, until that work is saved.
 - Extends: [0021](0021-modules-as-hostable-products.md),
   [0022](0022-module-ui-authoring-and-host-contract.md),
   [0024](0024-browser-safe-ui-sdk-and-host-loader.md),

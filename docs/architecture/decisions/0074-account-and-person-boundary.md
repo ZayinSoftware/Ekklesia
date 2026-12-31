@@ -1,6 +1,10 @@
 # 0074: An Account is a login identity, and a Person belongs to People
 
 - Status: Accepted
+- Amended by [0162](0162-governance-protects-the-church.md) (2026-12-30), once it is built: a keyholder is a person who is known to Core and isn't an
+  Account.
+- Amended by [0155](0155-every-opening-is-recorded-and-people-can-see-it.md) (2026-12-28), once it is built:
+  Core keeps another owner's id as an opaque string in one more place, to say whom an entry is about.
 - Cross-reference (2026-11-27): [0100](0100-exact-account-identifiers.md) (Accepted, #273, merged as
   `3cb1294`) defines `EkklesiaUserId`'s validation as exact and non-transforming (step 273b, in
   review). This ADR's text is unchanged.

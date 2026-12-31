@@ -6,6 +6,7 @@ import { createHash } from "node:crypto";
 import type { IncomingHttpHeaders } from "node:http";
 import {
   deleteRef,
+  divergence,
   isAncestor,
   listRefs,
   objectType,
@@ -29,6 +30,8 @@ import {
   type Release,
   type ReleaseAsset,
   type Repository,
+  type Ruleset,
+  recordActivity,
   refViolations,
   rulesetsFor,
   ruleViolationError,
@@ -66,6 +69,8 @@ export interface RestState {
   readonly users: ReadonlyMap<string, UserAccount>;
   repository(owner: string, name: string): Repository | undefined;
   nextId(): number;
+  /** A time later than every earlier event's (pushes, runs, pull request events). */
+  stamp(): string;
   /** A short-lived URL on the objects host that serves `asset`'s bytes without credentials. */
   signedAssetUrl(asset: ReleaseAsset): string;
 }
@@ -279,6 +284,7 @@ function changeRef(
   if (reasons.length > 0) throw ruleViolationError(reasons);
   if (newSha === ZERO_SHA) deleteRef(repository.gitDir, ref);
   else writeRef(repository.gitDir, ref, newSha);
+  recordActivity(repository, { ref, oldSha, newSha, fastForward }, state.nextId(), state.stamp());
 }
 
 /** Publishes `release`: creates its tag when missing (through the rulesets, as `actor`). */
@@ -354,6 +360,60 @@ interface Route {
 
 const REPO = "/repos/([^/]+)/([^/]+)";
 
+/**
+ * A ruleset's time as GitHub writes it for this reader: in the zone of the request's `Time-Zone`
+ * header, else in the user's own time zone, else in UTC, as an installation token reads it. So one
+ * moment reads `2026-12-25T10:59:23.088-06:00` for a user in Chicago and `2026-12-25T16:59:23.088Z`
+ * for the release App.
+ */
+function rulesetTime(stamp: string, request: RestRequest, users: RestState["users"]): string {
+  const header = request.headers["time-zone"];
+  const zone =
+    (typeof header === "string" && header !== "" ? header : undefined) ??
+    (request.actor.kind === "user" ? users.get(request.actor.login)?.timeZone : undefined);
+  if (zone === undefined) return stamp;
+  const moment = new Date(stamp);
+  let parts: Record<string, string>;
+  try {
+    parts = Object.fromEntries(
+      new Intl.DateTimeFormat("en-US", {
+        timeZone: zone,
+        hourCycle: "h23",
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit",
+      })
+        .formatToParts(moment)
+        .map((part) => [part.type, part.value]),
+    );
+  } catch {
+    return stamp;
+  }
+  const wall = Date.UTC(
+    Number(parts.year),
+    Number(parts.month) - 1,
+    Number(parts.day),
+    Number(parts.hour),
+    Number(parts.minute),
+    Number(parts.second),
+  );
+  const offset = Math.round((wall - (moment.getTime() - moment.getUTCMilliseconds())) / 60_000);
+  const sign = offset < 0 ? "-" : "+";
+  const pad = (value: number) => String(value).padStart(2, "0");
+  const milliseconds = String(moment.getUTCMilliseconds()).padStart(3, "0");
+  return `${parts.year}-${parts.month}-${parts.day}T${parts.hour}:${parts.minute}:${parts.second}.${milliseconds}${sign}${pad(Math.floor(Math.abs(offset) / 60))}:${pad(Math.abs(offset) % 60)}`;
+}
+
+/** Who owns a ruleset: the repository, or the organization it inherits the ruleset from. */
+function rulesetSource(repository: Repository, ruleset: Ruleset): string {
+  return ruleset.source_type === "Organization"
+    ? (repository.fullName.split("/")[0] as string)
+    : repository.fullName;
+}
+
 const routes: readonly Route[] = [
   {
     method: "GET",
@@ -372,8 +432,8 @@ const routes: readonly Route[] = [
         ruleset.rules.map((rule) => ({
           type: rule.type,
           ...(rule.parameters === undefined ? {} : { parameters: rule.parameters }),
-          ruleset_source_type: "Repository",
-          ruleset_source: repository.fullName,
+          ruleset_source_type: ruleset.source_type,
+          ruleset_source: rulesetSource(repository, ruleset),
           ruleset_id: ruleset.id,
         })),
       );
@@ -391,11 +451,11 @@ const routes: readonly Route[] = [
           id: ruleset.id,
           name: ruleset.name,
           target: ruleset.target,
-          source_type: "Repository",
-          source: repository.fullName,
+          source_type: ruleset.source_type,
+          source: rulesetSource(repository, ruleset),
           enforcement: ruleset.enforcement,
-          created_at: ruleset.created_at,
-          updated_at: ruleset.updated_at,
+          created_at: rulesetTime(ruleset.created_at, request, state.users),
+          updated_at: rulesetTime(ruleset.updated_at, request, state.users),
         })),
       );
       return json(200, page, headers);
@@ -407,23 +467,27 @@ const routes: readonly Route[] = [
     handler: (state, request, match, repository) => {
       const ruleset = repository.rulesets.find((candidate) => candidate.id === Number(match[3]));
       if (ruleset === undefined) throw notFound();
-      const admin = permissionOf(repository, request.actor, state.users) === "admin";
+      // GitHub shows the bypass list only to those who can edit the ruleset: the repository's
+      // administrators for its own, the organization's owners for the organization's.
+      const editor =
+        ruleset.source_type === "Organization"
+          ? request.actor.kind === "user" && state.users.get(request.actor.login)?.orgAdmin === true
+          : permissionOf(repository, request.actor, state.users) === "admin";
       return json(200, {
         id: ruleset.id,
         name: ruleset.name,
         target: ruleset.target,
-        source_type: "Repository",
-        source: repository.fullName,
+        source_type: ruleset.source_type,
+        source: rulesetSource(repository, ruleset),
         enforcement: ruleset.enforcement,
         conditions: ruleset.conditions,
         rules: ruleset.rules,
-        // GitHub shows the bypass list only to those who can edit the ruleset.
-        ...(admin ? { bypass_actors: ruleset.bypass_actors } : {}),
+        ...(editor ? { bypass_actors: ruleset.bypass_actors } : {}),
         current_user_can_bypass: canBypass(ruleset, request.actor, repository, state.users)
           ? "always"
           : "never",
-        created_at: ruleset.created_at,
-        updated_at: ruleset.updated_at,
+        created_at: rulesetTime(ruleset.created_at, request, state.users),
+        updated_at: rulesetTime(ruleset.updated_at, request, state.users),
       });
     },
   },
@@ -533,6 +597,103 @@ const routes: readonly Route[] = [
       const pull = repository.pulls.find((candidate) => candidate.number === Number(match[3]));
       if (pull === undefined) throw notFound();
       return json(200, pullJson(state, repository, pull));
+    },
+  },
+
+  {
+    method: "GET",
+    pattern: new RegExp(`^${REPO}/pulls$`),
+    handler: (state, request, _m, repository) => {
+      const query = request.url.searchParams;
+      const wanted = query.get("state") ?? "open";
+      const head = query.get("head");
+      const pulls = repository.pulls.filter(
+        (pull) =>
+          (wanted === "all" || pull.state === wanted) &&
+          (head === null || `${repository.owner}:${pull.head.ref}` === head) &&
+          (query.get("base") === null || pull.base.ref === query.get("base")),
+      );
+      const { page, headers } = paginate(request, state.origins.api, pulls);
+      return json(
+        200,
+        page.map((pull) => pullJson(state, repository, pull)),
+        headers,
+      );
+    },
+  },
+  {
+    method: "GET",
+    pattern: new RegExp(`^${REPO}/issues/([0-9]+)/events$`),
+    handler: (state, request, match, repository) => {
+      const number = Number(match[3]);
+      if (!repository.pulls.some((pull) => pull.number === number)) throw notFound();
+      const events = repository.issueEvents.get(number) ?? [];
+      const { page, headers } = paginate(request, state.origins.api, events);
+      return json(200, page, headers);
+    },
+  },
+  {
+    method: "GET",
+    pattern: new RegExp(`^${REPO}/activity$`),
+    handler: (state, request, _m, repository) => {
+      const query = request.url.searchParams;
+      const ref = query.get("ref");
+      const wanted = ref === null || ref.startsWith("refs/") ? ref : `refs/heads/${ref}`;
+      const type = query.get("activity_type");
+      const entries = repository.activity
+        .filter(
+          (entry) =>
+            (wanted === null || entry.ref === wanted) &&
+            (type === null || entry.activity_type === type),
+        )
+        .reverse();
+      const { page, headers } = paginate(request, state.origins.api, entries);
+      return json(200, page, headers);
+    },
+  },
+  {
+    method: "GET",
+    pattern: new RegExp(`^${REPO}/compare/([0-9a-f]{40})\\.\\.\\.([0-9a-f]{40})$`),
+    handler: (_state, _request, match, repository) => {
+      const counts = divergence(repository.gitDir, match[3] as string, match[4] as string);
+      if (counts === undefined) throw notFound();
+      const status =
+        counts.ahead === 0 && counts.behind === 0
+          ? "identical"
+          : counts.behind === 0
+            ? "ahead"
+            : counts.ahead === 0
+              ? "behind"
+              : "diverged";
+      return json(200, { ahead_by: counts.ahead, behind_by: counts.behind, status });
+    },
+  },
+  {
+    method: "GET",
+    pattern: new RegExp(`^${REPO}/actions/workflows/([^/]+)/runs$`),
+    handler: (state, request, match, repository) => {
+      const workflow = decodeURIComponent(match[3] as string);
+      const query = request.url.searchParams;
+      const runs = repository.workflowRuns
+        .filter(
+          (run) =>
+            (/^[0-9]+$/u.test(workflow)
+              ? String(run.workflow_id) === workflow
+              : run.path.replace(/@.*$/u, "").split("/").pop() === workflow) &&
+            (query.get("head_sha") === null || run.head_sha === query.get("head_sha")) &&
+            (query.get("branch") === null || run.head_branch === query.get("branch")) &&
+            (query.get("event") === null || run.event === query.get("event")),
+        )
+        .sort((a, b) => b.id - a.id);
+      const { page, headers } = paginate(request, state.origins.api, runs);
+      return json(
+        200,
+        {
+          total_count: runs.length,
+          workflow_runs: page.map((run) => workflowRunJson(state, repository, run)),
+        },
+        headers,
+      );
     },
   },
 
@@ -785,6 +946,11 @@ const routes: readonly Route[] = [
       }
       const before = { tagName: release.tagName, targetCommitish: release.targetCommitish };
       if (tagName !== undefined) release.tagName = tagName;
+      // GitHub keeps a draft's tag only while every edit names it: an edit that leaves a draft a draft
+      // without `tag_name` (its notes, its target) makes it `untagged-<hash>`, and a lookup by tag no
+      // longer finds it. What an edit that publishes it without `tag_name` does is not known here;
+      // the release tool names the tag in every edit, so it never relies on either.
+      else if (release.draft && draft !== false) release.tagName = untaggedName(release);
       if (target !== undefined) release.targetCommitish = target;
       try {
         if (release.draft && draft === false) {
@@ -897,8 +1063,10 @@ const routes: readonly Route[] = [
     method: "GET",
     pattern: new RegExp(`^${REPO}/attestations/(sha256:[0-9a-f]{64})$`),
     handler: (state, request, match, repository) => {
-      // GitHub asks a token for Attestations: read here. An App installation token's grant names
-      // Contents only, so it is refused; a public repository's store is read without a token.
+      // GitHub asks a token for Attestations: read here, and serves a public repository's store
+      // without it to anyone, and to a job's own token with Contents only (measured on GitHub's
+      // runners, #198). The release App's token, whose grant names Contents only, is refused, so the
+      // tools never rely on it here.
       if (request.actor.kind === "app") throw notAccessibleByIntegration();
       const digest = match[3] as string;
       const found = repository.attestations.filter((attestation) =>
@@ -925,18 +1093,33 @@ function workflowRunJson(
   repository: Repository,
   run: Repository["workflowRuns"][number],
 ) {
+  const self = { id: repository.id, full_name: repository.fullName };
   return {
     ...run,
     html_url: `${state.origins.web}/${repository.fullName}/actions/runs/${run.id}`,
-    repository: { id: repository.id, full_name: repository.fullName },
+    repository: self,
+    // The fake has no forks: every run is of a branch of this repository.
+    head_repository: self,
+    // GitHub lists a run's pull requests only while they are open.
+    pull_requests: repository.pulls
+      .filter(
+        (pull) =>
+          pull.state === "open" &&
+          pull.head.sha === run.head_sha &&
+          pull.head.ref === run.head_branch,
+      )
+      .map((pull) => ({ number: pull.number })),
   };
 }
 
 function pullJson(state: RestState, repository: Repository, pull: Repository["pulls"][number]) {
+  const self = { full_name: repository.fullName };
   return {
     ...pull,
+    head: { ...pull.head, repo: self },
+    base: { ...pull.base, repo: self },
     // A listing states only when a pull request merged, never `merged` itself.
-    merged_at: pull.merged ? "2026-01-01T00:00:00Z" : null,
+    merged_at: pull.merged ? pull.closed_at : null,
     url: `${state.origins.api}/repos/${repository.fullName}/pulls/${pull.number}`,
     html_url: `${state.origins.web}/${repository.fullName}/pull/${pull.number}`,
   };
@@ -1035,6 +1218,37 @@ export function handleUpload(state: RestState, request: RestRequest): Reply {
   };
   release.assets.push(asset);
   return json(201, assetJson(state, repository, release, asset));
+}
+
+/**
+ * Answers the two pages of the web host that the setup line looks at: the front page, for GitHub's clock,
+ * and `/{owner}/{repo}/releases/latest`, which leads to the newest full release, or to the list while
+ * there is none.
+ */
+export function handlePage(state: RestState, request: RestRequest): Reply | undefined {
+  const { pathname } = request.url;
+  const match = pathname.match(/^\/([^/]+)\/([^/]+)\/releases\/latest$/);
+  if (pathname !== "/" && match === null) return undefined;
+  if (request.method !== "GET" && request.method !== "HEAD") throw notFound();
+  if (match === null) {
+    return {
+      status: 200,
+      headers: { "content-type": "text/html; charset=utf-8" },
+      body: Buffer.from("<title>GitHub</title>"),
+    };
+  }
+  const repository = readable(
+    state,
+    request.actor,
+    decodeURIComponent(match[1] as string),
+    decodeURIComponent(match[2] as string),
+  );
+  const release = repository.releases.find(({ id }) => id === repository.latestReleaseId);
+  const releases = `${state.origins.web}/${repository.fullName}/releases`;
+  return {
+    status: 302,
+    headers: { location: release === undefined ? releases : `${releases}/tag/${release.tagName}` },
+  };
 }
 
 /** Answers `GET /{owner}/{repo}/releases/download/{tag}/{name}` on the web host: a redirect to the bytes. */

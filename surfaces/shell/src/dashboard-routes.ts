@@ -21,7 +21,7 @@
  * /settings/access/review   Permission review; /settings/access/review/<permission-id> one
  *                           permission waiting (design §3.14)
  * /settings/discover        Discover itself: finding and installing modules (ADR 0064)
- * /settings/discover/<view> Discover's other views: installed, updates
+ * /settings/discover/installed   the installed modules and their updates (ADR 0127)
  * /settings/<module-id>     a module's settings (and later its own deeper settings pages)
  * /account                  your account
  * /account/<section>        a personal settings page: appearance, access (Your access)
@@ -67,7 +67,6 @@ export const HOST_NAMESPACES = Object.freeze(["api", "assets", "display"] as con
  * so no module can take one, and `apps/api` tests hold the two lists together.
  */
 export const SETTINGS_SECTIONS = Object.freeze([
-  "general",
   "branding",
   "email",
   "accounts",
@@ -81,9 +80,10 @@ export const SETTINGS_SECTIONS = Object.freeze([
 export type SettingsSection = (typeof SETTINGS_SECTIONS)[number];
 
 /**
- * Every platform Settings section name, in navigation order (ADR 0061; ADR 0097 §1): the names Core
- * reserves (`RESERVED_SETTINGS_NAMES`), so no module can take one. Email follows Branding (ADR 0107
- * §1), and Accounts and Roles & Access follow Email.
+ * Every platform Settings section name, in navigation order (ADR 0061; ADR 0097 §1): with the earlier
+ * sections' names ({@link SETTINGS_SECTION_ALIASES}), the names Core reserves
+ * (`RESERVED_SETTINGS_NAMES`), so no module can take one. Branding comes first since General joined
+ * it (ADR 0129). Email follows Branding (ADR 0107 §1), and Accounts and Roles & Access follow Email.
  *
  * **Authorization is not availability** (ADR 0097 §9, §15): the Settings response may authorize a
  * section this build has no page for yet. The Dashboard shows only {@link SETTINGS_SECTIONS}, the
@@ -92,7 +92,6 @@ export type SettingsSection = (typeof SETTINGS_SECTIONS)[number];
  * has its page now.
  */
 export const SETTINGS_SECTION_NAMES = Object.freeze([
-  "general",
   "branding",
   "email",
   "accounts",
@@ -104,6 +103,17 @@ export const SETTINGS_SECTION_NAMES = Object.freeze([
 ] as const);
 
 export type SettingsSectionName = (typeof SETTINGS_SECTION_NAMES)[number];
+
+/**
+ * Earlier Settings sections, each with the section that now holds what it held. Still read, so a
+ * bookmark keeps working, and respelled in place to that section's address; never linked to, and
+ * never listed. Each stays a reserved name in Core (`RESERVED_SETTINGS_NAMES`), so no module can take
+ * an address people already have.
+ *
+ * - `general`: the church's name, on a page of its own until it joined Branding (ADR 0129).
+ */
+export const SETTINGS_SECTION_ALIASES: Readonly<Record<string, SettingsPageSection>> =
+  Object.freeze({ general: "branding" });
 
 /** The sections that are one page each. Discover is a group of views instead. */
 export type SettingsPageSection = Exclude<SettingsSection, "discover">;
@@ -120,16 +130,15 @@ export type AccountSection = (typeof ACCOUNT_SECTIONS)[number];
 /**
  * Discover's views (ADR 0064). `browse` — finding and installing modules — is Discover's own page,
  * at `/settings/discover` itself; it is never a child of Discover, so it is never listed beneath it.
- * Installed (see and manage installed modules) and Updates (module and platform updates) are
- * Discover's children, in navigation order, beneath `/settings/discover/`, so none can collide with
- * a module id.
+ * Installed (the installed modules and their updates, ADR 0127) is Discover's one child, beneath
+ * `/settings/discover/`, so it can't collide with a module id.
  */
-export const DISCOVER_VIEWS = Object.freeze(["browse", "installed", "updates"] as const);
+export const DISCOVER_VIEWS = Object.freeze(["browse", "installed"] as const);
 
 export type DiscoverView = (typeof DISCOVER_VIEWS)[number];
 
 /** Discover's children: the views shown beneath it in the navigation, in order. */
-export const DISCOVER_CHILD_VIEWS = Object.freeze(["installed", "updates"] as const);
+export const DISCOVER_CHILD_VIEWS = Object.freeze(["installed"] as const);
 
 export type DiscoverChildView = (typeof DISCOVER_CHILD_VIEWS)[number];
 
@@ -138,6 +147,9 @@ export type DiscoverChildView = (typeof DISCOVER_CHILD_VIEWS)[number];
  * and respelled in place to `/settings/discover`; never linked to.
  */
 export const DISCOVER_BROWSE_ALIAS = "browse";
+
+/** The earlier page of updates, which are on Installed now (ADR 0127). Read and respelled likewise. */
+export const DISCOVER_UPDATES_ALIAS = "updates";
 
 /** What a Dashboard path means. A path the shell does not understand is `not-found`, never a guess. */
 export type DashboardRoute =
@@ -293,10 +305,12 @@ export function parseDashboardPath(pathname: string): DashboardRoute {
 }
 
 /**
- * Reads what follows `/settings`. One more segment is a platform section or, failing that, a
+ * Reads what follows `/settings`. One more segment is a platform section, an earlier section's
+ * address (`SETTINGS_SECTION_ALIASES`, read as the section that took it over), or, failing those, a
  * module's settings. `/settings/discover` is Discover's own page, where modules are found and
  * installed (ADR 0064); `/settings/discover/browse`, its earlier spelling, reads as the same page and
- * the shell respells it in place, so there is one address for it rather than two. Anything deeper is
+ * the shell respells it in place, so there is one address for it rather than two, and
+ * `/settings/discover/updates` likewise as Installed (ADR 0127). Anything deeper is
  * reserved for later Settings pages and is `not-found` until they exist, rather than silently showing
  * their parent.
  */
@@ -325,6 +339,9 @@ function parseSettingsPath(rest: readonly string[]): DashboardRoute {
     if (view === DISCOVER_BROWSE_ALIAS) {
       return { kind: "discover", view: "browse" };
     }
+    if (view === DISCOVER_UPDATES_ALIAS) {
+      return { kind: "discover", view: "installed" };
+    }
     return isDiscoverChildView(view) ? { kind: "discover", view } : { kind: "not-found" };
   }
   if (rest.length !== 1) {
@@ -332,6 +349,12 @@ function parseSettingsPath(rest: readonly string[]): DashboardRoute {
   }
   if (isSettingsPageSection(name)) {
     return { kind: "settings-section", section: name };
+  }
+  const moved = Object.hasOwn(SETTINGS_SECTION_ALIASES, name)
+    ? SETTINGS_SECTION_ALIASES[name]
+    : undefined;
+  if (moved !== undefined) {
+    return { kind: "settings-section", section: moved };
   }
   // A platform name this build has no page for yet: never a module's settings (ADR 0097 §15).
   return settingsSectionNames.has(name)

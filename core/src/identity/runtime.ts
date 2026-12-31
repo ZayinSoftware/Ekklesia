@@ -24,8 +24,9 @@ import {
   passwordPolicyEmailAndPasswordOptions,
 } from "./password-enforcement.js";
 import { ekklesiaCoreSession, ekklesiaCoreUser, identityAdapterSchema } from "./schema.js";
-import { RESET_PASSWORD_TOKEN_TTL_SECONDS } from "./reset-token.js";
+import { identityVerificationOptions, RESET_PASSWORD_TOKEN_TTL_SECONDS } from "./reset-token.js";
 import { normalizeSignInEmail } from "./sign-in-email.js";
+import { identityTelemetryOptions } from "./telemetry.js";
 
 export type IdentityRuntimeErrorCode =
   | "AUTH_REQUEST_FAILED"
@@ -402,6 +403,10 @@ export function createIdentityRuntime(
       provider: "pg",
       schema: identityAdapterSchema,
     }),
+    // Better Auth reports nothing about the installation, as in every Core instance.
+    telemetry: identityTelemetryOptions(),
+    // A reset link is stored only as a hash (ADR 0121), as in every Core instance.
+    verification: identityVerificationOptions(),
     emailAndPassword: {
       autoSignIn: false,
       // Public registration is disabled unless explicitly enabled (`IdentityConfig.

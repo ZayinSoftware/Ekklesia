@@ -5,7 +5,7 @@ import { parse } from "yaml";
 import { repositoryRoot } from "./release-test-support.ts";
 
 /**
- * The installer suite (scripts/test-installer.sh) runs in CI as four parts at once, one
+ * The installer suite (scripts/test-installer.sh) runs in CI as six parts at once, one
  * `installer-part` job each: as one job it took 23 to 37 minutes and alone set how long CI took.
  * Branch protection still requires one check, `installer`, which passes only when every part has.
  * What must hold: every section of the suite runs in exactly one part, the parts the workflow runs
@@ -31,7 +31,9 @@ const workflow = async () =>
   (parse(await read(".github/workflows/ci.yml")) as { jobs: Record<string, Job> }).jobs;
 const script = () => read("scripts/test-installer.sh");
 
-const PARTS = ["lifecycle", "builder", "remote", "releases"];
+const PARTS = ["lifecycle", "builder", "tunnel", "managed", "remote", "releases"];
+/** The leg that runs scripts/test-upgrade-host.sh as root on its runner, not a part of the suite. */
+const UPGRADE = "upgrade";
 
 /** Each `step` title of the script, with the part whose block it is in (undefined: in none). */
 function stepsByPart(text: string): { title: string; part: string | undefined }[] {
@@ -58,7 +60,7 @@ describe("the installer suite's parts", () => {
   it("are the parts the script accepts, and it runs every part without one named", async () => {
     const text = await script();
     expect(text).toContain('part="${EKKLESIA_INSTALLER_PART:-all}"');
-    expect(text).toContain("all | lifecycle | builder | remote | releases) ;;");
+    expect(text).toContain("all | lifecycle | builder | tunnel | managed | remote | releases) ;;");
     expect(text).toContain('runs_part() { [[ "$part" == all || "$part" == "$1" ]]; }');
   });
 
@@ -94,22 +96,85 @@ describe("the installer suite's parts", () => {
     expect(partOf("A proxy on this host (PROXY=other)")).toBe("builder");
     // Its own part, since the builder part's sections leave no time for it; it makes H again there.
     expect(partOf("A proxy on another machine")).toBe("remote");
+    // Its own part too: with it, the builder part took about 26 minutes and alone set how long CI
+    // took. It makes H again there, as the remote part does.
+    expect(partOf("An existing Cloudflare Tunnel")).toBe("tunnel");
+    // Its own part: it builds its own instance's image, and talks to its own fake of Cloudflare's API.
+    expect(partOf("A tunnel the installer makes")).toBe("managed");
+    // Its own instance, P, in the remote part, which had minutes to spare (ADR 0112, S3b-2).
+    expect(partOf("The managed proxy (ADR 0112)")).toBe("remote");
+  });
+
+  it("make H in the tunnel and remote parts when the builder part, which makes it, has not run", async () => {
+    const text = await script();
+    const blockOf = (part: string) => {
+      const start = text.indexOf(`\nif runs_part ${part}; then\n`);
+      expect(start, part).toBeGreaterThan(-1);
+      return text.slice(start, text.indexOf(`\nfi # ${part}\n`, start));
+    };
+    // Outside every part's block, so a part run alone has it: the last block line before it closes one.
+    const outsideEveryBlock = (at: number) =>
+      text.lastIndexOf("\nfi # ", at) > text.lastIndexOf("\nif runs_part ", at);
+    const helper = text.indexOf("\nmake_h_alone() {\n");
+    expect(helper).toBeGreaterThan(-1);
+    expect(outsideEveryBlock(helper)).toBe(true);
+    for (const part of ["tunnel", "remote"]) {
+      const block = blockOf(part);
+      expect(block, part).toContain("if ! runs_part builder; then\n  make_h_alone\nfi\n");
+      // Before the part's first use of H.
+      expect(block.indexOf("make_h_alone"), part).toBeLessThan(block.indexOf('"$h"'));
+    }
+    // What the tunnel part takes from the builder part's PROXY=other section is outside every block.
+    for (const shared of ['\nnginx_image="nginx:', "\nsocket_get() {\n"]) {
+      const at = text.indexOf(shared);
+      expect(at, shared).toBeGreaterThan(-1);
+      expect(outsideEveryBlock(at), shared).toBe(true);
+    }
   });
 
   it("are the parts the workflow runs, one leg each, every leg to completion", async () => {
     const job = (await workflow())["installer-part"] as Job;
     const legs = job.strategy?.matrix?.include ?? [];
-    expect(legs.map((leg) => leg.part).sort()).toEqual([...PARTS].sort());
+    expect(legs.map((leg) => leg.part).sort()).toEqual([...PARTS, UPGRADE].sort());
     expect(job.strategy?.["fail-fast"]).toBe(false);
     expect(job.name).toBe("installer-part (${{ matrix.part }})");
     expect(job.env?.EKKLESIA_INSTALLER_PART).toBe("${{ matrix.part }}");
     expect(job.steps.some((step) => step.run === "bash scripts/test-installer.sh")).toBe(true);
   });
 
+  it("run the suite on every leg but the upgrade's, and the upgrade's host proof on that leg alone", async () => {
+    const job = (await workflow())["installer-part"] as Job;
+    const running = (script: string) => job.steps.filter((step) => step.run?.includes(script));
+    const [suite] = running("scripts/test-installer.sh");
+    expect(running("scripts/test-installer.sh")).toHaveLength(1);
+    expect(suite?.if).toBe(
+      `matrix.part != '${UPGRADE}' && needs.queue-reuse.outputs.reuse != 'true'`,
+    );
+    const [host] = running("scripts/test-upgrade-host.sh");
+    expect(running("scripts/test-upgrade-host.sh")).toHaveLength(1);
+    expect(host?.if).toBe(
+      `matrix.part == '${UPGRADE}' && needs.queue-reuse.outputs.reuse != 'true'`,
+    );
+    // As root, with what names its stacks as this job's, so the job's own sweep finds them.
+    expect(host?.run).toBe(
+      "sudo --preserve-env=GITHUB_RUN_ID,GITHUB_RUN_ATTEMPT,EKKLESIA_CI_JOB_KEY,EKKLESIA_TEST_REGISTRY_MIRROR bash scripts/test-upgrade-host.sh",
+    );
+    // The share's client, before it.
+    const client = job.steps.findIndex((step) => step.run?.includes("cifs-utils"));
+    expect(client).toBeGreaterThan(-1);
+    expect(job.steps[client]?.if).toBe(host?.if);
+    expect(client).toBeLessThan(job.steps.indexOf(host as Step));
+    // Every leg still ends with the sweep of its own stacks.
+    expect(job.steps.at(-1)?.run).toBe("bash scripts/ci-sweep.sh --job");
+    const hostScript = await read("scripts/test-upgrade-host.sh");
+    expect(hostScript).toContain('project="$(ci_project_name up)"');
+    expect(hostScript).toContain('instance="$(ci_job_prefix)"');
+  });
+
   it("give each leg its own short stack name, so its builder names stay within 63 characters", async () => {
     const job = (await workflow())["installer-part"] as Job;
     const keys = (job.strategy?.matrix?.include ?? []).map((leg) => leg.key as string);
-    expect(new Set(keys).size).toBe(PARTS.length);
+    expect(new Set(keys).size).toBe(PARTS.length + 1);
     // No longer than `installer`, the key the single job used.
     for (const key of keys) expect(key.length, key).toBeLessThanOrEqual("installer".length);
     expect(job.env?.EKKLESIA_CI_JOB_KEY).toBe("${{ matrix.key }}");

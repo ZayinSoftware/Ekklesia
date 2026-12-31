@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -27,6 +27,7 @@ import {
   dropRestrictedDatabase,
   ownerUrlFor,
   privilegesFor,
+  restrictedDatabaseFor,
 } from "./support/restricted-database.js";
 
 /**
@@ -261,6 +262,7 @@ describe.sequential("the church's name and branding over HTTP, without a restart
       createApiRuntimeConfig(
         {
           databaseUrl: url,
+          moduleDatabaseSecret: restrictedDatabaseFor(url).moduleDatabaseSecret,
           host: "127.0.0.1",
           identity: {
             baseUrl: origin,
@@ -515,5 +517,63 @@ describe.sequential("the church's name and branding over HTTP, without a restart
     const refused = await send("GET", `/api/v1/installation/logo/${digest}`);
     expect(refused.status).toBe(404);
     expect(refused.bytes.toString("utf8")).not.toContain("onload");
+  });
+
+  it("keeps the church's time zone: only the owner sets it, anyone can read it (ADR 0142)", async () => {
+    const publicZone = async () =>
+      (await send("GET", "/api/v1/installation/time-zone")).body as unknown;
+    expect(await publicZone()).toEqual({ timeZone: null });
+    const settingsPath = "/api/v1/installation/settings/time-zone";
+    const before = (await records()).length;
+    for (const cookie of [memberCookie, undefined]) {
+      const refused = await send("PUT", settingsPath, {
+        ...(cookie === undefined ? {} : { cookie }),
+        json: { revision: 0, timeZone: "America/Denver" },
+      });
+      expect(refused.status).toBe(403);
+    }
+    expect(await publicZone()).toEqual({ timeZone: null });
+
+    const saved = await send("PUT", settingsPath, {
+      cookie: ownerCookie,
+      json: { revision: 0, timeZone: "America/Denver" },
+    });
+    expect(saved.status).toBe(200);
+    expect(saved.body).toEqual({ revision: 1, timeZone: "America/Denver" });
+    expect((await send("GET", settingsPath, { cookie: ownerCookie })).body).toEqual(saved.body);
+    expect(await publicZone()).toEqual({ timeZone: "America/Denver" });
+
+    const written = (await records()).slice(before);
+    expect(written.map((record) => record.metadata)).toEqual([
+      { change: "set", field: "time-zone" },
+    ]);
+    expect(written[0]?.actor_id).toBe(ownerId);
+    expect(written[0]?.row).not.toContain("Denver");
+  });
+
+  it("shows the owner Settings → System from the real composition, and nobody else (ADR 0130)", async () => {
+    const shown = await send("GET", "/api/v1/installation/system", { cookie: ownerCookie });
+    expect(shown.status).toBe(200);
+    expect(shown.headers.get("cache-control")).toBe("no-store");
+    const { version } = JSON.parse(
+      await readFile(path.join(repositoryRoot, "package.json"), "utf8"),
+    ) as { version: string };
+    // This process was given no installer's report, as in a manual deployment.
+    expect(shown.body).toMatchObject({
+      backups: { state: "not-reported" },
+      certificates: { state: "not-reported" },
+      channel: version.includes("-development") ? "development" : "release",
+      setup: false,
+    });
+    expect(String((shown.body as { version: unknown }).version).startsWith(version)).toBe(true);
+    expect(Array.isArray((shown.body as { modules: unknown }).modules)).toBe(true);
+    for (const cookie of [memberCookie, undefined]) {
+      const refused = await send(
+        "GET",
+        "/api/v1/installation/system",
+        cookie === undefined ? {} : { cookie },
+      );
+      expect(refused.status).toBe(403);
+    }
   });
 });

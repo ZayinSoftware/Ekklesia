@@ -136,7 +136,7 @@ const reviewer = (reviews: WireReviewItem[] | "fails", more = {}) =>
     access: REVIEWER,
     catalog: CATALOG,
     reviews,
-    sections: ["general", "system"],
+    sections: ["branding", "system"],
     ...more,
   });
 
@@ -723,8 +723,8 @@ describe("the counts", () => {
     await settle();
     expect(dom.required("system-review-count").textContent).toBe("2 permissions wait for review");
     expect(dom.required("system-open-review").getAttribute("href")).toBe("/settings/access/review");
-    // System is otherwise still its placeholder.
-    expect(dom.text()).toContain("Not available yet");
+    // The card sits on System's own page (ADR 0130).
+    expect(dom.query("settings-section-system")).not.toBeNull();
     // One read per card, never polled.
     await settle(30);
     expect(reviewCalls(server)).toHaveLength(3);
@@ -1044,9 +1044,7 @@ describe("the review's corrections (review of #293)", () => {
       expect(plain(card.textContent)).not.toMatch(/declared|kept|host operator/u);
     }
     // The page's introduction says what waits, without claiming what holds.
-    expect(dom.text()).toContain(
-      "Permissions that changed with the installed software, and wait for a decision.",
-    );
+    expect(dom.text()).toContain("Changes that wait for a decision.");
     expect(dom.text()).not.toContain("Nothing waiting here gives anyone access");
     history.push("/settings/access/review/example.boards.archive");
     await settle();

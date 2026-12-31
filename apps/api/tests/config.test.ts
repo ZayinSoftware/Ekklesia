@@ -37,11 +37,32 @@ describe("API runtime configuration", () => {
         secret: validSecret,
         trustedOrigins: ["https://identity.example.test"],
       },
+      // ADR 0153 §7: one role does everything here, so modules share it.
+      moduleDatabase: { kind: "shared" },
       // ADR 0101 §6, decision D: off unless the operator chose it.
       passwordBreachCheck: { mode: "off" },
       port: 3000,
     });
     expect(Object.isFrozen(config)).toBe(true);
+  });
+
+  it("signs modules in as themselves once Core runs as the runtime role, and refuses to start without the secret (ADR 0153 §7)", () => {
+    const input = {
+      ...validInput(),
+      databaseUrl: "postgresql://ekklesia_runtime:ekklesia@127.0.0.1:5432/ekklesia",
+    };
+    const secret = "0123456789abcdef".repeat(4);
+    expect(createApiRuntimeConfig({ ...input, moduleDatabaseSecret: secret })).toMatchObject({
+      moduleDatabase: { kind: "logins" },
+    });
+    for (const [moduleDatabaseSecret, code] of [
+      [undefined, "DATABASE_ROLE_SECRET_MISSING"],
+      ["not-the-secret", "DATABASE_ROLE_SECRET_INVALID"],
+    ] as const) {
+      expect(() => createApiRuntimeConfig({ ...input, moduleDatabaseSecret })).toThrow(
+        expect.objectContaining({ code }),
+      );
+    }
   });
 
   it.each([

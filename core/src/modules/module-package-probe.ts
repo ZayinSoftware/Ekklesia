@@ -10,14 +10,12 @@
 // It carries fixed role and reason names only: never an error message, a path, or module output.
 //
 // Written as erasable TypeScript, so Node can run the source file directly in tests as well as the
-// compiled file in the image. Its one relative import names the source file's own extension, which
-// the build rewrites to `.js` (`rewriteRelativeImportExtensions`); that file follows the same rules.
+// compiled file in the image, and without a relative import.
 import { pathToFileURL } from "node:url";
 import {
   parseModuleRuntimeDefinition,
   parseModuleSchemaMetadataDefinition,
 } from "@ekklesia/contracts";
-import { parseModuleSchemaDefinition } from "./legacy-schema-definition.ts";
 
 interface ProbeRequest {
   readonly databaseAbi?: 1;
@@ -61,10 +59,7 @@ async function probe(request: ProbeRequest): Promise<readonly ProbeFailure[]> {
           failures.push({ reason: "contract", role });
         }
       } else if (role === "schema") {
-        const definition =
-          request.databaseAbi === 1
-            ? parseModuleSchemaMetadataDefinition(defaultExport(namespace))
-            : parseModuleSchemaDefinition(defaultExport(namespace));
+        const definition = parseModuleSchemaMetadataDefinition(defaultExport(namespace));
         if (definition.moduleId !== request.moduleId) {
           failures.push({ reason: "identity", role });
         }

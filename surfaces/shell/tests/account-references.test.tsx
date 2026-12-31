@@ -50,7 +50,7 @@ const OWNER_ACCESS = {
   review: true,
   roles: true,
 } as const;
-const OWNER_SECTIONS = ["general", "branding", "accounts", "access", "displays", "navigation"];
+const OWNER_SECTIONS = ["branding", "accounts", "access", "displays", "navigation"];
 
 const NBSP_A = " a";
 const BOM_A = "﻿a";
@@ -350,7 +350,7 @@ describe("an older link opens no Account (ADR 0100 §8)", () => {
   });
 
   it("shows an older link only to someone who could open the page it names", async () => {
-    const server = createAccessServer({ directory: MIXED, sections: ["general"] });
+    const server = createAccessServer({ directory: MIXED, sections: ["branding"] });
     await dom.render("/settings/accounts/%C2%A0a", server);
     expect(dom.query("account-link-older")).toBeNull();
     expect(dom.query("account-link-id")).toBeNull();

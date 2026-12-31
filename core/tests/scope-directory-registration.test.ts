@@ -35,13 +35,12 @@ function recorder(): { values: string[]; expression: string } {
   return { values, expression: `globalThis[Symbol.for(${JSON.stringify(key)})]` };
 }
 
-const compatibility = { moduleSdk: ">=0.2.0 <0.3.0", platform: ">=0.2.10 <0.3.0" };
-
 async function moduleWith(
   id: string,
   scopeTypes: readonly string[],
   register: string,
   start = "",
+  manifestVersion: 10 | 11 = 10,
 ): Promise<string> {
   const directory = await mkdtemp(path.join(tmpdir(), "ekklesia-scope-directories-"));
   directories.push(directory);
@@ -59,11 +58,15 @@ async function moduleWith(
   await writeFile(
     path.join(moduleDirectory, "ekklesia.module.json"),
     JSON.stringify({
-      manifestVersion: 10,
+      ...(manifestVersion === 11 ? { dataReadableBy: [], externalConnections: [] } : {}),
+      manifestVersion,
       id,
       name: id,
       version: "0.1.0",
-      compatibility,
+      compatibility: {
+        moduleSdk: ">=0.2.0 <0.3.0",
+        platform: `>=${manifestVersion === 11 ? "0.2.15" : "0.2.10"} <0.3.0`,
+      },
       database: { abi: 1 },
       capabilities: [],
       permissions: [],
@@ -90,9 +93,9 @@ function services(id: string): ModuleRuntimeServicesLookup {
 
 async function start(directory: string, id: string) {
   return startModuleRuntime({
-    moduleSdkVersion: "0.2.10",
+    moduleSdkVersion: "0.2.15",
     modulesDirectory: directory,
-    platformVersion: "0.2.10",
+    platformVersion: "0.2.15",
     services: services(id),
   });
 }
@@ -111,7 +114,9 @@ async function issuesOf(directory: string, id: string): Promise<string[]> {
 }
 
 describe("scope directory registration (ADR 0095 §1)", () => {
-  it("gives a declaring module the registrar during register only, and publishes its directories", async () => {
+  it.each([
+    10, 11,
+  ] as const)("gives a declaring module (manifest version %i) the registrar during register only, and publishes its directories", async (manifestVersion) => {
     const seen = recorder();
     const directory = await moduleWith(
       "people",
@@ -123,12 +128,13 @@ describe("scope directory registration (ADR 0095 §1)", () => {
        });
        context.scopes.directory("people.site", { labels: () => [] });`,
       `${seen.expression}.push("start:" + Object.keys(context).sort().join(","));`,
+      manifestVersion,
     );
     const runtime = await start(directory, "people");
     try {
       expect(seen.values).toEqual([
         "register:capabilities,config,http,moduleId,realtime,scopes:directory",
-        "start:capabilities,config,moduleId,realtime,services,storage",
+        "start:capabilities,config,moduleId,realtime,services,storage,whenOpen",
       ]);
       expect([...runtime.scopeDirectories.keys()].sort()).toEqual(["people.site", "people.team"]);
       const team = runtime.scopeDirectories.get("people.team");

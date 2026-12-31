@@ -6,13 +6,13 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BrandingSettingsPage } from "../src/browser/BrandingSettingsPage.js";
 import { ForgotPasswordForm } from "../src/browser/ForgotPasswordForm.js";
-import { GeneralSettingsPage } from "../src/browser/GeneralSettingsPage.js";
 import { HostApp } from "../src/browser/HostApp.js";
 import { createMemoryHostHistory } from "../src/browser/host-history.js";
 import type { SharedIdentity } from "../src/browser/identity-settings.js";
 import { LoginForm } from "../src/browser/LoginForm.js";
 import { ResetPasswordForm } from "../src/browser/ResetPasswordForm.js";
 import { ShellBrand } from "../src/browser/ShellNavigation.js";
+import { SidebarChoiceSection } from "../src/browser/SidebarChoiceSection.js";
 import {
   ResetLinkInvalid,
   VerificationNotice,
@@ -239,6 +239,7 @@ describe("every screen before sign-in, and the identity's own Settings, with no 
   /** A page shown on its own: no shell around it, and so no change whose outcome is unknown. */
   const standalone: SharedIdentity = {
     check: { id: 0, state: undefined },
+    latest: undefined,
     reconcile: nothing,
     seen: nothing,
   };
@@ -319,7 +320,7 @@ describe("every screen before sign-in, and the identity's own Settings, with no 
     expect(titles.filter((title) => NAME_AS_A_WORD.test(title))).toEqual([]);
   });
 
-  it("Settings → General and Branding, before a name or a logo is set", async () => {
+  it("Settings → Branding, before a name or a logo is set", async () => {
     const config = {
       apiBaseUrl,
       fetch: (async () =>
@@ -333,22 +334,40 @@ describe("every screen before sign-in, and the identity's own Settings, with no 
         })) as unknown as typeof fetch,
     };
     const back = { href: "/settings", label: "Back to Settings", onBack: nothing };
-    const history = createMemoryHostHistory("/settings/branding");
 
-    await show(<GeneralSettingsPage back={back} config={config} identity={standalone} />);
+    await show(<BrandingSettingsPage back={back} config={config} identity={standalone} />);
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
-    expect(container.querySelector('[data-testid="general-name"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="branding-name"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="branding-logo-choose"]')).not.toBeNull();
     expectNeutral(container.textContent ?? "");
+  });
 
-    await show(
-      <BrandingSettingsPage back={back} config={config} history={history} identity={standalone} />,
-    );
+  it("Settings → Navigation's sidebar choice, before a name or a logo is set", async () => {
+    const config = {
+      apiBaseUrl,
+      fetch: (async () =>
+        Response.json({
+          logo: null,
+          logoRevision: 0,
+          name: null,
+          nameRevision: 0,
+          sidebar: "both",
+          sidebarRevision: 0,
+        })) as unknown as typeof fetch,
+    };
+
+    await show(<SidebarChoiceSection config={config} identity={standalone} modules={[]} />);
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
-    expect(container.querySelector('[data-testid="branding-sidebar"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="sidebar-choice"]')).not.toBeNull();
+    // No card, no stand-in: the picture shows only the navigation, and the words say what's missing.
+    expect(container.querySelector(".ek-shell-sidebar-preview .ek-shell-brand")).toBeNull();
+    expect(container.querySelector('[data-testid="sidebar-choice-note"]')?.textContent).toBe(
+      "No name or logo yet",
+    );
     expectNeutral(container.textContent ?? "");
   });
 

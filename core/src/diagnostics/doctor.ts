@@ -1,6 +1,7 @@
 import {
   capabilityIdSchema,
   EMPTY_MODULE_SECRET_SOURCE,
+  isClassifiedManifest,
   isVersionCompatible,
   logicalBucketIdSchema,
   type ModuleSecretSource,
@@ -29,11 +30,14 @@ import {
   PROTECTED_LEVEL_REFUSAL_MESSAGES,
   protectedLevelRefusal,
 } from "../authorization/index.js";
+import { type ModuleDatabaseAccess, moduleDatabaseAccess } from "../database/module-roles.js";
+import { checkModuleSignIns } from "../database/module-sign-in.js";
 import { createValidatedPostgresPool, type PostgresPoolOptions } from "../database/pool.js";
 import {
   type DatabaseRoleDiagnosis,
   readDatabaseRoleDiagnosis,
 } from "../database/role-diagnosis.js";
+import { DatabaseRoleError } from "../database/roles.js";
 import {
   assertProductionDatabaseTransport,
   createDatabaseTransportPolicy,
@@ -42,7 +46,8 @@ import {
   type DatabaseTransportPolicyInput,
   describeDatabaseTransport,
 } from "../database/transport.js";
-import { encryptionActivation } from "../encryption/index.js";
+import { diagnoseEncryption, type EncryptionDiagnosis } from "../encryption/diagnosis.js";
+import { localKeyProviderFor } from "../encryption/local-provider.js";
 import { type EventLogDiagnosis, readEventLogDiagnosis } from "../events/log.js";
 import type { HostAuditEvidenceInput } from "../host/index.js";
 import {
@@ -159,9 +164,16 @@ import {
 import {
   type DatabaseRoleCheckId,
   databaseRoleChecks,
+  type ModuleSignIns,
   skippedDatabaseRoleChecks,
   unavailableDatabaseRoleChecks,
 } from "./database-role-checks.js";
+import {
+  type EncryptionCheck,
+  type EncryptionCheckId,
+  type EncryptionReading,
+  encryptionChecks,
+} from "./encryption-checks.js";
 import {
   type EventLogCheckId,
   eventLogChecks,
@@ -173,6 +185,12 @@ import {
   readInstallationReportFile,
 } from "./installation-report.js";
 import { dashboardMailStateCheck, mailRefusalWords } from "./mail-checks.js";
+import {
+  type ManagedProxyCheckId,
+  managedProxyCheck,
+  publicCertificatesCheck,
+  unreadableManagedProxyChecks,
+} from "./managed-proxy-check.js";
 import {
   type PermissionReviewCheckId,
   permissionReviewCheck,
@@ -186,6 +204,7 @@ import {
   moduleInventoryCheck,
   type SecurityAuditCheckId,
   securityAuditChecks,
+  securityAuditOffHostAnchors,
   skippedSecurityAuditChecks,
   unavailableSecurityAuditChecks,
 } from "./security-audit-checks.js";
@@ -217,11 +236,12 @@ export type DoctorCheckId =
   | "object-storage.integration"
   | "object-storage.bindings"
   | "outbound-email.configuration"
-  | "security.encryption"
+  | EncryptionCheckId
   | StorageEncryptionCheckId
   | BackupStorageCheckId
   | BackupRecentCheckId
   | RemoteProxyCheckId
+  | ManagedProxyCheckId
   | CertificatesCheckId
   | SecurityAuditCheckId
   | EventLogCheckId
@@ -306,10 +326,16 @@ export interface DoctorOptions {
   /** Whether `EKKLESIA_BACKUP_DATABASE_URL`, the backup role's credential, is in this process's
    * environment. Doctor loads module code, so it must not hold it either (ADR 0102 §6). */
   readonly backupCredentialInEnvironment?: boolean | undefined;
+  /** `EKKLESIA_MODULE_DATABASE_SECRET`, raw (ADR 0153 §2): Doctor signs in as each module with it,
+   * exactly as the API does before it starts them. */
+  readonly moduleDatabaseSecret?: string | undefined;
   /** Where the security audit's public evidence lies on this host (`loadHostConfiguration`'s
    * `audit`): the checkpoint file's directory and the signing key's public key file. Never the
    * private key, which only the audit worker reads (ADR 0084 §6, #197). */
   readonly auditEvidence?: HostAuditEvidenceInput | undefined;
+  /** `EKKLESIA_ENCRYPTION_KEY_DIR`, raw (ADR 0081 §4): the directory that holds the root key file.
+   * Unset on an installation that has no root key. The file is read only when a key is recorded. */
+  readonly encryptionKeyDirectory?: string | undefined;
   /** `EKKLESIA_INSTALLATION_REPORT_FILE`, raw: the installer's report on this host (ADR 0102 §3),
    * which `storage.encryption` reads. Unset or blank in a manual deployment, which skips the check. */
   readonly installationReportFile?: string | undefined;
@@ -375,6 +401,14 @@ export interface DoctorDependencies {
     connectionString: string,
     options: PostgresPoolOptions,
   ) => Promise<AccountIdentifierDiagnosis>;
+  /** Reads platform encryption's state read-only, and checks each stored key against the root key in
+   * `keyDirectory` (ADR 0081 §3 and §4), or `undefined` before migration 0028. Decrypts nobody's
+   * data. Behind the same dependency boundary as every other I/O Doctor performs. */
+  readonly readEncryption: (
+    connectionString: string,
+    options: PostgresPoolOptions,
+    keyDirectory: string | undefined,
+  ) => Promise<EncryptionDiagnosis | undefined>;
   /**
    * What waits for an administrator's review, read-only (ADR 0093, ADR 0097 §11; task 19d): the
    * review's own items (`createPermissionReview`), from the permission records, read as the runtime
@@ -392,6 +426,8 @@ export interface DoctorDependencies {
     connectionString: string,
     options: PostgresPoolOptions,
   ) => Promise<DatabaseRoleDiagnosis>;
+  /** Signs in once as each module, and says which were refused (ADR 0153 §7). */
+  readonly checkModuleSignIns: typeof checkModuleSignIns;
   readonly planMigrations: (options: {
     readonly aggregate: ModuleMigrationAggregate;
     readonly database: MigrationDatabase;
@@ -528,6 +564,8 @@ async function readEventLogForRuntime(
 export interface PermissionReviewInput {
   /** The installed software's declarations: Core's and every discovered module's. */
   readonly observed: readonly ObservedPermission[];
+  /** Every installed module, enabled or not. */
+  readonly installedModules: ReadonlySet<string>;
   /** Scope types every installed module declares, enabled or not. */
   readonly scopeTypeOwners: ReadonlySet<string>;
   /** Scope types the running (eligible) modules declare. */
@@ -549,12 +587,12 @@ async function readPermissionReviewForRuntime(
   }
 }
 
-/** The scope types a set of modules declares (manifest version 10), as `apps/api`'s
+/** The scope types a set of modules declares (manifest version 10 and later), as `apps/api`'s
  * `declaredScopeTypesOf(scopeDirectoryModules(...))` reads them. */
 function scopeTypesDeclaredBy(modules: readonly DiscoveredModule[]): ReadonlySet<string> {
   return new Set(
     modules.flatMap((module) =>
-      module.manifest.manifestVersion === 10
+      isClassifiedManifest(module.manifest)
         ? (module.manifest.scopeTypes as readonly { readonly id: string }[]).map((type) => type.id)
         : [],
     ),
@@ -569,6 +607,24 @@ async function readAccountIdentifiersForRuntime(
   const { close, pool } = createValidatedPostgresPool(connectionString, options);
   try {
     return await readAccountIdentifierDiagnosis(pool);
+  } finally {
+    await close().catch(() => undefined);
+  }
+}
+
+/** Opens its own short-lived pool, reads, and always closes it, like the readers above. */
+async function readEncryptionForRuntime(
+  connectionString: string,
+  options: PostgresPoolOptions,
+  keyDirectory: string | undefined,
+): Promise<EncryptionDiagnosis | undefined> {
+  const { close, pool } = createValidatedPostgresPool(connectionString, options);
+  try {
+    const { rows } = await pool.query(
+      "SELECT to_regclass('public.ekklesia_core_key') IS NOT NULL AS installed",
+    );
+    if (rows[0]?.installed !== true) return undefined;
+    return await diagnoseEncryption(pool, localKeyProviderFor(keyDirectory));
   } finally {
     await close().catch(() => undefined);
   }
@@ -657,11 +713,13 @@ const productionDependencies: DoctorDependencies = Object.freeze({
   probeStorage: probeStorageForRuntime,
   readModuleConfiguration: readModuleConfigurationForRuntime,
   readDatabaseRoles: readDatabaseRoleDiagnosis,
+  checkModuleSignIns,
   readModuleLifecycle: readModuleLifecycleForRuntime,
   readModuleInventory: readModuleInventoryForRuntime,
   readSecurityAudit: readSecurityAuditForRuntime,
   readEventLog: readEventLogForRuntime,
   readAccountIdentifiers: readAccountIdentifiersForRuntime,
+  readEncryption: readEncryptionForRuntime,
   readPermissionReview: readPermissionReviewForRuntime,
   runtimeSatisfies: isVersionCompatible,
 });
@@ -1116,23 +1174,15 @@ function permissionClassificationDetails(
   return lines;
 }
 
-/**
- * Whether encryption is activated (Stage 2 plan decision D5). Inactive is this release's expected
- * state, not a fault an operator can fix, so it passes: the details say what it means.
- */
-function encryptionActivationCheck(): DoctorCheck {
-  const activation = encryptionActivation();
-  const refusal = protectedLevelRefusal();
-  const protectedLevels =
-    refusal === undefined
-      ? "Protected levels (sensitive, safeguarding) may be used."
-      : `${PROTECTED_LEVEL_REFUSAL_MESSAGES[refusal]} Modules that declare one are refused.`;
-  return activation.active
-    ? freezeCheck("security.encryption", "pass", "Encryption activated", [protectedLevels])
-    : freezeCheck("security.encryption", "pass", "Encryption not activated", [
-        "Encryption is activated in a later release. Until then this installation stores no encrypted data, and workflows that need it are unavailable.",
-        protectedLevels,
-      ]);
+/** Whether modules may declare protected permissions, for `security.encryption`. */
+function protectedLevelsLine(
+  environment: DatabaseTransportEnvironment,
+  encryptionActive: boolean,
+): string {
+  const refusal = protectedLevelRefusal(environment, encryptionActive);
+  return refusal === undefined
+    ? "Protected levels (sensitive, safeguarding) may be used."
+    : `${PROTECTED_LEVEL_REFUSAL_MESSAGES[refusal]} Modules that declare one are refused.`;
 }
 
 /**
@@ -1214,6 +1264,28 @@ function migrationDiscoveryFailure(): DoctorCheck {
   ]);
 }
 
+/** Whether each installed module can sign in as itself. `undefined` where one database role does
+ * everything, so modules have no login. */
+async function moduleSignIns(
+  check: DoctorDependencies["checkModuleSignIns"],
+  databaseUrl: string,
+  secret: string | undefined,
+  moduleIds: readonly string[],
+  connection: PostgresPoolOptions,
+): Promise<ModuleSignIns | undefined> {
+  let access: ModuleDatabaseAccess;
+  try {
+    access = moduleDatabaseAccess(databaseUrl, secret);
+  } catch (error) {
+    return error instanceof DatabaseRoleError && error.code === "DATABASE_ROLE_SECRET_MISSING"
+      ? { kind: "secret-missing" }
+      : { kind: "secret-invalid" };
+  }
+  return access.kind === "shared"
+    ? undefined
+    : { kind: "tried", refused: await check(access, moduleIds, connection) };
+}
+
 function configuredDatabaseFailure(error: unknown): readonly [DoctorCheck, DoctorCheck] {
   if (error instanceof MigrationRunnerError) {
     if (error.code === "MIGRATION_CONNECTION_FAILED") {
@@ -1264,6 +1336,8 @@ function migrationPlanFailureDetail(code: MigrationRunnerError["code"]): string 
       return "Applied migration history is invalid.";
     case "MIGRATION_HISTORY_READ_FAILED":
       return "Applied migration history could not be read safely.";
+    case "MIGRATION_MODULE_IDS_OVERLAP":
+      return "Two modules have names from which their tables' names could not be told apart. Take one of them out of module storage.";
     case "MIGRATION_UNKNOWN_APPLIED":
       return "Applied migration history contains an unknown identity.";
     case "MIGRATION_CLEANUP_FAILED":
@@ -1865,13 +1939,21 @@ export async function diagnoseEkklesia(
       const rolesTransport = createDatabaseTransportPolicy(options.databaseTransport, {
         environment: options.databaseEnvironment ?? "production",
       });
+      const rolesConnection = {
+        connectionTimeoutMs: doctorPostgresTimeoutMs,
+        operationTimeoutMs: doctorPostgresTimeoutMs,
+        transport: rolesTransport,
+      };
       databaseRoleCheckResults = databaseRoleChecks(
-        await dependencies.readDatabaseRoles(databaseUrl as string, {
-          connectionTimeoutMs: doctorPostgresTimeoutMs,
-          operationTimeoutMs: doctorPostgresTimeoutMs,
-          transport: rolesTransport,
-        }),
+        await dependencies.readDatabaseRoles(databaseUrl as string, rolesConnection),
         {
+          moduleSignIns: await moduleSignIns(
+            dependencies.checkModuleSignIns,
+            databaseUrl as string,
+            options.moduleDatabaseSecret,
+            discoveredModules.map((module) => module.manifest.id),
+            rolesConnection,
+          ),
           migrationCredentialInEnvironment: options.migrationCredentialInEnvironment === true,
           sealerCredentialInEnvironment: options.sealerCredentialInEnvironment === true,
           backupCredentialInEnvironment: options.backupCredentialInEnvironment === true,
@@ -1881,6 +1963,18 @@ export async function diagnoseEkklesia(
     } catch {
       databaseRoleCheckResults = unavailableDatabaseRoleChecks();
     }
+  }
+
+  // The installer's report (ADR 0102 §11, §14, §16; ADR 0103 §3), read once for every check that
+  // uses it: the audit's off-host anchors below, and the host's storage, backups, certificates and
+  // remote-proxy listener further on.
+  let installationReport: InstallationReportReading | undefined;
+  try {
+    installationReport = await (dependencies.readInstallationReport ?? readInstallationReportFile)(
+      options.installationReportFile,
+    );
+  } catch {
+    installationReport = undefined;
   }
 
   // The security audit (ADR 0080 slice 1), only once PostgreSQL answered: its own read-only pool,
@@ -1904,6 +1998,7 @@ export async function diagnoseEkklesia(
           options.auditEvidence,
         ),
         releaseMigrations,
+        securityAuditOffHostAnchors(installationReport),
       );
     } catch {
       auditChecks = unavailableSecurityAuditChecks();
@@ -2033,6 +2128,7 @@ export async function diagnoseEkklesia(
           declaredScopeTypes: scopeTypesDeclaredBy(
             modules.filter((module) => eligible.has(module.manifest.id)),
           ),
+          installedModules: new Set(modules.map((module) => module.manifest.id)),
           observed: composeObservedPermissions(modules),
           scopeTypeOwners: scopeTypesDeclaredBy(modules),
         },
@@ -2044,6 +2140,35 @@ export async function diagnoseEkklesia(
       permissionReview = unreadablePermissionReviewCheck();
     }
   }
+
+  // Platform encryption (ADR 0081; plan task 50), only once PostgreSQL answered. Read-only.
+  let encryption: EncryptionReading = { kind: "not-read" };
+  if (databaseConfigured && postgresConnectionCheck.status === "pass") {
+    try {
+      const diagnosis = await dependencies.readEncryption(
+        databaseUrl as string,
+        {
+          connectionTimeoutMs: doctorPostgresTimeoutMs,
+          operationTimeoutMs: doctorPostgresTimeoutMs * 6,
+          transport: createDatabaseTransportPolicy(options.databaseTransport, {
+            environment: options.databaseEnvironment ?? "production",
+          }),
+        },
+        options.encryptionKeyDirectory,
+      );
+      encryption =
+        diagnosis === undefined ? { kind: "not-installed" } : { diagnosis, kind: "read" };
+    } catch {
+      encryption = { kind: "unreadable" };
+    }
+  }
+  const [activationCheck, ...encryptionKeyChecks] = encryptionChecks(encryption, {
+    environment: options.databaseEnvironment ?? "production",
+    protectedLevels: protectedLevelsLine(
+      options.databaseEnvironment ?? "production",
+      encryption.kind === "read" && encryption.diagnosis.setup.activated,
+    ),
+  }) as readonly [EncryptionCheck, ...EncryptionCheck[]];
 
   const encodingCheck = identifierChecks.filter((check) => check.id === "postgresql.encoding");
   const accountIdentifierCheck = identifierChecks.filter(
@@ -2311,30 +2436,31 @@ export async function diagnoseEkklesia(
 
   // The installer's last recorded inspection of the host's storage (ADR 0102 §16), of the backup
   // destination (ADR 0103 §3) and its runs (ADR 0102 §11), and of the installation's own certificates
-  // (ADR 0112 §8): read from its report, never measured here, since this process can't see the host's
-  // block devices, mounts or TLS directory. The listener for proxies on other machines (ADR 0114 §3)
-  // comes from the same report: the installer's last comparison, never made here. The report is read
-  // once, for every check it feeds.
+  // (ADR 0112 §8): read from its report (above), never measured here, since this process can't see the
+  // host's block devices, mounts or TLS directory. The listener for proxies on other machines (ADR 0114
+  // §3) comes from the same report: the installer's last comparison, never made here.
   let storageEncryption: DoctorCheck;
   let backupStorage: DoctorCheck;
   let backupRecent: DoctorCheck;
   let remoteProxy: DoctorCheck;
   let certificates: DoctorCheck;
-  try {
-    const reading = await (dependencies.readInstallationReport ?? readInstallationReportFile)(
-      options.installationReportFile,
-    );
-    storageEncryption = storageEncryptionCheck(reading);
-    backupStorage = backupStorageCheck(reading);
-    backupRecent = backupRecentCheck(reading, Date.now());
-    remoteProxy = remoteProxyCheck(reading);
-    certificates = certificatesCheck(reading);
-  } catch {
+  let managedProxy: DoctorCheck;
+  let publicCertificates: DoctorCheck;
+  if (installationReport === undefined) {
     storageEncryption = unreadableStorageEncryptionCheck();
     backupStorage = unreadableBackupStorageCheck();
     backupRecent = unreadableBackupRecentCheck();
     remoteProxy = remoteProxyCheck({ kind: "unreadable", problem: "unreadable" });
     certificates = unreadableCertificatesCheck();
+    [publicCertificates, managedProxy] = unreadableManagedProxyChecks();
+  } else {
+    storageEncryption = storageEncryptionCheck(installationReport);
+    backupStorage = backupStorageCheck(installationReport);
+    backupRecent = backupRecentCheck(installationReport, Date.now());
+    remoteProxy = remoteProxyCheck(installationReport);
+    certificates = certificatesCheck(installationReport);
+    publicCertificates = publicCertificatesCheck(installationReport, Date.now());
+    managedProxy = managedProxyCheck(installationReport);
   }
 
   return publishReport([
@@ -2361,12 +2487,15 @@ export async function diagnoseEkklesia(
     storageCheck,
     storageBindings,
     mailCheck,
-    encryptionActivationCheck(),
+    activationCheck,
+    ...encryptionKeyChecks,
     storageEncryption,
     backupStorage,
     backupRecent,
     remoteProxy,
+    managedProxy,
     certificates,
+    publicCertificates,
     ...auditChecks,
     inventoryCheck,
     ...eventChecks,

@@ -195,8 +195,8 @@ whatever the cluster's locale.
     refusal keeps it from being dodged by renaming. It holds for every role and every import,
     direct SQL included; a refused insert is `ekklesia accounts: a new Account identifier must be a
     letter or digit, then up to 127 letters, digits, underscores, or hyphens`, and nothing commits.
-    No role holds `EXECUTE` on it, and the runtime role, which modules use at run time, can neither
-    disable nor replace it. The owner role can disable it, as it can any Core protection (a module's
+    No role holds `EXECUTE` on it, and neither the runtime role nor a module's login can disable or
+    replace it. The owner role can disable it, as it can any Core protection (a module's
     migration runs as the owner, but since ADR 0084 P3 the runner refuses a module migration that
     changes it): the integrity check then names it, sealing stops, and Doctor's `events.log` fails
     until it is restored.
@@ -559,6 +559,11 @@ wrote working:
   through `console` contains SQL or bound values, only Ekklesia's sanitized identity message
   (#159; releases up to 1.7.18 also printed the raw Drizzle error). A release that brings the raw
   print back fails this test.
+- **Telemetry stays off.** `core/tests/identity-telemetry.test.ts` fails if the installed release
+  reports anything from Core's identity runtime. Its control fails if the release reports another way
+  than the test watches; then read the release's telemetry source again, and check that both halves of
+  `core/src/identity/telemetry.ts` still switch it off
+  ([Security](security.md#the-sign-in-librarys-telemetry-stays-off)).
 - **Release age.** pnpm refuses packages younger than its minimum release age. Adopting a release
   on its first day therefore needs exact-version entries under `minimumReleaseAgeExclude` in
   `pnpm-workspace.yaml`, with a comment saying why. Never exclude by package name or range.
@@ -735,8 +740,8 @@ docker compose run --rm migrations node core/dist/cli/account-status.js --deacti
 - **The host operator only.** No HTTP route changes status, and no permission does yet: an
   administrator-facing path arrives with ADR 0077's permissions (tasks 17, 19, 21). The command runs
   as the database's **owner** role (`EKKLESIA_MIGRATION_DATABASE_URL`, or `DATABASE_URL` in
-  single-role mode) and refuses the runtime role, because the runtime role, which every module shares,
-  holds only `SELECT` on the status table.
+  single-role mode) and refuses the runtime role, because the runtime role, whose credential is in the
+  process modules run in, holds only `SELECT` on the status table.
 - **Deactivation** ends every session the Account holds and refuses new ones. It keeps the Account,
   its sign-in methods, preferences, grants, role assignments, and everything modules hold.
 - **Reactivation** lets it sign in again. It restores no session and grants nothing.
@@ -779,7 +784,7 @@ docker compose run --rm migrations node core/dist/cli/account-recovery.js --inva
   command and is a sign-in after it: each takes every Account's user row `FOR UPDATE`, in identifier
   order, as deactivation takes one (ADR 0088 §4).
 - **Replacing the identity secret** (`EKKLESIA_IDENTITY_SECRET`) is the installer's step, not these
-  commands'. A cookie signed under the old secret is refused once the API starts with the new one,
+  commands': `ekklesia-install rotate` (deploy/README.md, "Replacing credentials"). A cookie signed under the old secret is refused once the API starts with the new one,
   even while its session row still exists (`apps/api/tests/recovery-credentials.integration.ts`).
 - **Each run is recorded** (see [the security audit](security-audit.md)). A failure changes nothing.
 
@@ -1014,12 +1019,15 @@ exactly the same authority as no password at all, and `/api/v1/principal` still 
 | concern | owner |
 | --- | --- |
 | token minting, expiry, consumption, password hashing, session revocation | Better Auth |
+| the stored form of a reset token: its hash, given to Better Auth's own option ([ADR 0121](../architecture/decisions/0121-password-reset-tokens-stored-as-hashes.md)) | `core/src/identity/reset-token.ts` |
 | recipient, subject, plaintext and HTML bodies, link construction | `core/src/identity/notifications.ts` |
 | SMTP host, port, TLS, credentials, sender identity | the mail provider ([ADR 0037](../architecture/decisions/0037-host-provided-outbound-email.md)) |
 | the browser screens a person actually sees | the shell (`surfaces/shell`) |
 
-Ekklesia implements no token table, no token hashing, and no expiry clock. A structural test asserts
-that none appears.
+Ekklesia implements no token table and no expiry clock, and hashes one kind of token in one place:
+ADR 0121's reset-token hash, which Better Auth applies through its own `verification.storeIdentifier`
+option. Better Auth still makes, finds, consumes and deletes the token. A structural test asserts that
+nothing else appears, and that every Better Auth instance in Core takes those options.
 
 **What the messages call the church (ADR 0102 §9, ADR 0046).** Neither message names the product.
 With no church name set, they say "Verify your email address" and "Reset your password", and their
@@ -1034,7 +1042,7 @@ would make longer than the mail validator allows.
 
 | | verification | password reset |
 | --- | --- | --- |
-| representation | signed JWT (not stored) | random value stored in `ekklesia_core_verification` |
+| representation | signed JWT (not stored) | random value, stored in `ekklesia_core_verification` only as `reset-password-sha256:` and its SHA-256 (ADR 0121) |
 | lifetime | 1 hour | 1 hour |
 | single-use | **no** — valid until it expires | **yes** — consumed on use |
 | replay | idempotent no-op, mints no session | refused with `INVALID_TOKEN` |

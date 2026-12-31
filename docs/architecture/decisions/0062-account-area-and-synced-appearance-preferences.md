@@ -2,6 +2,9 @@
 
 - Status: Accepted
 - Date: 2026-10-14
+- Amended by [0145](0145-windowlight-materials-backgrounds-and-accessibility.md) (each person's amount of glass) and
+  [0146](0146-one-navigation-drawn-three-ways.md) (the side the navigation is on), once they are built:
+  one more nullable preference each.
 - Extends: [0026](0026-minimal-ekklesia-module-ui-host.md),
   [0044](0044-self-hosted-reference-deployment.md),
   [0045](0045-split-dashboard-and-api-origins.md),

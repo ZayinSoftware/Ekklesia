@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -15,6 +16,7 @@ import {
   type OwnerPasswordResetInput,
   resetOwnerPassword,
 } from "../src/identity/owner-password-reset.js";
+import { isOwnerSignIn, isPasswordOf } from "../src/identity/owner-sign-in-check.js";
 import type { PasswordInstallationContext } from "../src/identity/password-policy.js";
 import { identityAdapterSchema } from "../src/identity/schema.js";
 import {
@@ -23,8 +25,8 @@ import {
   discoverAllMigrations,
 } from "../src/migrations/index.js";
 import {
-  assertRestrictedRuntime,
   adminUrlFor,
+  assertRestrictedRuntime,
   createRestrictedDatabase,
   dropRestrictedDatabase,
   ownerUrlFor,
@@ -191,9 +193,10 @@ async function seedToken(
   );
 }
 
-/** An owner with a password, two sessions, two reset tokens (one expired) and another sign-in
- * method; a second Account, not an owner, with a session and two reset tokens of its own (one
- * expired). */
+/** An owner with a password, two sessions, three reset tokens and another sign-in method; a second
+ * Account, not an owner, with a session and three reset tokens of its own. Of each Account's three,
+ * one is stored hashed as Better Auth stores one now (ADR 0121), one as it was stored before that,
+ * and one, stored that way, has expired. */
 async function seedInstallation(client: Client): Promise<void> {
   await seedUser(client, "u_ada");
   await seedCredential(client, "u_ada");
@@ -201,6 +204,11 @@ async function seedInstallation(client: Client): Promise<void> {
   await seedOwner(client, "u_ada");
   await seedSession(client, "u_ada", "ada1");
   await seedSession(client, "u_ada", "ada2");
+  await seedToken(
+    client,
+    `reset-password-sha256:${randomBytes(32).toString("base64url")}`,
+    "u_ada",
+  );
   await seedToken(client, `reset-password:${randomBytes(8).toString("hex")}`, "u_ada");
   await seedToken(
     client,
@@ -212,6 +220,7 @@ async function seedInstallation(client: Client): Promise<void> {
   await seedUser(client, "u_bo");
   await seedCredential(client, "u_bo");
   await seedSession(client, "u_bo", "bo1");
+  await seedToken(client, `reset-password-sha256:${randomBytes(32).toString("base64url")}`, "u_bo");
   await seedToken(client, `reset-password:${randomBytes(8).toString("hex")}`, "u_bo");
   await seedToken(
     client,
@@ -240,7 +249,7 @@ async function snapshot(client: Client): Promise<Record<string, unknown>> {
     verifications: (await all("ekklesia_core_verification", "id")).filter(
       (row) =>
         (row.expires_at as Date) > new Date() &&
-        !(row.value === "u_ada" && String(row.identifier).startsWith("reset-password:")),
+        !(row.value === "u_ada" && /^reset-password(?:-sha256)?:/u.test(String(row.identifier))),
     ),
   };
 }
@@ -336,8 +345,9 @@ describe.sequential("the operator's reset of a platform owner's password (ADR 01
         accountId: "u_ada",
         email: "u_ada@example.test",
         emailVerified: true,
-        // The one outstanding: the expired one went with Better Auth's own cleanup, below.
-        resetTokensDeleted: 1,
+        // The two outstanding, stored either way (ADR 0121 §4): the expired one went with Better
+        // Auth's own cleanup, below.
+        resetTokensDeleted: 2,
         sessionsEnded: 2,
       });
 
@@ -350,7 +360,7 @@ describe.sequential("the operator's reset of a platform owner's password (ADR 01
       expect(
         await countOf(
           audit.owner,
-          "ekklesia_core_verification WHERE value = 'u_ada' AND identifier LIKE 'reset-password:%'",
+          "ekklesia_core_verification WHERE value = 'u_ada' AND (identifier LIKE 'reset-password:%' OR identifier LIKE 'reset-password-sha256:%')",
         ),
       ).toBe(0);
       // Better Auth's reset lookup removes every expired verification row, any Account's, as each
@@ -380,7 +390,7 @@ describe.sequential("the operator's reset of a platform owner's password (ADR 01
         {
           ...operator,
           action: "account.password.operator-reset",
-          metadata: { reason: "lost-access", resetTokens: 1, sessions: 2 },
+          metadata: { reason: "lost-access", resetTokens: 2, sessions: 2 },
         },
       ]);
       const { pool, close } = createValidatedPostgresPool(audit.url);
@@ -526,7 +536,7 @@ describe.sequential("the operator's reset of a platform owner's password (ADR 01
         audit.owner,
         "SELECT metadata FROM ekklesia_core_security_audit WHERE action = 'account.password.operator-reset'",
       );
-      expect(summary?.metadata).toEqual({ reason: "compromise", resetTokens: 1, sessions: 2 });
+      expect(summary?.metadata).toEqual({ reason: "compromise", resetTokens: 2, sessions: 2 });
     } finally {
       await audit.close();
     }
@@ -575,6 +585,88 @@ describe.sequential("the operator's reset of a platform owner's password (ADR 01
       }
     } finally {
       await audit.close();
+    }
+  });
+});
+
+describe.sequential("whether a sign-in is a platform owner's (ADR 0135 §8)", () => {
+  it("takes an owner's own password alone, tells nobody why not, and writes nothing", async () => {
+    const place = await installation("sign-in");
+    try {
+      await seedInstallation(place.runtime);
+      await seedUser(place.runtime, "u_cy");
+      await seedCredential(place.runtime, "u_cy", "credential", "");
+      await seedOwner(place.runtime, "u_cy");
+      const before = await snapshot(place.owner);
+      const start = await head(place.owner);
+      const is = (email: string, password: string) =>
+        within(isOwnerSignIn(place.db, { email, password }));
+
+      expect(await is("u_ada@example.test", oldPassword)).toBe(true);
+      expect(await is(" U_Ada@Example.test", oldPassword)).toBe(true);
+      expect(await is("u_ada@example.test", newPassword)).toBe(false);
+      // An Account that owns nothing, one without a password, and nobody's address.
+      expect(await is("u_bo@example.test", oldPassword)).toBe(false);
+      expect(await is("u_cy@example.test", oldPassword)).toBe(false);
+      expect(await is("nobody@example.test", oldPassword)).toBe(false);
+      // An owner who is signed in already is asked for the password alone, and it is their own.
+      const isOf = (accountId: string | undefined, password: string) =>
+        within(isPasswordOf(place.db, accountId, password));
+      expect(await isOf("u_ada", oldPassword)).toBe(true);
+      expect(await isOf("u_ada", newPassword)).toBe(false);
+      for (const account of ["u_cy", "u_nobody", undefined]) {
+        expect(await isOf(account, oldPassword)).toBe(false);
+      }
+      expect(await snapshot(place.owner)).toEqual(before);
+      expect(await head(place.owner)).toBe(start);
+
+      await place.owner.query(
+        "INSERT INTO ekklesia_core_account_status (user_id) VALUES ('u_ada')",
+      );
+      expect(await is("u_ada@example.test", oldPassword)).toBe(false);
+    } finally {
+      await place.close();
+    }
+  });
+
+  it("says so by the command's exit status alone, and never what it was given", async () => {
+    const place = await installation("sign-in-command");
+    const command = path.join(repositoryRoot, "core/dist/cli/verify-owner-sign-in.js");
+    const run = (input: string, databaseUrl = place.url) => {
+      const { status, stderr, stdout } = spawnSync(process.execPath, [command], {
+        encoding: "utf8",
+        env: { DATABASE_URL: databaseUrl, NODE_ENV: "development", PATH: process.env.PATH ?? "" },
+        input,
+      });
+      return { said: `${stdout}${stderr}`, status };
+    };
+    const said = "The owner's sign-in could not be checked.\n";
+    try {
+      await seedInstallation(place.runtime);
+      expect(run(`u_ada@example.test\0${oldPassword}\0`)).toEqual({ said: "", status: 0 });
+      expect(run(`u_ada@example.test\0${newPassword}\0`)).toEqual({ said: "", status: 3 });
+      expect(run(`u_ada@example.test\0${oldPassword}`)).toEqual({ said, status: 1 });
+      const nowhere = new URL(place.url);
+      nowhere.port = "1";
+      expect(run(`u_ada@example.test\0${oldPassword}\0`, nowhere.href)).toEqual({
+        said,
+        status: 1,
+      });
+    } finally {
+      await place.close();
+    }
+  });
+
+  it("fails when it can't look, and never says no instead", async () => {
+    const place = await installation("sign-in-away");
+    try {
+      await seedInstallation(place.runtime);
+      await place.owner.query("ALTER TABLE ekklesia_core_platform_owner RENAME TO away");
+      await expect(
+        isOwnerSignIn(place.db, { email: "u_ada@example.test", password: oldPassword }),
+      ).rejects.toMatchObject({ code: "OWNER_PASSWORD_RESET_FAILED" });
+    } finally {
+      await place.close();
     }
   });
 });

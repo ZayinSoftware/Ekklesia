@@ -379,6 +379,99 @@ describe("certificates.internal", () => {
   });
 });
 
+describe("with CERTIFICATES=private-ca (ADR 0112 §3a; slice S3b-4)", () => {
+  const site = (overrides: Entry = {}): Entry =>
+    section({
+      siteAuthority: { state: "valid", notBefore: at(-30), notAfter: at(3000), rotation: "none" },
+      servers: [
+        { id: "postgres", state: "valid", notBefore: at(-30), notAfter: at(795) },
+        { id: "object-storage", state: "valid", notBefore: at(-30), notAfter: at(795) },
+        { id: "site", state: "valid", notBefore: at(-30), notAfter: at(367) },
+      ],
+      ...overrides,
+    });
+
+  it("reads the site CA beside the installation CA, and the site certificate it signs", () => {
+    const result = check(site());
+    expect(result.status).toBe("pass");
+    expect(result.details).toContain(
+      `Site CA: valid until ${at(3000).slice(0, 10)}, 3000 days left.`,
+    );
+    expect(result.details).toContain(
+      `Site certificate (what browsers are served, from the site CA): valid until ${at(367).slice(0, 10)}, 367 days left.`,
+    );
+  });
+
+  it("refuses a site certificate without the site CA, and the site CA without its certificate", () => {
+    const servers = (site().servers as Entry[]).filter((entry) => entry.id !== "site");
+    expect(rule(parse(site({ servers })))).toBe("certificates");
+    const { siteAuthority: _, ...withoutAuthority } = site();
+    expect(rule(parse(withoutAuthority))).toBe("certificates");
+  });
+
+  it("judges the site CA by the installation CA's thresholds, naming its own rotation and its devices", () => {
+    const warned = check(
+      site({
+        siteAuthority: {
+          state: "valid",
+          notBefore: at(-3000),
+          notAfter: at(200),
+          rotation: "none",
+        },
+      }),
+    );
+    expect(warned.status).toBe("warning");
+    expect(warned.details.join("\n")).toContain(
+      "The site certificate is issued only up to its end; plan its rotation (ekklesia-install ca-rotate --site).",
+    );
+    const soon = check(
+      site({
+        siteAuthority: {
+          state: "valid",
+          notBefore: at(-3000),
+          notAfter: at(CERTIFICATE_AUTHORITY_FAILURE_DAYS - 1),
+          rotation: "none",
+        },
+      }),
+    );
+    expect(soon.status).toBe("failure");
+    expect(soon.details.join("\n")).toContain(
+      "until every device that trusts it trusts the new one",
+    );
+    const damaged = check(
+      site({ siteAuthority: { state: "damaged", reason: "key-mismatch", rotation: "none" } }),
+    );
+    expect(damaged.status).toBe("failure");
+    expect(damaged.details.join("\n")).toContain(
+      "Site CA: damaged, its key does not match its certificate.",
+    );
+    expect(damaged.details.join("\n")).toContain(
+      "A new one would have to be trusted again by every device.",
+    );
+    // The installation CA's own lines are as they were.
+    expect(damaged.details.join("\n")).toContain(
+      `Installation CA: valid until ${at(3000).slice(0, 10)}`,
+    );
+  });
+
+  it("names the site CA in the site certificate's reasons and failures", () => {
+    const untrusted = check(
+      site({
+        servers: [
+          { id: "postgres", state: "valid", notBefore: at(-30), notAfter: at(795) },
+          { id: "object-storage", state: "valid", notBefore: at(-30), notAfter: at(795) },
+          { id: "site", state: "due", reason: "untrusted" },
+        ],
+        renewalFailure: { id: "site", reason: "authority-key", at: at(-1) },
+      }),
+    );
+    const text = untrusted.details.join("\n");
+    expect(text).toContain("due for renewal, the site CA does not verify it.");
+    expect(text).toContain("the site CA's key was not on the server to sign it");
+    expect(text).not.toContain("the installation CA does not verify it");
+  });
+});
+
 describe("the section the installer writes (deploy/ekklesia-install)", () => {
   const deploy = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../deploy");
   let directory: string | undefined;
@@ -448,5 +541,29 @@ report_content '{"format":"ekklesia-installation-report","version":1}'`;
       renewalFailure: { id: "postgres", reason: "refused" },
     });
     expect(certificatesCheck(reading).status).toBe("failure");
+  });
+
+  it("carries the site CA and the site certificate with private-ca, made as the tls step makes them", async () => {
+    const reading = await written(
+      `answers[CERTIFICATES]=private-ca
+       leaf_hostnames() { printf 'church.example\\nstorage.church.example\\n'; }
+       ensure_directory() { mkdir -p -- "$3"; chmod "$1" -- "$3"; }
+       ensure_site_authority >/dev/null
+       renew_due_certificates >/dev/null`,
+      "caddy",
+    );
+    expect(reading.kind).toBe("read");
+    const report = (reading as Extract<InstallationReportReading, { kind: "read" }>).report;
+    expect(report.certificates?.siteAuthority).toMatchObject({ state: "valid", rotation: "none" });
+    expect(report.certificates?.servers.map((entry) => [entry.id, entry.state])).toEqual([
+      ["postgres", "valid"],
+      ["object-storage", "valid"],
+      ["site", "valid"],
+    ]);
+    const check = certificatesCheck(reading);
+    expect(check.status).toBe("pass");
+    expect(check.details.join("\n")).toMatch(
+      /Site CA: valid until \d{4}-\d{2}-\d{2}, 36\d\d days left\./u,
+    );
   });
 });

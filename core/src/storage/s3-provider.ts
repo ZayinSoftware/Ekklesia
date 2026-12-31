@@ -64,10 +64,10 @@ function statusCode(error: unknown): number | undefined {
  * name, the host, and sometimes the full signed request, and a module is entitled to log whatever it
  * catches, so translation here is the only place that boundary can be held.
  *
- * The mapping is verified against the pinned SeaweedFS 4.28 image rather than assumed from AWS
- * documentation: a missing object reports `NoSuchKey`, a missing bucket `NoSuchBucket`, and — the
- * one that actually differs from AWS — creating an existing bucket reports `BucketAlreadyExists`
- * where AWS reports `BucketAlreadyOwnedByYou`.
+ * The mapping is verified against the pinned SeaweedFS image (4.28, and 4.53 since #45) rather than
+ * assumed from AWS documentation: a missing object reports `NoSuchKey`, a missing bucket
+ * `NoSuchBucket`, and — the one that differed from AWS — creating an existing bucket reported
+ * `BucketAlreadyExists` on 4.28, where AWS and 4.53 report `BucketAlreadyOwnedByYou`.
  */
 function translateStorageError(error: unknown, key?: string): ModuleStorageError {
   // Already one of the contract's own errors — the object-path guard's refusal, for one — and so
@@ -363,10 +363,10 @@ export function createS3StorageProvider(
         await client.send(new CreateBucketCommand({ Bucket: physicalBucket }));
       } catch (error) {
         const name = errorName(error);
-        // Idempotency, spelled out for both dialects. AWS reports `BucketAlreadyOwnedByYou`; the
-        // pinned SeaweedFS image reports `BucketAlreadyExists` with a 409 — verified directly, not
-        // assumed. Treating only the AWS spelling as success would make every second boot fail
-        // against the repository's own development storage service.
+        // Idempotency, spelled out for both dialects. AWS reports `BucketAlreadyOwnedByYou`, and so
+        // does SeaweedFS 4.53; SeaweedFS 4.28, pinned until #45, reports `BucketAlreadyExists` with
+        // a 409 — verified directly, not assumed. Treating only the AWS spelling as success would
+        // make every second boot fail against such a server.
         if (name === "BucketAlreadyOwnedByYou" || name === "BucketAlreadyExists") {
           return;
         }

@@ -20,6 +20,10 @@
 > `platform`-encrypted bucket is delivered only through controlled delivery, because a signed URL
 > would hand the browser ciphertext.
 
+> **Update — see [ADR 0161](0161-when-the-dashboard-may-have-a-public-address.md).** An installation with a
+> public address has two addresses for files, one inside and one public. A read URL is made for the name
+> that the request came to.
+
 ## Context
 
 [ADR 0030](0030-host-provided-module-object-storage.md) gave a module a scoped `context.storage` and
@@ -28,7 +32,7 @@ to get an image to a browser: read the object into the module's process and writ
 module HTTP route. Every byte of every asset travels storage → Ekklesia → browser, and Ekklesia's
 event loop carries it.
 
-For the product this platform exists to replace that is not a hypothetical cost. `The_River/Announcements`
+For the product this platform exists to replace that is not a hypothetical cost. Announcements
 (commit `9aab486`) is a slideshow: a display renders full-screen images for hours, rotating every
 seven seconds, and the server rebuilds its slide list every thirty. Proxying it would put Ekklesia in
 the path of every image on every display in the building, permanently, to deliver bytes that never

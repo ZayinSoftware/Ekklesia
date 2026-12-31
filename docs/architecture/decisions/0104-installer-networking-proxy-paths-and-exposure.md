@@ -8,9 +8,25 @@
     machine (§13).
   - Its design (§4, §5, §11, §12, §13) was reviewed and approved with those pull requests.
   - Acceptance marks no part of S3 complete, and waives no outstanding implementation, security
-    verification or acceptance criterion. §13 is an accepted design, not yet built.
+    verification or acceptance criterion. §13 was an accepted design, not yet built, at acceptance;
+    S3a part 2c built it (PR #140, merged as `ff9eb79`).
   - Certificate management and DNS-01 (S3b) get an ADR of their own. Any later change to these
     decisions is made by a reviewed amending or superseding ADR.
+  - **Amended by [0112](0112-certificate-management-managed-proxy-and-dns-01.md)** (§2, §9, §12:
+    the managed proxy's answers, its publication check and certificates),
+    **[0113](0113-existing-cloudflare-tunnel-c1.md)** (§2, §6, §12: the existing tunnel, C1),
+    **[0114](0114-remote-proxy-source-check-and-verification.md)** (§13: the proxy on another
+    machine) and **[0125](0125-address-only-trial-installations.md)** (§2, §9, §11: a trial reached
+    by its address alone).
+  - **Amended by [0135](0135-guided-setup-in-the-browser-and-one-recovery-kit.md)** (2026-12-25;
+    §2, §9: the answer `ANNOUNCE`, setup's one UDP port while it is open, a short discovery container,
+    and one container that stays on the host's network, to answer for a `.local` name).
+  - **Amended by [0160](0160-people-and-roster-come-first-on-the-way-to-0-3-0.md) (2026-12-28;
+    §6):** until ADR 0161 is built, no supported installation opens a new public path to the
+    Dashboard. One that is public already keeps its own until then (0160 §3).
+  - **Amended by [0161](0161-when-the-dashboard-may-have-a-public-address.md)
+    (2026-12-29; §2, §6, §9), once it is built:** an installation is always reached from inside, and a public address is
+    added to that, open only while its conditions are met.
 - Date: 2026-12-03; amended 2026-12-04
 - Amends [0102](0102-stage-2-5a-installation-and-operational-setup.md) §7: how its paths are offered,
   checked and reported, and the slicing of S3.

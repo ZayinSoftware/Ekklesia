@@ -75,6 +75,31 @@ describe("host configuration loading", () => {
     ).toBe("report.json");
   });
 
+  it("carries the root key's directory verbatim, and nothing when it is unset (ADR 0081 §4)", () => {
+    expect(loadHostConfiguration({}).encryptionKeyDirectory).toBeUndefined();
+    expect(
+      loadHostConfiguration({ EKKLESIA_ENCRYPTION_KEY_DIR: "/var/lib/ekklesia/keys" })
+        .encryptionKeyDirectory,
+    ).toBe("/var/lib/ekklesia/keys");
+  });
+
+  it("carries the setup's directory verbatim, and nothing when it is unset (ADR 0135 §8)", () => {
+    expect(loadHostConfiguration({}).setupDirectory).toBeUndefined();
+    expect(
+      loadHostConfiguration({ EKKLESIA_SETUP_DIR: "/run/ekklesia/setup" }).setupDirectory,
+    ).toBe("/run/ekklesia/setup");
+  });
+
+  it("carries the directory of module requests verbatim, and nothing when it is unset", () => {
+    expect(loadHostConfiguration({}).moduleRequestsDirectory).toBeUndefined();
+    // Validated by `createModuleRequests`, for which a relative path is no server that listens.
+    for (const directory of ["/run/ekklesia/module-requests", "module-requests"]) {
+      expect(
+        loadHostConfiguration({ EKKLESIA_MODULE_REQUESTS_DIR: directory }).moduleRequestsDirectory,
+      ).toBe(directory);
+    }
+  });
+
   it("carries every object-storage field the storage passes established", () => {
     const host = loadHostConfiguration(productionEnvironment);
 

@@ -1,6 +1,6 @@
 import type { CapabilityId, ModuleId } from "./identifiers.js";
-import type { ModuleAccountEventRegistrar, ModuleAccountStatusLookup } from "./module-account.js";
 import { moduleIdSchema } from "./identifiers.js";
+import type { ModuleAccountEventRegistrar, ModuleAccountStatusLookup } from "./module-account.js";
 import type { ModuleConfiguration } from "./module-configuration.js";
 import type { ModuleRuntimeServices } from "./module-database.js";
 import type { ModuleDatabaseExecutor } from "./module-database-abi.js";
@@ -58,7 +58,7 @@ export interface ModuleRegistrationContext<Database = ModuleDatabaseExecutor> {
    * Present during `register` deliberately, and without reopening the rule that registration stays
    * declarative and I/O-free: this is an already-resolved frozen snapshot held in memory, not a
    * database-backed getter, so reading it performs no query and cannot fail. That is exactly why
-   * `services` — which *is* a live database facade — remains absent from this context.
+   * `services` — which holds a live database — remains absent from this context.
    */
   readonly config: ModuleConfiguration;
 }
@@ -89,6 +89,21 @@ export interface ModuleRuntimeContext<Database = ModuleDatabaseExecutor> {
    * manifest declared, and carries no endpoint, credential, or physical bucket name.
    */
   readonly storage: ModuleStorage;
+  /**
+   * Runs the module's own work once every module has started and people are about to be answered
+   * (ADR 0143 §6): schedules, queues, clean-ups, and whatever reaches an outside service or a device.
+   *
+   * A start may be the trial of a change of modules, which is undone when something fails. Until that is
+   * decided Core holds the changes it makes for the module itself: `storage` and `relationshipGrants`
+   * wait. It can't hold what the module does through a connection or a timer of its own, so that belongs
+   * here. The work never runs when the change is undone. Reading, and writing the module's own tables,
+   * needn't wait: they are put back.
+   *
+   * It returns at once, and the work begins only after `start` has returned, so `start` can't wait for
+   * it. Handle its errors in the work: Core logs only that it failed. Absent on a Core from before this;
+   * there, begin at once: `(context.whenOpen ?? ((work) => void work()))(…)`.
+   */
+  readonly whenOpen?: (work: () => Awaitable<void>) => void;
   /** This module's own publisher. Channel names are always resolved inside this module. */
   readonly realtime: ModuleRealtimePublisher;
   /**
@@ -114,8 +129,8 @@ interface ModuleRuntimeDefinitionBase<Database> {
   readonly version: string;
 }
 
-/** A module on the legacy database facade (ADR 0016), until its deprecation window ends (ADR 0050).
- * The facade's type is Core's own, so here its database is opaque: Core specializes `Database`. */
+/** A module that declares no database. It has no tables, and gets nothing to reach any with. The name is
+ * from when such a module could share Core's connection (ADR 0016), which ended with ADR 0153 §7. */
 export interface LegacyModuleRuntimeDefinition<Database = unknown>
   extends ModuleRuntimeDefinitionBase<Database> {
   readonly database?: never;

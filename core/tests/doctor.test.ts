@@ -17,6 +17,7 @@ import {
   type StorageEncryptionLocation,
   storageEncryptionSummary,
 } from "../src/diagnostics/index.js";
+import { type EncryptionDiagnosis, NO_ENCRYPTION_SETUP } from "../src/encryption/index.js";
 import type { EventLogDiagnosis } from "../src/events/log.js";
 import {
   type MigrationDatabase,
@@ -173,6 +174,14 @@ const healthyEventLog: EventLogDiagnosis = Object.freeze({
   }),
 });
 
+const NOTHING_ENCRYPTED: EncryptionDiagnosis = Object.freeze({
+  damagedDomains: Object.freeze([]),
+  dataKeys: 0,
+  domainKeys: 0,
+  root: Object.freeze({ state: "none" as const }),
+  setup: NO_ENCRYPTION_SETUP,
+});
+
 const healthySecurityAudit: SecurityAuditDiagnosis = HEALTHY_SECURITY_AUDIT_DIAGNOSIS;
 
 function dependencies(overrides: Partial<DoctorDependencies> = {}): DoctorDependencies {
@@ -182,6 +191,7 @@ function dependencies(overrides: Partial<DoctorDependencies> = {}): DoctorDepend
         modules.flatMap((discovered) => [...discovered.manifest.permissions]),
       ),
     ),
+    checkModuleSignIns: vi.fn(async () => Object.freeze([])),
     createMigrationDatabase: vi.fn(() => emptyDatabase()),
     discoverMigrations: vi.fn(async () => migrationAggregate()),
     discoverModules: vi.fn(async () => Object.freeze([])),
@@ -195,6 +205,8 @@ function dependencies(overrides: Partial<DoctorDependencies> = {}): DoctorDepend
     readModuleLifecycle: vi.fn(async () => Object.freeze({ modules: Object.freeze([]) })),
     readSecurityAudit: vi.fn(async () => healthySecurityAudit),
     readEventLog: vi.fn(async () => healthyEventLog),
+    // No root key and no activation, as on every production installation (plan task 50).
+    readEncryption: vi.fn(async () => NOTHING_ENCRYPTED),
     // Nothing waits for review (task 19d), as on a fresh installation.
     readPermissionReview: vi.fn(async () => Object.freeze([])),
     readAccountIdentifiers: vi.fn(async () =>
@@ -381,6 +393,7 @@ describe("Ekklesia Doctor diagnostics", () => {
       "postgresql.plan",
       "postgresql.encoding",
       "database.roles",
+      "database.modules",
       "database.privileges",
       "database.owner-rights",
       "identity.configuration",
@@ -392,11 +405,16 @@ describe("Ekklesia Doctor diagnostics", () => {
       "object-storage.bindings",
       "outbound-email.configuration",
       "security.encryption",
+      "encryption.provider",
+      "encryption.keys",
+      "encryption.kit",
       "storage.encryption",
       "backup.storage",
       "backup.recent",
       "network.remote-proxy",
+      "network.managed-proxy",
       "certificates.internal",
+      "certificates.public",
       "audit.store",
       "audit.capture",
       "audit.sealing",
@@ -1344,6 +1362,40 @@ describe("Ekklesia Doctor diagnostics", () => {
 
 const databaseUrl = "postgresql://not-rendered.invalid/ekklesia";
 
+describe("Ekklesia Doctor — modules' database logins (ADR 0153)", () => {
+  const services = (refused: readonly string[]) =>
+    dependencies({
+      checkModuleSignIns: vi.fn(async () => refused),
+      discoverModules: vi.fn(async () => Object.freeze([discoveredModule("calendar")])),
+      readDatabaseRoles: vi.fn(async () => healthyDatabaseRoleDiagnosis("ekklesia", ["calendar"])),
+    });
+  const runtimeUrl = "postgresql://ekklesia_runtime:not-rendered@example.test:5432/ekklesia";
+  const moduleDatabaseSecret = "0123456789abcdef".repeat(4);
+
+  it("signs in once as each installed module, and names one the database refuses", async () => {
+    const tried = services(["calendar"]);
+    const report = await diagnoseEkklesia({ ...options(runtimeUrl), moduleDatabaseSecret }, tried);
+    expect(tried.checkModuleSignIns).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: "logins" }),
+      ["calendar"],
+      expect.anything(),
+    );
+    const modules = check(report, "database.modules");
+    expect(modules.status).toBe("failure");
+    expect(modules.details).toContain("Module calendar could not sign in to the database.");
+    expect(JSON.stringify(report)).not.toContain(moduleDatabaseSecret);
+  });
+
+  it("tries nothing without the secret, and says so", async () => {
+    const untried = services([]);
+    const report = await diagnoseEkklesia(options(runtimeUrl), untried);
+    expect(untried.checkModuleSignIns).not.toHaveBeenCalled();
+    expect(check(report, "database.modules").details).toContain(
+      "EKKLESIA_MODULE_DATABASE_SECRET is not set, so no module can sign in.",
+    );
+  });
+});
+
 describe("Ekklesia Doctor — module lifecycle", () => {
   /** A discovered module double with a real required-dependency edge, so blocking is exercised
    * through the same resolver production uses rather than a hand-written eligibility record. */
@@ -1440,6 +1492,9 @@ describe("Ekklesia Doctor — module lifecycle", () => {
     const services = dependencies({
       discoverModules: vi.fn(async () =>
         Object.freeze([discoveredModule("storage"), dependentModule("announcements", "storage")]),
+      ),
+      readDatabaseRoles: vi.fn(async () =>
+        healthyDatabaseRoleDiagnosis("ekklesia", ["announcements", "storage"]),
       ),
       readModuleLifecycle: vi.fn(async () =>
         Object.freeze({ modules: Object.freeze([{ enabled: false, moduleId: "storage" }]) }),
@@ -1805,6 +1860,7 @@ describe("Ekklesia Doctor — object storage", () => {
   it("warns rather than fails when a configured provider is unreachable", async () => {
     const services = dependencies({
       discoverModules: vi.fn(async () => Object.freeze([discoveredModule("calendar")])),
+      readDatabaseRoles: vi.fn(async () => healthyDatabaseRoleDiagnosis("ekklesia", ["calendar"])),
       probeStorage: vi.fn(async () => {
         throw new Error("connect ECONNREFUSED 192.0.2.10:8333 accessKey=AKIAEXAMPLEACCESSID");
       }),
@@ -2149,7 +2205,24 @@ describe("Ekklesia Doctor: permission classification and encryption (Stage 2 pla
   });
 
   it("reports encryption as not activated, and protected levels as refused, without a warning", async () => {
-    const report = await diagnoseEkklesia(options(), dependencies());
+    const services = dependencies();
+    const report = await diagnoseEkklesia(
+      {
+        ...options("postgresql://not-rendered.invalid/ekklesia"),
+        encryptionKeyDirectory: "/not-rendered/keys",
+      },
+      services,
+    );
+
+    expect(services.readEncryption).toHaveBeenCalledWith(
+      "postgresql://not-rendered.invalid/ekklesia",
+      expect.objectContaining({ transport: { mode: "verify-full" } }),
+      "/not-rendered/keys",
+    );
+    for (const id of ["encryption.provider", "encryption.keys", "encryption.kit"] as const) {
+      expect(check(report, id).status).toBe("pass");
+    }
+    expect(JSON.stringify(report)).not.toContain("not-rendered/keys");
 
     expect(check(report, "security.encryption")).toEqual({
       details: [
@@ -2579,6 +2652,7 @@ describe("permissions.review (task 19d, ADR 0097 design §10)", () => {
       { readonly transport: unknown },
       {
         readonly observed: unknown;
+        readonly installedModules: ReadonlySet<string>;
         readonly scopeTypeOwners: ReadonlySet<string>;
         readonly declaredScopeTypes: ReadonlySet<string>;
       },
@@ -2586,6 +2660,9 @@ describe("permissions.review (task 19d, ADR 0097 design §10)", () => {
     expect(url).toBe(databaseUrl);
     expect(pool.transport).toBeDefined();
     expect(input.observed).toEqual(composeObservedPermissions(modules));
+    expect([...input.installedModules].sort()).toEqual(
+      modules.map((module) => module.manifest.id).sort(),
+    );
     // Installed, enabled or not, own their types; only the running module's are declared.
     expect([...input.scopeTypeOwners].sort()).toEqual(["boards.area", "rooms.area"]);
     expect([...input.declaredScopeTypes]).toEqual(["boards.area"]);

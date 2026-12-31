@@ -2,8 +2,9 @@ import type { Dirent } from "node:fs";
 import { readdir, readFile, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import {
-  isProtectedLevel,
   describeCompatibilityVersion,
+  isClassifiedManifest,
+  isProtectedLevel,
   isVersionCompatible,
   type ModuleCapabilityDeclaration,
   type ModuleManifest,
@@ -19,6 +20,7 @@ import {
   type ProtectionEnvironment,
   protectedLevelRefusal,
 } from "../authorization/protection.js";
+import { overlappingModules } from "../database/module-roles.js";
 import { claimsCoreDatabaseNamespace, isReservedModuleId } from "./reserved-ids.js";
 
 export const MODULE_MANIFEST_FILENAME = "ekklesia.module.json";
@@ -43,6 +45,7 @@ export type ModuleDiscoveryIssueCode =
   | "DISCOVERY_CONFIGURATION_INVALID"
   | "MODULE_CAPABILITY_INCOMPATIBLE"
   | "MODULE_CAPABILITY_MISSING"
+  | "MODULE_DATABASE_UNDECLARED"
   | "MODULE_DEPENDENCY_CYCLE"
   | "MODULE_DEPENDENCY_INCOMPATIBLE"
   | "MODULE_DEPENDENCY_MISSING"
@@ -50,6 +53,7 @@ export type ModuleDiscoveryIssueCode =
   | "MODULE_ENTRYPOINT_INVALID"
   | "MODULE_ENTRYPOINT_MISSING"
   | "MODULE_ID_DUPLICATE"
+  | "MODULE_ID_OVERLAP"
   | "MODULE_ID_RESERVED"
   | "MODULE_MANIFEST_INVALID"
   | "MODULE_MANIFEST_MISSING"
@@ -143,6 +147,12 @@ export interface ModuleDiscoveryOptions {
    */
   readonly modulesDirectoryRequired?: boolean;
   readonly platformVersion: string;
+  /**
+   * True when a module is looked at on its own, before it is installed: a required module or
+   * capability that is not beside it is then no issue, as only the modules it is installed with can
+   * answer that. Anything that runs modules, or decides whether an installation may, leaves it out.
+   */
+  readonly requirementsAnsweredLater?: boolean;
   /**
    * Which rules for protected levels apply (`protectedLevelRefusal`). Omitted, it is production, so
    * nothing is relaxed by omission. While the owner bypass exists the environment changes nothing:
@@ -542,11 +552,22 @@ async function resolveEntrypoints(
 }
 
 /**
- * Refuses every protected level (`sensitive`, `safeguarding`) a version 10 manifest declares while
- * this platform cannot protect it (ADR 0078 implementation step 1, Stage 2 plan decision D5): on a
- * permission, a storage bucket, or an audit action. Each is named with its path, so the author can
- * see exactly what to change, and nothing else about the module is accepted in the meantime: like
- * every discovery issue, this refuses the module as a whole.
+ * Whether a module brings tables or migrations without declaring the database contract they need. Such a
+ * module once got a shared connection, which can't be held to its own tables (ADR 0153 §7).
+ */
+export function hasUndeclaredDatabase(manifest: ModuleManifest): boolean {
+  return (
+    manifest.database === undefined &&
+    (manifest.entrypoints.schema !== undefined || manifest.entrypoints.migrations !== undefined)
+  );
+}
+
+/**
+ * Refuses every protected level (`sensitive`, `safeguarding`) a manifest of version 10 or later
+ * declares while this platform cannot protect it (ADR 0078 implementation step 1, Stage 2 plan
+ * decision D5): on a permission, a storage bucket, or an audit action. Each is named with its path,
+ * so the author can see exactly what to change, and nothing else about the module is accepted in the
+ * meantime: like every discovery issue, this refuses the module as a whole.
  *
  * Versions 8 and 9 declare no levels, so they are never refused here; their permissions are
  * unclassified, which ADR 0078 already treats as `sensitive` wherever access would widen.
@@ -557,7 +578,7 @@ function refuseProtectedLevels(
   reason: ProtectedLevelRefusalReason,
   issues: ModuleDiscoveryIssue[],
 ): void {
-  if (manifest.manifestVersion !== 10) return;
+  if (!isClassifiedManifest(manifest)) return;
   const declared: { path: string; name: string; level: Parameters<typeof isProtectedLevel>[0] }[] =
     [
       ...manifest.permissions.map((permission, index) => ({
@@ -704,6 +725,16 @@ async function scanModuleDirectory(
       moduleDirectory: directoryName,
       moduleId: manifest.id,
       path: "id",
+    });
+  }
+
+  if (hasUndeclaredDatabase(manifest)) {
+    issues.push({
+      code: "MODULE_DATABASE_UNDECLARED",
+      message: `Module ${manifest.id} has database tables but does not declare "database": { "abi": 1 }. Update it to a version that does.`,
+      moduleDirectory: directoryName,
+      moduleId: manifest.id,
+      path: "database",
     });
   }
 
@@ -921,6 +952,17 @@ export async function discoverModules(
       .map((candidate) => [candidate.manifest.id, candidate] as const),
   );
 
+  for (const { shorter, longer } of overlappingModules([...modulesById.keys()], [])) {
+    // Whose a table is must be plain from its name (ADR 0153): `signage_extra_rows` could be either's.
+    issues.push({
+      code: "MODULE_ID_OVERLAP",
+      message: `Module ID ${longer} begins with ${shorter}, which is installed too, so their tables' names could not be told apart. Install only one of them.`,
+      moduleDirectory: modulesById.get(longer)?.directoryName ?? longer,
+      moduleId: longer,
+      path: "id",
+    });
+  }
+
   const capabilityProviders = new Map<string, CapabilityProvider>();
   for (const candidate of modulesById.values()) {
     // Checked for every installed module, enabled or not, before enablement is consulted (ADR 0028):
@@ -968,7 +1010,7 @@ export async function discoverModules(
       )) {
         const dependency = modulesById.get(dependencyId);
         if (!dependency) {
-          if (dependencyKind === "required") {
+          if (dependencyKind === "required" && !options.requirementsAnsweredLater) {
             issues.push({
               code: "MODULE_DEPENDENCY_MISSING",
               message: `Required module ${dependencyId} is not installed.`,
@@ -998,7 +1040,7 @@ export async function discoverModules(
       )) {
         const provider = capabilityProviders.get(capability);
         if (!provider) {
-          if (dependencyKind === "required") {
+          if (dependencyKind === "required" && !options.requirementsAnsweredLater) {
             issues.push({
               code: "MODULE_CAPABILITY_MISSING",
               message: `Required capability ${capability} is not installed.`,

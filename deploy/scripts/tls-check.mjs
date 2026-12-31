@@ -12,15 +12,17 @@
 //   postgres:<host>:<port>        PostgreSQL's TLS (its SSLRequest first), the name <host>;
 //   https:<host>:<port>           TLS straight away, the name <host>;
 //   tls:<address>:<port>:<server name>
-//                                 TLS straight away to an address, the name <server name>;
+//                                 TLS straight away to an address, the name <server name>; a server
+//                                 name that is an IPv4 address (an address-only trial, ADR 0125) is
+//                                 verified as one and sent as no SNI (RFC 6066 has none for it);
 //   socket:<path>:<server name>   TLS over a Unix socket, the name <server name>.
 //
 // One line per target, `ok <target> <fingerprint>` or `failed <target> <reason>`; exit 0 when every
 // target passed. The reason is an error code, never a message: nothing printed carries an address,
 // a certificate's contents or a path beyond the ones given.
 import { readFileSync } from "node:fs";
-import { connect as connectTcp } from "node:net";
-import { connect as connectTls } from "node:tls";
+import { connect as connectTcp, isIPv4 } from "node:net";
+import { checkServerIdentity, connect as connectTls } from "node:tls";
 
 const timeoutMs = 10_000;
 // PostgreSQL's SSLRequest: length 8, then the code 80877103.
@@ -99,6 +101,12 @@ function check(target) {
   const named = /^tls:([0-9.]+|[a-z0-9.-]+):(\d{1,5}):([a-z0-9.-]+)$/u.exec(target);
   if (named) {
     const [, host, port, servername] = named;
+    if (isIPv4(servername))
+      return handshake({
+        host,
+        port: Number(port),
+        checkServerIdentity: (_host, certificate) => checkServerIdentity(servername, certificate),
+      });
     return handshake({ host, port: Number(port), servername });
   }
   const socket = /^socket:(\/[^:]+):([a-z0-9.-]+)$/u.exec(target);

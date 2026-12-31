@@ -4,6 +4,8 @@
 - Date: 2026-08-24
 - Session lifetime superseded by: [0056](0056-device-credentials-last-while-in-use.md)
 - Pairing a platform display with no module decided by: [0065](0065-display-setup-phone-forms-and-drawer-scroll-lock.md)
+- Computers as devices, with a key pair instead of a cookie, and names that can change decided by: [0138](0138-devices-rooms-and-managed-computers.md)
+- For computers only, new hardware that keeps the computer's identity and gets a new key decided by: [0178](0178-one-devices-install-for-every-managed-computer.md) §5
 - Extends: [0013](0013-core-authorization-and-owner-bootstrap.md),
   [0032](0032-native-module-realtime-transport.md),
   [0033](0033-display-kiosk-host-contract.md),

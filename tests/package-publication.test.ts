@@ -1652,9 +1652,12 @@ describe("when the real registry can be written to", () => {
     expect(Object.keys(release.on)).toEqual(["workflow_dispatch"]);
     const publish = release.jobs.publish;
     expect(publish?.if).toContain("github.ref == 'refs/heads/main'");
-    // publish stages and waits, verify reads the registry anonymously, finalize promotes: each only
-    // after publish, so only from main.
-    const steps = ["publish", "verify", "finalize"]
+    // publish stages, approval waits, verify reads the registry anonymously, finalize promotes:
+    // each only after publish, so only from main.
+    for (const name of ["approval", "verify", "finalize"]) {
+      expect(release.jobs[name]?.needs, name).toContain("publish");
+    }
+    const steps = ["publish", "approval", "verify", "finalize"]
       .flatMap((name) => release.jobs[name]?.steps ?? [])
       .filter((entry) => JSON.stringify(entry).includes("scripts/publish-package-train.ts"));
     // Only the steps that stage and promote hold the stage-only token; waiting and verifying need none.

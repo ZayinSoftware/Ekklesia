@@ -55,7 +55,7 @@ describe("CI pulls Docker Hub images through a mirror (#117)", () => {
         "migration-smoke",
         "package-publication",
         "release-automation",
-        "storage-encryption",
+        "storage-part",
       ].sort(),
     );
   });
@@ -67,7 +67,10 @@ describe("CI pulls Docker Hub images through a mirror (#117)", () => {
         continue;
       }
       expect(job.steps[at - 1]?.uses, id).toMatch(/^actions\/checkout@[0-9a-f]{40}$/u);
-      expect(at, id).toBe(1);
+      // Only the notice that a queue run reused a passing run comes first, and it starts nothing
+      // (ADR 0120).
+      expect(at, id).toBe(2);
+      expect(job.steps[0]?.run, id).toMatch(/^echo "Not run again \(ADR 0120\)/u);
       expect(
         job.steps.filter((step) => step.run === mirrorStep),
         id,
@@ -77,7 +80,13 @@ describe("CI pulls Docker Hub images through a mirror (#117)", () => {
 
   it("leaves the jobs that never use Docker alone", async () => {
     const all = await jobs();
-    for (const id of ["verify", "package-release", "installer"]) {
+    for (const id of [
+      "verify-part",
+      "verify",
+      "package-release",
+      "installer",
+      "storage-encryption",
+    ]) {
       expect(
         all[id]?.steps.map((step) => step.run ?? ""),
         id,

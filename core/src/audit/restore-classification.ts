@@ -1,6 +1,7 @@
 import type { PoolClient } from "pg";
 import type { SecurityAuditAnchor, SecurityAuditTrustedKey } from "./assurance.js";
 import { verifySecurityAuditCheckpointSignature } from "./checkpoint-format.js";
+import { securityAuditRestoreAnchorLink } from "./verify.js";
 
 /**
  * ADR 0102 §15's classification of a restore's anchor evidence (slice S8a): an **expected
@@ -246,4 +247,94 @@ export async function securityAuditGapDisagreements(
   }
   const classification = await classifySecurityAuditGap(client, gap, evidence);
   return "reasons" in classification ? classification.reasons : Object.freeze([]);
+}
+
+/**
+ * A restore the restored database itself records, from anchor evidence (ADR 0102 §15 steps 6 to 8):
+ * its `audit.restore.detected` record names the head it found and its anchor's newest checkpoint, and
+ * is the only such record for that checkpoint (its idempotency key names it, and is unique). An
+ * `audit.gap.acknowledge` with the reason `restored-from-backup` caused by it, which
+ * `acknowledgeSecurityAuditGap` refuses unless that anchor classified as the expected truncation,
+ * makes it an acknowledged gap.
+ */
+export interface SecurityAuditRecordedRestore {
+  /** The `audit.restore.detected` record's sealed sequence number. */
+  readonly detectedSeq: number;
+  readonly databaseHead: number;
+  readonly anchorSeq: number;
+  readonly anchorAt: string;
+  /** The first 16 hex digits of the anchor checkpoint's link hash. */
+  readonly anchorLink: string;
+  /** The sealed sequence number of its first `restored-from-backup` acknowledgement; null if none. */
+  readonly acknowledgedSeq: number | null;
+}
+
+/**
+ * Every restore the database records from anchor evidence, for a later restore check (ADR 0122):
+ * each sealed `audit.restore.detected` record of Core's with anchor evidence, a head, and an
+ * idempotency key naming exactly the anchor checkpoint its metadata names (the key is unique, so no
+ * second record can name that checkpoint), with the first sealed `restored-from-backup`
+ * acknowledgement caused by it, if any. A record naming no head or anchor is left out.
+ *
+ * These rows are the database's word only: anything holding the database role could append one.
+ * `securityAuditAbandonedBranches` relies on them only as far as the signed anchors bear them out.
+ */
+export async function readSecurityAuditRecordedRestores(
+  client: Pick<PoolClient, "query">,
+): Promise<readonly SecurityAuditRecordedRestore[]> {
+  const rows = await client.query<{
+    database_head: string | null;
+    anchor_seq: string | null;
+    anchor_at: string | null;
+    idempotency_key: string | null;
+    detected_seq: string;
+    acknowledged_seq: string | null;
+  }>(
+    `SELECT d.metadata ->> 'databaseHead' AS database_head, d.metadata ->> 'anchorSeq' AS anchor_seq,
+            d.metadata ->> 'anchorAt' AS anchor_at, d.idempotency_key,
+            ld.seq::text AS detected_seq,
+            (SELECT min(lk.seq)
+               FROM "ekklesia_core_security_audit" AS k
+               JOIN "ekklesia_core_security_audit_link" AS lk ON lk.record_id = k.id
+              WHERE k.caused_by = d.id AND k.action = 'audit.gap.acknowledge'
+                AND k.outcome = 'succeeded' AND k.source = 'core'
+                AND k.metadata ->> 'reason' = 'restored-from-backup')::text AS acknowledged_seq
+       FROM "ekklesia_core_security_audit" AS d
+       JOIN "ekklesia_core_security_audit_link" AS ld ON ld.record_id = d.id
+      WHERE d.action = 'audit.restore.detected' AND d.outcome = 'succeeded' AND d.source = 'core'
+        AND d.module_id IS NULL AND d.metadata ->> 'evidence' = 'anchor'
+      ORDER BY ld.seq`,
+  );
+  const count = (value: string | null) =>
+    value !== null && /^[0-9]{1,15}$/u.test(value) ? Number(value) : null;
+  const restores: SecurityAuditRecordedRestore[] = [];
+  for (const row of rows.rows) {
+    const databaseHead = count(row.database_head);
+    const anchorSeq = count(row.anchor_seq);
+    const anchorLink = securityAuditRestoreAnchorLink(row.idempotency_key);
+    const detectedSeq = count(row.detected_seq);
+    const acknowledgedSeq = count(row.acknowledged_seq);
+    if (
+      databaseHead === null ||
+      anchorSeq === null ||
+      row.anchor_at === null ||
+      anchorLink === null ||
+      detectedSeq === null ||
+      (row.acknowledged_seq !== null && acknowledgedSeq === null) ||
+      row.idempotency_key !== `audit.restore.detected:anchor:${anchorSeq}:${anchorLink}`
+    ) {
+      continue;
+    }
+    restores.push(
+      Object.freeze({
+        detectedSeq,
+        databaseHead,
+        anchorSeq,
+        anchorAt: row.anchor_at,
+        anchorLink,
+        acknowledgedSeq,
+      }),
+    );
+  }
+  return Object.freeze(restores);
 }

@@ -28,10 +28,11 @@ export const RESERVED_TOP_LEVEL_NAMES = Object.freeze([
 ] as const);
 
 /**
- * The platform's own Settings sections (`/settings/<name>`): General, Branding, Email (how the
- * installation sends email, ADR 0107), Accounts and Roles & Access (ADR 0097 §1), Displays, Navigation
- * (how modules are organized in the Dashboard, ADR 0067), Discover (finding, installing, and managing
- * modules), and System. Every other `/settings/<name>` is
+ * The platform's own Settings sections (`/settings/<name>`): Branding, Email (how the installation
+ * sends email, ADR 0107), Accounts and Roles & Access (ADR 0097 §1), Displays, Navigation (how modules
+ * are organized in the Dashboard, ADR 0067), Discover (finding, installing, and managing modules), and
+ * System; and `general`, whose page joined Branding (ADR 0129) and whose address opens it, so it stays
+ * reserved: no module takes a link people already have. Every other `/settings/<name>` is
  * a module's settings. Discover's own pages live beneath it (`/settings/discover/…`), so they cannot
  * collide with a module and need no reservation of their own.
  *

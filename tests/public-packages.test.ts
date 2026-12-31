@@ -219,7 +219,7 @@ describe("the curated Module SDK", () => {
       expect(names).toContain(name);
     }
     for (const name of names.filter((entry) => !moduleAuthorization.includes(entry))) {
-      // No identity or authorization internals, no Drizzle, and no legacy database facade.
+      // No identity or authorization internals, and no Drizzle.
       expect(name).not.toMatch(
         /Authoriz|Permission(?:Grant|Decision)|Identity|Session|Credential|Drizzle(?!MigrationJournal)|^ModuleDatabase$|^ModuleSchemaDefinition$|defineModuleSchema|createModuleTable|^parseEkklesia/u,
       );
@@ -241,8 +241,7 @@ describe("the curated Module SDK", () => {
     }
     const contractsSource = path.join(repositoryRoot, "packages/contracts/src");
     for (const file of await readdir(contractsSource)) {
-      // Not even a type: the legacy facade's Drizzle type and schema validator are Core's own, so no
-      // declaration a consumer type-checks names Drizzle.
+      // Not even a type: no declaration a consumer type-checks names Drizzle.
       const source = await readFile(path.join(contractsSource, file), "utf8");
       expect(source, file).not.toMatch(/from\s+"drizzle-orm|import\(\s*"drizzle-orm/u);
     }

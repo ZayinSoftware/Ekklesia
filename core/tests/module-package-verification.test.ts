@@ -15,6 +15,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   currentModulePackageHost,
+  discoverModuleSchemas,
   type ModulePackageHost,
   ModulePackageVerificationError,
   type ModulePackageVerificationErrorCode,
@@ -29,7 +30,6 @@ import {
 } from "./support/module-package-fixture.js";
 
 const platform = {
-  databaseRuntime: { "drizzle-orm": "0.45.2" },
   moduleSdkVersion: "0.2.0",
   platformVersion: "0.2.0",
 } as const;
@@ -94,7 +94,6 @@ function withEntry(entry: FixtureEntry): PackageFixtureOptions {
 
 function abiPackage(overrides: PackageFixtureOptions = {}): PackageFixtureOptions {
   return {
-    manifest: (manifest) => ({ ...manifest, database: { abi: 1 } }),
     schemaSource: `export default {
       moduleId: "example",
       tables: [{ name: "example_records", foreignKeys: [] }]
@@ -116,6 +115,40 @@ describe("Module Package v1 verification (ADR 0049)", () => {
       target: "any",
       version: "0.1.0",
     });
+  });
+
+  it("verifies a package that requires other modules, which it is checked with once installed", async () => {
+    const extractTo = path.join(await scratch(), "example");
+    const requires = abiPackage({
+      manifest: (manifest) => ({
+        ...manifest,
+        database: { abi: 1 },
+        dependencies: {
+          capabilities: { optional: {}, required: { "signage.content-providers": "^1.0.0" } },
+          modules: { optional: {}, required: { calendar: "^1.0.0" } },
+        },
+      }),
+    });
+    const { archivePath } = await archiveFile(requires);
+    await expect(verifyModulePackage({ archivePath, extractTo, platform })).resolves.toMatchObject({
+      moduleId: "example",
+    });
+    // Once it is installed without them, the platform's own check names them.
+    const installed = discoverModuleSchemas({
+      moduleSdkVersion: platform.moduleSdkVersion,
+      modulesDirectory: path.dirname(extractTo),
+      platformVersion: platform.platformVersion,
+    });
+    await expect(installed).rejects.toMatchObject({
+      issues: [{ code: "MODULE_CAPABILITY_MISSING" }, { code: "MODULE_DEPENDENCY_MISSING" }],
+    });
+
+    // Everything else is still checked: here, a backend that does not load.
+    const error = await rejection(
+      { ...requires, serverSource: 'import "a-package-that-is-not-there";\n' },
+      "MODULE_PACKAGE_ENTRYPOINT_LOAD_FAILED",
+    );
+    expect(error.issueCodes).toEqual([]);
   });
 
   it("uses an explicit execution scratch for pure JavaScript and cleans concurrent runs", async () => {
@@ -368,20 +401,24 @@ describe("Module Package v1 verification (ADR 0049)", () => {
     );
   });
 
-  it("enforces today's database runtime agreement, and accepts it when it holds", async () => {
+  it("refuses a module with tables that declares no database, by name", async () => {
     await rejection(
-      {
-        metadata: (metadata) => ({
-          ...metadata,
-          transitional: { databaseRuntime: { "drizzle-orm": "0.44.0" } },
-        }),
-      },
-      "MODULE_PACKAGE_DATABASE_RUNTIME_INCOMPATIBLE",
+      abiPackage({ manifest: ({ database: _database, ...manifest }) => manifest }),
+      "MODULE_PACKAGE_DATABASE_UNDECLARED",
     );
+    // The plain fixture has migrations and no schema entrypoint.
+    await rejection(
+      { manifest: ({ database: _database, ...manifest }) => manifest },
+      "MODULE_PACKAGE_DATABASE_UNDECLARED",
+    );
+  });
+
+  it("still accepts a module without tables that recorded a database runtime", async () => {
     const { archivePath } = await archiveFile({
+      migrations: false,
       metadata: (metadata) => ({
         ...metadata,
-        transitional: { databaseRuntime: { "drizzle-orm": "0.45.2" } },
+        transitional: { databaseRuntime: { "drizzle-orm": "0.44.0" } },
       }),
     });
     await expect(verifyModulePackage({ archivePath, platform })).resolves.toMatchObject({
@@ -389,15 +426,12 @@ describe("Module Package v1 verification (ADR 0049)", () => {
     });
   });
 
-  it("verifies ABI-v1 plain schema metadata without comparing Drizzle with Core", async () => {
+  it("verifies ABI-v1 plain schema metadata", async () => {
     const { archivePath } = await archiveFile(abiPackage());
 
-    await expect(
-      verifyModulePackage({
-        archivePath,
-        platform: { ...platform, databaseRuntime: { "drizzle-orm": "99.0.0" } },
-      }),
-    ).resolves.toMatchObject({ moduleId: "example" });
+    await expect(verifyModulePackage({ archivePath, platform })).resolves.toMatchObject({
+      moduleId: "example",
+    });
   });
 
   it("rejects transitional database runtime metadata from an ABI-v1 package", async () => {

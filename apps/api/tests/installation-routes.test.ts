@@ -21,6 +21,7 @@ import {
   installationLogoDigest,
   isInstallationLogoMediaType,
   isInstallationSidebar,
+  isInstallationTimeZone,
   parseInstallationName,
   type SetInstallationLogoInput,
 } from "@ekklesia/core/installation";
@@ -28,8 +29,7 @@ import {
   composePlatformPermissionRegistry,
   createModuleUiPublicationRegistry,
   EMPTY_MODULE_REALTIME_REGISTRY,
-  type LegacyModuleRuntimeServices,
-  type ModuleDatabase,
+  type ModuleServicesWithoutDatabase,
 } from "@ekklesia/core/modules";
 import { Hono } from "hono";
 import { describe, expect, it } from "vitest";
@@ -41,6 +41,7 @@ import {
   INSTALLATION_LOGO_CONTENT_SECURITY_POLICY,
   INSTALLATION_LOGO_PATH_PREFIX,
   INSTALLATION_PRESENTATION_PATH,
+  INSTALLATION_TIME_ZONE_PATH,
 } from "../src/installation-routes.js";
 import {
   createInstallationSettingsRoutes,
@@ -48,6 +49,7 @@ import {
   INSTALLATION_SETTINGS_NAME_PATH,
   INSTALLATION_SETTINGS_PATH,
   INSTALLATION_SETTINGS_SIDEBAR_PATH,
+  INSTALLATION_SETTINGS_TIME_ZONE_PATH,
 } from "../src/installation-settings-routes.js";
 import {
   allowingDelegation,
@@ -113,7 +115,7 @@ const platformOwners = {
 
 /** One recorded change: what the store was asked to do, as the route passed it. */
 interface Change {
-  readonly method: "setName" | "setLogo" | "removeLogo" | "setSidebar";
+  readonly method: "setName" | "setLogo" | "removeLogo" | "setSidebar" | "setTimeZone";
   readonly input: Record<string, unknown>;
 }
 
@@ -122,6 +124,8 @@ function fakeStore() {
   let name: string | null = null;
   let logo: InstallationLogo | null = null;
   let sidebar: InstallationSettings["sidebar"] = "name";
+  let timeZone: string | null = null;
+  let timeZoneRevision = 0;
   let revisions = { logo: 0, name: 0, sidebar: 0 };
   let fail: "read" | "write" | "throw" | undefined;
   let logoReads = 0;
@@ -168,6 +172,27 @@ function fakeStore() {
     async readSettings() {
       read();
       return settings();
+    },
+    async readTimeZone() {
+      read();
+      return { revision: timeZoneRevision, timeZone };
+    },
+    async setTimeZone(input) {
+      changes.push({ input: { ...input }, method: "setTimeZone" });
+      if (input.timeZone !== null && !isInstallationTimeZone(input.timeZone)) {
+        throw new InstallationStoreError("INSTALLATION_TIME_ZONE_INVALID");
+      }
+      if (fail === "throw") throw new Error(`relation does not exist: ${SECRET}`);
+      if (fail === "write") throw new InstallationStoreError("INSTALLATION_WRITE_FAILED");
+      if (input.timeZone !== timeZone) {
+        if (input.expectedRevision !== timeZoneRevision) {
+          throw new InstallationStoreError("INSTALLATION_CHANGED");
+        }
+        timeZone = input.timeZone;
+        timeZoneRevision += 1;
+        records.push({ change: timeZone === null ? "cleared" : "set", field: "time-zone" });
+      }
+      return { revision: timeZoneRevision, timeZone };
     },
     async readLogo(digest) {
       logoReads += 1;
@@ -570,6 +595,13 @@ const OWNER_ROUTES: readonly {
     method: "PUT",
     path: INSTALLATION_SETTINGS_SIDEBAR_PATH,
   },
+  { label: "read the time zone", method: "GET", path: INSTALLATION_SETTINGS_TIME_ZONE_PATH },
+  {
+    body: { revision: 0, timeZone: "America/Denver" },
+    label: "set the time zone",
+    method: "PUT",
+    path: INSTALLATION_SETTINGS_TIME_ZONE_PATH,
+  },
 ];
 
 describe("Settings → General and Branding are the platform owner's alone", () => {
@@ -831,6 +863,104 @@ describe("the sidebar's choice", () => {
   });
 });
 
+describe("the church's time zone (ADR 0142)", () => {
+  const set = (h: ReturnType<typeof harness>, body: unknown) =>
+    h.call("PUT", INSTALLATION_SETTINGS_TIME_ZONE_PATH, { body });
+
+  it("is public as a name or null, read afresh each time, with no session and no revision", async () => {
+    const h = harness();
+    const unset = await h.call("GET", INSTALLATION_TIME_ZONE_PATH, { who: "anonymous" });
+    expect(unset.status).toBe(200);
+    expect(unset.body).toEqual({ timeZone: null });
+    expect(unset.headers.get("cache-control")).toBe("no-store");
+    expect(h.resolved()).toBe(0);
+
+    await set(h, { revision: 0, timeZone: "America/Denver" });
+    expect((await h.call("GET", INSTALLATION_TIME_ZONE_PATH, { who: "device" })).body).toEqual({
+      timeZone: "America/Denver",
+    });
+  });
+
+  it("is set and cleared against its own revision, apart from the other settings", async () => {
+    const h = harness();
+    expect((await h.call("GET", INSTALLATION_SETTINGS_TIME_ZONE_PATH)).body).toEqual({
+      revision: 0,
+      timeZone: null,
+    });
+    const chosen = await set(h, { revision: 0, timeZone: "Europe/Lisbon" });
+    expect(chosen.status).toBe(200);
+    expect(chosen.body).toEqual({ revision: 1, timeZone: "Europe/Lisbon" });
+    expect(chosen.headers.get("cache-control")).toBe("no-store");
+    expect(h.changes.at(-1)?.input).toMatchObject({
+      actor: { id: OWNER, kind: "account" },
+      expectedRevision: 0,
+      timeZone: "Europe/Lisbon",
+    });
+    // Neither answer carries the other's: an older page open on Branding reads what it always did.
+    expect((await h.call("GET", INSTALLATION_SETTINGS_PATH)).body).not.toHaveProperty("timeZone");
+    expect((await h.call("GET", INSTALLATION_PRESENTATION_PATH)).body).not.toHaveProperty(
+      "timeZone",
+    );
+    expect((await set(h, { revision: 1, timeZone: null })).body).toEqual({
+      revision: 2,
+      timeZone: null,
+    });
+    expect(h.records).toEqual([
+      { change: "set", field: "time-zone" },
+      { change: "cleared", field: "time-zone" },
+    ]);
+  });
+
+  it("refuses an offset, an unknown place, and a body of the wrong shape, changing nothing", async () => {
+    const h = harness();
+    for (const timeZone of ["UTC", "Etc/GMT+7", "+05:00", "EST", "Mars/Phobos", ""]) {
+      const response = await set(h, { revision: 0, timeZone });
+      expect(response.status, timeZone).toBe(400);
+      expect(response.body).toEqual({ code: "INSTALLATION_TIME_ZONE_INVALID" });
+    }
+    for (const body of [
+      {},
+      { timeZone: "America/Denver" },
+      { revision: 0 },
+      { revision: "0", timeZone: "America/Denver" },
+      { revision: 0, timeZone: 7 },
+      { extra: true, revision: 0, timeZone: "America/Denver" },
+    ]) {
+      const response = await set(h, body);
+      expect(response.status).toBe(400);
+      expect(response.body).toEqual({ code: "INVALID_REQUEST" });
+    }
+    expect(h.records).toEqual([]);
+  });
+
+  it("refuses a change made from a stale revision", async () => {
+    const h = harness();
+    await set(h, { revision: 0, timeZone: "America/Denver" });
+    const response = await set(h, { revision: 0, timeZone: "America/Chicago" });
+    expect(response.status).toBe(409);
+    expect(response.body).toEqual({ code: "INSTALLATION_CHANGED" });
+  });
+
+  it("answers a failure with a sanitized 503, never cached", async () => {
+    const h = harness();
+    h.fail("read");
+    for (const [path, who] of [
+      [INSTALLATION_TIME_ZONE_PATH, "anonymous"],
+      [INSTALLATION_SETTINGS_TIME_ZONE_PATH, "owner"],
+    ] as const) {
+      const response = await h.call("GET", path, { who });
+      expect(response.status).toBe(503);
+      expect(response.body).toEqual({ code: "INSTALLATION_READ_FAILED" });
+      expect(response.headers.get("cache-control")).toBe("no-store");
+      expectNoLeak(response);
+    }
+    h.fail("write");
+    const failed = await set(h, { revision: 0, timeZone: "America/Denver" });
+    expect(failed.status).toBe(503);
+    expect(failed.body).toEqual({ code: "INSTALLATION_WRITE_FAILED" });
+  });
+});
+
 describe("the logo's upload", () => {
   const upload = (
     h: ReturnType<typeof harness>,
@@ -1085,9 +1215,7 @@ describe("in the composed app, across origins", () => {
       },
       moduleRealtime: EMPTY_MODULE_REALTIME_REGISTRY,
       moduleRoutes: Object.freeze([]),
-      moduleServices: Object.freeze({
-        database: Object.freeze({}) as unknown as ModuleDatabase,
-      }) as LegacyModuleRuntimeServices,
+      moduleServices: Object.freeze({}) as ModuleServicesWithoutDatabase,
       moduleStorage: emptyModuleStorage(),
       moduleUi: createModuleUiPublicationRegistry([]),
       runtime: fakeRuntime().runtime,

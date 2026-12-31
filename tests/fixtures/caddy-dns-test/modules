@@ -1,0 +1,2 @@
+# TEST-ONLY: the modules the installer suite's build adds to Caddy's standard ones.
+dns.providers.ekklesiatest

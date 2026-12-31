@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -6,8 +7,14 @@ import {
   AUTHORIZATION_PREDICATE_TYPE,
   AuthorizationError,
 } from "../deploy/scripts/release-authorization.mjs";
-import { PUBLIC_PACKAGES, tarballName } from "../scripts/package-release.ts";
 import {
+  PACKAGE_TRAIN_MANIFEST,
+  type PackageTrainManifest,
+  PUBLIC_PACKAGES,
+  tarballName,
+} from "../scripts/package-release.ts";
+import {
+  catchUpEvidence,
   type Actors,
   AUTHORIZATION_BUNDLE,
   type AuthorizationVerifier,
@@ -67,6 +74,7 @@ import {
   sealRelease,
   sha256,
   spentProblems,
+  stagedPackagesSummary,
   subjectChecksums,
   tagsProblem,
   trustedEvidenceSha256,
@@ -80,6 +88,7 @@ import {
   pages,
   type ReleaseObject,
   refPatternMatches,
+  releaseRefRulesetProblems,
   request,
   ServerError,
 } from "../scripts/release-github.ts";
@@ -140,6 +149,8 @@ const input = (overrides: Partial<PlanInput> = {}): PlanInput => ({
   ref: "refs/heads/main",
   runId: "42",
   sha: repository.main,
+  // What the dry run's summary named: the commit this run checks out, unless a test says otherwise.
+  sourceCommit: overrides.sha ?? repository.main,
   title: "",
   version: "0.2.11",
   ...overrides,
@@ -265,6 +276,8 @@ const rulesetIds = () => {
 };
 const rulesetUpdatedAt = (id: number) =>
   repositoryState().rulesets.find((ruleset) => ruleset.id === id)?.updated_at as string;
+/** A ruleset's last change as `release.ts rulesets` records it: in UTC, whoever reads it. */
+const recordedUpdatedAt = (id: number) => new Date(rulesetUpdatedAt(id)).toISOString();
 const draftsFor = (tag: string) =>
   repositoryState().releases.filter((release) => release.tagName === tag && release.draft);
 const serverRefs = () =>
@@ -331,6 +344,37 @@ describe("who may release, and from where", () => {
     expect(await refusal(planRelease(env(), input({ actor: "" })))).toMatch(/not listed/u);
     await rm(path.join(repository.checkout, ".github/release-maintainers.txt"));
     expect(await refusal(planRelease(env(), input()))).toMatch(/not listed/u);
+  });
+
+  it("releases only the Source commit the maintainer entered from the dry run's summary, and a dry run needs none", async () => {
+    // A release must name it, in full; any case, surrounding spaces ignored.
+    expect(await refusal(planRelease(env(), input({ sourceCommit: "" })))).toMatch(
+      /A release needs its Source commit: run a dry run of this version first/u,
+    );
+    expect(
+      await refusal(planRelease(env(), input({ sourceCommit: repository.main.slice(0, 12) }))),
+    ).toMatch(/full 40-character commit/u);
+    expect(await refusal(planRelease(env(), input({ sourceCommit: "0".repeat(40) })))).toMatch(
+      /This run releases [0-9a-f]{12}, not the Source commit 000000000000/u,
+    );
+    const named = ` ${repository.main.toUpperCase()} `;
+    expect((await planRelease(env(), input({ sourceCommit: named }))).base).toBe(repository.main);
+    // A dry run names none, or checks the one it is given the same way.
+    const dry = await planRelease(env(), input({ dryRun: true, sourceCommit: "" }));
+    expect(dry.base).toBe(repository.main);
+    expect(
+      await refusal(planRelease(env(), input({ dryRun: true, sourceCommit: "0".repeat(40) }))),
+    ).toMatch(/not the Source commit/u);
+
+    // main moves after the dry run: the release run, on the new main, refuses the dry run's commit.
+    const checked = dry.base;
+    const later = await advanceMain("later.txt", "Later");
+    expect(await refusal(planRelease(env(), input({ sha: later, sourceCommit: checked })))).toMatch(
+      new RegExp(
+        `This run releases ${later.slice(0, 12)}, not the Source commit ${checked.slice(0, 12)}: main has moved`,
+        "u",
+      ),
+    );
   });
 
   it("refuses a release from any ref but main", async () => {
@@ -554,10 +598,21 @@ describe("CI on the commit being released, checked by identity (ADR 0108 §3)", 
 });
 
 describe("CI evidence from the pull request that was merged (ADR 0071)", () => {
-  /** A pull request merged the way GitHub merges one, pushed to main. `behind` means main moved after
-   * the pull request was branched, so the merge is not what the pull request tested. */
+  /**
+   * A pull request opened, run and merged the way GitHub does it, in that order: its branch is
+   * pushed, the pull request opened into `base`, `beforeMerge` runs (by default one green pull request
+   * run on its head), and then it is merged and main pushed. `behind` means main moved after the pull
+   * request was branched, so the merge is not what the pull request tested; `mainFirst` pushes a
+   * commit to main on its own just before the merge.
+   */
   async function mergePullRequest(
-    options: { behind?: boolean; how?: "merge" | "ff" | "squash" } = {},
+    options: {
+      behind?: boolean;
+      how?: "merge" | "ff" | "squash";
+      base?: string;
+      beforeMerge?: (head: string) => void;
+      mainFirst?: { file: string; content: string };
+    } = {},
   ) {
     const cwd = repository.checkout;
     await runGit(cwd, ["checkout", "--quiet", "-b", "pr", "main"]);
@@ -566,7 +621,21 @@ describe("CI evidence from the pull request that was merged (ADR 0071)", () => {
     await runGit(cwd, ["commit", "--quiet", "-m", "A pull request"]);
     const head = await runGit(cwd, ["rev-parse", "HEAD"]);
     await runGit(cwd, ["push", "--quiet", "origin", "pr"]);
+    bench.github.addPullRequest(REPOSITORY, {
+      baseRef: options.base ?? "main",
+      headRef: "pr",
+      headSha: head,
+      number: 9,
+      title: "A pull request",
+    });
+    (options.beforeMerge ?? ((sha: string) => pullRun(sha)))(head);
     await runGit(cwd, ["checkout", "--quiet", "main"]);
+    if (options.mainFirst !== undefined) {
+      await writeFile(path.join(cwd, options.mainFirst.file), options.mainFirst.content);
+      await runGit(cwd, ["add", options.mainFirst.file]);
+      await runGit(cwd, ["commit", "--quiet", "-m", "Another (#7)"]);
+      await runGit(cwd, ["push", "--quiet", "origin", "main"]);
+    }
     if (options.behind) {
       await writeFile(path.join(cwd, "other.txt"), "other\n");
       await runGit(cwd, ["add", "other.txt"]);
@@ -600,14 +669,7 @@ describe("CI evidence from the pull request that was merged (ADR 0071)", () => {
     }
     await runGit(cwd, ["push", "--quiet", "origin", "main"]);
     const merged = await runGit(cwd, ["rev-parse", "HEAD"]);
-    bench.github.addPullRequest(REPOSITORY, {
-      headRef: "pr",
-      headSha: head,
-      merged: true,
-      mergeCommitSha: merged,
-      number: 9,
-      title: "A pull request",
-    });
+    bench.github.closePullRequest(REPOSITORY, 9, merged);
     return { head, merged };
   }
   const pullRun = (sha: string, options: Parameters<typeof ci>[2] = {}) =>
@@ -616,7 +678,6 @@ describe("CI evidence from the pull request that was merged (ADR 0071)", () => {
 
   it("accepts the merged pull request's own green run when the merge is byte-identical", async () => {
     const { head, merged } = await mergePullRequest();
-    pullRun(head);
     const plan = await planAt(merged);
     expect(plan.ciDescription).toMatch(
       /pull request #9's own run on [0-9a-f]{8}, whose files are exactly [0-9a-f]{8}'s/u,
@@ -631,52 +692,52 @@ describe("CI evidence from the pull request that was merged (ADR 0071)", () => {
 
   it("accepts a squash merge whose files are the pull request's, and a fast-forward", async () => {
     const squash = await mergePullRequest({ how: "squash" });
-    pullRun(squash.head);
     expect((await planAt(squash.merged)).ci?.kind).toBe("pull_request");
   });
 
   it("accepts a fast-forwarded main whose own commit carries the pull request's results", async () => {
     const { head, merged } = await mergePullRequest({ how: "ff" });
     expect(merged).toBe(head);
-    pullRun(head);
     expect((await planAt(merged)).ci?.kind).toBe("pull_request");
   });
 
   it("also accepts it while the push run is still going", async () => {
-    const { head, merged } = await mergePullRequest();
-    pullRun(head);
+    const { merged } = await mergePullRequest();
     ci(bench, merged, { conclusions: { "image-build": null } });
     expect((await planAt(merged)).ci?.kind).toBe("pull_request");
   });
 
   it("never overrides a push run that FAILED on the same files: that contradiction needs a person", async () => {
-    const { head, merged } = await mergePullRequest();
-    pullRun(head);
+    const { merged } = await mergePullRequest();
     ci(bench, merged, { conclusions: { "deploy-smoke-split (lifecycle)": "failure" } });
     expect(await refusal(planAt(merged))).toMatch(/"deploy-smoke-split \(lifecycle\)" is failure/u);
   });
 
   it("requires the push run when the merge is NOT what the pull request tested (it was behind main)", async () => {
-    const { head, merged } = await mergePullRequest({ behind: true });
-    pullRun(head);
+    const { merged } = await mergePullRequest({ behind: true });
     expect(await refusal(planAt(merged))).toMatch(/"verify" has no push run/u);
   });
 
-  it("requires every one of main's checks to have passed on the pull request, with the right identity", async () => {
-    const { head, merged } = await mergePullRequest();
-    // A push-event run on the pull request's head is not the pull request's run.
-    ci(bench, head, { branch: "pr" });
-    expect(await refusal(planAt(merged))).toMatch(/CI has not passed on/u);
-    pullRun(head, { omit: ["image-build"] });
-    expect(await refusal(planAt(merged))).toMatch(/CI has not passed on/u);
-    // The newest run of each check decides, as GitHub's required checks do.
-    pullRun(head, { conclusions: { "package-publication": "failure" } });
+  it.each([
+    ["a push-event run on the head, which is not the pull request's", "push"],
+    ["a run without one of main's checks", "omit"],
+    ["a newer run where one did not pass, as GitHub's required checks go by the newest", "newer"],
+  ] as const)("requires every one of main's checks to have passed on the pull request, with the right identity: refuses %s", async (_what, kind) => {
+    const { merged } = await mergePullRequest({
+      beforeMerge: (head) => {
+        if (kind === "push") ci(bench, head, { branch: "pr" });
+        if (kind === "omit") pullRun(head, { omit: ["image-build"] });
+        if (kind === "newer") {
+          pullRun(head);
+          pullRun(head, { conclusions: { "package-publication": "failure" } });
+        }
+      },
+    });
     expect(await refusal(planAt(merged))).toMatch(/CI has not passed on/u);
   });
 
   it("does not take another commit's green run for this one's", async () => {
-    const { merged } = await mergePullRequest();
-    pullRun(repository.main);
+    const { merged } = await mergePullRequest({ beforeMerge: () => pullRun(repository.main) });
     expect(await refusal(planAt(merged))).toMatch(/CI has not passed on/u);
   });
 
@@ -689,6 +750,111 @@ describe("CI evidence from the pull request that was merged (ADR 0071)", () => {
         .events()
         .some((event) => event.kind === "request" && event.path.endsWith("/pulls")),
     ).toBe(false);
+  });
+
+  // A pull request run tests GitHub's merge of the head into its base as the base then stood, not
+  // the head, and GitHub never says which commit that was. Only GitHub's records can show that it
+  // was the head's files (#207); when they can't, main's push run decides.
+  describe("counts a pull request run only when GitHub's records show it tested exactly these files (#207)", () => {
+    it("not when the pull request was retargeted after its head arrived: its run may have merged another branch's commits", async () => {
+      const { merged } = await mergePullRequest({
+        base: "parent",
+        beforeMerge: (head) => {
+          pullRun(head);
+          bench.github.retargetPullRequest(REPOSITORY, 9, "main");
+        },
+      });
+      const message = await refusal(planAt(merged));
+      expect(message).toMatch(/"verify" has no push run/u);
+      expect(message).toMatch(
+        /Pull request #9's run does not count: #9 was retargeted after [0-9a-f]{8} reached pr, so a run on [0-9a-f]{8} may have merged it into another branch\./u,
+      );
+    });
+
+    it("not when another pull request from the same branch was open: the newest run on the head may be its", async () => {
+      const { merged } = await mergePullRequest({
+        beforeMerge: (head) => {
+          bench.github.addPullRequest(REPOSITORY, {
+            baseRef: "other",
+            headRef: "pr",
+            headSha: head,
+            number: 10,
+            title: "The same branch into another",
+          });
+          pullRun(head);
+        },
+      });
+      expect(await refusal(planAt(merged))).toMatch(
+        /Pull request #9's run does not count: #10, from the same branch, was open when or after [0-9a-f]{8} reached it/u,
+      );
+    });
+
+    it("not when the head did not contain main as it stood just before the merge, even with the same files", async () => {
+      // main gets the very same change first, so the merge's files are still the head's.
+      const { head, merged } = await mergePullRequest({
+        mainFirst: { content: "pr\n", file: "pr.txt" },
+      });
+      expect(await runGit(repository.checkout, ["rev-parse", `${merged}^{tree}`])).toBe(
+        await runGit(repository.checkout, ["rev-parse", `${head}^{tree}`]),
+      );
+      expect(await refusal(planAt(merged))).toMatch(
+        /Pull request #9's run does not count: its head [0-9a-f]{8} does not contain [0-9a-f]{8}, main just before [0-9a-f]{8}, so its run may have tested other files\./u,
+      );
+    });
+
+    it("not a run that started after main reached the released commit", async () => {
+      const { head, merged } = await mergePullRequest({ beforeMerge: () => {} });
+      pullRun(head);
+      expect(await refusal(planAt(merged))).toMatch(
+        /Pull request #9's run does not count: no pull request run of \.github\/workflows\/ci\.yml on [0-9a-f]{8} started before main reached [0-9a-f]{8}\./u,
+      );
+    });
+
+    it("not a run older than GitHub's first record of the head on its branch: the records show nothing about it", async () => {
+      const { merged } = await mergePullRequest({
+        beforeMerge: (head) => {
+          pullRun(head);
+          // GitHub's record of the branch no longer reaches back to the push the run came from: it
+          // first shows the head there just after the run started.
+          const state = bench.github.repositoryState(REPOSITORY);
+          const started = Math.max(
+            ...state.workflowRuns
+              .filter((run) => run.head_sha === head)
+              .map((run) => Date.parse(run.created_at)),
+          );
+          state.activity.forEach((entry, index) => {
+            if (entry.ref === "refs/heads/pr" && entry.after === head) {
+              state.activity[index] = { ...entry, timestamp: new Date(started + 1).toISOString() };
+            }
+          });
+        },
+      });
+      const message = await refusal(planAt(merged));
+      expect(message).toMatch(/"verify" has no push run/u);
+      expect(message).toMatch(
+        /Pull request #9's run does not count: Run [0-9]+ on [0-9a-f]{8} started before GitHub's first record of [0-9a-f]{8} reaching pr, so nothing shows what it merged\./u,
+      );
+    });
+
+    it("not when GitHub has no record of main moving to the released commit", async () => {
+      const { merged } = await mergePullRequest();
+      bench.github.repositoryState(REPOSITORY).activity.length = 0;
+      expect(await refusal(planAt(merged))).toMatch(
+        /Pull request #9's run does not count: GitHub has no record of main moving to [0-9a-f]{8} from an earlier commit\./u,
+      );
+    });
+
+    it("judges the newest run on its own: an older run's checks do not fill in one the newest lacks", async () => {
+      const { merged } = await mergePullRequest({
+        beforeMerge: (sha) => {
+          pullRun(sha);
+          pullRun(sha, { omit: ["verify"] });
+        },
+      });
+      expect(await refusal(planAt(merged))).toMatch(
+        /Pull request #9's run [0-9]+ does not count: "verify" has no pull_request run of \.github\/workflows\/ci\.yml\./u,
+      );
+    });
   });
 });
 
@@ -1189,8 +1355,13 @@ describe("resuming a release", () => {
     const commit = await recordCommitOnBranch("0.2.11");
     await adminRelease({ draft: true, tag_name: "v0.2.11" });
     const newMain = await advanceMain("later.txt", "Later");
-    const plan = await planRelease(env(), input({ sha: newMain }));
+    // The new run takes the Source commit its first run named: the recorded commit's parent.
+    const plan = await planRelease(env(), input({ sha: newMain, sourceCommit: repository.main }));
     expect(plan).toMatchObject({ base: repository.main, existingCommit: commit, mode: "resume" });
+    // main's new tip is not what a recorded version releases.
+    expect(
+      await refusal(planRelease(env(), input({ sha: newMain, sourceCommit: newMain }))),
+    ).toMatch(/not the Source commit/u);
   });
 
   it("resumes after the tag was created and the draft exists", async () => {
@@ -1299,11 +1470,11 @@ describe("the release commit", () => {
   it("is the base commit plus the version edit and nothing else", async () => {
     const result = await makeReleaseCommit(env(), await plan(), await out());
     expect(result).toMatchObject({ created: true, parent: repository.main, source: "edit" });
-    expect(result.changed).toHaveLength(15);
+    expect(result.changed).toHaveLength(18);
     const changed = (
       await runGit(repository.checkout, ["diff", "--name-only", repository.main, result.commit])
     ).split("\n");
-    expect(changed).toHaveLength(15);
+    expect(changed).toHaveLength(18);
     expect(await runGit(repository.checkout, ["show", `${result.commit}:package.json`])).toContain(
       '"version": "0.2.11"',
     );
@@ -1912,10 +2083,66 @@ describe("seal: the release manifest (ADR 0108 §18, §19)", () => {
 describe("record: the draft, the branch and the tag, before any npm step (ADR 0108 §4)", () => {
   const record = (prepared: Prepared, overrides: Partial<ReleaseEnvironment> = {}) =>
     recordRelease(appEnv(overrides), prepared.state, prepared.out, {
+      sourceCommit: prepared.state.parent,
       actors: ACTORS,
       appId: bench.app.id,
       expectedManifestSha256: prepared.state.releaseManifest.sha256,
     });
+
+  it("records nothing unless the Source commit, read again from the run's own inputs, is the release's base", async () => {
+    const prepared = await prepare();
+    const before = await serverRefs();
+    for (const sourceCommit of ["", prepared.state.parent.slice(0, 12), "0".repeat(40)]) {
+      const message = await refusal(
+        recordRelease(appEnv(), prepared.state, prepared.out, {
+          actors: ACTORS,
+          appId: bench.app.id,
+          expectedManifestSha256: prepared.state.releaseManifest.sha256,
+          sourceCommit,
+        }),
+      );
+      expect(message).toMatch(/Source commit/u);
+    }
+    // Nothing was written: no branch, no tag, no draft.
+    expect(await serverRefs()).toEqual(before);
+    expect(draftsFor(prepared.state.tag)).toEqual([]);
+  });
+
+  it("records nothing when the base it was sealed with is not the release commit's own parent, even with a Source commit that agrees with that base", async () => {
+    // The release commit is built on main as it is now; main then moves on, and what prepare hands
+    // on claims the new tip as the base, in the state and in a manifest sealed to match. Every check
+    // that reads only what prepare handed on agrees with it, and so does the Source commit.
+    const prepared = await prepare();
+    const later = await advanceMain("later.txt", "Later");
+    const bytes = Buffer.from(
+      `${JSON.stringify({ ...prepared.manifest, base: later }, null, 2)}\n`,
+    );
+    await writeFile(path.join(prepared.out, RELEASE_MANIFEST), bytes);
+    const digest = createHash("sha256").update(bytes).digest("hex");
+    const state: ReleaseState = {
+      ...prepared.state,
+      parent: later,
+      releaseManifest: { ...prepared.state.releaseManifest, sha256: digest },
+    };
+    const before = await serverRefs();
+    const message = await refusal(
+      recordRelease(appEnv(), state, prepared.out, {
+        actors: ACTORS,
+        appId: bench.app.id,
+        expectedManifestSha256: digest,
+        sourceCommit: later,
+      }),
+    );
+    expect(message).toContain(
+      `The release commit's parent ${prepared.state.parent.slice(0, 12)} is not the base ${later.slice(0, 12)} this release was sealed with.`,
+    );
+    expect(message).toContain(
+      `This run releases ${prepared.state.parent.slice(0, 12)}, not the Source commit ${later.slice(0, 12)}`,
+    );
+    // Nothing was written: no branch, no tag, no draft.
+    expect(await serverRefs()).toEqual(before);
+    expect(draftsFor(prepared.state.tag)).toEqual([]);
+  });
 
   it("creates the complete draft, then the branch and the tag at the release commit; main is untouched", async () => {
     const prepared = await prepare();
@@ -1968,6 +2195,7 @@ describe("record: the draft, the branch and the tag, before any npm step (ADR 01
     // The run began while both drafts existed; the other run deletes its own while this one waits.
     const waits: number[] = [];
     const result = await recordRelease(appEnv(), prepared.state, prepared.out, {
+      sourceCommit: prepared.state.parent,
       ...options,
       settle: {
         attempts: 3,
@@ -1991,6 +2219,7 @@ describe("record: the draft, the branch and the tag, before any npm step (ADR 01
     waits.length = 0;
     const message = await refusal(
       recordRelease(appEnv(), prepared.state, prepared.out, {
+        sourceCommit: prepared.state.parent,
         ...options,
         settle: { attempts: 3, intervalMs: 10, sleep: async (ms) => void waits.push(ms) },
       }),
@@ -2011,6 +2240,7 @@ describe("record: the draft, the branch and the tag, before any npm step (ADR 01
     const prepared = await prepare();
     const message = await refusal(
       recordRelease(appEnv(), prepared.state, prepared.out, {
+        sourceCommit: prepared.state.parent,
         actors: { actor: MAINTAINER, triggeringActor: "a-writer" },
       }),
     );
@@ -2022,6 +2252,7 @@ describe("record: the draft, the branch and the tag, before any npm step (ADR 01
     const prepared = await prepare();
     const message = await refusal(
       recordRelease(appEnv(), prepared.state, prepared.out, {
+        sourceCommit: prepared.state.parent,
         actors: ACTORS,
         expectedManifestSha256: "0".repeat(64),
       }),
@@ -2121,6 +2352,26 @@ describe("record: the draft, the branch and the tag, before any npm step (ADR 01
     expect(manifests?.[0]?.digest).toBe(`sha256:${first.state.releaseManifest.sha256}`);
   });
 
+  it("keeps the draft's tag through every edit, which GitHub drops from an edit that does not name it", async () => {
+    // What GitHub does, and the 0.2.11 release run met: a draft edited without `tag_name` becomes
+    // `untagged-<hash>`, and the next step's lookup by tag finds no release.
+    const unbound = await adminRelease({ draft: true, tag_name: "v9.9.9" });
+    await fetch(`${bench.origins.api}/repos/${REPOSITORY}/releases/${unbound.id}`, {
+      body: JSON.stringify({ body: "edited" }),
+      headers: { Authorization: `Bearer ${bench.admin}`, "Content-Type": "application/json" },
+      method: "PATCH",
+    });
+    expect(draftsFor("v9.9.9")).toHaveLength(0);
+
+    const prepared = await prepare();
+    const { draftId } = await record(prepared);
+    expect(draftsFor("v0.2.11").map((draft) => draft.id)).toEqual([draftId]);
+    // A run again edits the draft once more, and still finds it by its tag.
+    await record(prepared);
+    expect(draftsFor("v0.2.11").map((draft) => draft.id)).toEqual([draftId]);
+    expect(await pullEvidence(appEnv(), prepared.state, undefined)).toBeUndefined();
+  });
+
   it("keeps the notes a maintainer wrote in the draft over generated ones", async () => {
     await adminRelease({ body: "Written by a person.", draft: true, tag_name: "v0.2.11" });
     const prepared = await prepare();
@@ -2148,7 +2399,10 @@ describe("record: the draft, the branch and the tag, before any npm step (ADR 01
 describe("the staging evidence lives in the draft (ADR 0108 §9)", () => {
   async function recorded() {
     const prepared = await prepare();
-    await recordRelease(appEnv(), prepared.state, prepared.out, { actors: ACTORS });
+    await recordRelease(appEnv(), prepared.state, prepared.out, {
+      sourceCommit: prepared.state.parent,
+      actors: ACTORS,
+    });
     return prepared;
   }
 
@@ -2168,6 +2422,69 @@ describe("the staging evidence lives in the draft (ADR 0108 §9)", () => {
     );
     expect(await refusal(pushEvidence(appEnv(), state, evidence(state, ["@ekklesia/ui"])))).toMatch(
       /leaves out @ekklesia\/contracts, @ekklesia\/design-tokens/u,
+    );
+  });
+
+  it("tells the maintainer, in the run's summary, each package's stage ID, SHASUM and integrity from the sealed tarball (§9)", async () => {
+    const { out, state } = await prepare();
+    const trainDirectory = path.join(out, state.trainDirectory);
+    const manifest = JSON.parse(
+      await readFile(path.join(trainDirectory, PACKAGE_TRAIN_MANIFEST), "utf8"),
+    ) as PackageTrainManifest;
+    const tarballs = new Map<string, Uint8Array>();
+    for (const entry of manifest.packages) {
+      tarballs.set(entry.file, await readFile(path.join(trainDirectory, entry.file)));
+    }
+    const [first, second, third] = manifest.packages;
+    if (first === undefined || second === undefined || third === undefined) {
+      throw new Error("the train has fewer than three packages");
+    }
+    const stageId = "0123abcd-0000-4000-8000-00000000abcd";
+    const kept = Buffer.from(
+      JSON.stringify({
+        packages: [
+          { name: first.name, stageId, state: "staged" },
+          {
+            name: second.name,
+            stageId: "0123abcd-0000-4000-8000-00000000ef01",
+            state: "published",
+          },
+          // Anything but a stage ID is never written into the table as one.
+          { name: third.name, stageId: "x` | **approve**", state: "staged" },
+        ],
+      }),
+    );
+    const lines = stagedPackagesSummary(state, manifest, tarballs, kept);
+    expect(lines[0]).toContain(`the release commit \`${state.commit}\``);
+    expect(lines[0]).toContain(`\`main\` at \`${state.parent}\``);
+    const rows = lines.filter((line) => line.startsWith("| `@ekklesia/"));
+    expect(rows).toHaveLength(manifest.packages.length);
+    const sha1 = (file: string) =>
+      createHash("sha1")
+        .update(tarballs.get(file) as Uint8Array)
+        .digest("hex");
+    expect(rows).toContain(
+      `| \`${first.name}\` | ${state.version} | staged | \`${stageId}\` | \`${sha1(first.file)}\` | \`${first.integrity}\` |`,
+    );
+    expect(rows.find((row) => row.startsWith(`| \`${second.name}\``))).toContain("| published |");
+    expect(rows.find((row) => row.startsWith(`| \`${third.name}\``))).toContain(
+      "| staged | none |",
+    );
+    const fourth = manifest.packages[3];
+    if (fourth !== undefined) {
+      expect(rows.find((row) => row.startsWith(`| \`${fourth.name}\``))).toContain(
+        "| not staged | none |",
+      );
+    }
+    // The integrity is the sealed one, and it is the tarball's own.
+    for (const entry of manifest.packages) {
+      const bytes = tarballs.get(entry.file) as Uint8Array;
+      expect(entry.integrity).toBe(`sha512-${createHash("sha512").update(bytes).digest("base64")}`);
+    }
+    // Evidence that cannot be read still lists every package, with no state from it.
+    const unread = stagedPackagesSummary(state, manifest, tarballs, Buffer.from("not json"));
+    expect(unread.filter((line) => line.includes("| not staged | none |"))).toHaveLength(
+      manifest.packages.length,
     );
   });
 
@@ -2200,6 +2517,54 @@ describe("the staging evidence lives in the draft (ADR 0108 §9)", () => {
       /holds no staging-evidence\.json, but its SHA-256 was given/u,
     );
     expect(await pullEvidence(appEnv(), state, undefined)).toBeUndefined();
+  });
+
+  it("puts the run's own copy back on a draft that fell behind it, before a re-run restores it (#396)", async () => {
+    const { state } = await recorded();
+    const first = evidence(state, ["@ekklesia/contracts"]);
+    await pushEvidence(appEnv(), state, first);
+    // The next push failed, and the run still kept the later evidence as its own copy.
+    const later = evidence(state, ["@ekklesia/contracts", "@ekklesia/design-tokens"]);
+    expect(await refusal(pullEvidence(appEnv(), state, sha256(later)))).toMatch(
+      /is not the one the earlier run kept/u,
+    );
+    expect(await catchUpEvidence(appEnv(), state, later)).toBe("replaced");
+    expect(Buffer.from((await pullEvidence(appEnv(), state, sha256(later))) as Uint8Array)).toEqual(
+      later,
+    );
+    expect(await catchUpEvidence(appEnv(), state, later)).toBe("current");
+    // The draft push's own rules hold: a copy that leaves out a package the draft names is refused.
+    expect(await refusal(catchUpEvidence(appEnv(), state, first))).toMatch(
+      /leaves out @ekklesia\/design-tokens/u,
+    );
+    // Evidence gone from the draft is attached again from the run's copy.
+    await deleteDraftAsset(state, "staging-evidence.json");
+    expect(await catchUpEvidence(appEnv(), state, later)).toBe("attached");
+    expect(Buffer.from((await pullEvidence(appEnv(), state, sha256(later))) as Uint8Array)).toEqual(
+      later,
+    );
+  });
+
+  it("reads the attestation store with the job's own token, so a spent allowance without one stops nothing (#198)", async () => {
+    const { state } = await recorded();
+    await pushEvidence(appEnv(), state, evidence(state, ["@ekklesia/contracts"]));
+    const later = evidence(state, ["@ekklesia/contracts", "@ekklesia/design-tokens"]);
+    // The runner's allowance for requests without a credential is spent, as on 0.2.13's runners.
+    bench.github.setAnonymousRateLimit(0);
+    try {
+      // Replacing the draft's evidence first asks the store whether an authorization covers the
+      // draft, which fails closed without a credential...
+      await expect(pushEvidence(appEnv(), state, later)).rejects.toThrow(/HTTP 403/u);
+      // ...and is answered with the job's own token, whose 404 is "none".
+      expect(await pushEvidence(appEnv({ storeToken: bench.readToken }), state, later)).toBe(
+        "replaced",
+      );
+    } finally {
+      bench.github.setAnonymousRateLimit(60);
+    }
+    expect(Buffer.from((await pullEvidence(appEnv(), state, sha256(later))) as Uint8Array)).toEqual(
+      later,
+    );
   });
 
   it("takes the SHA-256 from the copy this run kept before the maintainer's input, which a rerun cannot change", () => {
@@ -2252,7 +2617,10 @@ describe("the staging evidence lives in the draft (ADR 0108 §9)", () => {
 describe("finalize: published, immutable and complete (ADR 0108 §10)", () => {
   async function ready(overrides: Partial<PlanInput> = {}) {
     const prepared = await prepare(overrides);
-    await recordRelease(appEnv(), prepared.state, prepared.out, { actors: ACTORS });
+    await recordRelease(appEnv(), prepared.state, prepared.out, {
+      sourceCommit: prepared.state.parent,
+      actors: ACTORS,
+    });
     await pushEvidence(appEnv(), prepared.state, evidence(prepared.state, []));
     return prepared;
   }
@@ -2272,6 +2640,30 @@ describe("finalize: published, immutable and complete (ADR 0108 §10)", () => {
       settle: noWait,
       stagingEvidence: records.staging,
     });
+
+  it("names the tag in the edit that publishes the draft, as in every edit of it", async () => {
+    const prepared = await ready();
+    const records = await authorizedTrain(prepared);
+    const edits: Record<string, unknown>[] = [];
+    const plain = appEnv().fetch;
+    const watched: typeof fetch = async (input, init) => {
+      if (init?.method === "PATCH" && /\/releases\/[0-9]+$/u.test(String(input))) {
+        edits.push(JSON.parse(String(init.body)) as Record<string, unknown>);
+      }
+      return plain(input, init);
+    };
+    await finalizeRelease(appEnv({ fetch: watched }), prepared.state, prepared.out, {
+      actors: ACTORS,
+      authorization: records.authorization,
+      promotionRecord: records.promotion,
+      provenanceRecord: records.provenance,
+      publicationRecord: records.publication,
+      settle: noWait,
+      stagingEvidence: records.staging,
+    });
+    expect(edits.some((edit) => edit.draft === false)).toBe(true);
+    for (const edit of edits) expect(edit.tag_name).toBe("v0.2.11");
+  });
 
   it("publishes a pre-release that anyone can read, immutable, with every authorized file and the authorization", async () => {
     const prepared = await ready();
@@ -2458,7 +2850,10 @@ describe("finalize: published, immutable and complete (ADR 0108 §10)", () => {
 
   it("attaches the authorized staging evidence when the draft lost it", async () => {
     const prepared = await prepare();
-    await recordRelease(appEnv(), prepared.state, prepared.out, { actors: ACTORS });
+    await recordRelease(appEnv(), prepared.state, prepared.out, {
+      sourceCommit: prepared.state.parent,
+      actors: ACTORS,
+    });
     const records = await authorizedTrain(prepared);
     await expect(finalize(prepared, records)).resolves.toMatchObject({ status: "released" });
     const published = repositoryState().releases.find((release) => !release.draft);
@@ -2509,7 +2904,12 @@ describe("finalize: published, immutable and complete (ADR 0108 §10)", () => {
     expect(await refusal(planRelease(env(), next))).toMatch(moved);
     // record checks the same, on main as it is when the next version is recorded.
     expect(
-      await refusal(recordRelease(appEnv(), following.state, following.out, { actors: ACTORS })),
+      await refusal(
+        recordRelease(appEnv(), following.state, following.out, {
+          sourceCommit: following.state.parent,
+          actors: ACTORS,
+        }),
+      ),
     ).toMatch(moved);
     await runGit(gitDir, ["update-ref", "refs/heads/release/v0.2.11", commit]);
 
@@ -2524,7 +2924,10 @@ describe("finalize: published, immutable and complete (ADR 0108 §10)", () => {
     // Back as the installer accepts it, the next version starts and records.
     await expect(planRelease(env(), next)).resolves.toMatchObject({ version: "0.2.12" });
     await expect(
-      recordRelease(appEnv(), following.state, following.out, { actors: ACTORS }),
+      recordRelease(appEnv(), following.state, following.out, {
+        sourceCommit: following.state.parent,
+        actors: ACTORS,
+      }),
     ).resolves.toBeDefined();
   });
 
@@ -3070,11 +3473,11 @@ describe("authorize: one release authorization per version (ADR 0108 §19, §20)
     const { problems, record } = await verifyAuthorizationRulesets(adminEnv(), bench.app.id);
     expect(problems).toEqual([]);
     expect(record).toEqual([
-      { holds: ["creation"], id: ids.created, updatedAt: rulesetUpdatedAt(ids.created) },
+      { holds: ["creation"], id: ids.created, updatedAt: recordedUpdatedAt(ids.created) },
       {
         holds: ["update", "deletion"],
         id: ids.neverMoved,
-        updatedAt: rulesetUpdatedAt(ids.neverMoved),
+        updatedAt: recordedUpdatedAt(ids.neverMoved),
       },
     ]);
     // What the bench's environments carry is that record.
@@ -3107,6 +3510,314 @@ describe("authorize: one release authorization per version (ADR 0108 §19, §20)
       "No ruleset that nobody may bypass stops anyone moving refs/heads/release-authorization/v*.",
       "No ruleset that nobody may bypass stops anyone deleting refs/heads/release-authorization/v*.",
     ]);
+  });
+
+  it("checks, with an administrator's token, that only the release App creates v* tags and release/v* branches and nobody moves or deletes them (§4)", async () => {
+    const named = (name: string) =>
+      repositoryState().rulesets.find((ruleset) => ruleset.name === name)?.id as number;
+    const theApp = {
+      actor_id: bench.app.id,
+      actor_type: "Integration",
+      bypass_mode: "always",
+    } as const;
+    const admins = {
+      actor_id: null,
+      actor_type: "OrganizationAdmin",
+      bypass_mode: "always",
+    } as const;
+    expect(await releaseRefRulesetProblems(adminEnv(), bench.app.id)).toEqual([]);
+    // Neither the App's token nor a job's is shown who may bypass a ruleset: nothing passes.
+    for (const token of [bench.appToken, bench.readToken]) {
+      expect(await releaseRefRulesetProblems(env({ token }), bench.app.id)).toContain(
+        `This credential is not shown who may bypass ruleset "release tags: created by the release App", which covers the v* tags: run this with a repository administrator's.`,
+      );
+    }
+    expect(await releaseRefRulesetProblems(adminEnv(), undefined)).toEqual([
+      "RELEASE_APP_ID must be the release App's numeric ID.",
+    ]);
+
+    // The rule for every tag, while it still covers v*: the tags are protected, but the App could
+    // never tag a release. It is narrowed only after the release rulesets are in place.
+    const otherTags = named("other tags");
+    bench.github.updateRuleset(REPOSITORY, otherTags, { exclude: [] });
+    expect(await releaseRefRulesetProblems(adminEnv(), bench.app.id)).toEqual([
+      `Ruleset "other tags" stops the release App creating the v* tags: exclude them from it, or protect them only with the release rulesets.`,
+    ]);
+    bench.github.updateRuleset(REPOSITORY, otherTags, { exclude: ["refs/tags/v*"] });
+
+    // Someone besides the App may create release branches; or the App may only for pull requests.
+    const branchesCreated = named("release branches: created by the release App");
+    const onlyTheApp = `No active ruleset stops anyone but the release App creating the release/v* branches: one restricting creation, with the release App as its only bypass actor, is needed.`;
+    bench.github.updateRuleset(REPOSITORY, branchesCreated, { bypassActors: [theApp, admins] });
+    expect(await releaseRefRulesetProblems(adminEnv(), bench.app.id)).toEqual([onlyTheApp]);
+    bench.github.updateRuleset(REPOSITORY, branchesCreated, {
+      bypassActors: [{ ...theApp, bypass_mode: "pull_request" }],
+    });
+    expect(await releaseRefRulesetProblems(adminEnv(), bench.app.id)).toEqual([
+      `Ruleset "release branches: created by the release App" stops the release App creating the release/v* branches: exclude them from it, or protect them only with the release rulesets.`,
+      onlyTheApp,
+    ]);
+    bench.github.updateRuleset(REPOSITORY, branchesCreated, { bypassActors: [theApp] });
+
+    // Tags that could be moved: the rule only evaluates, is switched off, or the App may bypass it.
+    const tagsNeverMoved = named("release tags: never moved");
+    const movable = [
+      "No active ruleset that nobody may bypass stops anyone moving the v* tags.",
+      "No active ruleset that nobody may bypass stops anyone deleting the v* tags.",
+    ];
+    for (const enforcement of ["evaluate", "disabled"] as const) {
+      bench.github.updateRuleset(REPOSITORY, tagsNeverMoved, { enforcement });
+      expect(await releaseRefRulesetProblems(adminEnv(), bench.app.id)).toEqual(movable);
+    }
+    bench.github.updateRuleset(REPOSITORY, tagsNeverMoved, {
+      bypassActors: [theApp],
+      enforcement: "active",
+    });
+    expect(await releaseRefRulesetProblems(adminEnv(), bench.app.id)).toEqual(movable);
+    bench.github.updateRuleset(REPOSITORY, tagsNeverMoved, { bypassActors: [] });
+    expect(await releaseRefRulesetProblems(adminEnv(), bench.app.id)).toEqual([]);
+
+    // A ruleset that cannot be read is a refusal, never a pass.
+    bench.github.addFault({
+      fault: { kind: "status", status: 500 },
+      path: `/repos/${REPOSITORY}/rulesets/${tagsNeverMoved}`,
+      role: "api",
+      times: 10,
+    });
+    expect(await releaseRefRulesetProblems(adminEnv(), bench.app.id)).toEqual([
+      `Ruleset "release tags: never moved" could not be read.`,
+      ...movable,
+    ]);
+  });
+
+  it("counts a release ruleset only when it covers every release ref of its kind, and refuses one that covers only some of them, own or inherited (§4, §20)", async () => {
+    const named = (name: string) =>
+      repositoryState().rulesets.find((ruleset) => ruleset.name === name)?.id as number;
+    const problems = () => releaseRefRulesetProblems(adminEnv(), bench.app.id);
+    const some = (name: string, what: string, pattern: string) =>
+      `Ruleset "${name}" may protect only some of ${what}: a release ruleset counts only when it includes them all, as exactly ${pattern}* or ~ALL, and excludes none of them.`;
+    const movable = [
+      "No active ruleset that nobody may bypass stops anyone moving the v* tags.",
+      "No active ruleset that nobody may bypass stops anyone deleting the v* tags.",
+    ];
+    const tagsNeverMoved = named("release tags: never moved");
+    const partTags = some("release tags: never moved", "the v* tags", "refs/tags/v");
+    expect(await problems()).toEqual([]);
+
+    // Only some of the tags; a form whose coverage of them all GitHub does not document, even a wider
+    // one; or an exclusion that could take any of them out, whatever case GitHub matches in. Each is
+    // a refusal, never a pass for the rest.
+    for (const [include, exclude] of [
+      [["refs/tags/v0.*"], []],
+      [["refs/tags/v*.*.*"], []],
+      [["refs/tags/[v]*"], []],
+      [["refs/tags/v0.*", "refs/tags/v1.*"], []],
+      [["refs/tags/*1"], []],
+      [["refs/tags/*"], []],
+      [["refs/tags/**"], []],
+      [["refs/**"], []],
+      [["refs/tags/v**"], []],
+      [["refs/tags/v*"], ["refs/tags/v1.*"]],
+      [["refs/tags/v*"], ["refs/tags/V1.*"]],
+      [["refs/tags/v*"], ["refs/tags/**/v*"]],
+      [["~ALL"], ["refs/tags/v0.2.11"]],
+    ] as const) {
+      bench.github.updateRuleset(REPOSITORY, tagsNeverMoved, { exclude, include });
+      expect(await problems(), `${include} without ${exclude}`).toEqual([partTags, ...movable]);
+    }
+    // Every tag, as the class's own pattern or ~ALL, with exclusions that cannot touch a v* tag.
+    for (const [include, exclude] of [
+      [["refs/tags/v*"], ["refs/tags/other-*", "refs/tags/x/v*", "refs/tags/v1/*"]],
+      [["~ALL"], ["refs/tags/w*"]],
+      [["refs/tags/v0.*", "refs/tags/v*"], []],
+    ] as const) {
+      bench.github.updateRuleset(REPOSITORY, tagsNeverMoved, { exclude, include });
+      expect(await problems(), `${include} without ${exclude}`).toEqual([]);
+    }
+    bench.github.updateRuleset(REPOSITORY, tagsNeverMoved, {
+      exclude: [],
+      include: ["refs/tags/v*"],
+    });
+
+    // The rule for every other tag counts as leaving v* alone only when it excludes exactly v*: a
+    // wider exclusion may not, so the rule may still stop the App tagging a release.
+    const otherTags = named("other tags");
+    bench.github.updateRuleset(REPOSITORY, otherTags, { exclude: ["refs/tags/*"] });
+    expect(await problems()).toEqual([
+      `Ruleset "other tags" stops the release App creating the v* tags: exclude them from it, or protect them only with the release rulesets.`,
+    ]);
+    bench.github.updateRuleset(REPOSITORY, otherTags, { exclude: ["refs/tags/v*"] });
+
+    // Release branches created only by the App, but for some versions anyone may create them.
+    const branchesCreated = named("release branches: created by the release App");
+    bench.github.updateRuleset(REPOSITORY, branchesCreated, {
+      exclude: ["refs/heads/release/v9*"],
+    });
+    expect(await problems()).toEqual([
+      some(
+        "release branches: created by the release App",
+        "the release/v* branches",
+        "refs/heads/release/v",
+      ),
+      "No active ruleset stops anyone but the release App creating the release/v* branches: one restricting creation, with the release App as its only bypass actor, is needed.",
+    ]);
+    bench.github.updateRuleset(REPOSITORY, branchesCreated, { exclude: [] });
+
+    // Kept copies that may be fast-forwarded from upstream: an update rule that allows it moves them.
+    const keptNeverMoved = named("release authorizations: never moved");
+    bench.github.updateRuleset(REPOSITORY, keptNeverMoved, {
+      rules: [
+        { parameters: { update_allows_fetch_and_merge: true }, type: "update" },
+        { type: "deletion" },
+        { type: "non_fast_forward" },
+      ],
+    });
+    expect(await problems()).toEqual([
+      "No active ruleset that nobody may bypass stops anyone moving the release-authorization/v* branches.",
+    ]);
+    bench.github.updateRuleset(REPOSITORY, keptNeverMoved, {
+      rules: [{ type: "update" }, { type: "deletion" }, { type: "non_fast_forward" }],
+    });
+
+    // A ruleset the repository inherits from its organization counts like its own: one that stops
+    // creating some v* tags stops the App, and only an organization owner is shown who may bypass it.
+    const inherited = bench.github.addRuleset(REPOSITORY, {
+      bypassActors: [{ actor_id: null, actor_type: "OrganizationAdmin", bypass_mode: "always" }],
+      include: ["refs/tags/v1*"],
+      name: "organization tags",
+      organization: true,
+      rules: [{ type: "creation" }],
+      target: "tag",
+    });
+    expect(await problems()).toEqual([
+      `Ruleset "organization tags" stops the release App creating the v* tags: exclude them from it, or protect them only with the release rulesets.`,
+    ]);
+    const repositoryAdmin = bench.github.issueUserToken(MAINTAINER);
+    expect(await releaseRefRulesetProblems(env({ token: repositoryAdmin }), bench.app.id)).toEqual([
+      `This credential is not shown who may bypass ruleset "organization tags", which covers the v* tags: run this with an organization owner's.`,
+    ]);
+    // An inherited ruleset that never lets anyone move some of them is still only some of them.
+    bench.github.updateRuleset(REPOSITORY, inherited, {
+      bypassActors: [],
+      rules: [{ type: "update" }, { type: "deletion" }],
+    });
+    expect(await problems()).toEqual([some("organization tags", "the v* tags", "refs/tags/v")]);
+    bench.github.removeRuleset(REPOSITORY, inherited);
+    expect(await problems()).toEqual([]);
+  });
+
+  it("reads the administrator's record as moments: GitHub writes their times in their own time zone, and the App's in UTC (0.2.12)", async () => {
+    const ids = rulesetIds();
+    const read = async (token: string, id: number) => {
+      const response = await fetch(`${bench.origins.api}/repos/${REPOSITORY}/rulesets/${id}`, {
+        headers: { Accept: "application/json", Authorization: `Bearer ${token}` },
+      });
+      return ((await response.json()) as { updated_at: string }).updated_at;
+    };
+    // As GitHub did for 0.2.12: the administrator in Chicago and the App see one moment, written
+    // two ways.
+    const asAdministrator = await read(bench.admin, ids.neverMoved);
+    const asApp = await read(bench.appToken, ids.neverMoved);
+    expect(asAdministrator).toMatch(/\.\d{3}-0[56]:00$/u);
+    expect(asApp).toMatch(/Z$/u);
+    expect(Date.parse(asAdministrator)).toBe(Date.parse(asApp));
+
+    // `release.ts rulesets` records the moment in UTC, so the record is the same whoever prints it.
+    const { problems, record } = await verifyAuthorizationRulesets(adminEnv(), bench.app.id);
+    expect(problems).toEqual([]);
+    for (const entry of record) {
+      expect(entry.updatedAt).toBe(new Date(Date.parse(entry.updatedAt)).toISOString());
+    }
+
+    // A record holding the administrator's own form, as the one 0.2.12 found, holds: the release is
+    // kept.
+    const zoned = await Promise.all(
+      record.map(async (entry) => ({ ...entry, updatedAt: await read(bench.admin, entry.id) })),
+    );
+    for (const entry of zoned) expect(entry.updatedAt).toMatch(/-0[56]:00$/u);
+    const asRecorded = appEnv({ authorizationRulesets: JSON.stringify(zoned) });
+    expect(await keptCopyRuleProblems(asRecorded, "0.2.11")).toEqual([]);
+    const prepared = await prepare();
+    const records = await publishTrain(prepared);
+    const { bundle, files } = await authorize(prepared, records);
+    expect(await keepAuthorization(asRecorded, prepared.state, files, bundle, ACTORS)).toBe(
+      "created",
+    );
+
+    // A real change is still refused, in whichever zone the record was written.
+    bench.github.updateRuleset(REPOSITORY, ids.neverMoved, { bypassActors: [] });
+    const changed = `Ruleset ${ids.neverMoved} ("release authorizations: never moved") changed after a repository administrator verified it.`;
+    for (const authorizationRulesets of [JSON.stringify(zoned), JSON.stringify(record)]) {
+      expect(await keptCopyRuleProblems(appEnv({ authorizationRulesets }), "0.2.11")).toContain(
+        changed,
+      );
+    }
+  });
+
+  it("keeps nothing once a verified ruleset is switched off, only evaluated, or no longer covers the version, and a ruleset added later changes nothing it verified (#179)", async () => {
+    const ids = rulesetIds();
+    const creating = `No verified ruleset stops anyone but the release App creating ${keptRef} (ADR 0108 §20).`;
+    const moving = `No verified ruleset that nobody, the release App included, may bypass stops anyone moving ${keptRef} (ADR 0108 §20).`;
+    const deleting = `No verified ruleset that nobody, the release App included, may bypass stops anyone deleting ${keptRef} (ADR 0108 §20).`;
+    // GitHub lists only the active rules that cover the ref, so these are read live on every run,
+    // whatever the administrator's record says.
+    for (const enforcement of ["disabled", "evaluate"] as const) {
+      bench.github.updateRuleset(REPOSITORY, ids.neverMoved, { enforcement });
+      expect(await keptCopyRuleProblems(appEnv(), "0.2.11")).toEqual([
+        moving,
+        deleting,
+        VERIFY_RULESETS_HINT,
+      ]);
+    }
+    // Switched back on, it has still changed since the administrator verified it.
+    bench.github.updateRuleset(REPOSITORY, ids.neverMoved, { enforcement: "active" });
+    expect(await keptCopyRuleProblems(appEnv(), "0.2.11")).toEqual([
+      `Ruleset ${ids.neverMoved} ("release authorizations: never moved") changed after a repository administrator verified it.`,
+      moving,
+      deleting,
+      VERIFY_RULESETS_HINT,
+    ]);
+    const verifiedAgain = async () => {
+      const again = await verifyAuthorizationRulesets(adminEnv(), bench.app.id);
+      expect(again.problems).toEqual([]);
+      return appEnv({ authorizationRulesets: JSON.stringify(again.record) });
+    };
+    let verified = await verifiedAgain();
+    expect(await keptCopyRuleProblems(verified, "0.2.11")).toEqual([]);
+
+    // A ruleset narrowed so that it no longer covers this version protects nothing of it.
+    bench.github.updateRuleset(REPOSITORY, ids.created, { exclude: [keptRef] });
+    expect(await keptCopyRuleProblems(verified, "0.2.11")).toEqual([
+      creating,
+      VERIFY_RULESETS_HINT,
+    ]);
+    bench.github.updateRuleset(REPOSITORY, ids.created, { exclude: [] });
+    verified = await verifiedAgain();
+
+    // A ruleset added later is in no record: it lends the kept copy nothing, and takes nothing away,
+    // because GitHub applies every ruleset that covers a ref and a bypass of one bypasses no other.
+    bench.github.addRuleset(REPOSITORY, {
+      bypassActors: [{ actor_id: null, actor_type: "OrganizationAdmin", bypass_mode: "always" }],
+      include: ["refs/heads/release-authorization/v*"],
+      name: "added later: administrators may move it",
+      rules: [{ type: "update" }, { type: "deletion" }],
+      target: "branch",
+    });
+    expect(await keptCopyRuleProblems(verified, "0.2.11")).toEqual([]);
+    // One that stops the App creating the copy is GitHub's to enforce: nothing is kept.
+    bench.github.addRuleset(REPOSITORY, {
+      include: ["refs/heads/release-authorization/v*"],
+      name: "added later: nobody creates it",
+      rules: [{ type: "creation" }],
+      target: "branch",
+    });
+    const prepared = await prepare();
+    const records = await publishTrain(prepared);
+    const { bundle, files } = await authorize(prepared, records);
+    await expect(
+      keepAuthorization(verified, prepared.state, files, bundle, ACTORS),
+    ).rejects.toThrow();
+    expect(await readKeptCopy(env(), "0.2.11")).toBeUndefined();
   });
 
   it("keeps nothing once anyone but the App may create the kept copy, until it is verified again (#179)", async () => {
@@ -3187,6 +3898,7 @@ describe("authorize: one release authorization per version (ADR 0108 §19, §20)
       JSON.stringify([{ holds: [], id: ids.created, updatedAt }]),
       JSON.stringify([{ holds: ["creation"], id: String(ids.created), updatedAt }]),
       JSON.stringify([{ holds: ["creation"], id: ids.created, updatedAt: "" }]),
+      JSON.stringify([{ holds: ["creation"], id: ids.created, updatedAt: "not a time" }]),
       JSON.stringify([
         { holds: ["creation"], id: ids.created, updatedAt },
         { holds: ["update"], id: ids.created, updatedAt },
@@ -3229,13 +3941,21 @@ describe("authorize: one release authorization per version (ADR 0108 §19, §20)
 
   it("never lets a new run replace the release manifest an authorization signed", async () => {
     const first = await prepare({ runId: "42" });
-    await recordRelease(appEnv(), first.state, first.out, { actors: ACTORS });
+    await recordRelease(appEnv(), first.state, first.out, {
+      sourceCommit: first.state.parent,
+      actors: ACTORS,
+    });
     const records = await publishTrain(first);
     // Signed and stored by authorize; the run then stopped before finalize kept anything.
     await storeAttestation((await authorize(first, records)).bundle.bytes);
     const second = await prepare({ runId: "43" });
     expect(
-      await refusal(recordRelease(appEnv(), second.state, second.out, { actors: ACTORS })),
+      await refusal(
+        recordRelease(appEnv(), second.state, second.out, {
+          sourceCommit: second.state.parent,
+          actors: ACTORS,
+        }),
+      ),
     ).toMatch(
       /holds the ekklesia-release-manifest\.json that v0\.2\.11's release authorization signed, and the files it signed are not kept, so a new run cannot finish v0\.2\.11: re-run the failed jobs of the run that authorized it/u,
     );
@@ -3248,7 +3968,10 @@ describe("authorize: one release authorization per version (ADR 0108 §19, §20)
   /** A recorded draft of 0.2.11, signed, with main's record of it agreeing with npm. */
   async function authorizedDraft() {
     const prepared = await prepare();
-    await recordRelease(appEnv(), prepared.state, prepared.out, { actors: ACTORS });
+    await recordRelease(appEnv(), prepared.state, prepared.out, {
+      sourceCommit: prepared.state.parent,
+      actors: ACTORS,
+    });
     const records = await publishTrain(prepared);
     // Only the authorization is in question here: nothing of the version is public.
     bench.registry.reset();
@@ -3376,7 +4099,10 @@ describe("authorize: one release authorization per version (ADR 0108 §19, §20)
    */
   async function authorizedOnNpm() {
     const prepared = await prepare();
-    await recordRelease(appEnv(), prepared.state, prepared.out, { actors: ACTORS });
+    await recordRelease(appEnv(), prepared.state, prepared.out, {
+      sourceCommit: prepared.state.parent,
+      actors: ACTORS,
+    });
     await pushEvidence(appEnv(), prepared.state, evidence(prepared.state, []));
     const records = await publishTrain(prepared, { "ekklesia-staging": "0.2.11" });
     const authorized = await authorize(prepared, records);
@@ -3412,7 +4138,10 @@ describe("authorize: one release authorization per version (ADR 0108 §19, §20)
     expect(planned).not.toContain("a file on the draft release");
     // record, for the next version, refuses it the same way.
     const recorded = await refusal(
-      recordRelease(appEnv(), following.state, following.out, { actors: ACTORS }),
+      recordRelease(appEnv(), following.state, following.out, {
+        sourceCommit: following.state.parent,
+        actors: ACTORS,
+      }),
     );
     expect(recorded).toMatch(RECORD_UNAVAILABLE);
     expect(recorded).toContain(FROM_NPM);
@@ -3596,7 +4325,10 @@ describe("authorize: one release authorization per version (ADR 0108 §19, §20)
     // The first run recorded the draft, kept its evidence there, was authorized and kept its
     // authorization, then stopped before finalize published anything.
     const first = await prepare({ runId: "42" });
-    await recordRelease(appEnv(), first.state, first.out, { actors: ACTORS });
+    await recordRelease(appEnv(), first.state, first.out, {
+      sourceCommit: first.state.parent,
+      actors: ACTORS,
+    });
     await pushEvidence(appEnv(), first.state, evidence(first.state, []));
     const records = await publishTrain(first);
     const { bundle } = await authorizeAndKeep(first, records);
@@ -3609,7 +4341,10 @@ describe("authorize: one release authorization per version (ADR 0108 §19, §20)
     expect(second.state.releaseManifest.sha256).not.toBe(first.state.releaseManifest.sha256);
 
     // record leaves the authorized manifest on the draft, and only that one.
-    await recordRelease(appEnv(), second.state, second.out, { actors: ACTORS });
+    await recordRelease(appEnv(), second.state, second.out, {
+      sourceCommit: second.state.parent,
+      actors: ACTORS,
+    });
     const manifests = () =>
       draftsFor("v0.2.11")[0]?.assets.filter((asset) => asset.name === RELEASE_MANIFEST);
     expect(manifests()?.map((asset) => asset.digest)).toEqual([
@@ -3687,7 +4422,10 @@ describe("authorize: one release authorization per version (ADR 0108 §19, §20)
 
   it("publishes nothing from a kept copy of another release, or with other files", async () => {
     const prepared = await prepare();
-    await recordRelease(appEnv(), prepared.state, prepared.out, { actors: ACTORS });
+    await recordRelease(appEnv(), prepared.state, prepared.out, {
+      sourceCommit: prepared.state.parent,
+      actors: ACTORS,
+    });
     const records = await publishTrain(prepared);
     await authorizeAndKeep(prepared, records);
     const kept = (await readKeptCopy(env(), "0.2.11")) as KeptCopy;
@@ -3757,7 +4495,10 @@ describe("authorize: one release authorization per version (ADR 0108 §19, §20)
     manifest?: (bytes: Uint8Array) => Uint8Array | null,
   ) {
     const prepared = await prepare();
-    await recordRelease(appEnv(), prepared.state, prepared.out, { actors: ACTORS });
+    await recordRelease(appEnv(), prepared.state, prepared.out, {
+      sourceCommit: prepared.state.parent,
+      actors: ACTORS,
+    });
     const records = await publishTrain(prepared);
     const { bundle } = await authorizeAndKeep(prepared, records);
     const digest = prepared.state.releaseManifest.sha256;
@@ -3892,7 +4633,10 @@ describe("authorize: one release authorization per version (ADR 0108 §19, §20)
 
   it("recovers a version signed but never kept, whose only manifest was its draft, and still holds once the draft is gone (ADR 0116)", async () => {
     const prepared = await prepare();
-    await recordRelease(appEnv(), prepared.state, prepared.out, { actors: ACTORS });
+    await recordRelease(appEnv(), prepared.state, prepared.out, {
+      sourceCommit: prepared.state.parent,
+      actors: ACTORS,
+    });
     const records = await publishTrain(prepared);
     // Signed and stored by authorize; the run then stopped before finalize kept anything, and is
     // too old to re-run. Only the draft holds the release manifest.
@@ -4116,7 +4860,10 @@ describe("artifacts: every job checks what it received before using it (ADR 0108
 describe("abandon: removes the draft of a version main's record resolved (ADR 0108 §20)", () => {
   it("refuses until main records the version, then deletes the draft and names the submissions to reject", async () => {
     const prepared = await prepare();
-    await recordRelease(appEnv(), prepared.state, prepared.out, { actors: ACTORS });
+    await recordRelease(appEnv(), prepared.state, prepared.out, {
+      sourceCommit: prepared.state.parent,
+      actors: ACTORS,
+    });
     await pushEvidence(appEnv(), prepared.state, evidence(prepared.state, ["@ekklesia/contracts"]));
     expect(await refusal(abandonRelease(appEnv(), "0.2.11", ACTORS))).toMatch(
       /0\.2\.11 is not recorded in \.github\/unfinished-releases\.txt on main/u,
@@ -4145,7 +4892,10 @@ describe("abandon: removes the draft of a version main's record resolved (ADR 01
 
   it("never abandons in a dry run: it refuses before it reads or deletes anything (#183)", async () => {
     const prepared = await prepare();
-    await recordRelease(appEnv(), prepared.state, prepared.out, { actors: ACTORS });
+    await recordRelease(appEnv(), prepared.state, prepared.out, {
+      sourceCommit: prepared.state.parent,
+      actors: ACTORS,
+    });
     await recordOnMain("0.2.11 abandoned 2026-12-05 defect found during approval\n");
     // Even with no credential and no maintainer: a dry run is refused first.
     for (const [environment, actors] of [
@@ -4165,7 +4915,10 @@ describe("abandon: removes the draft of a version main's record resolved (ADR 01
 
   it("withdraws a partly public version only once its public packages are deprecated", async () => {
     const prepared = await prepare();
-    await recordRelease(appEnv(), prepared.state, prepared.out, { actors: ACTORS });
+    await recordRelease(appEnv(), prepared.state, prepared.out, {
+      sourceCommit: prepared.state.parent,
+      actors: ACTORS,
+    });
     await publishPackage(prepared, "@ekklesia/ui", { "ekklesia-staging": "0.2.11" });
     await recordOnMain("0.2.11 abandoned 2026-12-05 invalid provenance\n");
     expect(await refusal(abandonRelease(appEnv(), "0.2.11", ACTORS))).toMatch(
@@ -4187,7 +4940,10 @@ describe("abandon: removes the draft of a version main's record resolved (ADR 01
 
   it("never abandons a published release, and only for a maintainer", async () => {
     const prepared = await prepare();
-    await recordRelease(appEnv(), prepared.state, prepared.out, { actors: ACTORS });
+    await recordRelease(appEnv(), prepared.state, prepared.out, {
+      sourceCommit: prepared.state.parent,
+      actors: ACTORS,
+    });
     await recordOnMain("0.2.11 abandoned 2026-12-05 defect found during approval\n");
     expect(
       await refusal(
@@ -4215,7 +4971,10 @@ describe("talking to GitHub", () => {
       return fetch(url, init);
     };
     const prepared = await prepare();
-    await recordRelease(appEnv(), prepared.state, prepared.out, { actors: ACTORS });
+    await recordRelease(appEnv(), prepared.state, prepared.out, {
+      sourceCommit: prepared.state.parent,
+      actors: ACTORS,
+    });
     const draft = repositoryState().releases[0];
     const asset = draft?.assets[0];
     const { assetBytes } = await import("../scripts/release-github.ts");

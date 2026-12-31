@@ -26,7 +26,12 @@ const sections: readonly DoctorSection[] = Object.freeze([
     "postgresql.plan",
     "postgresql.encoding",
   ]),
-  section("Database roles", ["database.roles", "database.privileges", "database.owner-rights"]),
+  section("Database roles", [
+    "database.roles",
+    "database.modules",
+    "database.privileges",
+    "database.owner-rights",
+  ]),
   section("Identity", [
     "identity.configuration",
     "identity.client-address",
@@ -37,9 +42,16 @@ const sections: readonly DoctorSection[] = Object.freeze([
   section("Object storage", ["object-storage.integration", "object-storage.bindings"]),
   section("Outbound email", ["outbound-email.configuration"]),
   section("Proxy on another machine", ["network.remote-proxy"]),
-  section("Security", ["security.encryption", "storage.encryption"]),
+  section("Managed proxy", ["network.managed-proxy"]),
+  section("Security", [
+    "security.encryption",
+    "encryption.provider",
+    "encryption.keys",
+    "encryption.kit",
+    "storage.encryption",
+  ]),
   section("Backups", ["backup.storage", "backup.recent"]),
-  section("Certificates", ["certificates.internal"]),
+  section("Certificates", ["certificates.internal", "certificates.public"]),
   section("Security audit", [
     "audit.store",
     "audit.capture",

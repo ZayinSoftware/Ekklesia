@@ -6,6 +6,7 @@ import { parse } from "yaml";
 import { MAX_INTEGRATION_WORKERS } from "../scripts/integration-workers.ts";
 
 interface ComposeService {
+  command?: string[];
   environment?: Record<string, string>;
   healthcheck?: unknown;
   image?: string;
@@ -54,7 +55,9 @@ describe("development infrastructure", () => {
     const objectStorage = compose.services?.["object-storage"];
 
     expect(postgres?.image).toBe("postgres:18.4-alpine3.24");
-    expect(objectStorage?.image).toBe("chrislusf/seaweedfs:4.28");
+    // 4.53 or later (#45), and never reporting to SeaweedFS's project (on by default from 4.45).
+    expect(objectStorage?.image).toBe("chrislusf/seaweedfs:4.53");
+    expect(objectStorage?.command).toContain("-master.telemetry=false");
     expect(postgres?.healthcheck).toBeDefined();
     expect(objectStorage?.healthcheck).toBeDefined();
     expect(postgres?.environment?.POSTGRES_INITDB_ARGS).toContain("--auth-host=scram-sha-256");
@@ -79,7 +82,7 @@ describe("development infrastructure", () => {
       jobs?: Record<string, WorkflowJob>;
       name?: string;
     };
-    const verify = workflow.jobs?.verify;
+    const verify = workflow.jobs?.["verify-part"];
     const infrastructure = workflow.jobs?.["infrastructure-smoke"];
     const migration = workflow.jobs?.["migration-smoke"];
     const commands = verify?.steps?.flatMap((step) => step.run ?? []) ?? [];
@@ -91,15 +94,29 @@ describe("development infrastructure", () => {
     expect(workflow.name).toBe("CI");
     expect(verify).toBeDefined();
     expect(commands).toContain("pnpm install --frozen-lockfile");
-    expect(commands).toContain("pnpm ci:verify");
+    expect(commands).toContain("pnpm ci:verify:code");
+    // The gate took 14 to 21 minutes as one job, most of them the root test suite, and on a slow runner
+    // it passed 25, where its limit cancelled a run with every test passing (#244). So it runs as three
+    // parts at once (tests/ci-verify-parts.test.ts), the longest 8 to 12 minutes; the limit stays. No
+    // coverage is reduced for time. `verify` itself only judges the parts.
+    expect(verify?.["timeout-minutes"]).toBe(25);
+    expect(workflow.jobs?.verify?.["timeout-minutes"]).toBe(5);
     expect(infrastructureCommands).toContain("bash scripts/smoke-infrastructure.sh");
-    // After verify, never beside it: verify runs alone first (issue #180, tests/ci-independence.test.ts).
-    expect(migration?.needs).toBe("verify");
+    // Beside verify, on a runner of its own: it waits for no job but the queue's reuse verdict
+    // (ADR 0120, tests/ci-independence.test.ts).
+    expect(migration?.needs).toBe("queue-reuse");
     expect(migration?.["timeout-minutes"]).toBe(25);
     // The installer's whole acceptance suite took 23 to 38 minutes as one job (#345), so it runs as
     // parts at once (tests/ci-installer-parts.test.ts). The builder part grew to 21 to 26 minutes and
-    // passed 30 on a slow runner, so its limit is 45; no coverage is reduced for time.
+    // passed 30 on a slow runner, so the limit is 45; no coverage is reduced for time. Its tunnel
+    // section is now a part of its own, and the limit stays.
     expect(workflow.jobs?.["installer-part"]?.["timeout-minutes"]).toBe(45);
+    // The storage-encryption check also runs the backup share's host suite (S6 on), which took 19 to
+    // 25 minutes as one job and grew with each recovery slice (#245), so it runs as two parts at once
+    // (tests/ci-storage-parts.test.ts), the longer about 20 minutes; the limit leaves room for a slow
+    // runner. No coverage is reduced for time. `storage-encryption` itself only judges the parts.
+    expect(workflow.jobs?.["storage-part"]?.["timeout-minutes"]).toBe(40);
+    expect(workflow.jobs?.["storage-encryption"]?.["timeout-minutes"]).toBe(5);
     expect(migrationActions).toEqual(verifyActions);
     expect(migrationCommands).toContain("pnpm install --frozen-lockfile");
     expect(migrationCommands).toContain("pnpm test:migrations:integration");

@@ -5,425 +5,382 @@ Notes written with the change that needs them, for the maintainer to paste into 
 ([releases.md](releases.md#release-notes)). An entry is removed once a release carries it. Nothing
 here is a version number: which release carries a change is decided when it is released.
 
-## Doctor says when a database is behind this release (#285, GitHub #44; ADR 0102 §5, slice S9-0)
+## Before you use it: what has not been tried yet (ADR 0102, slice S11; ADR 0123 §7)
 
-**For operators:** nothing to do. Doctor compares the database's audit and event log protections with
-the release it belongs to, never with the database. Run before that release's migrations are applied,
-it used to report a function a migration replaces, or a trigger one adds, with wording meant for
-tampering. Now, when its own migration section finds Core migrations not yet applied, `audit.capture`
-and `events.log` say "protections differ from this release: migrations pending" and that this
-database is behind this release. Both checks still fail, and still name every object. Apply the
-migrations first only where every object listed is one they replace or add, in a database the
-earlier release's Doctor found in place just before the upgrade. Otherwise, or if you can't tell,
-preserve the database as it is before applying anything, since the migrations replace the objects and
-the evidence of what they were, then follow the same remediation as before. Doctor passing after the
-migrations shows only that the protections match this release, not that nothing went uncaptured
-before. A pending module migration does not count, and a database with no pending Core migration gets
-the earlier wording unchanged.
+This entry stays, shortened, until each check below is recorded on #50.
 
-## Ending every session and invalidating every password for compromise recovery (ADR 0102 §15, slice S12)
+- **Setting up and restoring in the browser were done by hand once, moving only on virtual servers.** One
+  person with an iPhone set up a new server in about 8 minutes, from a development build of this release,
+  then switched it off and brought it back on a second server with the recovery kit. Trusting the
+  installation's certificate on the iPhone was skipped. The runs on GitHub's machines also lose power, make
+  a new kit, move and cancel a move, and the page paired with a server in Chromium, Firefox and WebKit.
+- **Setting up from this release itself can only be tried once it is published.** Until now the runs
+  used test releases of the same source.
+- **Installing a published release by hand hasn't been done yet.**
+- **A Cloudflare tunnel made by the installer has not been tried on a real Cloudflare account,** only
+  against a stand-in for Cloudflare's API. A new installation can't have one in this release. Certificates
+  through Cloudflare's DNS were tested for real, and worked.
+- **No upgrade between two published releases has been done yet.** The published 0.2.13, with Calendar
+  and a grown database, was upgraded on virtual servers to a build of this release, through two power
+  cuts, and nothing was lost. Rollback has only been tested between test releases.
+- **Backups have not been tried on a real NAS.** The share must support SMB 3 with encryption, and the
+  installer refuses one that doesn't.
+- **Recovering after a break-in** has only been tested automatically.
 
-**For operators:** nothing to do. Two host commands are new, for recovery from a compromise only:
-`accounts:end-every-session` ends every session and every outstanding sign-in or reset link, and
-`accounts:invalidate-passwords` also replaces every password with one nobody knows, so each person
-sets a new one through password reset. Both require `--reason recovery`, run as the owner role in
-the `migrations` service, and are meant for an API that is stopped or isolated
-(`docker compose run --rm migrations node core/dist/cli/account-recovery.js --end-every-session --reason recovery`).
-Each run writes new audit records: `account.sessions.end-all` and `account.password.invalidate-all`.
+## The sign-in library's telemetry can't be switched on
+
+**For operators:** Better Auth, the library behind sign-in, can report how it is set up to an address
+given in its environment. It sends nothing unless both a switch and an address are set there, and
+Ekklesia sets neither, so this repairs no leak. Now it can't be switched on either: the server, and the
+two commands that create the first owner and reset an owner's password, ignore every
+`BETTER_AUTH_TELEMETRY…` variable. A test keeps it so when the library is upgraded. Nothing to do.
 
 No migration, and no API, permission, or module contract changes.
 
-## Resetting a platform owner's password at the server's terminal (ADR 0117, slice S12-1b)
+## Upgrading from 0.2.13, not from 0.2.12
 
-**For operators:** nothing to do. A new host command resets a platform owner's password when mail
-can't deliver a reset link, and in compromise recovery:
-`docker compose run --rm -it migrate node core/dist/cli/reset-owner-password.js --email <owner's address> --reason lost-access --operator "<name>"`
-(`pnpm accounts:reset-owner-password` in development).
-- It resets only a platform owner's password. Every other Account still resets through the emailed
-  link.
-- The new password is typed at the terminal without echo, never given as an argument, a variable or a
-  pipe, and checked by the same password policy as any reset.
-- It ends every session and reset link the owner had, signs nobody in, and needs only the database:
-  no mail and no running API.
-- It writes `auth.password.reset.request`, `auth.password.changed` and
-  `account.password.operator-reset`, all as the operator, so an audit review shows who reset it.
+**For operators:** an installation of 0.2.13 upgrades to this release with 0.2.13's own installer:
+`upgrade --plan`, then `upgrade` ([Upgrading with the installer](../../deploy/README.md#upgrading-with-the-installer)).
+0.2.12 still has no supported upgrade path: its installer can't verify any release (#390), as 0.2.13's
+notes said, so an installation of it is replaced by a new one.
 
-No migration, no new route, and no module contract changes.
+## A module that ships sharp can be released again (#408)
 
-## Settings → General and Branding: the church's name and logo (ADR 0102 §9, slices S4b and S4c)
+**For module authors, important.** A module that ships `sharp` 0.35.5 could not finish a release or a
+practice run: it stopped at **Build and verify the corresponding source** with
+`CORRESPONDING_SOURCE_ACQUISITION_FAILED`. A library inside sharp, libimagequant, had moved its `v2.4.1`
+tag, so the recorded address served another file. `@ekklesia/module-pack` now carries the recorded file
+itself. Move the module's `@ekklesia/*` packages to this release before its next release. A module
+without sharp is not affected.
 
-**For operators:** nothing to do beyond applying S4a's migration `0025` (below). The platform owner
-now finds **Settings → General**, which sets the church's name, and **Settings → Branding**, which
-uploads a logo (a PNG or an SVG of at most 256 KiB, checked by the server and only ever served as an
-image) and chooses what the top of the sidebar shows: the name, the logo, both, or nothing. Each
-change takes effect without a restart, is saved against the version it was read at, and writes one
-`settings.identity.update` record; removing the logo asks first.
-- **Where the church's identity appears.** Sign-in, password recovery, and verification show the
-  name and the logo whenever they are set, whatever the sidebar's choice; the sidebar follows the
-  choice; the browser tab names the church after the page; and a display's pairing screen shows the
-  name. With nothing set, every screen keeps its neutral wording.
-- **The API** adds two public routes, which sign-in reads: `/api/v1/installation/presentation` and
-  the logo at `/api/v1/installation/logo/<digest>`, served with a `sandbox` Content-Security-Policy
-  and cached for good, since a new logo has a new address. The owner's routes are under
-  `/api/v1/installation/settings`. A reverse proxy in front of the API needs no change unless it
-  limits request bodies below 256 KiB.
-- **Another tab or a display** shows a change on its next load; the tab that made it shows it at
-  once.
+No migration, and no API, permission, or module contract changes.
 
-No migration beyond `0025`, and no permission or module contract changes.
+## A module with a large source archive can be released
 
-## Settings → Email (ADR 0107, slice S5c)
+**For module authors, important.** A module release with a file over 100 MiB, such as the source archive of
+a module that ships `sharp`, stopped in **finalize** after it was signed, and nothing was published. The
+release tool pushed a copy of every file to `release-authorization/v<version>`, and GitHub refuses a push
+with a file that large. It now keeps the authorization and the release manifest there, which names every
+other file by its SHA-256. A copy kept earlier still counts. Move `ci/release-tool.env` to this release
+before the module's next release.
 
-**For operators: check that no installed module is named `email`.** `email` is now a reserved
-module id, and a module with it stops the API from starting (`MODULE_ID_RESERVED`). The upgrade's
-module check (step 3 of *Upgrading* in `deploy/README.md`) names it before anything is stopped; stay
-on the current release until it passes. Changing a module's id does not keep its data: its tables,
-history and settings stay under `email`, so ask the module's author for a supported way forward. The platform owner now finds **Settings → Email** after Branding: set up the
-mail server, port, security, username and password (never shown again once saved) and the sender,
-remove them with a confirmation, and send a test message to their own address, which reports whether
-the mail server **accepted** it, not whether it arrived. Settings the server sets (`EKKLESIA_SMTP_*`)
-are shown read-only. A change that couldn't be finished, or settings restored without their record,
-keep email off until the owner discards or confirms them on that page. The Settings landing page says
-whether email is being sent.
+No migration, and no API, permission, or module contract changes.
 
-No migration, permission or audit action changes. The module contract changes only by the reserved
-id.
+## A screen no longer gets stuck when it starts at the wrong moment (#402)
 
-## Settings → Email's API (ADR 0107, slice S5b)
+**For platform owners:** a screen that was switched on or reloaded while the server was restarting could
+show "502 Bad Gateway" and stay there until someone reloaded it. It now shows its own page and goes on by
+itself once the server is back. A screen gets this the first time it loads its page from this release.
 
-**For operators:** nothing to do. The API adds the platform owner's routes for Dashboard mail
-(`/api/v1/installation/mail`, with `test` and `discard`): save, change and remove the relay without a
-restart, and send a fixed test message to the owner's own verified address, at most 3 an hour. A
-test reports whether the mail server **accepted** the message, not whether it reached the inbox. The
-Dashboard page that uses them is S5c's, above. Host-configured mail (`EKKLESIA_SMTP_*`) still takes
-precedence and is shown read-only. When the owner sets no sender name, Dashboard mail sends as the
-church's name once one is set, and with the address alone otherwise.
+No migration, and no API, permission, or module contract changes.
 
-The security audit gains `settings.mail.test` and `settings.mail.test.result`. No migration, and no
-permission or module contract changes.
+## Modules are installed, updated and removed in the Dashboard (ADR 0143)
 
-## Dashboard mail's directory (ADR 0107, slice S5a)
+**For platform owners:** Settings → Discover shows the modules there are, and installs one: what it can do
+is said first, in plain words. Settings → Discover → Installed turns a module off and on, and removes it.
+What was written in a removed module is kept, and is there again when it is installed again. The Dashboard
+is away for about 10 seconds during a change, and screens keep playing. A module that doesn't start is
+taken out again by itself.
 
-**For operators:** this release adds Dashboard mail's directory, where the settings the owner will
-save in **Settings → Email** live. Compose mounts `EKKLESIA_MAIL_HOST_DIR` (default
-`/var/lib/ekklesia/mail`) into `api` (writable) and `migrate` (read-only).
-- **Nothing is required to upgrade.** If the directory is missing, Compose creates it empty and
-  root-owned; the API starts with Dashboard mail off and Doctor reports *Dashboard mail not set up*.
-  Prepare it, while it is empty, with
-  `sudo install -d -o 1000 -g 1000 -m 700 /var/lib/ekklesia/mail` (the installer does this on its next
-  run). Host-configured mail (`EKKLESIA_SMTP_*`) is unchanged and still takes precedence.
-- The API refuses to start if that directory holds files with the wrong owner, mode, type or links,
-  naming the fault; Doctor's `outbound-email.configuration` fails the same way.
-- Every outbound email exchange now has a 45-second overall deadline that closes its connection.
+Installed also says when a module has an update, and installs it when an owner asks; nothing updates by
+itself. An update that fails puts back the version before, with everything it had stored. After one that
+worked there is no way back to the old version yet, and the window says so first. Whoever could use a
+module that was removed can use it again once it is installed again, as far as its new version still has
+what they could do; the window says so first when it doesn't, and when some access waits for review.
 
-Migration `core:0026_security_audit_mail_applied` adds one partial index to the security audit,
-applied by `pnpm migrations:apply` as every migration is; it follows S4a's `0025` below. No
-permission or module contract changes.
+**For operators:**
 
-## The church's name and logo, stored by the platform (ADR 0102 §9, slice S4a)
+- The next run of the installer adds one step, `module-requests`: two directories, and three systemd
+  units named `ekklesia-<instance>-<id>-modules`. The API is started once more for it. About once a day
+  the server looks for new releases of the modules in the catalog, and it installs or removes one when a
+  platform owner asks for it ([Modules from the Dashboard](../../deploy/README.md#modules-from-the-dashboard)).
+  An installation without systemd, or one not made by the installer, has none of this.
+- The same step adds two units named `ekklesia-<instance>-<id>-setup`, with which a platform owner can
+  open the guided setup from the Dashboard, also on an installation that was made in the terminal.
+- Once an installation has its first modules, `MODULE_1` to `MODULE_9` in the answers file no longer say
+  what is installed: a run keeps what is there, and says so, where it used to stop at another pin.
+- Installer commands wait for a change of modules to end, up to 15 minutes, instead of refusing at once.
+- The API stops at once when it is told to, also while an open page keeps asking. It could take 30
+  seconds.
+- A start that fails no longer suspends the permissions of a module that it didn't find.
 
-**For operators. Migration `core:0025_installation_identity_branding` is applied by `pnpm
-migrations:apply`** (the reference deployment's `migrations` service), as every migration is. It adds
-two tables, each with one row: the church's name, which starts empty, and its branding, which starts
-with no logo and the name in the sidebar. Nothing existing changes, and nothing is migrated.
-- **The owner sets them** in Settings → General and Branding (slices S4b and S4c, above). Until
-  then they stay empty, and everything below behaves as if no name were set.
-- **Emails no longer name the product.** Verifying an address and resetting a password say "Verify
-  your email address" and "Reset your password". Once a name is set, they name the church.
-- **The password policy uses the name** (ADR 0101 §10): once a name is set, a password made from it
-  is refused, as one made from the sign-in address is. The name is read for each password.
-- **Until it is applied,** setting, changing, or resetting a password fails with "The password
-  couldn't be checked", because the policy can't read the name and never skips it, and the
-  initial-owner command stops with `INSTALLATION_READ_FAILED`. Emails use the neutral wording.
-  Doctor's migration section shows 0025 pending; apply it as usual.
-- **New audit action:** `settings.identity.update` (administration), one record per changed field,
-  naming the field (`name`, `logo`, or `sidebar`) and whether it was set or cleared, never a value.
-- **Rolling back the Core release after applying it:** the earlier release runs, seals, and
-  verifies as before, and ignores the new tables. Its Doctor fails `database.privileges` and
-  `database.owner-rights`, naming the two tables it doesn't know, and its `migrations:apply` refuses.
-  Roll forward to clear both: nothing is applied again.
+**For module authors:** `start()` may be a trial. While a change of modules isn't decided, storing or
+deleting a file and granting or revoking access wait, so `start()` must not wait for them: one that does is
+given up after ten seconds. Work that a module begins by itself, and whatever it asks of an outside service
+or a device, goes in the new `context.whenOpen`
+([`start()` may be a trial](../module-development/README.md#start-may-be-a-trial)). A module that only reads,
+and writes its own tables, needs no change.
 
-## A replaced signing key can be marked suspect (ADR 0080 A8, ADR 0102 §15, slice S12-2)
+No migration.
 
-**For operators:** nothing to do on upgrade. After a compromise recovery has replaced the audit
-signing key, `audit-suspect-key`, run in the `audit` service, records that the old key is suspected
-exposed from a time you give, with the copies of the checkpoint file you kept off the server from
-before then:
-`docker compose run --rm --no-deps -v /path/to/kept:/kept:ro audit node core/dist/cli/audit-suspect-key.js --key <fingerprint> --from <time> --evidence /kept/… --operator "<name>"`.
-It writes `suspect-keys.json` in the audit directory and one `audit.signing-key.suspect` record.
-From then on `audit-verify` and Doctor rely only on the old key's checkpoints those copies held; any
-other checkpoint it signed proves nothing, whatever time it carries.
-- Doctor's `audit.checkpoints` passes with a note naming the key. It **warns** about an
-  `audit.signing-key.suspect` record the audit directory's marker does not name (a record in the
-  database alone counts for nothing), and **fails** if the marker cannot be read or names the key the
-  server signs with.
-- The command refuses the key the server signs with: replace the key first.
-- `audit-verify-export` reads no marker: give it only the keys you trust.
+## Modules you have keep working until 0.3.0 (ADR 0175)
+
+**For platform owners:** a module that runs on this release runs on every later 0.2 release too. Ekklesia can be
+updated without waiting for a new version of a module. Nothing to do.
+
+**For module authors:** your released package stays good until 0.3.0. Every change to Ekklesia is now tried with
+the published Signage and Calendar as they are.
+
+No migration, and no API, permission, or module contract changes.
+
+## The first backup always starts when the installer says so (#394)
+
+**For operators:** when backups are set up, the installer starts the first one as it ends. When another of
+the installation's own tasks was running at that moment, the first backup could start up to 15 minutes
+later. It now waits for that task, which takes a few seconds.
+
+## Names on your own network, with no DNS
+
+**For operators:** a new answer, `ANNOUNCE=yes`, with `CERTIFICATES=private-ca`. The server then answers
+for its own host names on its own network, so phones and computers there find `church.local` with no
+domain and nothing typed into a router. Every host name is one word and `.local`, and the first install
+refuses a name another device already answers for. One small container, `announce`, does it: the
+installation's only one on the host's own network, with no root and nothing it can write
+([deploy/README.md](../../deploy/README.md#names-on-your-own-network)).
+
+An installation that exists stays as it is: nothing answers unless `ANNOUNCE=yes` was given at its
+first install.
+
+A new site CA is now named for the installation's `HOSTNAME`, not for whichever of its host names
+sorts first. One that exists keeps its name until it is replaced.
+
+## A private installation refuses visitors from the internet itself
+
+**For operators:** with `PROXY=caddy` and `PRIVATE=yes`, the managed proxy now closes the connection of
+every visitor whose address is not a private network's (RFC 1918, 100.64.0.0/10, link-local). A port
+forwarded on the router by mistake no longer opens the installation. An existing installation gets
+this with its next install or upgrade run, which restarts the proxy once.
+
+**If people reach a `PRIVATE=yes` installation from the internet on purpose, they no longer will.** It
+was never meant to be public. Reaching it that way needs a VPN: a new installation can't be public yet
+(the next entry).
+
+No migration, and no API, permission, or module contract changes.
+
+## An address that opens from anywhere comes later
+
+**For operators:** a new installation is reached on the church's own network or VPN. The installer refuses
+one that would open from the internet (`PRIVATE=no` with any proxy, or `PROXY=tunnel`), before it makes
+anything. Public addresses come back in a later release, together with the checks that they need.
+
+**An installation that is public already stays public.** It upgrades as before, and a restore gives it the
+address it had. Don't remove its tunnel with `tunnel-remove` for now: this release doesn't make it again.
+Those coming checks aren't made for it yet, so keep its Dashboard to the owner's account, with no
+information about people in it.
+
+The installer can't see a router that forwards a port, or your own proxy that lets the internet in. Don't
+put either in front of a private installation.
+
+No migration, and no API, permission, or module contract changes.
+
+## Settings → System says how well backups protect the church, and a new backup share is checked
+
+**For everyone who looks after an installation:** Settings → System shows one of six states for
+backups: not set up, place set, first backup running, backed up, failed, or overdue. *Backed up* means
+that the newest backup is recent and that a backup was restored to check it. The last good backup's
+time stays in view when a later one fails. Doctor's `backup.recent` names the same state, from the same
+judgement.
+
+**For operators:** before the installer records a backup share, it now writes a small file of its own
+there, reads it back and removes it, and reads the free space. A share that can't be written to, or
+that has too little room for the installation, is refused and unmounted, and another can be named. A
+share recorded before is not checked again.
+
+**For API clients:** in `GET /api/v1/installation/system`, `backups.state` is now `not-set-up`,
+`place-set`, `first-running`, `backed-up`, `failed`, `overdue`, `not-reported` or `unreadable`, in place
+of `ok`, `attention`, `not-set-up` and `not-reported`, and `backups.problem` is new. The installation
+report may hold when the first backup started. An older version of Ekklesia can't use a report that
+holds it, which is only while the first backup is being made.
 
 No migration, and no permission or module contract changes.
 
-## Restore gaps: an acknowledgement covers only an expected truncation (ADR 0102 §15, slice S8a)
+## One recovery kit in place of four recovery keys (ADR 0135)
 
-**For operators:** after a restore, `pnpm doctor`'s `audit.checkpoints` narrows what an acknowledged
-restore gap excuses:
-- links lost **after** the database's head when the restore was found are the expected truncation,
-  and stay a warning once acknowledged;
-- an anchor that disagrees with the database **at or before** that head is a failure, acknowledged or
-  not, shown as acknowledged but unresolved: the restored history is not the history the anchor saw.
+**For operators:** setting up backups used to end with two recovery records on paper: four values of 40
+characters, each written down twice and typed back twice. It now ends with **one recovery kit**: one
+code of 8 groups of 4 letters and digits, with the backup place, its login and this computer's name.
+You write it down twice and type the code back once. A mistyped group is named, and only that group is
+asked for again.
 
-**On upgrade, an installation whose acknowledged gap is such a disagreement fails
-`audit.checkpoints` again.** That is by design. The audit worker keeps running. Restore a backup
-whose history agrees with the anchors, or investigate.
+The code is all that a restore, a takeover, a prune, the removal of an old host's keys and a rollback
+ask for, once a run. A restore no longer asks for the audit signing key's line either: the kit has a
+small record on the backup share that names that key, and only the kit can make or check it. After a
+takeover the same kit keeps working. Only the share's new password has to be written on it.
 
-`audit-acknowledge-gap --reason restored-from-backup` now checks the gap first, in the `audit`
-service, and refuses a disagreement, recording nothing. `investigated` and `other` are still
-accepted, so the worker can resume. It takes `--anchors` and `--public-key`, as `audit-verify`
-does: give it the same kept files after a restore onto a rebuilt host.
+Keep both copies away from the server, in different places: whoever holds the kit and reaches the
+backup share can read everything the installation holds. `deploy/README.md` has a command that gives
+the keys from the code without Ekklesia.
 
-The command now classifies the gap for every reason and records the result in the audit directory
-(`acknowledged/<record id>.<acknowledgement id>.json`). Where Doctor can't classify a gap itself
-(its anchor is on no file on this server, or the chain wasn't verified), only that recorded check
-makes it a warning. **Acknowledgements made before this release have none, so such a gap fails
-`audit.checkpoints` until it is acknowledged again**, in the `audit` service, with the anchor file
-(`--anchors`). The worker keeps running either way.
+An installation that has two recovery records keeps them, and they go on working: every command still
+takes a key as the record shows it, by the same names. Nothing to do.
 
-No migration, permission, or contract changes.
+`ekklesia-install maintenance kit` makes a new kit while the server works, for a lost kit or in place of
+the two records. It doesn't ask for the old one, which keeps working until the new kit has opened every
+backup, and then opens nothing. If the server is lost meanwhile, one of the two always restores.
 
-## Permission review in Settings (Stage 2 task 19d, ADR 0097)
+No migration, and no API, permission, or module contract changes.
 
-**For administrators** (holders of `core.authorization.roles.manage`): **Settings → Roles & Access →
-Permission review** lists every permission that waits for a decision:
-- **Switched off:** the installed software no longer declares it, because its module was removed or
-  an installed version stopped declaring it.
-- **Came back:** it is declared again, and waits for your host operator to turn it back on.
-- **Asks for more:** an update declares more than was approved. What was approved stays in force
-  until the wider version is accepted.
+## Installing, restoring and moving from the browser (ADR 0135, ADR 0136)
 
-Each shows what changed, who it would affect (counts only), and what can be done:
-- **Keep switched off** records your decision, and changes nobody's access;
-- **every other decision** is your host operator's, and the page gives the exact commands to copy,
-  dry run first.
+**For whoever sets it up:** one line on the server, and a phone or a computer does the rest. The line
+prints a QR code. The page that it opens asks who can open the installation, for the first account, and
+where backups go, and hands over one recovery kit to print or save. Nothing has to be typed at the
+server again, and a page that was closed goes on where it was.
 
-The count of what waits appears on the Settings page, in Roles & Access, and in Settings → System.
+- **Only at church** needs no domain, no Cloudflare and nothing on the internet: phones and computers on
+  the church's network open `church.local`, and each has to trust the installation's certificate once.
+- **Anywhere** comes later (*An address that opens from anywhere comes later*, above). A church that is
+  public already gets its own address back when it is restored or moved.
+- **What the church already runs** for its own network, a web server or names of its own, stays the
+  church's: the page shows what to add there, and changes nothing.
+- **Just trying it out** asks nothing.
 
-**For operators:** `pnpm doctor` gains **Permission review** (`permissions.review`):
-- one line per waiting permission: its kind, its first host command, and its review link;
-- information only: it never affects readiness;
-- set `EKKLESIA_DASHBOARD_ORIGIN` for absolute links.
+**Restoring** asks for the kit, finds the newest backup, and brings everything back on an empty server.
+The church can choose an older backup, or another web address: then everyone signs in again, and screens
+are paired again.
 
-No migration, permission, or contract changes.
+**Moving** to another server is started from the page of the old one: it makes a last backup, checks it
+and lets go. The new server brings that backup back. Until it has, the move can be cancelled.
 
-## Exact Account identifiers (#273 step 273b, ADR 0100)
+**On an installed server,** the Dashboard's Overview says what is left to set up, and Settings → System
+opens the page again: to set up backups, make a new kit, use another backup place or login, or move. It
+asks for an owner's password or the kit first.
 
-**Account identifiers are now exact.** An Account identifier is a string, well-formed, without
-U+0000, of 1 to 128 code points, and nothing about it is ever trimmed or normalized.
+**For operators:** `deploy/ekklesia-install` stays the only installer, and an answers file works as
+before. The page can do nothing of its own: a service on the server takes a fixed list of requests from
+it, and only while setup is open.
 
-**For module authors** (`@ekklesia/contracts` and `@ekklesia/module-sdk`):
-- `ekklesiaUserIdSchema`, `parseEkklesiaUserId`, and `safeParseEkklesiaUserId` no longer trim:
-  - a value they trimmed is accepted unchanged, as its own identifier (U+00A0 followed by `a` is not
-    `a`);
-  - a lone surrogate and U+0000 are refused;
-  - identifiers of 65 to 128 astral characters are accepted (the limit counts code points).
-- `isEkklesiaUserId` is new, in both packages. Validate with it and compare with `===`.
-- Account event payloads carry the exact stored identifier. Event types, versions, and shapes are
-  unchanged.
-- **An installed module keeps the contracts it bundled.** Upgrading the platform doesn't change a
-  module's own parsing: rebuild it against this release's packages, and declare them as
-  `compatibility.moduleSdk`'s lowest version.
+- **Which server is in charge** is now written on the backup place, as a numbered claim that each server
+  renews. A server that finds another in charge stops itself, so an old server that is switched on again
+  after a restore no longer runs beside the new one. A restore says so when the old server still runs.
+- `ekklesia-install move` stops an installation so that it can still be brought back, unlike `fence`.
+- `restore --new-address` brings a backup back at other host names.
+- `discard` also removes the copy of a takeover restore that never left isolation, and one that stayed
+  behind on a server once the installation is back there.
 
-Details: [Account identifiers in a module](../module-development/account-identifiers.md).
+No migration. The API gains the setup page's own routes for a platform owner; no permission or module
+contract changes.
 
-**For operators.** Run `pnpm doctor` before upgrading. If `accounts.identifiers` reports Accounts its
-strict handling refuses (or, from this release, Accounts that modules built before it mishandle),
-follow [the upgrade procedure](../module-development/account-identifiers.md#upgrading-an-installation-that-holds-affected-identifiers):
-turn off every module not yet rebuilt or verified, upgrade, install the rebuilt modules, and turn
-each back on. Otherwise, nothing changes and no step is needed.
+## A module release asks for one approval
 
-**Completed by #267** (below): an operation that must be audited, on an Account whose identifier
-holds a character outside the audit writer's old `[A-Za-z0-9._:@/-]` (every non-ASCII one, and ASCII
-ones such as `a b`), is recorded exactly, and such an Account's parked event stream can be retried
-or skipped.
+**For module maintainers:** the shared release workflow asked three times for each release. It now asks
+once, after every check has passed and before anything is written, and the run's summary shows what you
+approve. The title and notes are published exactly as shown there: a draft release written on GitHub no
+longer supplies them, so type them when you run the workflow, or edit the notes once it is published. A
+module gets this when it moves its pin in `ci/release-tool.env` to this release. Before that,
+make its `release-app` environment and put the release App's key there: *Moving from three approvals to
+one* in `docs/module-development/releasing.md`. Without it, a release stops before anything is built.
 
-## One URL for every Account identifier (#273 step 273c, ADR 0100 §8)
+No migration, and no API, permission, or module contract changes.
 
-**A compatibility change for API clients.** An Account identifier travels in a URL in one form,
-decided by its position, and never reinterpreted:
-- **Plain identifiers keep their URLs.** An identifier of 1 to 128 of `[A-Za-z0-9_-]`, which every
-  generated one is, travels as itself, exactly as before: `/api/v1/accounts/<id>`, `?userId=<id>`,
-  and the Dashboard's `/settings/accounts/<id>`.
-- **Every other identifier moves to an encoded namespace,** as canonical unpadded base64url of its
-  UTF-8 bytes: `GET /api/v1/encoded-accounts/<encoded>` (and its `/access` and `/access/explain`),
-  `?encodedUserId=<encoded>` on the grant and role-assignment listings, and the Dashboard's
-  `/settings/accounts/~/<encoded>` and `/settings/access/accounts/~/<encoded>`. For example `.` is
-  `Lg`, and U+00A0 followed by `a` is `wqBh`.
-- **What changes for an existing client:** a request that put a non-plain identifier, percent-encoded,
-  in `/api/v1/accounts/…` or `?userId=` now gets `400 {"code":"ACCOUNT_REFERENCE_NOT_PLAIN"}`; send it
-  in the encoded position instead. A listing takes exactly one of `userId` and `encodedUserId`: both
-  are refused, on the role-assignment listing too. These routes also refuse a request target that
-  URL parsing would change, such as one with a dot segment, so `/api/v1/accounts/./x` no longer
-  reaches `x`. JSON bodies are unchanged.
+## Module manifest version 11: a row for each permission, outside services, and going back (ADR 0128, ADR 0143)
 
-**For module authors:** `@ekklesia/contracts`, `@ekklesia/module-sdk`, and `@ekklesia/module-ui-sdk`
-publish the same helpers, for a module that carries an identifier in its own URLs:
-`ekklesiaUserIdReference`, `isPlainEkklesiaUserId`, `encodeEkklesiaUserId`, and
-`decodeEkklesiaUserId`; `@ekklesia/module-ui-sdk` also publishes `isEkklesiaUserId`. They need nothing
-beyond what browsers and Node provide. Rebuild to use them; nothing else in a module changes.
+**For module authors:** a new module declares manifest version 11. It is version 10 with four required
+fields: each permission's `label` and `access`, its row and box when someone edits a role;
+`externalConnections`, the outside services the module talks to; and `dataReadableBy`, the earlier
+versions that can go on with its data. The module's platform range starts at this release. Modules on
+versions 8 to 10 load as before. The module development guide has the steps, under "Manifest version 11".
 
-**For people using the Dashboard:** links and bookmarks to ordinary Accounts are unchanged. A link
-the Dashboard made before this release to an Account whose identifier isn't plain now opens nothing by
-itself: it says the link uses an older format, shows the Account it names, and offers its current
-link. Settings → Accounts now lists every Account the identifier contract accepts (#280).
+**For platform owners:** before a module is installed or updated, the window names the outside services the
+module says it connects to, and what each is for. The pages that use the other fields come in later
+releases.
 
-**For operators:** `--account-encoded <encoded>` beside `--account`, the pair `--user-id-encoded` and
-`--confirm-user-id-encoded` beside bootstrap's literal pair, and `--stream-account-encoded <encoded>`
-beside `--stream` on `events:retry` and `events:skip`. Literal values are never decoded. The encoded
-form is an Account's Dashboard address after `~/`, and `events:list -- --streams` shows it for each
-stream that needs it. The bootstrap command now refuses an option it doesn't know.
+No migration, and no API or permission changes.
 
-An audited operation on any valid Account, whichever form names it, is recorded exactly (#267,
-below).
+## A move can be cancelled on a release that is an early version
 
-## Account identifier diagnosis (#273 step 273d, ADR 0100 §7)
+**For operators:** on an installation of 0.2.14, which was published as an early version, *Cancel the
+move* on the setup page and `ekklesia-install move --cancel` or `--back` ended with "installing it needs
+PRERELEASE=yes", and the old server stayed off. Nothing was lost. They now bring the installation back.
+So does `restore --mode in-place`, without `PRERELEASE=yes` in an answers file.
 
-**For operators.** `pnpm doctor`'s `accounts.identifiers` check now reports every kind of Account
-identifier finding, as counts only. It never shows an identifier, and it changes nothing. Each line
-appears only when its count isn't zero, and the counts overlap, so they don't add up:
-- **outside the contract** (a failure, as before): recovery needs a reviewed procedure;
-- **refused by this database's capture checks** (a warning, new): an Account with a character this
-  database counts as whitespace at an end of its identifier. Its name and email changes, deletion,
-  and deactivation stay refused until migration 0024 corrects those checks (below). Which characters
-  count depends on how the database was initialized;
-- **mishandled by modules built before 273b** (a warning, as before, and it persists after
-  upgrading): keep modules not yet rebuilt or verified turned off;
-- **confusable groups** (informational, new): separate Accounts connected through the approved
-  comparisons, identifiers equal after trimming, NFC normalization, or lowercasing. Their access may
-  be worth reviewing in Settings → Accounts;
-- **outside the creation rule** (informational, new): they remain valid. No identifier changes are
-  required, and every audited operation records them exactly (#267).
+No migration, and no API, permission, or module contract changes.
 
-A finding Doctor can't establish (a capture function this release didn't install, or more than
-100,000 Accounts to group) says so, as a warning, rather than reporting zero.
+## The groundwork for encrypting private records (ADR 0081, Stage 2 plan task 50)
 
-**Still limited:** the capture restriction above remains until migration 0024 (below) is applied.
+**For operators. Migration `core:0028_encryption_keys` is applied by `pnpm migrations:apply`**, as every
+migration is. It adds two empty tables. **Nothing is encrypted yet, and there is nothing to do:** this is
+the part that later releases build on, and no installation can turn it on in this one. Don't create an
+encryption key or set `EKKLESIA_ENCRYPTION_KEY_DIR`: outside development, the command refuses.
 
-## Account identifiers in the database (#273 step 273e, ADR 0100 §8)
+Doctor has three new checks, for the root key, the stored keys, and the recovery kit, which pass because
+there are none. When Doctor can't reach the database, it now reports encryption as not checked. The API
+logs one more line when it starts: "Encryption is not activated, and nothing is encrypted".
 
-**For operators. Migration `core:0024_account_identifier_alignment` is applied by `pnpm
-migrations:apply`** (the reference deployment's `migrations` service), as every migration is.
-- **It needs a UTF-8 database.** On any other encoding it refuses, and the run applies nothing: the
-  command reports `Migration execution failed. Migration: core:0024_account_identifier_alignment.`
-  `pnpm doctor`'s `postgresql.encoding` says why. Core never converts an encoding; move the data into
-  a new UTF-8 database with a reviewed backup and restore. The reference deployment creates UTF-8
-  databases.
-- **New Account identifiers** must be a letter or digit, then up to 127 letters, digits, `_`, or `-`.
-  The database refuses any other new one, for every role and every import, direct SQL included.
-  Better Auth's generated identifiers already meet it. **No existing identifier is checked, changed,
-  or migrated.**
-- **Until it is applied,** this release's Doctor fails `events.log` and `audit.capture`: it sees the
-  two capture functions as changed and the creation rule as missing, shows 0024 pending, and says
-  the database is behind this release (#285, GitHub #44). If those are all it lists and the earlier
-  release's Doctor passed both checks just before the upgrade, applying it clears both; otherwise
-  preserve the database first.
-- **Accounts whose identifier this database's locale counted as whitespace at an end** can again
-  have their name and email changed, be deleted, and be deactivated and reactivated. Doctor's
-  capture warning retires once the migration is applied.
-- **Unchanged:** every other behaviour of the two capture functions, their events and event schema
-  versions, every historical event and audit record, the audit chain, and every privilege.
-- **Backups and restores:** the supported full restore (`deploy/README.md`, *Backups*) loads
-  existing Accounts before it creates triggers, so an installation holding identifiers outside the
-  rule restores as before, before or after this migration. A data-only restore into an existing
-  schema isn't supported.
-- **Rolling back the Core release after applying it:** the earlier release runs, but its audit
-  sealing stops (it sees the replaced functions and the new trigger as changed protections) and its
-  Doctor reports them, until you roll forward again. Its `migrations:apply` refuses.
+No HTTP API, permission, or module contract changes.
 
-**Still limited:** an identifier outside the contract (empty, or over 128 code points, only possible
-in a row from before migration 0013) is still refused and still a Doctor fault: its recovery needs
-its own reviewed procedure.
+## The church's time zone (ADR 0142)
 
-## Security audit exports with U+2028 or U+2029 verify (#274)
-
-**For operators.** An audit export (`pnpm audit:export`) is JSON Lines, and **LF alone ends a line**.
-- **Exports written before this release:** an export holding U+2028 or U+2029 inside a record
-  couldn't be verified: `audit:verify-export` refused it as malformed (`export-line-invalid`). It also
-  couldn't serve as an anchor to `audit:verify --anchors` when the character appeared by its first
-  link. It now verifies unchanged: keep it as it is, without rewriting it.
-- **Exports written from this release** carry those two characters as their JSON escapes (` `,
-  ` `). Nothing a record says changes, nor its hash, a link, a checkpoint, or a signature, and
-  the format is still version 1. Earlier releases' verifiers read them too.
-- **Stricter, where the earlier reader was lenient:**
-  - an export whose lines are separated by a CR alone, or by U+2028 or U+2029 between records, is now
-    refused, though no Ekklesia release writes one;
-  - so is one holding a malformed UTF-8 sequence, which was turned into U+FFFD. Where no hash
-    covered it, the export could be accepted; inside a record, the record was reported altered. Now
-    the file is refused as malformed.
-- **Memory:** a line longer than 1 MiB is refused as soon as it is read, rather than once it had
-  been held in memory.
-
-## Every valid Account is audited exactly (#267, ADR 0099)
-
-**For operators.** Before this release, the security audit's writer refused an Account identifier
-holding anything but letters, digits, and `._:@/-` (every non-ASCII one, and ASCII ones such as
-`a b`). Every operation on such an Account that must be recorded failed closed:
-- its details and access answered `503`;
-- roles, grants, and their removal failed;
-- the host's `accounts:deactivate` and `accounts:reactivate` failed, as did its bootstrap;
-- its parked event stream couldn't be retried or skipped;
-- its sign-outs went unrecorded and were logged as a database outage.
-
-Now each records the Account exactly as its identifier is, and completes. Accounts with generated
-identifiers were never affected.
-- **Nothing to do,** and no migration: no identifier, record, hash, checkpoint, or signature changes.
-  Earlier exports verify as before.
-- **Shown safely.** Wherever Core shows such an identifier, a character that prints nothing or
-  controls layout appears as its code (`U+202E`), and Copy copies the exact identifier. The
-  Dashboard still offers a copyable status command only for identifiers that are safe in one; name
-  any other by `--account-encoded` (its Dashboard address after `~/`).
-- **A refused record is not an outage.** If the writer ever refuses a best-effort record (a sign-out,
-  say) because it doesn't match its schema, the log says so, naming only the action, and it isn't
-  counted as lost. Doctor's `audit.capture` loss warning still means an outage.
-- **Doctor** no longer says audited operations refuse identifiers outside the creation rule.
-
-**For module authors.** A relationship grant for such an Account, which failed with
-`MODULE_RELATIONSHIP_GRANT_FAILED`, now succeeds and is recorded. No module API changes.
-
-## The read-only backup role (ADR 0102 §6, Stage 2.5a slice S1a)
+**For owners:** Settings → System has a Time zone card. Choose the church's time zone once, and every
+module that uses it follows, with no restart. Nothing is chosen for you: until you choose, it says "Not
+set", and each module keeps using what it uses today.
 
 **For operators:**
-- **A fifth database role, `<database>_backup`,** for the backups Stage 2.5a adds. It reads every
-  table through one membership of `pg_read_all_data`, which it inherits and can never `SET ROLE` to,
-  and changes no table: no grant beyond `CONNECT`, nothing owned, no temporary object, no sequence,
-  no privileged routine, and no bypass of row-level security. Like every role that can connect, it
-  can still take advisory locks, send notifications and create large objects; Doctor counts any large
-  object it owns.
-- **It's optional for an existing installation.**
-  - **To add it:** `sh deploy/scripts/gen-secrets.sh` now prints a fifth password. Put
-    `EKKLESIA_BACKUP_DATABASE_URL` in `/etc/ekklesia/backup.env` (root, mode 600, from
-    `deploy/env/backup.env.example`), and run `bash scripts/provision-database.sh` again.
-  - **Without it:** nothing changes, and Doctor's `database.roles` warns ("No backup role").
-  - **The installer** (slice S1b) always creates it.
-- **Doctor fails `database.roles` for a backup role that can do more than read,** whatever made it
-  so: another membership, a settable or grantable one, an attribute such as `BYPASSRLS`, anything it
-  owns, a default privilege, or a write, sequence, `CREATE`, `TEMPORARY`, `MAINTAIN` or privileged
-  `EXECUTE` privilege, found from PostgreSQL's own catalogs. Provisioning again repairs it.
-- **Requirements:**
-  - the backup role needs PostgreSQL 16 or later; the reference deployment ships 18;
-  - **Docker Compose 2.24 or later**: `compose.yaml` now lists `backup.env` as an optional env file,
-    which older Compose can't parse, for any command.
-- **Large objects:** the backup role can't read them, because `pg_read_all_data` doesn't cover them,
-  so `pg_dump` as it would fail rather than leave one out. Ekklesia stores none. Doctor fails while
-  one exists, and also fails for one the backup role may write, or while `lo_compat_privileges` is on.
-- **The API refuses to start with `EKKLESIA_BACKUP_DATABASE_URL` in its environment,** and Doctor
-  fails while it holds it, so neither the API nor a module can.
-- **Rolling back to an earlier image:** its Doctor reads the backup role's `CONNECT` as an unexpected
-  grant.
-  - **Prefer** the upgrade's verified restore point (slice S9), or rolling forward.
-  - **Until S9:** remove the role through the socket and confirm that image's Doctor passes. Never run
-    with Doctor failing.
+- **One Core migration, `0029_installation_time_zone`,** adds two columns and changes no existing value.
+  Until it is applied, the Time zone card can't be loaded and modules are told nothing; everything else
+  works as before.
+- **New audit field:** a `settings.identity.update` record can name the field `time-zone`, never the
+  place.
+- **Rolling back the Core release after applying it:** the earlier release runs, seals and verifies as
+  before, and leaves the time zone alone. Its `migrations:apply` refuses, and its Doctor fails the
+  migration plan. Roll forward to clear both: nothing is applied again.
 
-  See `deploy/README.md`, *Rolling back past the backup role*.
-- **Recovery mode's documentation is revised:** trusted local administrative access through the
-  `postgres` container's socket comes first. An installation whose superuser has no network password
-  gives it a temporary one through the socket for recovery mode, and removes it again afterwards.
+**For module authors:** `services.installation.timeZone()` on the server, and `installation.timeZone` in
+the UI context, both optional members. Once the church's time zone is set, it wins over a `timezone`
+setting of a module's own. No manifest or ABI version changes. See "The church's time zone" in the module
+development guide.
 
-No migration, permission, or contract changes.
+## Each module has its own database login (ADR 0153)
+
+Each module now signs in to the database as itself, and can read and change only its own tables. Before,
+every module could reach every table the API can, Core's included. A mistake in one module, or an SQL
+injection, no longer reaches another module's information. This isn't a sandbox: modules still run inside
+the API, so install only modules you trust.
+
+**For operators:**
+
+- **With the installer, there is nothing to do.** An upgrade makes the new secret, the logins, and starts
+  the API with them. Adding or removing a module does the same.
+- **Without the installer,** follow [Upgrading an installation already on the roles to modules' own
+  database logins](../../deploy/README.md#upgrading-an-installation-already-on-the-roles-to-modules-own-database-logins-adr-0153)
+  before you start this release: one new env file, then provisioning before migrating. From now on, run
+  provisioning again whenever a module is added or removed. The migration step refuses, and says so, when
+  you forget.
+- **Two modules whose ids begin alike** can't be used together when one continues the other after a
+  hyphen, as `songs` and `songs-import` do. Nobody could say whose their tables are. Ekklesia refuses the
+  second one and changes nothing. A removed module counts, because its tables stay. No two modules we
+  publish are like that.
+- **Room for connections:** each module may use up to five, beside 30 for everything else. PostgreSQL's
+  usual limit of 100 has room for 13 modules. Doctor says when there isn't enough.
+- **Going back a release:** run that release's own provisioning once before you start its API
+  ([how](../../deploy/README.md#rolling-back)). The installer does it, but not 0.2.14's, when a module is
+  installed: next point.
+- **0.2.14's installer can stop when it goes back, or restores in place, with a module installed:** "the
+  services did not become healthy". Nothing is lost. It gave the database's rights before it put the modules
+  back. Run one command, then the same one again
+  ([how](../../deploy/README.md#rolling-an-upgrade-back)). From this release on, the installer does it
+  right by itself.
+- Migration `core:0030_module_transaction_functions` adds one small table and fourteen database functions,
+  and changes no row.
+
+**For development:** with separate roles, copy the `EKKLESIA_MODULE_DATABASE_SECRET` line from
+`.env.example` to `.env`, then run `pnpm database:provision`. Run it again after you add a module to
+`modules/`.
+
+**For module authors:** don't choose an id that continues another module's after a hyphen
+([why](../module-development/README.md)). SQL on any table that isn't your module's fails with SQLSTATE
+`42501`. Use a capability to get another module's information. Your module has at most five connections,
+and a transaction holds one until it ends
+([Using it well](../module-development/README.md#using-it-well)).
+Nothing changes in the manifest or in the SDK.
+
+## The old database connection for modules is gone (ADR 0153 §7)
+
+**For operators:** a module that brings database tables but doesn't declare `database: { abi: 1 }` is
+refused, by name, when the API starts and when its package is checked. No module we publish is like that:
+Signage, Announcements and Calendar all declare it. If a module of your own is refused, ask its author
+for a release that declares it, before you install this one.
+
+**For module authors:** `services.database` is the Module Database ABI v1 executor, or it isn't there.
+The older Drizzle database object, which a module got when it had tables and declared nothing, is removed
+([Using it well](../module-development/README.md#using-it-well)).

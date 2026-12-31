@@ -575,7 +575,7 @@ describe("Settings → Email: what the server decides", () => {
     });
 
     const host = required("mail-source-host");
-    expect(host.textContent).toContain("only be changed on the server");
+    expect(host.textContent).toContain("changed only there");
     expect(required("mail-fact-host").textContent).toBe("smtp.example.org");
     expect(required("mail-fact-security").textContent).toBe("Secure from the start (SSL/TLS)");
     expect(required("mail-fact-password").textContent).toBe("Saved");

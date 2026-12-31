@@ -205,9 +205,15 @@ Outbound email
     No EKKLESIA_SMTP_HOST is set. The platform runs and the bootstrap owner can sign in, but email verification and account recovery cannot deliver.
 
 Security
-  ✓ Encryption not activated
-    Encryption is activated in a later release. Until then this installation stores no encrypted data, and workflows that need it are unavailable.
+  ○ Encryption not checked
+    A successful PostgreSQL connection is required.
     Protected levels (sensitive, safeguarding) cannot be used while the platform owner role exists. Modules that declare one are refused.
+  ○ Root key not checked
+    A successful PostgreSQL connection is required.
+  ○ Encryption keys not checked
+    A successful PostgreSQL connection is required.
+  ○ Recovery kit not checked
+    A successful PostgreSQL connection is required.
 
 Security audit
   ○ Security audit skipped
@@ -269,7 +275,8 @@ scenario. Afterwards it removes every container, network, database, and volume i
 adapter and real PostgreSQL transactions, history, advisory locks, approvals, and sanitized errors.
 It remains outside the Docker-free `pnpm verify` command.
 
-CI runs `pnpm ci:verify`, which adds Compose configuration validation to `pnpm verify`. Separate
+CI runs `pnpm ci:verify`, which adds Compose configuration validation to `pnpm verify`, in
+[three parts at once](testing.md#unit-and-repository-verification). Separate
 `infrastructure-smoke` and `migration-smoke` jobs run the live service and migration suites. The
 exact pull-request context to add to `main` branch protection after merge is
 `CI / migration-smoke (pull_request)`. The explicit `ci:verify` suffix avoids pnpm's built-in `ci`
@@ -283,6 +290,10 @@ Create an untracked local environment file before using Compose:
 cp .env.example .env
 pnpm infrastructure:up
 ```
+
+With separate database roles, `infrastructure:up` also makes a database login for each module in
+`modules/`. Run `pnpm database:provision` after you add or remove one, before `pnpm migrations:apply`
+([Database roles](database-roles.md)).
 
 Stop services or follow their logs with:
 

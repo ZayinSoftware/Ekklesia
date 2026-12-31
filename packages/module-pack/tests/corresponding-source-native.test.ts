@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { gunzipSync } from "node:zlib";
 import { currentModulePackageHost, verifyModulePackage } from "@ekklesia/core/modules";
 import { afterEach, describe, expect, it } from "vitest";
 import {
@@ -136,6 +137,22 @@ describe("the libvips 1.3.4 source recipe", () => {
     });
     expect(components.some((component) => component.name === "proxy-libintl")).toBe(false);
     expect(loaded?.recipe.exclusions.map((exclusion) => exclusion.name)).toContain("proxy-libintl");
+  });
+
+  it("names libimagequant by its commit and keeps its source, because its tag moves (#408)", async () => {
+    const [loaded] = (await loadSourceRecipes()).get(LIBVIPS) ?? [];
+    const files = (loaded?.recipe.components ?? []).flatMap((component) => component.sources);
+    const recorded = files.find((file) => file.file === "sources/libimagequant-2.4.1.tar.gz");
+    expect(recorded?.size).toBe(45_792);
+    expect([...(loaded?.kept.keys() ?? [])]).toEqual([recorded?.sha256]);
+    // The recipe names the commit that GitHub wrote into the archive, and no address with the tag.
+    const archive = gunzipSync(loaded?.kept.get(recorded?.sha256 ?? "") ?? Buffer.alloc(0));
+    const commit = /\d+ comment=([0-9a-f]{40})\n/u.exec(archive.toString("latin1", 0, 1024))?.[1];
+    expect(commit).toBe("ce5fdeb1ccd9db288950faa21fd09c42c0a59bbb");
+    expect(recorded?.origin).toBe(`https://github.com/lovell/libimagequant/tree/${commit}`);
+    for (const file of files) {
+      expect(file.origin).not.toMatch(/libimagequant\/archive\/(?:refs\/tags\/)?v/u);
+    }
   });
 });
 
@@ -313,7 +330,6 @@ describe.runIf(onTargetHost && cache !== undefined && existsSync(cache ?? ""))(
           expectedSha256: createHash("sha256").update(archive).digest("hex"),
           extractTo,
           platform: {
-            databaseRuntime: { "drizzle-orm": "0.45.2" },
             moduleSdkVersion: "0.2.1",
             platformVersion: "0.2.1",
           },

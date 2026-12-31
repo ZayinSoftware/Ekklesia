@@ -2,10 +2,14 @@
 
 - Status: Accepted
 - Date: 2026-10-15
+- *Phones get a restrained sticky header* superseded, once it is built, by:
+  [0146](0146-one-navigation-drawn-three-ways.md)
 - Supersedes, in part: [0058](0058-dashboard-shell-navigation-and-lucide-icons.md) (the device panel
   in the sidebar and drawer; "no application top bar" on phones),
   [0061](0061-settings-hierarchy-and-module-settings-routes.md) (Discover entered at
   `/settings/discover/browse`; the landing page as an index)
+- Installed and Updates as Discover's two children superseded by:
+  [0127](0127-installed-modules-and-their-updates-are-one-page.md)
 - Extends: [0036](0036-managed-device-identity-and-pairing.md),
   [0039](0039-shared-design-tokens-and-elements.md),
   [0057](0057-dashboard-urls-are-host-owned-routes.md),

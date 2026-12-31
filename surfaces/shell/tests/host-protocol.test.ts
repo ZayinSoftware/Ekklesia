@@ -421,6 +421,7 @@ describe("host protocol — bootstrap", () => {
         }),
       "/api/v1/principal": () => jsonResponse({ kind: "authenticated", userId: "user-1" }),
       "/api/v1/account": () => jsonResponse(accountPayload),
+      "/api/v1/installation/time-zone": () => jsonResponse({ timeZone: "America/Denver" }),
     });
 
     const bootstrap = await bootstrapHost({ apiBaseUrl, fetch: implementation });
@@ -430,7 +431,9 @@ describe("host protocol — bootstrap", () => {
       `${apiBaseUrl}/api/v1/dashboard/navigation`,
       `${apiBaseUrl}/api/v1/dashboard/settings`,
       `${apiBaseUrl}/api/v1/account`,
+      `${apiBaseUrl}/api/v1/installation/time-zone`,
     ]);
+    expect(bootstrap.timeZone).toBe("America/Denver");
     expect(bootstrap.account).toEqual(accountPayload);
     expect(bootstrap.principal).toEqual({ kind: "authenticated", userId: "user-1" });
     expect(bootstrap.navigation.groups[0]?.modules[0]?.descriptor).toEqual(exampleDescriptor);
@@ -440,6 +443,7 @@ describe("host protocol — bootstrap", () => {
       access: { ...NO_SETTINGS_ACCESS, assignRoles: true, findAccount: true, roles: true },
       modules: [{ available: true, id: "example", name: "Example" }],
       sections: ["access", "displays"],
+      updates: 0,
     });
   });
 
@@ -454,16 +458,19 @@ describe("host protocol — bootstrap", () => {
     const bootstrap = await bootstrapHost({ apiBaseUrl, fetch: implementation });
 
     expect(bootstrap.settings).toBe("unavailable");
+    // Nor when the time zone can't be: "couldn't be read" stays apart from "not set" (ADR 0142).
+    expect(bootstrap.timeZone).toBeUndefined();
     expect(bootstrap.navigation.groups[0]?.modules[0]?.descriptor).toEqual(exampleDescriptor);
     consoleError.mockRestore();
   });
 
   it("parses the Settings view strictly", () => {
     // A response without `access`, as an API from before ADR 0097 sends: no view authorized.
-    expect(parseDashboardSettings({ modules: [], sections: ["general", "system"] })).toEqual({
+    expect(parseDashboardSettings({ modules: [], sections: ["branding", "system"] })).toEqual({
       access: NO_SETTINGS_ACCESS,
       modules: [],
-      sections: ["general", "system"],
+      sections: ["branding", "system"],
+      updates: 0,
     });
     // The expanded response: every section name is known, and only the shipped ones are kept.
     const everything = {
@@ -480,7 +487,6 @@ describe("host protocol — bootstrap", () => {
         access: everything,
         modules: [],
         sections: [
-          "general",
           "branding",
           "email",
           "accounts",
@@ -490,13 +496,13 @@ describe("host protocol — bootstrap", () => {
           "discover",
           "system",
         ],
+        updates: 2,
       }),
     ).toEqual({
       access: everything,
       modules: [],
       // Every reserved section has its page now (Accounts shipped with task 19c), so none is dropped.
       sections: [
-        "general",
         "branding",
         "email",
         "accounts",
@@ -506,12 +512,17 @@ describe("host protocol — bootstrap", () => {
         "discover",
         "system",
       ],
+      updates: 2,
     });
     for (const malformed of [
+      { access: everything, modules: [], sections: [], updates: -1 },
+      { access: everything, modules: [], sections: [], updates: "2" },
       null,
       { sections: [] },
       { modules: [], sections: ["billing"] },
-      { modules: [], sections: ["general", "general"] },
+      { modules: [], sections: ["branding", "branding"] },
+      // General joined Branding (ADR 0129): the server lists it no more.
+      { modules: [], sections: ["general"] },
       { modules: [], sections: ["accounts", "accounts"] },
       { extra: 1, modules: [], sections: [] },
       { access: null, modules: [], sections: [] },

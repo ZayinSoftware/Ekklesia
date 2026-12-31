@@ -207,6 +207,8 @@ describe("the networking answers of PROXY=tunnel (ADR 0104 §2, §6, §9; ADR 01
         'mkdir -p "$etc_directory"',
         recorded ? `printf '%b\\n' ${JSON.stringify(recorded)} >"$etc_directory/network"` : "",
         "answers[HOSTNAME]=ekklesia.example.org; answers[STORAGE_HOSTNAME]=storage.example.org",
+        // A tunnel is a public path, which only a development build opens (ADR 0160 §3).
+        "composition_kind=development",
         `printf '%s' ${JSON.stringify(TOKEN)} >"$WORK/token"; chmod 600 "$WORK/token"`,
         // As root, with a local Docker daemon.
         `stat() { local out; out="$(command stat "$@")" || return; if [[ "$*" == *'%F|%u|'* ]]; then local k u r; IFS='|' read -r k u r <<<"$out"; printf '%s|0|%s\\n' "$k" "$r"; else printf '%s\\n' "$out"; fi; }`,
@@ -231,9 +233,9 @@ describe("the networking answers of PROXY=tunnel (ADR 0104 §2, §6, §9; ADR 01
       "PROXY=tunnel makes the installation public through Cloudflare, so it cannot be PRIVATE=yes (ADR 0104 §9).",
     ],
     [
-      "a managed tunnel, which S3c brings",
+      "a connector token file for a managed tunnel, whose token comes from Cloudflare's API",
       `${tunnel}; answers[TUNNEL]=managed`,
-      "TUNNEL=managed, a tunnel the installer provisions through Cloudflare's API, comes with a later part of the installer (ADR 0102 S3c, ADR 0109).",
+      "TUNNEL_TOKEN_FILE is only for TUNNEL=existing: a managed tunnel's connector token comes from Cloudflare's API.",
     ],
     [
       "a tunnel kind it does not know",
@@ -373,7 +375,9 @@ describe("what PROXY=tunnel writes (ADR 0113 §5)", () => {
 
   it("serves every site on the tunnel listener alone, HTTP/1.1 and HTTP/2, trusting a client address only from the gate", async () => {
     for (const origins of ["same", "split"] as const) {
-      const result = await withInstaller(`${setup(origins)}\nrouting_caddyfile_content`);
+      const result = await withInstaller(
+        `${setup(origins)}\nhost_identity() { echo sha256:this-server; }\nrouting_caddyfile_content`,
+      );
       expect(result.code, result.output).toBe(0);
       const config = result.output;
       const sites = [...config.matchAll(/^(\S+) \{$/gmu)].map((match) => match[1]);
@@ -388,7 +392,7 @@ describe("what PROXY=tunnel writes (ADR 0113 §5)", () => {
       ]);
       for (const site of expected) {
         expect(config).toContain(
-          `https://${site}:8443 {\n\tbind 10.249.222.62\n\ttls /etc/caddy/routing/routing.crt /etc/caddy/routing/routing.key\n`,
+          `https://${site}:8443 {\n\tbind 10.249.222.62\n\ttls /etc/caddy/routing/routing.crt /etc/caddy/routing/routing.key\n\theader Ekklesia-Server ${config.match(/Ekklesia-Server ([0-9a-f]{32})\n/u)?.[1]}\n`,
         );
       }
       expect(config).toContain("\t\ttrusted_proxies static 10.249.222.61/32\n");
@@ -565,18 +569,33 @@ describe("the steps (ADR 0109 §12, ADR 0113 §1)", () => {
     expect(install.indexOf("tunnel_preflight")).toBeLessThan(
       install.indexOf('for step in "${STEPS[@]}"'),
     );
+    // A compromise recovery's takeover publishes nothing without its new backups (S12-5b) first.
     expect(install).toMatch(
-      /publish\)\n\s+if \(\(owner_pending\)\); then\n\s+skip_step "\$step" "not yet: nothing is published before the initial owner exists"\n\s+elif \[\[ -n "\$tunnel_closed" \]\]; then/u,
+      /publish\)\n\s+refuse_compromise_unwhole "Nothing is published"\n\s+if \(\(owner_pending\)\); then\n\s+skip_step "\$step" "not yet: nothing is published before the initial owner exists"\n\s+elif \[\[ -n "\$tunnel_closed" \]\]; then/u,
     );
-    // The clearance is written in one place, called only by publish and tunnel-provision.
+    // The clearance is written in one place, called only by publish and tunnel-provision (C1's, and a
+    // managed tunnel's), and, for a managed tunnel alone, whose routes at Cloudflare stay closed until
+    // publish, by its tunnel step (ADR 0109 §6 step 4).
     const callers = [...code.matchAll(/^\s+write_clearance$/gmu)];
-    expect(callers).toHaveLength(2);
+    expect(callers).toHaveLength(4);
     const publish = code.slice(code.indexOf("act_publish() {"), code.indexOf("verify_publish() {"));
     expect(publish).toContain("write_clearance");
     expect(publish).toContain("! fence_present");
+    const tunnel = code.slice(code.indexOf("act_tunnel() {"), code.indexOf("verify_tunnel() {"));
+    expect(tunnel).toMatch(
+      /elif \[\[ -z "\$tunnel_closed" \]\]; then\n(\s+#.*\n)*\s+if managed_path_open; then\n(.*\n){1,3}\s+else\n\s+write_clearance\n/u,
+    );
+    expect(tunnel.indexOf("if ! managed_tunnel; then")).toBeLessThan(
+      tunnel.indexOf("write_clearance"),
+    );
     const provision = code.slice(
       code.indexOf("command_tunnel_provision() {"),
-      code.indexOf("stored_token_is() {"),
+      code.indexOf("\n}\n", code.indexOf("command_tunnel_provision() {")),
+    );
+    const conditions = code.slice(code.indexOf("require_publication_conditions() {"));
+    expect(conditions.indexOf("doctor.js --require")).toBeGreaterThan(0);
+    expect(conditions.indexOf("doctor.js --require")).toBeLessThan(
+      conditions.indexOf("owner-bootstrap"),
     );
     // In order: closed, a new generation, the token, verified, Doctor and the owner, the clearance, the fence last.
     const order = [
@@ -585,15 +604,40 @@ describe("the steps (ADR 0109 §12, ADR 0113 §1)", () => {
       "store_tunnel_token",
       "stored_token_is",
       "check_tunnel_listener",
-      "doctor.js --require",
-      "owner-bootstrap",
+      "require_publication_conditions",
       "write_clearance",
       'rm -f -- "$(tunnel_state_directory)/fence"',
     ].map((marker) => provision.indexOf(marker));
     expect(order.every((index) => index > 0)).toBe(true);
     expect([...order].sort((a, b) => a - b)).toEqual(order);
-    // Nothing but tunnel-provision removes a fence.
-    expect([...code.matchAll(/rm -f -- "\$\(tunnel_state_directory\)\/fence"/gu)]).toHaveLength(1);
+    // A managed tunnel's, in the same order, with everything earlier taken down at Cloudflare first.
+    const managed = code.slice(
+      code.indexOf("reprovision_managed_tunnel() {"),
+      code.indexOf("\n}\n", code.indexOf("reprovision_managed_tunnel() {")),
+    );
+    const managedOrder = [
+      "confirm_managed",
+      "close_tunnel",
+      "take_down_managed",
+      'write_journal "$generation" closed',
+      '"$CLOUDFLARE_TOKEN_ANSWER" provision_managed_tunnel',
+      "check_tunnel_listener",
+      "require_publication_conditions",
+      "write_clearance",
+      'rm -f -- "$(tunnel_state_directory)/fence"',
+      "open_tunnel_path",
+    ].map((marker) => managed.indexOf(marker));
+    expect(managedOrder.every((index) => index > 0)).toBe(true);
+    expect([...managedOrder].sort((a, b) => a - b)).toEqual(managedOrder);
+    // Nothing but tunnel-provision removes a fence: C1's, and a managed tunnel's. And a cancelled move
+    // the one it made (ADR 0136 §5, tests/installer-move.test.ts).
+    const fences = [...code.matchAll(/rm -f -- "\$\(tunnel_state_directory\)\/fence"/gu)];
+    expect(fences).toHaveLength(3);
+    expect(code.slice(code.indexOf("\nmove_lift_tunnel_fence() {")).split("\n}\n")[0]).toContain(
+      'rm -f -- "$(tunnel_state_directory)/fence"',
+    );
+    expect(provision).toContain('rm -f -- "$(tunnel_state_directory)/fence"');
+    expect(managed).toContain('rm -f -- "$(tunnel_state_directory)/fence"');
   });
 
   it("closes first in discard and tunnel-remove, and never contacts Cloudflare", async () => {
@@ -618,6 +662,8 @@ describe("the steps (ADR 0109 §12, ADR 0113 §1)", () => {
       code.indexOf("say_cloudflare_untouched() {"),
     );
     const steps = [
+      "fault_point tunnel-close start",
+      'write_file "$state/fence"',
       "fault_point tunnel-close fenced",
       "fault_point tunnel-close cleared",
       "fault_point tunnel-close closing",

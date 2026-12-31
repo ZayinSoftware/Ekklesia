@@ -43,6 +43,7 @@ import {
   assertRestrictedRuntime,
   createRestrictedDatabase,
   dropRestrictedDatabase,
+  moduleUrlFor,
   ownerUrlFor,
   privilegesFor,
 } from "./support/restricted-database.js";
@@ -58,7 +59,7 @@ import {
 const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const coreMigrationsDirectory = path.join(repositoryRoot, "core", "drizzle");
 const templateModule = path.join(repositoryRoot, "templates", "module");
-const versions = { moduleSdkVersion: "0.2.10", platformVersion: "0.2.10" } as const;
+const versions = { moduleSdkVersion: "0.2.15", platformVersion: "0.2.15" } as const;
 const NOTES_READ = parsePermissionId("example.notes.read");
 
 const ada = "u_ada" as EkklesiaUserId;
@@ -105,7 +106,11 @@ beforeAll(async () => {
   await assertRestrictedRuntime(runtimeUrl);
 
   const { pool, close } = createValidatedPostgresPool(runtimeUrl);
-  closePool = close;
+  const own = createValidatedPostgresPool(moduleUrlFor(runtimeUrl, "example"));
+  closePool = async () => {
+    await own.close();
+    await close();
+  };
   const db = createAuthorizationDrizzleView(pool);
   const modules = await discoverModules({ ...versions, modulesDirectory });
   const observed = composeObservedPermissions(modules);
@@ -131,7 +136,7 @@ beforeAll(async () => {
       [NOTE.beta, "beta", "Beta one"],
       [NOTE.alphaTwo, "alpha", "Alpha two"],
     ] as const) {
-      await client.query(
+      await own.pool.query(
         "INSERT INTO example_board_notes (id, board_id, body) VALUES ($1, $2, $3)",
         [id, board, body],
       );
@@ -163,7 +168,7 @@ beforeAll(async () => {
   const services: ModuleRuntimeServicesLookup = new Map([
     [
       "example",
-      Object.freeze({ database: createModuleDatabaseExecutor(pool, { moduleId: "example" }) }),
+      Object.freeze({ database: createModuleDatabaseExecutor(own.pool, { moduleId: "example" }) }),
     ],
   ]);
   runtime = await startModuleRuntime({ ...versions, modulesDirectory, services });

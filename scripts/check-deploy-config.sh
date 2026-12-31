@@ -11,7 +11,7 @@ cd "$repository_root/deploy"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
-for name in ekklesia audit migrations postgres object-storage; do
+for name in ekklesia audit migrations module-database postgres object-storage; do
   cp "env/${name}.env.example" "$work/${name}.env"
 done
 cp env/compose.env.example "$work/compose.env"
@@ -46,7 +46,7 @@ done
   printf 'EKKLESIA_BACKUP_JOB_IMAGE=%s\nEKKLESIA_BACKUP_DATABASE_CA=%s\nEKKLESIA_BACKUP_DATABASE_ENV=%s\nEKKLESIA_BACKUP_DATA_NETWORK=%s\n' \
     postgres:example "$work/tls/ca.crt" "$work/env/backup.env" ekklesia-example_data
 } >"$work/backup.env"
-if ! docker compose --env-file "$work/backup.env" --file compose.backup.yaml --profile client --profile job config --quiet; then
+if ! docker compose --env-file "$work/backup.env" --file compose.backup.yaml --profile client --profile job --profile prune config --quiet; then
   echo "Reference deployment Compose configuration is invalid: compose.backup.yaml" >&2
   exit 1
 fi

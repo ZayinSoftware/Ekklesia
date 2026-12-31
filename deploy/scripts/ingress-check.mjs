@@ -79,7 +79,8 @@ function get(url) {
     const options = {
       method: "GET",
       host: target.hostname,
-      servername: target.hostname,
+      // An address (an address-only trial, ADR 0125) is verified as one, and sent as no SNI.
+      ...(isIP(target.hostname) ? {} : { servername: target.hostname }),
       path: target.pathname,
       ...(port ? { port: Number(port) } : {}),
       headers: {

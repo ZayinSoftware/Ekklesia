@@ -18,11 +18,14 @@ specific to one organization.
 | [`scripts/init-tls.sh`](scripts/init-tls.sh) | Creates the installation-private CA and the `postgres` and `object-storage` server certificates. |
 | [`scripts/server-certificate.sh`](scripts/server-certificate.sh) | Issues, checks and atomically replaces a server certificate from a CA the installation keeps; the installer renews through it ([Internal certificates](#internal-certificates)). |
 | [`scripts/gen-secrets.sh`](scripts/gen-secrets.sh) | Prints freshly generated secrets to paste into the env files. Writes nothing. |
-| [`scripts/provision-database.sh`](scripts/provision-database.sh) | Provisions the database's owner and runtime roles ([Database roles](#database-roles)). Idempotent; runs no migration. |
+| [`scripts/provision-database.sh`](scripts/provision-database.sh) | Provisions the database's roles, and a login for each installed module ([Database roles](#database-roles)). Idempotent; runs no migration. |
 | [`ekklesia-install`](ekklesia-install) | The installer: installs, reports on, and discards a named instance ([The installer](#the-installer)). Builds development builds only, for now. |
 | [`scripts/isolate-cluster.sh`](scripts/isolate-cluster.sh) | On a dedicated cluster only: lets the installation's roles connect to its own database and no other. The installer runs it on the clusters it creates. |
 | [`scripts/remove-superuser-password.sh`](scripts/remove-superuser-password.sh) | Removes the bootstrap superuser's network password; the socket still reaches it. |
 | [`scripts/database-state.sh`](scripts/database-state.sh) | Read-only: the facts about the database that the installer checks. |
+| [`scripts/restore-database.sh`](scripts/restore-database.sh) | A restore's: a backup run's dump into the empty database as the owner role, in one transaction that records which dump it was ([Restoring](#restoring)). |
+| [`scripts/set-aside-database.sh`](scripts/set-aside-database.sh) | An in-place restore's: sets the installation's database aside under another name, accepting no connection, with a new, empty one in its place; puts it back; or removes it ([Restoring in place](#restoring-in-place)). |
+| [`scripts/module-tables.sh`](scripts/module-tables.sh) | A change of modules': copies every module's tables before it, and puts them back when it is undone ([Modules from the Dashboard](#modules-from-the-dashboard)). |
 | [`scripts/account-fence.sh`](scripts/account-fence.sh) | Read-only: says whether any Account or owner exists, and holds them still (no Account, owner, or migration can be added) until it is released. `discard` decides with it. |
 | [`Dockerfile`](Dockerfile) | The one production image, for the API and every operator command ([The production image](#the-production-image)). |
 | [`display-kiosk.md`](display-kiosk.md) | Setting up an unattended display screen: launch, pairing, and recovery. |
@@ -72,6 +75,7 @@ TLS is everywhere, without any exception in Core:
 | `/etc/ekklesia/migrations.env` | `EKKLESIA_MIGRATION_DATABASE_URL` (the owner role) and the database TLS settings | `migrations`, `provision` |
 | `/etc/ekklesia/audit.env` | `EKKLESIA_SEALER_DATABASE_URL` (the sealer role, ADR 0084 P4) and the database TLS settings | `audit`, `provision` |
 | `/etc/ekklesia/backup.env` | `EKKLESIA_BACKUP_DATABASE_URL` (the read-only backup role, ADR 0102 §6). Optional for an installation made before the backup role; one made by the installer always has it | `provision` |
+| `/etc/ekklesia/module-database.env` | `EKKLESIA_MODULE_DATABASE_SECRET`: what each installed module's own database password is made from (ADR 0153). It is stored nowhere else, and losing it loses nothing: make a new one and provision again | `api`, `migrate`, `provision` |
 | `/etc/ekklesia/postgres.env` | `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB`: the cluster's bootstrap superuser | `postgres` |
 | `/etc/ekklesia/object-storage.env` | The S3 key pair | `object-storage` |
 | `/etc/ekklesia/tunnel/token` | The tunnel's connector token: root's and group 65532's, mode 0440, in a directory of the same owner and group, mode 0750 ([Cloudflare Tunnel](#cloudflare-tunnel)) | `tunnel`, through its directory |
@@ -84,8 +88,8 @@ and `EKKLESIA_TLS_DIR` in `deploy/.env` move the directories.
 
 ### Database roles
 
-The database has five identities (ADR 0084, ADR 0102 §6), and each credential reaches only what
-uses it:
+The database has five identities (ADR 0084, ADR 0102 §6), and one more for each installed module (ADR
+0153). Each credential reaches only what uses it:
 
 | Role | Credential in | Used by | Can |
 | --- | --- | --- | --- |
@@ -94,6 +98,7 @@ uses it:
 | Runtime, `<POSTGRES_DB>_runtime` | `ekklesia.env` | `api`, `migrate` | Read and write data, through exactly the privileges Core's manifest lists. No DDL, ownership, `TRUNCATE`, or server access. Appends audit records through the definer function only. |
 | Sealer, `<POSTGRES_DB>_sealer` | `audit.env` | `audit` | Seal the audit and record checkpoints: insert links, move the sealer's progress, call the re-baseline and the checkpoint functions. Reads no identity or module table. |
 | Backup, `<POSTGRES_DB>_backup` | `backup.env` | backups (slice S6); `provision` hashes its password | Read every table, through one membership of `pg_read_all_data`, which it inherits and can never `SET ROLE` to. It can change no table: it owns nothing, holds no grant but `CONNECT`, cannot create temporary objects, use a sequence, or run a privileged routine, and does not bypass row-level security. Like every role that can connect, it can still take advisory locks, send notifications, and create large objects; Doctor counts any large object it owns. It cannot read large objects, which `pg_read_all_data` does not cover: Ekklesia stores none, and Doctor fails while one exists, because `pg_dump` as this role would fail rather than leave it out. `pg_dump` works as it otherwise. The API refuses to start with its credential in its environment, so neither the API nor a module can hold it. Needs PostgreSQL 16 or later. |
+| Each module's own, `<POSTGRES_DB>_module_<module id>` | Made from the secret in `module-database.env`, by `api` when a module connects and by `provision` | that module's part of `api` | Read and write that module's own tables, and call the functions Core offers to modules in a transaction. No other module's table, none of Core's, no DDL, no ownership. At most ten connections. |
 
 - **No Ekklesia role is a superuser.** None can create a database, a role, a schema, or a temporary
   table.
@@ -145,12 +150,21 @@ key up as its own item, kept apart, and keep anchors of your own off this server
 `docker compose run --rm migrate node core/dist/cli/audit-checkpoint.js --print` on paper, or an
 export (below).
 - **Modules are not isolated from one another.** Every installed module runs in the API's process,
-  with its credentials. Install only modules you trust (ADR 0084 §3).
+  with its credentials. A module's own database login stops a mistake or an SQL injection in it at
+  its own tables. It does not stop a module written to do harm, which can read the process's
+  credentials. Install only modules you trust (ADR 0084 §3).
 
 `scripts/provision-database.sh` creates and repairs the roles. Run it after `postgres` is up, from
 this directory, with the same Compose files as every other command. It is one transaction and
 idempotent: a fresh database, an existing installation, and one provisioned before all end in the
 same state. It never alters the superuser and never runs a migration.
+
+**Run it again whenever a module is added or removed,** before the migrations (ADR 0153). It makes the
+login of each module in module storage, and closes the login of one that is no longer there: it can't
+sign in, and has no password. Only provisioning does either. `apply-migrations.js` refuses and changes
+nothing (`MIGRATION_MODULE_ROLES_MISSING`) while those logins and module storage don't agree, and the
+API does not start a module that has no login of its own. With the installer, none of this is yours to
+do.
 
 **The backup role** is provisioned when `backup.env` exists, which the provision service reads only
 if it is there: that optional `env_file` entry needs **Docker Compose 2.24 or later** (`docker
@@ -164,6 +178,7 @@ routine included.
 
 It refuses, and changes nothing, when:
 
+- `EKKLESIA_MODULE_DATABASE_SECRET` is missing, or is not 64 lowercase hexadecimal digits;
 - a role with one of the derived names exists that it did not create;
 - schema `public` holds an object that belongs to neither Core nor an installed or retained module;
 - anything grants privileges to a role Ekklesia does not manage.
@@ -207,6 +222,84 @@ shows mail as managed on the server.
   `egress` network's gateway, is allowed. These are application-level restrictions, not network
   isolation: anything on this server listening on every address is reachable through that gateway, so
   bind host services that shouldn't be to loopback, or firewall the bridge.
+
+### Setup in the browser
+
+One line on a server with nothing on it, and the rest on a phone or computer (ADR 0135):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/ZayinSoftware/Ekklesia/main/setup | sudo bash
+```
+
+It needs Ubuntu 22.04 or later, or Debian 12 or later, on a 64-bit PC or ARM server with 6 GB of
+memory and 12 GB of free disk space. In turn, it:
+- fetches `main` from GitHub, checks the server and its clock, and installs what is missing with
+  `apt-get`: a few of the system's own packages, and Docker from Docker's own repository, whose
+  signing key is `deploy/docker.asc`. It only ever adds packages. A Docker that is there is used, or
+  the reason why it can't be is given;
+- finds the newest release, verifies it and checks it out in `/opt/ekklesia/<version>`, with
+  [`verify-release`](#before-a-first-install), before any of that release's code runs. Until there is a
+  full release, that is the newest pre-release: it says "an early version", and gives the installer the
+  `PRERELEASE=yes` that one needs;
+- opens setup on UDP port 8443 of the church's network, and shows a QR code, a link and the pairing
+  code for it.
+
+Everything the page does goes through the installer below, with the answers the page collected
+(`/var/lib/ekklesia-setup/answers`, root's alone). What each run said is in
+`/var/lib/ekklesia-setup/logs`.
+
+**Run the line again** before it is finished to get a new code, for another phone or computer. The one
+before loses its access, and an installation under way goes on. A setup that was begun goes on with the
+version it was begun with. After a restart of the server, setup comes back by itself for the phone or
+computer that was paired. It closes when it is finished, after a day without use, or with
+`sudo /opt/ekklesia/<version>/deploy/ekklesia-setup close`, which never touches an installation.
+
+**From the Dashboard,** a platform owner can open setup on an installation that is there: *Set up
+backups* on the Overview, or *Open setup* on **Settings → System**, with their password again. The
+Dashboard then shows the link and its code. A systemd path unit of its own,
+`ekklesia-<instance>-<id>-setup`, waits for that request, in `/var/lib/ekklesia/<instance>/setup`. The
+installer's step `module-requests` makes it, so an installation made or upgraded in the terminal has it
+too, and `discard` removes it. No person is at the server then, so it only runs what nobody but root can
+have changed: the installer's own copy, which opens the release's setup from `/opt/ekklesia/<version>`
+once it is verified, or for a development build its checkout, when that is root's alone. An installation
+under other roots than `/etc/ekklesia` and `/var/lib/ekklesia` has none: setup doesn't look there. The
+Dashboard asks for nothing else of the server, and setup still asks for the
+password or the kit for what it does. Opened this way, it makes a new recovery kit with the old one
+only: without that, run the line on the server.
+
+**A web server, a tunnel or names you already have** stay yours. *We already have something* on the page
+makes the installation's own side, shows what to add on yours, and goes on once this very installation
+answers at both names, with certificates that devices trust. Where only the church's network reaches it,
+a certificate from an authority of your own is one the server can't judge: the page says so, and opening
+it shows. It changes nothing of yours and asks for no key that could:
+- **Caddy or nginx on this server, or Caddy in Docker on it:** the installation is reached through
+  [its own socket](#behind-a-proxy-on-this-host), by the group `ekklesia-web` that setup makes for it.
+  Another kind of web server, or one on another machine, is set up in the terminal
+  ([Networking](#networking-a-proxy-host-names-of-their-own-and-exposure)).
+- **A Cloudflare tunnel you made:** [its token alone](#an-existing-cloudflare-tunnel).
+- **Names on your network or VPN:** two names that lead to one address of this server, and to no other
+  address, with certificates from
+  [the installation's own site CA](#certificates-from-the-installations-own-site-ca).
+
+**To move to a new server,** run the line again on the old one. On a server that has its installation,
+the page offers *Move to a new server*, to a platform owner only: it asks for an owner's email and
+password, or the recovery kit, each time. After five wrong tries it waits 15 minutes. It then
+[takes the installation off that server](#moving-to-another-server), says when to go on with the new
+one, and brings it back there if the move is cancelled. Once another server has taken over, the page
+offers *Bring it back here* instead: [back from its newest backup](#bringing-it-back-to-a-server-it-left).
+
+**On the new server, or after one is lost,** begin the same way as the first time. On the page,
+choose *Restore a backup* and give it the recovery kit: the file, or the code typed from paper. The
+page finds the backups where the kit says they are, shows from when the newest one is, and brings it
+back, with the version that made it. An older one is a tap away, and so is another web address, chosen
+as for a new installation: then everyone signs in again and every screen is paired again. While the old
+server still runs, the page asks to turn it off first, or to agree that it stops once this one takes
+over. The kit is never kept on the server, so the page asks for it again when the server restarts
+before the backup is in place. What runs is a [takeover restore](#taking-over) and then `install`.
+
+With `| sudo bash -s -- --development` it installs `main` itself, as a
+[development build](#development-builds).
+
 ### The installer
 
 `deploy/ekklesia-install` sets up a named instance of this deployment on one host, doing what the
@@ -230,25 +323,36 @@ destination, an encrypted share ([The backup destination](#the-backup-destinatio
 service and its repositories there ([The backup service](#the-backup-service)), makes a backup
 on demand ([The backup job](#the-backup-job)), runs one every night
 ([The nightly backup](#the-nightly-backup)), and checks each week that the newest restores
-([The weekly restore check](#the-weekly-restore-check)); the rest comes with later slices, and its other
-commands (`upgrade`, `restore`, and so on) say so.
+([The weekly restore check](#the-weekly-restore-check)). It upgrades the installation to a newer
+release, from a restore point, once you have read its plan and confirmed it
+([Upgrading with the installer](#upgrading-with-the-installer)), and rolls back an upgrade that has
+not ended ([Rolling an upgrade back](#rolling-an-upgrade-back)). It replaces the credentials it
+generated ([Replacing credentials](#replacing-credentials)). And it is what changes modules
+when the owner asks for it in the Dashboard
+([Modules from the Dashboard](#modules-from-the-dashboard)).
 
 ```sh
 sudo deploy/ekklesia-install install --answers answers.env               # asks for the owner's password
 printf '%s' "$PASSWORD" | sudo deploy/ekklesia-install install --answers answers.env  # unattended
 sudo deploy/ekklesia-install status --instance main
+sudo deploy/ekklesia-install upgrade --plan --instance main   # what an upgrade would do; changes nothing
+sudo deploy/ekklesia-install upgrade --instance main          # the plan, your confirmation, then the upgrade
 sudo deploy/ekklesia-install configure --instance main --password-breach-check off
 sudo deploy/ekklesia-install confirm storage-encryption --instance main --location data \
   --by "A. Operator" --how "Encryption at rest shown on in the hypervisor's console"
 sudo deploy/ekklesia-install confirm backup-storage --instance main --protection redundancy \
   --state confirmed --by "A. Operator" --note "Two disks, mirrored"
 sudo deploy/ekklesia-install maintenance certificates --instance main   # the daily task
+sudo deploy/ekklesia-install maintenance modules --instance main        # what the Dashboard asked for
 sudo deploy/ekklesia-install ca-rotate --instance main   # attended; see Internal certificates
+sudo deploy/ekklesia-install rotate --instance main      # new credentials; see Replacing credentials
 sudo deploy/ekklesia-install discard --instance main     # asks you to type the name
 sudo deploy/ekklesia-install tunnel-remove --instance main             # PROXY=tunnel: close it here
 sudo deploy/ekklesia-install tunnel-provision --answers provision.env  # PROXY=tunnel: a new token
+sudo deploy/ekklesia-install tunnel-remove --answers remove.env        # TUNNEL=managed: at Cloudflare too
 sudo deploy/ekklesia-install proxy-client issue --instance main --name edge1 --csr edge1.csr  # PROXY_LISTEN
 sudo deploy/ekklesia-install proxy-client verify-source --instance main  # attended, from other machines
+sudo deploy/ekklesia-install verify-client-addresses --instance main     # PROXY=caddy: attended, likewise
 ```
 
 An install that leaves the installation healthy but its initial owner pending, because no password
@@ -280,22 +384,26 @@ verifier's pin and the signer's numeric repository and owner IDs in
 `deploy/scripts/release-authorization.mjs`, and the Node image `deploy/Dockerfile` pins. Nothing from
 the release is trusted until that installer has verified it.
 
+Every release so far is a pre-release, which needs `PRERELEASE=yes` in your answers file. Run this
+beside that file, outside any checkout:
+
 ```sh
 bash -euo pipefail <<'SCRIPT'
-V=0.2.11                                   # the release to install
+V=0.2.12                                   # the release to install
 main="$(mktemp -d)"
 # main, from GitHub over HTTPS only, following no redirect, with this host's Git configuration ignored.
 GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -c http.followRedirects=false \
   -c protocol.allow=never -c protocol.https.allow=always \
   clone --quiet --depth 1 --branch main https://github.com/ZayinSoftware/Ekklesia.git "$main"
-sudo "$main/deploy/ekklesia-install" verify-release --release "$V" --into "$PWD/ekklesia-$V" </dev/null
+sudo "$main/deploy/ekklesia-install" verify-release --release "$V" --into "$PWD/ekklesia-$V" \
+  --answers "$PWD/answers.env" </dev/null
 SCRIPT
 ```
 
 The block must succeed, and print `Release <version> verified:` and `Checked out at`. Otherwise stop,
 install nothing, and report it. A refusal says why, leaves no checkout behind, and never says the
-release verified. A prerelease needs `PRERELEASE=yes`, and another release repository, CA file or
-configuration root needs its answer: give them with `--answers`, as your install will.
+release verified. Another release repository, CA file or configuration root needs its answer in that
+file too, as your install will. A full release needs no answers file here.
 `verify-release` reads and keeps nothing of any installation. Its verifier and trust state are its
 own, from the pinned verifier's embedded trust root, and are removed when it ends. Like the installer,
 it needs root, Docker and git.
@@ -303,7 +411,7 @@ it needs root, Docker and git.
 Then install from the checkout it made:
 
 ```sh
-sudo "ekklesia-0.2.11/deploy/ekklesia-install" install --answers answers.env
+sudo "ekklesia-0.2.12/deploy/ekklesia-install" install --answers answers.env
 ```
 
 The image is built locally from exactly that commit: an archive of it, never the working tree, so
@@ -334,8 +442,20 @@ own builder could not enforce either. The builder:
 - is replaced if its container's limits differ from the answers (its cache goes with it). A builder
   made before #68 has as much swap again as its memory, so the next build replaces it, once;
 - is created only after the composition has been verified;
-- is kept by `discard`, like the image. Remove it with `docker buildx rm <name>` when nothing needs
-  its cache.
+- is kept by `discard`, like the image. Remove it when nothing needs its cache. The installer keeps
+  its builders in a buildx configuration of its own, `<ETC_ROOT>/.buildx`, so a plain
+  `docker buildx rm <name>` looks in your own configuration and finds nothing (#176). Remove it there,
+  under the builder's lock, so it is never removed during an installation's build:
+
+  ```sh
+  sudo flock -n /etc/ekklesia/.builder.ekklesia-install.lock \
+    env BUILDX_CONFIG=/etc/ekklesia/.buildx docker buildx rm ekklesia-install
+  ```
+
+  That is the default `ETC_ROOT` (`/etc/ekklesia`) and `BUILDER` (`ekklesia-install`): put yours in
+  both paths and the name. If an installation is using the builder, `flock` refuses at once and
+  nothing is removed; run it again once that build is done. Removing the builder also removes its
+  cache volume, so the next build starts cold.
 
 A build that runs out of memory is reported as such: raise `BUILD_MEMORY`. With no swap, it ends when
 the kernel stops a build process for memory, instead of paging to disk first. A cold build measured a
@@ -364,17 +484,26 @@ secret.
 | --- | --- | --- |
 | `INSTANCE` | The instance's name: its Compose project is `ekklesia-<name>`, its directories `<ETC_ROOT>/<name>` and `<STATE_ROOT>/<name>` | asked |
 | `HOSTNAME`, `STORAGE_HOSTNAME` | The installation's host name, which is the API's and, unless `ORIGINS=split`, the Dashboard's; and object storage's own. Each must be this installation's alone under the root. An install run never changes them | asked |
-| `PROXY` | How browsers reach it: `none`, nothing published; `existing`, a reverse proxy you already run in Docker; `other`, a reverse proxy on this host, through the installation's own routing service ([Networking](#networking-a-proxy-host-names-of-their-own-and-exposure)); or `tunnel`, a Cloudflare Tunnel ([An existing Cloudflare Tunnel](#an-existing-cloudflare-tunnel)). `caddy` comes with a later part of the installer. Recorded | `none` |
-| `TUNNEL` | With `PROXY=tunnel`: `existing`, a tunnel you made in Cloudflare's dashboard. `managed`, one the installer provisions through Cloudflare's API, comes with a later part of the installer. Recorded | asked with `tunnel` |
+| `PROXY` | How browsers reach it: `none`, nothing published; `existing`, a reverse proxy you already run in Docker; `other`, a reverse proxy on this host, through the installation's own routing service ([Networking](#networking-a-proxy-host-names-of-their-own-and-exposure)); `tunnel`, a Cloudflare Tunnel ([An existing Cloudflare Tunnel](#an-existing-cloudflare-tunnel)); or `caddy`, the installation's own proxy, with certificates it obtains itself ([The managed proxy](#the-managed-proxy)). Recorded | `none` |
+| `TUNNEL` | With `PROXY=tunnel`: `existing`, a tunnel you made in Cloudflare's dashboard; or `managed`, one the installer makes through Cloudflare's API ([A tunnel the installer makes](#a-tunnel-the-installer-makes)). Recorded | asked with `tunnel` |
 | `TUNNEL_TOKEN_FILE` | With `PROXY=tunnel`: the path of a file holding the tunnel's connector token, root's, mode 600 or stricter, with one link, named directly (not through a link). Needed at the first install, and by `tunnel-provision`; a later install run needs none, and refuses another token. The installer copies it and never deletes your file | asked at the first install with `tunnel` |
+| `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_ZONE_ID` | With `TUNNEL=managed`: your Cloudflare account's id, and the id of the zone that holds every one of the installation's host names, 32 hexadecimal characters each, as Cloudflare's dashboard shows them. Given, never discovered. Recorded; an install run never changes them | asked with `managed` |
+| `CLOUDFLARE_API_TOKEN_FILE` | With `TUNNEL=managed`: the path of a file holding Cloudflare's administrative token, checked as `TUNNEL_TOKEN_FILE` is. Read for the run alone, never kept: needed by every run that changes something at Cloudflare. A run without it makes no remote call | none |
+| `LEAVE_CLOUDFLARE_RESOURCES` | For `discard` alone, with `TUNNEL=managed`: the tunnel's name, as discard lists it, to discard the installation while what it made at Cloudflare stays there, recorded in a cleanup record first ([A tunnel the installer makes](#a-tunnel-the-installer-makes)). Refused by every other command. Never kept | none |
 | `ORIGINS` | `same`, or `split`: the Dashboard on an origin of its own, `DASHBOARD_HOSTNAME` ([Split Dashboard and API origins](#split-dashboard-and-api-origins)). Recorded | `same` |
 | `DASHBOARD_HOSTNAME` | The Dashboard's own host name, with `ORIGINS=split` only. Recorded | asked with `split` |
-| `PRIVATE` | `yes`: served on private networks only, and verified to be. `no`: public, which `PUBLIC_HOSTNAMES` must authorize. A tunnel is always public: `PROXY=tunnel` needs `no`. Recorded | `yes` |
+| `PRIVATE` | `yes`: served on private networks only, and verified to be. `no`: public, which `PUBLIC_HOSTNAMES` must authorize. A tunnel is always public: `PROXY=tunnel` needs `no`. A new installation of a release has to be `yes` for now ([Networking](#networking-a-proxy-host-names-of-their-own-and-exposure)). Recorded | `yes` |
 | `PUBLIC_HOSTNAMES` | For a public path only: exactly the installation's host names, separated by spaces. Checked on every run | none |
 | `PROXY_CA_FILE` | With `PROXY=existing`: a PEM file of the CA your proxy's certificate chains to, only if that is a private CA, for the readiness check. Verification stays on | the system's CAs |
 | `PROXY_GROUP` | With `PROXY=other`: the group, by name or number, whose members may open the installation's routing socket. Every member is trusted to name the client ([Behind a proxy on this host](#behind-a-proxy-on-this-host)). Recorded as its number; not root's group | asked with `other` |
 | `PROXY_PORTS` | With `PROXY=other`: the ports your proxy listens on besides 80 and 443, separated by spaces, for private mode's check. Recorded; a run that gives it replaces the list | none |
 | `PROXY_LISTEN` | With `PROXY=other`, for reverse proxies on other machines: `<IPv4 address>:<port>`, an address of this host's own, where the installation's one published listener answers ([A proxy on another machine](#a-proxy-on-another-machine)). With `PRIVATE=yes`, a private address. IPv6 is deferred. Recorded; an install run never changes it | none |
+| `CERTIFICATES` | With `PROXY=caddy`: how its certificates are obtained, chosen explicitly. `http-01`: from Let's Encrypt, which reaches this host on port 80, so public only (`PRIVATE=no`). `dns-01`: from Let's Encrypt, through a TXT record the DNS provider's API writes, public or private ([Certificates through DNS-01](#certificates-through-dns-01)). `private-ca`: from the installation's own site CA, which each device trusts once, private only (`PRIVATE=yes`) ([Certificates from the installation's own site CA](#certificates-from-the-installations-own-site-ca)). Recorded; an install run never changes it | asked with `caddy` |
+| `ANNOUNCE` | With `CERTIFICATES=private-ca`: `yes` makes this server answer for its own host names on its own network, so that they need no DNS. Each is then one word and `.local`, such as `church.local` ([Names on your own network](#names-on-your-own-network)). Recorded; an install run never changes it | `no` |
+| `DNS_PROVIDER` | With `CERTIFICATES=dns-01`: the DNS provider whose API answers the challenges. `cloudflare`, the one reviewed. Recorded | asked with `dns-01` |
+| `DNS_TOKEN_FILE` | With `CERTIFICATES=dns-01`: a file, root's and mode 600, holding the provider's API token alone on one line. Stored as a copy; a run that gives another replaces it. Never deleted by the installer | asked while none is stored |
+| `DNS_CHALLENGE_DOMAIN` | With `CERTIFICATES=dns-01`, optional: a zone of its own where the challenges are answered, each host name's `_acme-challenge` a CNAME into it. Recorded with the first install; an install run never moves it | none |
+| `LISTEN_ADDRESS` | With `PROXY=caddy`: the one IPv4 address of this host's own it listens on, TCP ports 80 and 443. Never `0.0.0.0` or a host name, never in a Docker network; with `PRIVATE=yes`, a private one. A private address is allowed with `PRIVATE=no`, for a host behind its router's port forwarding. IPv6 is deferred. Recorded; an install run never changes it | asked with `caddy` |
 | `PROXY_CLIENTS` | With `PROXY_LISTEN`: those proxies' own IPv4 addresses, separated by commas, at most 16. Exact addresses only: never this host's, a Docker network's or a gateway's, nor a loopback, link-local, multicast or broadcast one. Recorded; an install run never changes it | asked with `PROXY_LISTEN` |
 | `ETC_ROOT`, `STATE_ROOT` | Where the instances' directories go | `/etc/ekklesia`, `/var/lib/ekklesia` |
 | `CONFIRM_MIGRATIONS` | `yes` applies the migration plan it has just shown; `no` stops there. Without it, it asks. | asked |
@@ -384,9 +513,9 @@ secret.
 | `RELEASE_REPOSITORY` | The release repository on GitHub, exactly `https://github.com/<owner>/<repository>`: no other server is trusted. Part of the composition: never changed by a re-run | `https://github.com/ZayinSoftware/Ekklesia`, or the recorded one |
 | `RELEASE_CA_FILE` | A PEM file of the CAs that sign GitHub's certificates, only where a private CA re-signs them (an inspecting proxy). Validation stays on: these CAs replace the system's, for GitHub alone, and for fetching the pinned verifier | the system's CAs |
 | `BUILDER`, `BUILD_CPUS`, `BUILD_MEMORY` | The image builder's name and limits | `ekklesia-install`, `2`, `4G` |
-| `OWNER_EMAIL` | The address the initial owner is bootstrapped with. Recorded as the bootstrap's setting, which an install run keeps; it places no restriction on the owner's Account email afterwards | asked |
+| `OWNER_EMAIL` | The address the initial owner is bootstrapped with. Recorded as the bootstrap's setting, which an install run keeps; it places no restriction on the owner's Account email afterwards. `later` leaves the `owner` step pending until a run is given an address, which is recorded once its account exists | asked |
 | `PASSWORD_BREACH_CHECK` | `off`, `haveibeenpwned`, or your range server's `https://` address ([The password breach check](#the-password-breach-check-optional)). Recorded; an install run never changes it, `configure` does | asked on a terminal, after saying what it sends; otherwise `off` |
-| `MODULE_1` to `MODULE_9` | A first module's pin: `<id> <version> <target> <repository on GitHub, https://github.com/<owner>/<repository>> <SHA-256 of the package>`, and `prerelease` to accept one its signed release manifest classifies as a prerelease. Recorded once installed | none |
+| `MODULE_1` to `MODULE_9` | A first module's pin: `<id> <version> <target> <repository on GitHub, https://github.com/<owner>/<repository>> <SHA-256 of the package>`, and `prerelease` to accept one its signed release manifest classifies as a prerelease. Recorded once installed; from then on modules are added and removed in the Dashboard, and a pin in an install's answers is ignored | none |
 | `MODULE_CA_FILE` | A PEM file of the CAs that sign GitHub's certificates, only where a private CA re-signs them, for the modules' releases. Validation stays on | the system's CAs |
 | `LIMIT_<SERVICE>_CPUS`, `LIMIT_<SERVICE>_MEMORY` | One service's limits, such as `LIMIT_OBJECT_STORAGE_MEMORY=1G` ([below](#resource-limits)) | the defaults |
 | `BACKUP_SHARE` | `later`, or the SMB 3 share backups go to, such as `//nas.example.org/backups` ([The backup destination](#the-backup-destination)). Recorded once mounted; an install run never changes it | `later` |
@@ -395,6 +524,14 @@ secret.
 | `BACKUP_TIME` | With a share: when the nightly backup runs, `HH:MM` in 24 hours, in this host's local time ([The nightly backup](#the-nightly-backup)). Recorded; a later install run may change it | `02:30` |
 | `BACKUP_CHECK` | With a share: when the weekly restore check runs, a day (`mon` to `sun`) and `HH:MM`, in this host's local time ([The weekly restore check](#the-weekly-restore-check)). Recorded; a later install run may change it | `sun 04:30` |
 | `BACKUP_WARN_HOURS` | With a share: how old, in hours, the last successful backup may be before Doctor's `backup.recent` warns, 25 to 168. Recorded; a later install run may change it | `26` |
+| `BACKUP_KEEP_DAILY` | With a share: for how many of the latest days with a backup an attended prune keeps the newest run, 1 to 400, in this host's local calendar ([Pruning](#pruning)). Recorded; a later install run may change it | `14` |
+| `BACKUP_KEEP_WEEKLY` | With a share: the same for the latest weeks (ISO weeks, Monday to Sunday), 0 to 520 | `8` |
+| `BACKUP_KEEP_MONTHLY` | With a share: the same for the latest months, 0 to 240 | `12` |
+| `BACKUP_KEEP_UPGRADE_DAYS` | With a share: for how many days an attended prune keeps every upgrade's restore point, whatever else it removes, 0 to 3650 | `365` |
+| `RESTORE_SHARE` | A restore only: the SMB 3 share the backups are on ([Planning a restore](#planning-a-restore)). In place, the instance's own, which it may repeat but never change | asked; in place, the recorded one |
+| `RESTORE_SHARE_CREDENTIALS` | A restore only: the path of a file holding an account on that share, in `BACKUP_SHARE_CREDENTIALS`'s form, root's alone: the storage's read-only account where it has one | asked; in place, the instance's own copy |
+| `RESTORE_COMPUTER` | A restore only: the name the backups were made under (the backed-up installation's `BACKUP_COMPUTER`). In place, the instance's own | asked; in place, the recorded one |
+| `RECOVERY_OWNER_EMAIL` | Taking a compromise recovery over only: the address the platform owner signs in with now, whose password is set at the terminal ([Recovering from a compromise](#recovering-from-a-compromise)). It may differ from `OWNER_EMAIL`, which stays the bootstrap's record. Never kept | asked at the terminal, Enter for `OWNER_EMAIL` |
 
 **What it does,** in this order. Each step is checked, done, and verified:
 
@@ -406,33 +543,40 @@ secret.
 | `image` | Built from an archive of the commit in the limited builder, labelled `org.ekklesia.build=<release or development>`, its commit and, for a release, its version; tagged `ekklesia-<instance>:<release or development>-<id>` | [Building](#building) |
 | `modules` | The pinned first modules: each package's release authorization and SHA-256 (checked before anything was made), then the image's own verifier, then its identity from its own files, then installed into module storage. None pinned, nothing | [Installed modules](#installed-modules) |
 | `tls` | `init-tls.sh`, then any server certificate that is due renewed ([Internal certificates](#internal-certificates)) | First boot 2 |
-| `secrets` | `gen-secrets.sh`, run once: all six env files, `backup.env` included, written together and put in place with one rename | First boot 3–4 |
+| `secrets` | `gen-secrets.sh`, run once: all seven env files, `backup.env` included, written together and put in place with one rename. On an installation from before `module-database.env`, that file alone is made, and provisioning runs again | First boot 3–4 |
 | `audit-key` | `create-audit-key.sh`. It prints the public key line to keep off the server. | [The audit signing key](#the-audit-signing-key-and-the-audit-directory) |
 | `compose` | A copy of `compose.yaml` and `postgres/pg_hba.conf`, the instance's `compose.env`, and `resources.yaml`: the limits, and labels naming the installation | `deploy/.env` |
 | `data-services` | Starts `postgres` and `object-storage` | First boot 7 |
 | `cluster-isolation` | `isolate-cluster.sh` | (installer only, below) |
-| `provision` | `provision-database.sh`, then checks the backup role exists | First boot 7 |
+| `provision` | `provision-database.sh`, each installed module's own login included, then checks the backup role exists | First boot 7 |
 | `migrations` | Plans, shows the plan, asks, applies | First boot 7 |
 | `superuser-password` | `remove-superuser-password.sh`, then removes `POSTGRES_PASSWORD` from `postgres.env` and recreates `postgres` | (installer only, below) |
 | `services` | Starts everything | First boot 8 |
-| `ingress` | Nothing of the installation publishes a port or uses the host's network: checked on every run. With `PROXY=existing`, your proxy's routes and the installation CA, in `<ETC_ROOT>/<instance>/routes/`. With `PROXY=other`, the routing endpoint's directory and socket, checked on every run. With `PROXY_LISTEN`, that one binding alone is published, and its listener's container is made with its gate closed; any other binding closes it | [Networking](#networking-a-proxy-host-names-of-their-own-and-exposure) |
-| `tunnel` | With `PROXY=tunnel`: the connector token stored, the tunnel's journal and host binding, the exposure gate's configuration, and the routing service's tunnel listener checked from the gate. Prints your routes' origin settings. Nothing is opened. With any other `PROXY`, nothing | [An existing Cloudflare Tunnel](#an-existing-cloudflare-tunnel) |
+| `ingress` | Nothing of the installation publishes a port or uses the host's network, but for the managed proxy's ports and `ANNOUNCE=yes`'s one container: checked on every run. With `PROXY=existing`, your proxy's routes and the installation CA, in `<ETC_ROOT>/<instance>/routes/`. With `PROXY=other`, the routing endpoint's directory and socket, checked on every run. With `PROXY_LISTEN`, that one binding alone is published, and its listener's container is made with its gate closed; any other binding closes it | [Networking](#networking-a-proxy-host-names-of-their-own-and-exposure) |
+| `tunnel` | With `PROXY=tunnel`: the connector token stored, the tunnel's journal and host binding, the exposure gate's configuration, and the routing service's tunnel listener checked from the gate. With `TUNNEL=existing`, prints your routes' origin settings, and nothing is opened. With `TUNNEL=managed`, first makes the tunnel at Cloudflare with its routes closed and fetches its connector token, then lets the connector connect: nothing is public. With any other `PROXY`, nothing | [An existing Cloudflare Tunnel](#an-existing-cloudflare-tunnel), [A tunnel the installer makes](#a-tunnel-the-installer-makes) |
 | (before `doctor`) | The storage under each location inspected for encryption, and the installation report written: reported, never required ([Storage encryption](#storage-encryption)) | `storage-encryption.sh` |
 | `backup-destination` | With `BACKUP_SHARE` a share: its mount, a systemd unit, mounted over SMB 3 with encryption required by the client and read back from the live mount; then the destination is recorded. With `later`, nothing | [The backup destination](#the-backup-destination) |
 | `backup-service` | With a share: the backup service, restic's REST server in its own Compose project, append-only, TLS from its own CA, no published port, storing on the share; its credentials made once. Never started unless the share is mounted encrypted | [The backup service](#the-backup-service) |
 | `backup-repositories` | With a share: the data and anchors repositories, made once and recorded by their identifiers. A repository there that this installation's key doesn't open is never touched | [The backup service](#the-backup-service) |
 | `backup-job` | With a share: what the backup job needs. Object storage's read-only backup identity (`Read` and `List`), made once and given to object storage in a file of its own, restic's binary copied out of its pinned image, and the Compose overlay that starts object storage with the identity and defines the export. With `later`, nothing, and object storage is left as it is | [The backup job](#the-backup-job) |
-| `backup-schedule` | With a share: the nightly backup's systemd timer and service, written once this installation's claim names them, enabled, and checked to load from its files alone; `BACKUP_TIME`, `BACKUP_WARN_HOURS` and `BACKUP_CHECK` recorded. A unit by those names that this installation did not write is never changed. With `later`, its own units removed | [The nightly backup](#the-nightly-backup) |
+| `backup-schedule` | With a share: the nightly backup's systemd timer and service, and the off-host anchors' own pair ([Off-host anchors](#off-host-anchors)), each written once this installation's claim names them, enabled, and checked to load from its files alone; `BACKUP_TIME`, `BACKUP_WARN_HOURS`, `BACKUP_CHECK` and the retention (`BACKUP_KEEP_*`) recorded. A unit by those names that this installation did not write is never changed. With `later`, its own units removed | [The nightly backup](#the-nightly-backup) |
+| `module-requests` | What adds, updates and removes modules when the owner asks in the Dashboard: a systemd path unit, a timer and their service, written once this installation's claim names them, enabled, and checked to load from its files alone. A unit by those names that this installation did not write is never changed. On a host without systemd, nothing, and the Dashboard says modules can't be added there. With them, the pair that opens [the guided setup](#setup-in-the-browser) for an owner | [Modules from the Dashboard](#modules-from-the-dashboard) |
 | `doctor` | `doctor.js --require database.roles,database.privileges,database.owner-rights,audit.privileges,audit.worker`: each of those checks must pass | First boot 9 |
 | `owner` | `create-initial-owner.js` for `OWNER_EMAIL`, only after Doctor's checks passed, the password from the terminal or standard input. Pending, with exit status 3, when none was given | [The initial owner](#the-initial-owner) |
-| `backup-recovery` | With a share, at a terminal: the recovery keys, the keys repository holding the audit signing key, and the two recovery records, shown on the terminal alone and typed back from both copies of each. Pending, with exit status 3, without a terminal; with `later`, nothing | [Recovery keys and records](#recovery-keys-and-records) |
-| `publish` | With `PROXY=tunnel`, last, and only once Doctor's checks passed and the owner exists: the clearance that opens the tunnel's path, then a bounded wait for the connector's token and local readiness through the gate. Never removes a fence. Skipped while the owner is pending. With `PROXY_LISTEN`, last and under the same conditions: the listener for proxies on other machines opens, once its attended check has passed ([A proxy on another machine](#a-proxy-on-another-machine)). With any other `PROXY`, nothing | [An existing Cloudflare Tunnel](#an-existing-cloudflare-tunnel) |
+| `backup-recovery` | With a share, at a terminal: the recovery kit, shown on the terminal alone and its code typed back, the recovery keys it gives, and the keys repository holding the audit signing key. Pending, with exit status 3, without a terminal; with `later`, nothing | [The recovery kit](#the-recovery-kit) |
+| `publish` | With `PROXY=tunnel`, last, and only once Doctor's checks passed and the owner exists: the clearance that opens the tunnel's path, then a bounded wait for the connector's token and local readiness through the gate. With `TUNNEL=managed`, whose path opened at `tunnel`, the routes and DNS records at Cloudflare instead, with the administrative token. Never removes a fence. Skipped while the owner is pending. With `PROXY_LISTEN`, last and under the same conditions: the listener for proxies on other machines opens, once its attended check has passed ([A proxy on another machine](#a-proxy-on-another-machine)). With any other `PROXY`, nothing | [An existing Cloudflare Tunnel](#an-existing-cloudflare-tunnel), [A tunnel the installer makes](#a-tunnel-the-installer-makes) |
 
 **Re-runs and interruptions.** Run it again after any failure or interruption:
 - A step already done is verified again. One whose inputs changed, such as a limit, is done again.
 - A lock stops two runs of one instance at once. No child process inherits it, so a run killed
   midway, even while Compose is still starting services, can be re-run at once.
 - Every file is written under a temporary name, synced, and renamed.
+- **A power cut can leave Docker with half of an image,** which it takes for a whole one. The run after
+  one downloads again what the one before was without when it began, unless a container uses it, and
+  builds again what wasn't recorded as done, in a new builder. The layers those images
+  were cut off with go first, by what Docker says each layer is for: containerd keeps them for 8 hours
+  otherwise, and the next download would build on them. What was there before stays, and so does all
+  that others download or build on this server, unfinished or not.
 - **It never makes again what it has committed.** Each of these is refused once it exists:
   - **Credentials.** They are generated once, as a set, in a staging directory. The installer records
     the set's digest, and then puts it in place with one rename. If it was interrupted before the
@@ -498,21 +642,38 @@ use, with
 ```text
 <ETC_ROOT>/<instance>/        root, 700
   .ekklesia-installation      the marker: instance name and installation id
-  env/                        the six env files, root, 600
+  env/                        the seven env files, root, 600
   tls/  audit-key/            as init-tls.sh and create-audit-key.sh make them
   compose/                    the copy of compose.yaml and postgres/pg_hba.conf
   compose.env  resources.yaml Compose's settings, and the limits and labels
   composition                 the commit it is a development build of
+  answers  installed-with     the last finished install run's answers, and its installer, root, 600
+                              (Upgrading with the installer)
   storage-encryption.verifications   recorded independent verifications, root, 600, when any
+  modules                     which modules are installed: each one's pin and its package's identity
+  module-requests/            what changes modules for the Dashboard: its copy of the
+                              installed revision's deploy directory, and its claim on its units
 <STATE_ROOT>/<instance>/      root, 700
   .ekklesia-installation
   installation.json           the record: paths, composition, limits, storage encryption, steps,
                               history; no secret
   storage-encryption.inspection      the last inspection, and when, root, 600
   storage-encryption.pending         only while the report is being changed, root, 600
-  report/installation-report.json    what Doctor reads, root, 644; mounted read-only into migrate
+  report/installation-report.json    what Doctor and Settings → System read, root, 644; mounted
+                                     read-only into migrate and api (ADR 0130)
   steps/  logs/               what is done, and each step's output
   modules/  audit/            module storage, and the audit directory
+  module-requests/asked/      what the Dashboard asks for: empty files, the API's to write
+  module-requests/told/       what was found and done, root's to write, the API's to read
+  module-offers/              each module's newest release that suits, checked, root, 700
+  module-access/              the access that comes back with a module that was removed, root, 700
+  module-change.journal       only while a module is being installed, updated or removed: its journal,
+  module-change/              root, 600, and what it needs to finish or to put everything back
+  history                     each install and upgrade, and when, root, 600
+  releases/<version>/         the checkout of the release it was upgraded to: its installer from then
+                              on, root, 700 (Upgrading with the installer)
+  upgrade  upgrade.answers    only while an upgrade is under way: its journal, and the answers file
+                              it was given, root, 600
 ```
 
 `status` prints the Compose command for running anything by hand: always pass all of its arguments.
@@ -631,9 +792,19 @@ With a share, the host needs systemd and cifs-utils (`mount.cifs`). The installe
   remote file systems, so it mounts at boot;
 - **reads the encryption back from the live mount**, as the kernel reports it. A share found mounted
   without it is **refused** and unmounted, and nothing is recorded (ADR 0103 §4);
+- **checks that a new share can hold backups** (ADR 0135 §9): it writes a small file of its own there
+  (`.ekklesia-check-…`), reads it back and removes it, and reads the free space. A share that can't be
+  written to, or whose files can't be removed, is refused the same way. So is one with less free than
+  this installation holds now (its databases, files, module storage and configuration), with 1 GiB to
+  spare. Below 10 GiB to spare, the run says so. A share that gives no sizes is taken as unknown, never
+  as full, and so is an installation whose size could not be measured. A takeover is never refused for a
+  full share, since the old backups are what filled it: the run says so and goes on. Only when not even a
+  small file fits does it wait, with everything restored kept, before it adds this server's keys to the
+  repositories there: free some room on the share, and run the installer again;
 - **then records the destination** in `<ETC_ROOT>/<instance>/backup/destination`. From then on an
-  install run never changes it: an answers file may repeat `BACKUP_SHARE` or leave it out. Until
-  then, a corrected answer simply replaces a share that failed, and `later` removes what it left.
+  install run never changes it: an answers file may repeat `BACKUP_SHARE` or leave it out
+  ([Changing the backup place](#changing-the-backup-place) does). Until then, a corrected answer simply
+  replaces a share that failed, and `later` removes what it left.
 
 **It takes over nothing it did not make.** Before it writes the unit, it records the unit's name in
 `<ETC_ROOT>/<instance>/backup/mount-unit`, and the unit's first line names the instance and the
@@ -654,8 +825,9 @@ record and the report carry a `backups` section. Doctor's `backup.storage` shows
 `status` shows the same, read from the live mount.
 
 **The storage's protections are yours** (ADR 0103 §1): who can reach it, deletion protection,
-redundancy, offsite retention, capacity and monitoring. Ekklesia never probes the storage. Record
-what is in place, or known not to be, with your name and a note:
+redundancy, offsite retention, capacity over time and monitoring. Apart from the check of a new share
+above, Ekklesia never probes the storage. Record what is in place, or known not to be, with your name
+and a note:
 
 ```sh
 sudo deploy/ekklesia-install confirm backup-storage --instance main --protection deletion-protection \
@@ -730,85 +902,115 @@ is recorded as soon as it is made, so a run interrupted between them keeps what 
 
 Every install run verifies the server again, through its CA, with each user. `status` shows whether
 it is running and whether each repository opens. The repositories hold no backup until the backup
-job's slice; the recovery keys, the keys repository for the audit signing key, and the recovery
-records you keep off this host come before it ([Recovery keys and records](#recovery-keys-and-records)).
+job's slice; the recovery kit you keep off this host, and the keys repository for the audit signing
+key, come before it ([The recovery kit](#the-recovery-kit)).
 
-#### Recovery keys and records
+#### The recovery kit
 
 The keys this host holds open its backups only while this host exists. The `backup-recovery` step,
-the last, makes what opens them without it (ADR 0102 §12), once, with you at a terminal:
+the last, makes what opens them without it (ADR 0102 §12, ADR 0135 §7), once, with you at a terminal:
+**one recovery kit, with one code.** The kit shows the code, the backup place, its login and password,
+and this computer's name there: all a restore on another server asks for. The backups are not in it.
 
-- **R and R′,** recovery keys for the data and anchors repositories, added beside the host's own
+The code is 8 groups of 4 letters and digits (A to Z and 2 to 7, so no 0, 1, 8 or 9 to mistake for a
+letter), as `ABCD-EFGH-…`. The last character of each group checks the group and its place, so a
+mistyped group is named, and only that group is asked for again.
+
+**How it runs.** The installer shows the kit alone. Write it down twice, on paper, and press Enter.
+The screen and its scrollback are cleared, and you type the code back, once, from what you wrote: that
+is what is checked, not a code read off the screen. If a group doesn't match, the kit is shown again
+so you can correct your copies, and only that group is asked for. After three showings it stops:
+nothing was added, the kit is thrown away, and the next run makes a new one. Typing is forgiving:
+lower case, spaces and hyphens are fine, and 0, 1 and 8 are read as O, I and B.
+
+**In the browser setup** (`deploy/ekklesia-setup`) the kit is a page to download or print instead, and
+the end of its code, typed from the copy, says that there is one. The installer then takes the code
+from a file of root's in memory (`install --kit FILE`), and shows and asks nothing.
+
+Keep the two copies in different places, and never on this computer. **Whoever holds the kit and
+reaches the share can read everything the installation holds.**
+
+**What the code gives.** Four values are derived from it (HKDF-SHA-256), and none is kept on this host:
+
+- **R and R′,** the recovery keys of the data and anchors repositories, added beside the host's own
   unattended keys;
-- **the keys repository,** `/<computer>-keys/ekklesia` on the share, with a REST user of its own,
-  `<computer>-keys`, and its own key **K.** It holds the audit signing key alone, backed up into it
-  once. The host never keeps its REST password or K: the server keeps only a bcrypt hash of the
-  password, and nothing runs as that user unattended;
-- **two recovery records,** which you write down. **Record 1** has the share, its account and
-  password, the data and anchors repositories, R and R′: with the share, it reads every backup and
-  every secret in them. **Record 2** has the keys repository, its REST password and K, and not the
-  share's account. No credential is on both.
+- **the keys repository's REST password and its key K.** That repository,
+  `/<computer>-keys/ekklesia` on the share, with a REST user of its own, `<computer>-keys`, holds the
+  audit signing key alone, backed up into it once. The server keeps only a bcrypt hash of the password,
+  and nothing runs as that user unattended. A kit made in place of one there has a keys repository of its own
+  beside it, `/<computer>-keys/ekklesia-<the kit's number>`.
 
-Each value is 40 characters, in groups of five, of the letters A to Z and the digits 2 to 7 (no 0, 1,
-8 or 9 to mistake for a letter), with a six-character check code beside it.
+**The kit's record** is a small file on the share, `ekklesia-backups/<computer>-keys/kits/kit-<number>`.
+It names the installation, the repositories the kit opens, where its keys repository is and the audit
+signing key's fingerprint, and only the kit can make or check one. It holds no secret. A restore reads
+all of that there, so you never type the signing key's line. If it is lost or changed, `status` says so, and the next
+install run at a terminal asks for the code and writes it again.
 
-**How it runs.** The installer shows record 1 alone. Write it down twice, on paper, and press Enter.
-The screen and its scrollback are cleared, and you type each value back from the first copy, then
-from the second. What is checked is what you wrote down, not a code read off the screen. A value that
-doesn't match shows the record again, so you can correct that copy, and asks only for what didn't
-match; a value that matched isn't asked again. After three showings it stops: nothing was added, the
-values are thrown away, and the next run makes new ones. Record 2 follows the same way. Typing is
-forgiving: lower case, spaces and hyphens are fine, and 0, 1 and 8 are read as O, I and B. Only then
-are R and R′ added, the keys REST user given to the server, and the keys repository made with the
-signing key in it. The host keeps only their identifiers, in
-`<ETC_ROOT>/<instance>/backup/recovery`, the record and `status`.
+**Two recovery records in place of a kit.** An installation whose backups were set up before there was
+a kit has two records on paper instead: record 1 with R and R′, record 2 with the keys repository's
+REST password and K, each value 40 characters in groups of five. They go on working. Wherever a
+command asks for the kit's code or a key by its name, it takes either: the code, once a run, or each
+key as the record shows it.
 
-Keep each record's two copies in different places, apart from the other record's, and never on this
-computer. Where is your decision. Whoever holds record 1 and reaches the share can read everything
-the installation holds.
-
-**Where the records go, and where they don't.** The records and the prompts are written to the
-terminal itself (`/dev/tty`), never to standard output or standard error, so a run whose output is
-redirected, piped through `tee`, or kept in a log has none of them. Nothing of a record is written to
-a file, an argument, or the environment. The step runs only when its input is a terminal: without one,
+**Where the kit goes, and where it doesn't.** The kit and the prompts are written to the terminal
+itself (`/dev/tty`), never to standard output or standard error, so a run whose output is redirected,
+piped through `tee`, or kept in a log has none of them. The code is never written to a file, an
+argument, or the environment. The step runs only when its input is a terminal: without one,
 as from a script, it makes nothing and stays **pending**; the run goes on, exits with status 3, and
 `status` says so. Run the installer again at a terminal to finish it. It refuses to run with shell
-tracing on (`bash -x`), which would write every value to its trace.
+tracing on (`bash -x`), which would write the code to its trace.
 
 **What clearing the screen can't do.** It sends the terminal's clear-screen and clear-scrollback
 sequences, which most terminal emulators honour; some keep their scrollback anyway. Clearing never
-reaches anything that recorded the screen while the record was on it:
+reaches anything that recorded the screen while the kit was on it:
 - a terminal recorder (`script`, asciinema), or an SSH client's or terminal emulator's own session log;
 - a terminal multiplexer's history: in tmux or screen, clear it afterwards (`tmux clear-history`) or
   close that window;
 - a shared or recorded screen, or a remote console (a server's KVM or IPMI) that records;
 - a camera.
 
-Run the step where nothing records the screen, and close the terminal when it is done. The values you
-type back appear on the screen as you type them, and are cleared with the rest.
+Run the step where nothing records the screen, and close the terminal when it is done. The code you
+type back appears on the screen as you type it, and is cleared with the rest.
 
-**If it's interrupted.** Until both records are confirmed, nothing was added: a run interrupted then
-makes new values. Once they are confirmed, the host keeps each value's check code, never the value,
-in `<ETC_ROOT>/<instance>/backup/recovery.pending`, and `status` says the step was interrupted. The
-next run at a terminal asks for only the values it still needs, typed from your records, and accepts
-each only when it matches its check code. A key an interrupted run already added is found, and
-recorded, never added again. Nothing confirmed is ever replaced, so no repository is left with a
-recovery key that your records don't hold. If you no longer have the records of an interrupted run,
-don't remove anything: replacing recovery keys is attended maintenance that comes with a later slice.
-The keys repository's identifiers are kept together, with the signing key's digest, or not at all: a
-run interrupted before they were kept writes the keys repository again. A run interrupted after it
-wrote the final record, before it removed `recovery.pending`, is finished by the next install run,
-which needs no value: it checks that the record matches the progress file, then removes it.
+**If it's interrupted.** Until the code is typed back, nothing was added: a run interrupted then makes
+a new kit, and what you wrote down is worthless. Once it is confirmed, the host keeps a six-character
+check code of it, never the code, in `<ETC_ROOT>/<instance>/backup/recovery.pending`, and `status`
+says the step was interrupted. The next run at a terminal asks for the kit's code, checks it, and goes
+on. A key an interrupted run already added is found, and recorded, never added again. Nothing
+confirmed is ever replaced, so no repository is left with a recovery key that your kit doesn't give.
+If you no longer have the kit of an interrupted run, don't remove anything: only that kit's code
+finishes it. The keys repository's identifiers are kept
+together, with the signing key's digest, or not at all: a run interrupted before they were kept writes
+the keys repository again. A run interrupted after it wrote the final record, before it removed
+`recovery.pending`, is finished by the next install run, which needs no code: it checks that the
+record matches the progress file, then removes it.
 
 **Afterwards.** Every install run verifies that R and R′ are still in their repositories, that the
 keys repository's key and the signing key's backup are on the share, and that the signing key is the
-one backed up. It stops if the signing key changed: backing up a new one needs record 2, with key
-rotation in a later slice. `status` names any key in a repository that the record doesn't, such as
-one an interrupted run added before its records were lost. Removing one is attended maintenance.
+one backed up. It stops if the signing key changed: key rotation comes in a later slice. `status` names any key in a repository that the installation's record
+doesn't, such as one an interrupted run added before its kit was lost. Removing one is attended
+maintenance.
+
+**A new kit** ([Making a new recovery kit](#making-a-new-recovery-kit)) replaces a lost one, or the two
+recovery records, while the server works.
 
 **Reading the backups without this host or its server** (ADR 0102 §13). Mount the share read-only
 on any computer with restic, and open a repository directly with its recovery key, which restic asks
-for:
+for. A kit's code gives the keys on any computer with Python 3, without Ekklesia. Do it on one you
+trust, where nobody reads the screen:
+
+```sh
+python3 -c '
+import base64, hashlib, hmac
+sha256 = hashlib.sha256
+typed = input("Code: ").upper().translate(str.maketrans("018", "OIB", " -")).encode()
+kit = hmac.new(b"ekklesia-recovery-kit-v1", typed, sha256).digest()
+for name, label in (("R", b"data"), ("R\u2032", b"anchors"), ("K", b"keys")):
+    print(name, base64.b32encode(hmac.new(kit, label + b"\1", sha256).digest()[:25]).decode())
+'
+```
+
+Then, with the share mounted:
 
 ```bash
 sudo mount -t cifs //nas.example.org/backups /mnt/backups -o ro,vers=3.1.1,seal,username=backup
@@ -816,19 +1018,103 @@ restic --no-lock -r /mnt/backups/ekklesia-backups/<computer>/ekklesia snapshots 
 restic --no-lock -r /mnt/backups/ekklesia-backups/<computer>-keys/ekklesia snapshots      # K
 ```
 
+With a kit made in place of another there, the last one is
+`<computer>-keys/ekklesia-<the kit's number>`, as the `keys-place` line of
+`<computer>-keys/kits/kit-<number>` says.
+
+#### Making a new recovery kit
+
+While the server works, it can always make a new kit: when a copy was lost or seen by someone, or in
+place of the two recovery records from before there was a kit. The old kit is not asked for. On the setup page it
+is *Make a new recovery kit*. At a terminal:
+
+```sh
+sudo deploy/ekklesia-install maintenance kit --instance main
+```
+
+1. **The new kit is shown and typed back,** as the first one was. It has the next number, past
+   any kit's on the share.
+2. **Its keys are added** to the data and anchors repositories with this host's own keys, and the audit
+   signing key is backed up with it in a new keys repository, beside the old one.
+3. **It opens every repository, on the share itself,** and then its record is written there. That puts
+   it in use: until then the old kit works as before, and from then on the new one does.
+4. **What it replaces is removed,** only after that: the old recovery keys, the old kit's record and the
+   old keys repository. A key neither kit names is left to `maintenance keys`. Destroy the old copies.
+
+**If the server is lost meanwhile,** one of the two restores from the share alone, whenever that was. Try
+the new kit first. If the restore refuses it, use what there was before. So keep both until the command
+has said that the old one opens nothing any more.
+
+Every backup made before opens with the new kit, since the repositories stay. **Removing a key doesn't
+undo what was read with it:** someone who had the old kit and still reaches the share could keep reading
+the backups. If that may be so, change the share account's password on its server too, and give it to
+`rotate` ([Replacing credentials](#replacing-credentials)).
+
+It runs under the instance's lock and refuses shell tracing. It is attended, unless `--kit FILE` names a
+kit that was confirmed elsewhere, which is how the setup page has it done. Interrupted at any point, run
+it again: it goes on with the new kit's code. If you no longer have that, press Enter, and
+another kit is made that replaces it too. Its progress is `<ETC_ROOT>/<instance>/backup/recovery.new-kit`,
+which holds a check code, never the code, and `status` says when one is unfinished.
+
+#### Changing the backup place
+
+On the setup page this is *Change the backup place*, for another place and for another login alike: it
+finds out which of the two it is, and makes the new kit first. At a terminal they are two commands.
+
+**The same place, with another login or address.** Give the new one, or both, in an answers file:
+
+```sh
+sudo deploy/ekklesia-install maintenance share --answers new-login.env   # BACKUP_SHARE, BACKUP_SHARE_CREDENTIALS
+sudo deploy/ekklesia-install maintenance kit --instance main
+```
+
+The first tries them beside the mount in use, and changes nothing unless all of this installation's place
+is there: each of its repositories, by its identity and with this host's keys, its newest backup, what its
+recovery kit opens, its newest note of which server is in charge, and a login that can write. A share with
+only a part of it, or an older copy, is refused by name, and the backups go on where they are. Then it
+mounts the share with them and starts the backup service again. Backups go on in the same repositories, and
+the recovery kit opens them as before. Its page still says the old login, so make a new kit.
+
+**Another place, or this one is gone:**
+
+```sh
+sudo deploy/ekklesia-install maintenance leave-share --instance main     # asks for the instance's name
+sudo deploy/ekklesia-install install --answers answers.env               # with the new BACKUP_SHARE and BACKUP_COMPUTER
+```
+
+- **Nothing on the old share is removed.** Its recovery kit keeps opening what is there: keep the kit for
+  as long as you want those backups. Which kit opens which place is in
+  `<ETC_ROOT>/<instance>/backup-places`, `status` shows it, and every later backup holds it.
+- **What this host had for it goes:** its timers, the backup service, the mount, the share's login and
+  the keys. Until the install run is through, nothing is backed up.
+- **The next place starts anew,** with its own repositories, a new recovery kit with the next number, a
+  first backup and its check. The protections recorded for the old storage are not the new one's: record
+  them again (`confirm backup-storage`).
+- **The old share is told first,** by a last claim there
+  ([Which server is in charge](#which-server-is-in-charge)), so a restore from it later knows that there
+  are newer backups elsewhere. Until that claim is known to count, nothing on this host changes: the share
+  stays mounted, and this server keeps looking there for who is in charge. A share that answers but can't be
+  told, because its claims can't be read, it is full or its login may not write, refuses the command until
+  that is put right. If its claims say another server is in charge, this one stops for it.
+- **A share that is gone for good can't be told.** While it doesn't answer, the command refuses too, since
+  it may only be switched off. Add `--share-gone` when it is not coming back; on the setup page that is
+  *It's gone for good*. The option changes nothing for a share that answers.
+
+Either command runs under the instance's lock. Interrupted, run the same one again.
+
 #### The backup job
 
 `ekklesia-install backup` makes one **online backup run** into the data repository (ADR 0102 §11),
 under the instance's lock, while the installation keeps serving. It runs only when backups are
-configured, the recovery keys are enrolled (so the backup can be read without this host), and the
+configured, the recovery kit is made (so the backup can be read without this host), and the
 share is mounted with encryption required; it starts the backup service if it isn't running. A run
 has three parts, each a restic snapshot tagged `ekklesia-run=<run>` and `ekklesia-part=<part>`:
 
 1. **The database:** `pg_dump` in custom format, as the backup role, over the database network's TLS
    (verified against the installation CA), **streamed into restic**: the dump is never written to a
    disk. The backup role's password is read from its env file into a file in the job container's
-   memory, never an argument or an environment variable. The snapshot is then **read back** from
-   the repository into `pg_restore --list`.
+   memory, never an argument or an environment variable. The snapshot is then **read back whole**
+   from the repository, and listed by `pg_restore --list`.
 2. **The files:** every bucket under the installation's prefix, exported through object storage's
    **read-only backup identity** (it can list and read, and is refused anything that writes); the
    configuration, named file by file; and module storage, read-only. The snapshot's file count is
@@ -849,12 +1135,19 @@ successful run carried forward. **A failed run never stops the installation.**
 `audit`, `backup`, `migrations`, `postgres`, `object-storage`), `compose.env`, `resources.yaml`,
 the Compose files under `compose/`, the TLS material under `tls/` (the installation CA and the
 certificates: trust state is backed up), the proxy's and routing's files (`ingress.yaml`,
-`routing.yaml`, `routes/`, `routing/`), `network`, `composition`, `modules`, `first-use`,
-`storage-encryption.verifications` and the overlay; and from `<STATE_ROOT>/<instance>/`, the
-installation record and Dashboard mail's `mail/mail.json` when no change of it is under way (ADR 0107
-§6). **Never:** the audit signing key's directory (`audit-key/`, which has its own repository), the
-backup's own credentials (`backup/`), the tunnel's connector token (`env/tunnel.env`), and DNS-01
-tokens (`routing/dns/`). The run stops if any of those is in what it staged. So the data repository
+`routing.yaml`, `routes/`, `routing/`), `network`, `composition`, `modules`, `first-use`, `claims.key`,
+`backup-places`,
+`storage-encryption.verifications` and the overlay; with a tunnel the installer made, its journal and
+Cloudflare ledger (`tunnel/journal`, `tunnel/cloudflare/ledger`: neither holds a credential, ADR 0123),
+the staged ledger proved one a takeover can work from, or the run stops with no manifest: a damaged
+journal, a missing ledger (lost state, not an unprovisioned tunnel) or a ledger the Cloudflare client
+refuses (not this installation's, account or zone, or not recording the journal's generation or the one
+before it) would otherwise be taken over as if nothing had been made at Cloudflare; and from `<STATE_ROOT>/<instance>/`, the installation record and Dashboard mail's `mail/mail.json`
+when no change of it is under way (ADR 0107 §6). **Never:** the audit signing key's directory
+(`audit-key/`, which has its own repository), the backup's own credentials (`backup/`), the tunnel's
+connector token (`env/tunnel.env`, `tunnel/connector/`), its clearance and fence (`tunnel/state/`), the
+exposure gate's configuration (`tunnel/gate/`) and the Cloudflare client's staging
+(`tunnel/cloudflare/staging/`), and DNS-01 tokens (`routing/dns/`). The run stops if any of those is in what it staged. So the data repository
 holds every other installation secret, which is why its recovery key R is kept off this host.
 
 **Plaintext on the way.** The objects and configuration pass through
@@ -877,14 +1170,19 @@ stops every writer first, has every part from one state
 `ekklesia-install backup --quiesced` stops everything that writes to the installation, takes the
 run, and starts them again (ADR 0102 §5 step 4, §11). Every part comes from one state, at the cost of
 a short outage, during which displays show their offline state (ADR 0043). Each upgrade's restore
-point will be taken this way (a later slice). Once the run is ready (the share mounted with
-encryption, the backup service up), in this order:
+point is taken this way, except that what it stops stays stopped for the upgrade
+([Upgrading with the installer](#upgrading-with-the-installer)). Once the run is ready (the share
+mounted with encryption, the backup service up), in this order:
 
 1. **The API stops,** and every module with it: nothing writes the database or object storage.
 2. **The audit worker stops,** after its orderly-shutdown checkpoint. First the run waits, up to 60
    seconds, until the worker has sealed every audit record the API wrote (its final checkpoint covers
    only what is sealed). The manifest names the checkpoint file's digest (`auditCheckpoints`), so a
-   restore can tell which off-host anchors reach exactly this state.
+   restore can tell which off-host anchors reach exactly this state. **The anchors uploader copies
+   that file once** ([Off-host anchors](#off-host-anchors)), the very bytes the run read, afresh even
+   when an earlier copy holds them, and the manifest names the copy (`anchors`: its newest checkpoint
+   and its snapshot, read back the same). If it can't, nothing is backed up: a restore of the run
+   would have nothing off this host to verify against.
 3. **No one-shot service** (`migrate`, `migrations`, `provision`) may be running, `docker compose
    run` ones included. This is checked before anything stops, and again after; if one is, nothing is
    backed up. The nightly timer's tick does nothing while the run holds the instance's lock.
@@ -909,6 +1207,19 @@ A writer is live when its container runs, or when its restart policy is restarti
 (restart backoff): either is stopped, and one that was in restart backoff is started again as it
 was, without waiting for it to become healthy, which it was not before. A paused writer is not
 stopped: the run refuses, before anything stops, until it is unpaused or stopped.
+
+**A stop is checked, not assumed.** Docker has been seen to report a writer running again right
+after it said the writer stopped (issue #231). So, after each writer's stop, the run waits two
+seconds and looks again, before it touches the next writer. One that did not stop, or is running or
+restarting again, is stopped again (the audit worker once its sealer has sealed what is unsealed), up
+to three stops in all; the run says so, naming each of its live containers, whether it is the
+service's own or a `docker compose run` one, when it started, and how often its restart policy
+restarted it. Then, if it is still live, the run fails with the same details and nothing is backed up.
+So the API is found stopped before the audit worker seals its last records and stops, and what an
+API that ran again wrote is sealed and covered by the worker's final checkpoint. The run fails at
+once, with nothing backed up, when a writer is found paused after its stop, when the API is found
+running again once the audit worker has stopped (what it wrote then could not be sealed), and when a
+writer the run did not stop is found running. Nothing is copied until every writer is found stopped.
 
 **The fence.** From the moment every writer is stopped until the manifest is written, the run
 follows Docker's events for the installation's containers. If any starts, restarts or is unpaused,
@@ -949,8 +1260,14 @@ forward, so the timer doesn't name the backup's time. It is
   (03:00 for 02:30); the night they go back, a time that shows twice runs at the first.
 - **Missed nights, once.** A host that was off at `BACKUP_TIME` runs when it is back; one off for
   several nights runs once, not once for each.
-- **From now.** A schedule set up, or given another time, starts with the next `BACKUP_TIME`: an
-  install run never starts a backup in the working day. Run one now with `ekklesia-install backup`.
+- **The first at once.** A share is not yet a backup. The install run that makes the recovery kit
+  starts the first backup as it ends, and that backup is then restored once to check it, as the
+  [weekly check](#the-weekly-restore-check) does. Both go on by themselves, in a few minutes, whether the
+  installation is new or taken over from another host. Until they end, another installer command is
+  refused, because they hold the instance's lock; `status` says so. Each is tried once: a
+  first backup that fails leaves the next to `BACKUP_TIME`, and the check to the first that succeeds.
+- **Then from now.** Apart from that first one, a schedule set up, or given another time, starts with
+  the next `BACKUP_TIME`. Run one at any time with `ekklesia-install backup`.
 - **One attempt.** The slot is recorded before the run starts. A run that fails waits for the next
   night, and the service shows the failure; `backup.recent` warns at once, and `ekklesia-install
   status` says why.
@@ -962,6 +1279,8 @@ forward, so the timer doesn't name the backup's time. It is
   before it starts like the backup. The service shows a failure when the backup failed or the
   certificates need you, but only until the next tick, 15 minutes later, succeeds: `status` keeps
   both, the last run's result and what the certificates last found.
+- **Hourly, with the managed proxy.** Once an hour (UTC), the public certificates' task: each failed
+  attempt to obtain or renew one is reported as it occurs ([The managed proxy](#the-managed-proxy)).
 
 `status` shows the schedule, what the certificates last found, and the last run; the installation report gives Doctor the limit, the
 last run's identifier, result and end, the last success, and whether a stopped run had left its
@@ -993,10 +1312,11 @@ Each week, at `BACKUP_CHECK` (`sun 04:30` unless you give another), the timer's 
 **restore check** (ADR 0102 §11). It proves that the newest backup restores into the schema this
 installation runs, not only that its bytes are whole, which `restic check` proves after every run:
 
-1. **The newest complete run:** the newest manifest this computer wrote, and the database and files
-   snapshots it names, which must all be in the data repository. If any is missing the check fails;
-   an older run is never checked in its place. It is read with the unattended key, never the recovery
-   key.
+1. **The newest complete run:** the newest run this computer wrote a manifest for, judged as the
+   prune judges runs ([Pruning](#pruning)): restic's listing and that manifest, each decoded and
+   checked whole, the manifest exactly as a backup writes one and naming the run's own database and
+   files snapshots. If the run is not complete the check fails; an older run is never checked in its
+   place. It is read with the unattended key, never the recovery key.
 2. **A disposable PostgreSQL** of its own: a Compose project, `<project>_check`, made from the
    installation's own Compose file, with its own internal network and its own data in
    `<STATE_ROOT>/<instance>/backup-check/<check>/`, in the instance's data directory, as backup
@@ -1008,6 +1328,24 @@ installation runs, not only that its bytes are whole, which `restic check` prove
    again.
 4. **The migration plan** against it, made by this installation's image, must show nothing pending
    and nothing needing approval.
+5. **The audit history against the anchors** (ADR 0102 §14, §15): copies of the checkpoint file are
+   read from the anchors repository with the anchors' unattended key alone, never the data
+   repository's: the newest copy, and the one a quiesced run took with it. `audit-verify.js
+   --restore-check` compares the restored history with them, and with nothing else (not this
+   server's own checkpoint file), trusting this server's public key. It finds the history
+   *verified* (the anchors reach no further than the run), an *expected truncation* (an anchor holds
+   links written after the run, and every link the run has agrees with them), or an *unanchored
+   tail* (links after the newest copy): each passes. Anything else is a **stop**, and the check fails
+   with the comparison's reasons: an anchor that disagrees at or before the run's head, a signature
+   that fails, an anchor of another installation or signed by no trusted key, or a chain that does not
+   recompute. The anchors repository's listing is decoded and checked whole: one that is not fails
+   the check. Only when it holds no copy yet, and the run took none with it, is there nothing to
+   compare (Doctor's `audit.anchors` says so), and the check says that; a copy the run names must be
+   there and be read, or the check fails. Each copy is a restic process of its own, so the weekly
+   check reads these two; a restore reads every one. A host that took the installation over first
+   copies a checkpoint of its own, and the first check waits for it: until then the newest copy is the
+   old host's, which can hold what the restore lost
+   ([ADR 0122](../docs/architecture/decisions/0122-later-restore-checks-and-history-an-earlier-restore-lost.md)).
 
 The disposable PostgreSQL and its data are removed when the check ends, whatever its result, and the
 check then makes sure they are gone. A check whose disposable PostgreSQL or data is still there
@@ -1016,11 +1354,13 @@ check stopped part-way left is removed by the next check, which says so. The che
 this installation made: everything Compose makes for the project carries the installation's id, and
 the project's name alone is not proof. If a container, volume or network of `<project>_check` exists
 that this installation did not make, the check removes nothing of that project, never starts in it,
-and fails until that is removed. A week's check is tried once. A tick that finds a nightly backup due as well runs the backup first, so the check checks that
+and fails until that is removed. A week's check is tried once. The first
+of all follows the [first backup](#the-nightly-backup) at once. A tick that finds a nightly backup due as well runs the backup first, so the check checks that
 night's run. Run one now with `ekklesia-install backup --check`; it takes the instance's lock, as a
 backup does.
 
-The result goes to `<STATE_ROOT>/<instance>/backup-check-status`, a failure's with why. `status`
+The result goes to `<STATE_ROOT>/<instance>/backup-check-status`, a failure's with why, and what the
+anchors showed (`anchors=verified`, `expected-truncation`, `unanchored-tail`, or `none`). `status`
 shows it. The report gives Doctor's `backup.recent` the check's schedule and when it was scheduled,
 the last check, and the last that passed, never a failure's reason. Recent nightly backups never stand
 in for a restore check that has not run: `backup.recent` warns when no check is scheduled (a schedule
@@ -1031,6 +1371,767 @@ scheduled. Before the first is due, it says by when. **A failed check never stop
 ```sh
 sudo deploy/ekklesia-install backup --check --instance main     # a restore check now
 ```
+
+#### Pruning
+
+Nothing is ever removed from the backups on a schedule. The backup service is append-only for every
+key the host keeps, and nothing on this host holds a credential that deletes: what is removed is
+removed by **an operator at a terminal, with the recovery kit**
+([The recovery kit](#the-recovery-kit); ADR 0102 §11). Run it every month or two,
+or when the share fills:
+
+```sh
+sudo deploy/ekklesia-install maintenance prune --instance main
+```
+
+1. **The kit's code, typed,** gives R (or R itself, from a recovery record), which is checked first: it
+   must open the data repository and be the key this installation recorded as R. The screen is cleared
+   once it is typed. It reaches restic on its
+   standard input alone, never an argument, a file, or the output, and the command refuses to run
+   with shell tracing on.
+2. **restic works on the data repository directly,** on the encrypted share, never through the
+   append-only backup service, in a container with no network at all. Only the data repository is
+   ever given to it: the anchors and keys repositories are **never pruned**. Its cache and temporary
+   files (encrypted) are in `<STATE_ROOT>/<instance>/backup-prune/`, removed when it ends, whatever
+   its result.
+3. **The plan, by whole runs,** never single snapshots. A run is complete only when its manifest
+   reads back exactly as the backup wrote it, every field checked, names the run, and names a
+   database and a files snapshot that are the run's own snapshots of those parts (ADR 0102 §11), so
+   a newer run that is not complete never takes a run's place. The list of snapshots and each
+   manifest are decoded and checked whole, in the installation's own image with no network. A run
+   from before backups tagged their kind is read as the online run it was, by its own manifest. A
+   manifest that cannot be read, a list of snapshots that is not whole, or a repository with no
+   complete run at all stops the prune before anything is removed. It keeps the newest complete run
+   of each of the latest
+   `BACKUP_KEEP_DAILY` days (`14`), `BACKUP_KEEP_WEEKLY` weeks (`8`) and `BACKUP_KEEP_MONTHLY` months
+   (`12`) that have one, by this host's local calendar, as restic's own `--keep-daily` and the rest
+   choose; and every upgrade's restore point younger than `BACKUP_KEEP_UPGRADE_DAYS` (`365`). The
+   newest complete run is always kept. Every other complete run is removed, and so is every
+   incomplete run (one that failed part-way, or whose manifest does not match it), which is never a
+   restore source; the plan says why each is incomplete. A snapshot of this
+   computer that belongs to no run is left as it is; another computer's are never listed.
+4. **Nothing is removed until you type the instance's name.** The plan is shown first: what is kept
+   and why, and what is removed.
+5. **restic removes those runs' snapshots, prunes the data no snapshot uses any more** (a failed
+   run's uploads too), **and checks the repository.**
+
+It takes the instance's lock, so no backup, restore check or tick runs meanwhile. The result goes to
+`<STATE_ROOT>/<instance>/backup-prune-status`, and `status` shows the retention and the last prune.
+A prune interrupted part-way leaves the repository whole: run it again. It first removes the locks
+restic finds stale in the repository: one an interrupted run left becomes stale 30 minutes after it
+was last refreshed. A live lock is never removed, since another computer may be restoring from the
+repository: while one remains, the prune stops and removes nothing. Run it again once that work has
+finished.
+
+#### Off-host anchors
+
+The audit worker signs a checkpoint of the audit at most every 15 minutes, into its checkpoint file
+(`<STATE_ROOT>/<instance>/audit/checkpoints.json`, [The audit signing key and the audit
+directory](#the-audit-signing-key-and-the-audit-directory)). With a share, that file is copied **off
+this host**, to the anchors repository (`/<computer>-anchors/ekklesia`), apart from the database's
+backups (ADR 0102 §14):
+
+- **Every 5 minutes** (decision B4), its own timer, `ekklesia-<instance>-<installation>-anchors.timer`,
+  runs `ekklesia-install maintenance anchors`, from the same root-only copy of the installer as the
+  nightly backup's service. When the file has changed since the last copy, one
+  snapshot takes it, with the signing key's public half. The file keeps its newest 512 checkpoints,
+  so each checkpoint reaches the repository, and again in every later copy.
+- **A copy of the file, checked first.** Each copy is staged where only root can reach it, so what
+  is checked is what is copied, whenever the audit worker replaces the file. The platform's own
+  checkpoint reader reads that copy whole, as a restore reads it, with this installation's own public
+  key (`signing-key.pem.pub` beside the signing key): the newest checkpoint must be one that key
+  signed, and the signature covers the installation the file names. A file it refuses, however valid
+  another installation's file is, is never copied (nothing in the repository is ever removed), the
+  failure is recorded, and the last copy stands. The installation the first signed copy names is
+  recorded, and a later file naming another is refused the same way. A file with no checkpoint yet is
+  copied as such. The copy counts only once it is read back from the repository byte for byte the
+  same.
+- **With the anchors credential alone,** through the backup service, the staged copy mounted
+  read-only. It never holds the data repository's credential, R or R′.
+- **A lock of its own,** never the instance's: a long backup or an install run never holds the
+  anchors back. It never starts or changes the backup service: while that is down, a copy fails, the
+  failure is recorded, and the next tick tries again.
+- **Never pruned,** and never restored into the audit directory: a restore reads them only as
+  evidence, with `audit:verify --anchors` (ADR 0102 §15).
+
+The result goes to `<STATE_ROOT>/<instance>/anchors-status`. `status` shows the last copy, and a
+failed try with why. The report gives Doctor's `audit.anchors` the last attempt, the last copy and the
+newest checkpoint in it, never a failure's reason. It **passes** only when no checkpoint older than 30
+minutes is missing from the last copy and the storage's deletion protection is confirmed
+(`confirm backup-storage --protection deletion-protection`), since root on this host could otherwise
+delete the copies. Even then it says *reported*: Doctor never reads the repository, and the copies
+are verified at a restore and in drills.
+
+```sh
+systemctl list-timers 'ekklesia-*-anchors.timer'          # when the next copy is tried
+sudo deploy/ekklesia-install maintenance anchors --instance main   # copy now, if the file changed
+```
+
+#### Which server is in charge
+
+One server at a time runs an installation. With a share, which one is written there, as **claims**
+(ADR 0136), so an old server that is switched on after another took over stops by itself:
+
+- **In `ekklesia-claims/<installation id>/` on the share,** beside the repositories and outside them.
+  Each claim is one small file with a number (`00000001.claim`), and says which server is in charge, or
+  has let go, since when and why. Beside it is what became of it (`00000001.outcome`): a **file** when it
+  counts, a **directory** when it was given up. The share's server makes that name once, as one or the
+  other, so of the servers that claim at once one succeeds, one that was held up or cut off halfway finds
+  out there, and every server that looks reads the same. A server that wants the next number gives up one
+  without an outcome first. The highest claim that counts says who is in charge, and nothing there is
+  ever changed or removed. Each is authenticated with the installation's own key
+  (`<ETC_ROOT>/<instance>/claims.key`), which every backup holds. Claims hold no secret.
+- **The first claim** is made with the nightly backup's schedule, by the first install run of an
+  installer that knows them. After an upgrade from a release without claims it is made once the upgrade
+  is done and can't be rolled back any more. When the share already holds claims that this installation's
+  key does not open, a copy of this server made them: the run stops there, until you have made sure that
+  no other server runs it and give `--old-server-off`.
+- **Every minute,** `ekklesia-<instance>-<installation>-claims.timer` runs `ekklesia-install
+  maintenance claims`. While this server is in charge, it leaves a sign of life beside the claims, and
+  mounts the share again if it was away when the host started.
+- **Once another server is in charge, this one stops,** as `fence` stops one, but not for good: its
+  services, tunnel, timers and backup service stop, the share is unmounted, and nothing is deleted. It
+  leaves word on the share that it has stopped. `status` says which server is in charge, and from then
+  on `install`, `backup` and every other command that would start or change it refuses.
+- **At a start, `api` and `audit` wait** until the claims were read since this host started, so a
+  server that was off finds out before it does anything. With the share away they start after five
+  minutes: a storage that is down never keeps the installation offline. A running server goes on
+  without the share, and stops when it is back and says that another is in charge.
+- **A backup and a copy of the anchors** look at the claims first, so an old server never adds to the
+  repositories of the one in charge.
+- **What installs, removes and updates modules** starts with the host too, so it waits as `api` and
+  `audit` do. It looks again before each run, and changes nothing while another server is in charge, or
+  while a move or its cancel is not finished.
+- **A server whose backups go to another place** from now on says so in its last claim here. It doesn't
+  look here any more, so it would not stop by itself: a restore from here says that newer backups are
+  elsewhere, and needs `--even-if-running`.
+
+What it does not do: a server that cannot reach the share cannot know, and keeps running. So no sign of
+life for a while does not show that a server is off: before another one takes over, you make sure. An
+installation without a share has no claims. A copy of a virtual machine passes for its original: switch
+one of them off. And whoever can write to the share can remove claims, or damage them: a server that runs
+goes on, and `status` says so. It stops only for a claim that wasn't there beside its own, so an earlier
+server's never stops it. While the newest claim that counts can't be read, nothing takes over or
+comes back on the one before it, until you have made sure that no other server runs: a restore asks for
+it, and on the server that ran all along `install --old-server-off` says so. Neither goes on while another
+server still gives signs of life there. It guards against accidents, not against a stolen server: that needs
+[recovering from a compromise](#recovering-from-a-compromise).
+
+#### Planning a restore
+
+A restore rebuilds an installation from a complete backup run, isolated, and lets it out of isolation
+only once its audit history agrees with the off-host anchors (ADR 0102 §15). Its first part is its
+plan: `restore --plan` reads the backup share **without the backup service or the host that made the
+backups**, chooses the run, and says what a restore would take. It changes nothing on the share or in
+any installation. Without `--plan`, a proof or takeover restore goes on to rebuild the installation
+([Restoring](#restoring), [Taking over](#taking-over)), and an in-place restore puts the run in the
+place of the installation's own data ([Restoring in place](#restoring-in-place)).
+
+- **Three modes.** `proof` (another machine, the original still live) and `takeover` (another
+  machine, once the old host is fenced) restore onto a host where the instance does not exist: no
+  directory and no Docker container, volume or network of it. `in-place` (an upgrade's rollback)
+  restores the instance onto itself, from its own share, a run of its own installation.
+- **Attended.** At a terminal, under the instance's lock, it asks for the recovery kit's code, once
+  ([The recovery kit](#the-recovery-kit)), and checks it against the kit's record on the share. With two
+  recovery records instead, it asks for R and R′, from record 1. Each key reaches restic's standard
+  input alone, and the code nothing: never an argument, the environment, a file or the output.
+- **The share, read-only.** The restore mounts `RESTORE_SHARE` itself, read-only, over SMB 3 with
+  encryption required (`seal`), at `<STATE_ROOT>/.restore/<instance>`, and unmounts it when it ends,
+  whatever its result; a mount an interrupted restore left is unmounted first. Nothing is mounted over
+  files or another mount. restic, from the pinned image, reads each repository's directory there,
+  read-only, with no network, lock or cache.
+- **The run.** The newest complete run of `RESTORE_COMPUTER`, or the one `--run` names. After a
+  move to a new server (ADR 0136 §4), a takeover takes the run that the move ended with. Complete, as
+  the prune judges it ([Pruning](#pruning)): its manifest, exactly as a
+  backup writes one, naming the run's own database and files snapshots; then the files snapshot
+  holding as many files as the manifest counted, and the dump read to its end, with as many entries in
+  `pg_restore --list` as the manifest counted. A newer run that is not complete is passed over, and
+  the plan says why; a run `--run` names that is not complete is refused. restic's listings and each
+  manifest are decoded and checked whole by `deploy/scripts/backup-runs.mjs`, in the Node image
+  `deploy/Dockerfile` pins, with no network: a listing that is not whole stops the plan.
+- **The anchors.** With R′: how many copies the anchors repository holds, when the newest was made,
+  and whether a quiesced run's own copy is among them. With none, a restore would stop at its anchors
+  step. What the copies' checkpoints say is read later, by the platform's own reader, when a restore
+  checks the audit history against them.
+- **The keys repository.** Whether the share holds one for `RESTORE_COMPUTER`. A plan never opens it;
+  without `--plan`, a proof or takeover restore does.
+
+```sh
+sudo deploy/ekklesia-install restore --mode proof --answers restore.env --plan
+sudo deploy/ekklesia-install restore --mode in-place --answers answers.env --plan --run 20261207T023005Z-1a2b3c4d
+```
+
+#### Restoring
+
+Without `--plan`, a `proof` restore rebuilds the chosen run as a new instance on this host, checks
+its audit history against every anchors copy, and starts it isolated (ADR 0102 §15). It takes
+everything that matters from the run, never generating or fetching it. A proof restore never leaves
+isolation: `install` and `configure` refuse the instance for good, and it is wiped once the proof is
+accepted. A `takeover` restore runs the same steps, and is then taken over by `install`
+([Taking over](#taking-over)). The answers file adds this host's own names to the share's: `HOSTNAME`
+and `STORAGE_HOSTNAME` (a proof restore refuses the live installation's; a takeover requires them),
+with `PROXY=none` and `BACKUP_SHARE=later`, which a restore takes and refuses to change.
+
+- **The run's files.** Restored with R into `<STATE_ROOT>/.restore/<instance>.files` (root's, mode
+  700), every file read back as restic writes it, as many as the manifest counted. That directory is
+  removed when the restore ends, whatever its result.
+- **The run's composition, installation and modules.** The new instance is the run's installation (its
+  id), of the run's composition: this installer's checkout must be the run's commit (and release), or
+  the restore stops, since only that gives an empty migration plan (an upgrade is S9). Its modules are
+  the run's selection, from the run's module storage, each checked by the image's own verifier against
+  the run's modules record; nothing is fetched. Its initial owner and breach check are the run's.
+  Answers may repeat any of these; one that differs is refused.
+- **The audit signing key, proved (§15 step 4).** The kit gives K, and its record on the share the
+  signing key's fingerprint, so nothing more is typed. Without a kit, or where its record is gone, the
+  restore asks for K, from recovery record 2, or for the signing key's
+  `ekklesia-audit-key-v1 <fingerprint> <public key>` line that `create-audit-key.sh` printed when the
+  key was made and you kept off the server (or its fingerprint alone). K reads the keys repository's
+  listing whole, as the prune reads a listing (every snapshot this computer's signing key, or the
+  restore stops), then its newest copy; the key passes from restic to `openssl` through a pipe, never a
+  file, and its fingerprint must be that one, or the restore stops before anything of the instance is
+  composed. A proof restore keeps only the fingerprint (`<STATE_ROOT>/<instance>/restore-key`): its
+  audit worker never runs with the key. A restore continued later reads the recorded copy again with
+  the kit, or the K and the line typed then, and proves it again unless both still agree with it.
+- **Restored, never generated.** Every env file, so the credentials match the dump's roles, the
+  objects' identity and each other; the installation CA with its server certificates; and, where the
+  run had one (`CERTIFICATES=private-ca`), the site CA, which every member's device trusts. Each must be
+  whole or the restore stops (trust is never made again silently). The site certificate is not
+  restored: the install run that takes the instance over issues it again from the site CA. A run with
+  no site CA leaves none, and a takeover with `private-ca` then makes one, as a first install does.
+  The restore's record says which (`site-ca=` in `<STATE_ROOT>/<instance>/restore`): a site CA that
+  was restored, or made by the takeover, and is then lost before the takeover finishes stops it as any
+  missing site CA does, and is never made again. A run whose network answers say
+  `CERTIFICATES=private-ca` but whose files hold no site CA is incomplete: the restore stops, and never
+  takes it for a run that had none.
+  Only what this host's answers
+  decide is set again: its host names and the settings made from them, and a superuser password for the
+  new cluster alone, removed by its own step as an install run removes it. The storage-encryption
+  verifications come back and are voided at once: what was attested of the old host's storage says
+  nothing of this one's. Dashboard mail's settings, the audit signing key and the backup's credentials
+  are not restored.
+- **The database.** The roles provisioned; the run's dump streamed from the share into the empty
+  database as the owner role (`scripts/restore-database.sh`: `pg_restore --no-owner --no-privileges`
+  into psql), never written to a disk; the roles provisioned again. It is one transaction, which
+  also records the run and its dump's snapshot as the comment on schema public, so the database
+  itself says whether the dump committed: a restore interrupted just after it never restores it
+  twice, and never refuses its own tables. A database that holds tables the restore did not commit
+  is refused.
+- **The objects.** Imported into the new object storage as the installation's own storage identity
+  (`storage-import.js`), from a file only the image's user reads, removed when the import ends. A
+  bucket's listing is read whole or not at all. An object already there with the backup's size,
+  checksum and metadata (and content type, where the backup recorded one) is kept; any other is
+  refused, and nothing is overwritten or removed: each object is written only where none has its key.
+  Whenever the step is verified again, object storage itself is read back (`storage-import.js
+  --check`, which writes nothing): an object missing since is imported again, and one that is no
+  longer the backup's stops the restore.
+- **The migration plan** against the restored database must be empty: nothing is migrated.
+- **Isolated from the start.** From its Compose step on, the instance runs with an overlay of its
+  own, `<ETC_ROOT>/<instance>/isolation.yaml` (mode 600), which every later command adds: its one
+  outbound network is internal too, so nothing of it reaches beyond this host, and nothing is
+  published. Its audit worker has no signing key: a proof never starts a signer with the live key, so
+  its checkpoints are unsigned. No mail, backups, ingress or tunnel exist for it.
+- **Every anchors copy.** Read with R′ from the anchors repository, oldest first, into
+  `<STATE_ROOT>/<instance>/restore-anchors` (each read whole before it is kept), and kept there as the
+  evidence the check used, with an inventory, `copies`, of each copy's whole snapshot id and the
+  digest of its bytes. The repository's listing is read whole, as the plan reads it, or the restore
+  stops. A restore interrupted once the inventory is written continues from it, reading nothing
+  again, while every copy still matches it. Without evidence there is no check: a share with no anchors repository for the computer, a
+  repository with no copy, or one without the copy the run's manifest names stops the restore here,
+  as its plan says, before anything starts. Then the share is unmounted.
+- **The check, before anything starts.** `audit-verify.js --restore-check`, with every copy, compares
+  the restored database's audit history with the anchors (§15's table), before any restored service
+  can add a link to it. `verified` and `unanchored-tail` proceed. `expected-truncation` (the anchors
+  hold links written after the run) proceeds once each restore gap the check recorded is acknowledged,
+  as `restored-from-backup`, in the audit service, each checked against its anchor among the same
+  copies. Anything else **stops the restore for good**: the instance is recorded as stopped, never
+  started, never continued and never acknowledged; discard it and restore a run whose history agrees
+  with the anchors, or investigate. Once the check passes, whatever its result, each gap an earlier
+  restore acknowledged is acknowledged again the same way when the database holds its
+  acknowledgement and this host has no marker of it (#240): a backup carries the database and never
+  the audit directory, so after a restore onto another host or as another instance Doctor would
+  count it for nothing. On the host that made them, nothing is acknowledged again. One that cannot
+  be checked against its anchor stops the restore, nothing started. Only a gap acknowledged as
+  `restored-from-backup` alone is made again: one an operator acknowledged as `investigated` or
+  `other` is named and left to an operator, and Doctor keeps the restore isolated until they
+  acknowledge it in the new instance's audit service. The whole report is in
+  `logs/restore-check.log`. The result,
+  in `restore-check`, is bound to the inventory it was made against (`evidence=`): a restore
+  continued later relies on it only while the inventory and every copy's bytes are unchanged. If they
+  changed, the restore stops, nothing started, and is never checked again over other evidence:
+  discard it and restore again.
+- **Started isolated, then Doctor.** Every service starts, isolated, and Doctor must report READY with
+  the checks an installation needs. The instance is then recorded as `proved`, with the check's result,
+  how many anchors copies it read, and that it is wiped once the proof is accepted; `status` shows it.
+- **Interrupted?** Run the same command again: it continues from the same run, in the same mode,
+  verifying again every step it had finished. Its record is `<STATE_ROOT>/<instance>/restore`. An
+  instance that was restored is never restored again; discard it first.
+- **What it staged** (the run's files, and the storage identity's file, with the copy written
+  before it is renamed into place) is removed before anything of the restore starts, and again
+  however the restore ends; any that could not be removed is named, with the command that removes
+  it, and the restore fails, starting nothing. A restore killed outright leaves them until it is run
+  again, which removes them.
+
+```sh
+sudo deploy/ekklesia-install restore --mode proof --answers restore.env
+```
+
+#### Taking over
+
+A `takeover` restore makes a verified backup run the live installation on this host, after a planned
+migration or the loss of the old host (ADR 0102 §15). It runs the proof's steps, with these
+differences, and then `install` takes it over.
+
+- **The old host fenced first.** When the old host is reachable, fence it there (below, *Fencing the
+  old host*). Before anything is made, the restore lists what fencing is, and you confirm it by typing
+  the instance's name: the share account's password changed on the storage
+  server (and `RESTORE_SHARE_CREDENTIALS` holding the new one), every connection the old host holds to
+  the share ended there, the old host cut off from the network or stopped, and nothing of the
+  installation served by it (its DNS name, tunnel connector or ingress gone or moved). The installer
+  cannot see the storage server: this is your confirmation, and the restore stops without it.
+- **An old server that still runs is seen** by its claim on the share ([Which server is in
+  charge](#which-server-is-in-charge)): it gave a sign of life in the last three minutes. The restore
+  then stops before anything is made, since what was added there since the run would be lost. Fence it,
+  or turn it off and wait three minutes, or give `--even-if-running`: it then stops by itself once this
+  one takes over. An account that can only read the share works too, and takes three minutes longer to
+  tell. A run from before there were claims says nothing of it. Nor does a missing sign of life show that
+  the old server is off: it may only be cut off from the share, and then it goes on running. One that
+  falls silent before it has said that it stopped keeps the takeover isolated, until you have turned it
+  off and run `install` with `--old-server-off`.
+- **The installation's own names,** or new ones. `HOSTNAME` and `STORAGE_HOSTNAME` must be the run's: a
+  takeover becomes the installation. `--new-address` restores it at others instead, for a church whose
+  old address is gone or is to change (ADR 0135 §10). Everything in it comes back, but what belongs to
+  the address does not: everyone signs in again, and every screen is paired again. The restore's record
+  keeps the choice, so a restore continued later gives it again. At a new address:
+  - **the site CA** of a run with `CERTIFICATES=private-ca` is not brought back, since it vouches for the
+    old names alone. A takeover with `private-ca` makes a new one, which every device trusts once;
+  - **a tunnel the installer made** comes back as below when `CLOUDFLARE_ACCOUNT_ID` and
+    `CLOUDFLARE_ZONE_ID` are the ledger's, or left out. With others, or another `PROXY` or `TUNNEL`, it
+    is left at Cloudflare: the install run writes down what is there in
+    `<ETC_ROOT>/.cloudflare-cleanup/<instance>-<installation id>-old-address` (root's, mode 600, no
+    credential), to delete in your account, and then forgets it here.
+- **The live signing key.** Proved by its fingerprint as in a proof, then restored into
+  `<ETC_ROOT>/<instance>/audit-key` in the form the audit worker reads, with its public half beside it
+  as `create-audit-key.sh` leaves one (the anchors tick binds each copy to it). The instance runs isolated
+  with it, so its checkpoints are signed, and the restore ends `verified`, still isolated.
+- **Taken over by `install`.** `sudo deploy/ekklesia-install install --answers <file>`, with the
+  installation's own answers: its `PROXY`, `PRIVATE` and ingress, and its `BACKUP_SHARE` with
+  `BACKUP_SHARE_CREDENTIALS` holding the share's new password. The run makes every check that can
+  refuse it first (the tunnel and proxy checks, and the host names claimed under the host name lock),
+  claims the installation on the share, waits for an old server that still ran to say that it has
+  stopped, and records how the installation is reached (its `PROXY` replaces the restore's `none`, and its
+  `PRIVATE` the one recorded with it, which decided nothing there). Only then does it stop the
+  isolated services and remove the isolation overlay, and it brings the instance onto the network
+  through its normal steps, under their normal authorization. A refused run leaves it isolated and
+  `verified`, and so does one that finds that another server took charge since the restore began. Until every step has run, `status` shows it as being taken over, not yet the live
+  installation, and only `install` continues it, held to the `PROXY` and `PRIVATE` it began with; then
+  it is recorded `taken-over`.
+- **Its backups continue in the run's repositories, and only in them.** The restore records each
+  repository it read the run from (data, anchors and keys) by its restic identifier, and a restore
+  continued later reads only those. The install refuses a repository whose identifier differs before
+  adding a key to it or backing up the signing key into it (the same paths on another share, or another
+  repository the same key opens), and a keys repository that is gone: it never makes one in its place.
+  `BACKUP_COMPUTER` is the run's (another is
+  refused: new repositories belong to recovery from a compromise). The new backup service has new
+  REST credentials and unattended keys. At a terminal, the install run asks for the recovery kit's code
+  and adds this host's keys to the data and anchors repositories with it, each proved by opening its
+  repository first. **The kit keeps working, with the same code.** Only the share's password on it
+  changed, with the fencing: the run shows the new one, to write on every copy. From two recovery
+  records instead, it asks for R and R′, then K, and makes both records again, with the same keys, the
+  share's new password and a new keys REST password: write each down twice and type it back, then destroy
+  the old copies, which hold the same keys. Without a terminal, the install run changes nothing,
+  isolation included (or set `BACKUP_SHARE=later` to set backups up later).
+- **A tunnel the installer made** (`TUNNEL=managed`) comes back closed. The restore puts back its
+  journal and Cloudflare ledger, with the fence, and records the account and zone they were made in:
+  never its connector's token or clearance (ADR 0123). Its restore check proves the ledger one
+  `tunnel-provision` can work from, as a backup does, before anything starts; a ledger that fails it
+  stops the restore. The journal stays bound to the old host, so no
+  connector starts and nothing calls Cloudflare. Take it over with `PROXY=tunnel` and `TUNNEL=managed`
+  (the account and zone are the ledger's; others are refused before it leaves isolation): the run takes
+  over everything else, says the tunnel waits, and exits 4. Then stop the old host's installation if it
+  still runs, and bind the tunnel here with `tunnel-provision`, the administrative token and the
+  tunnel's name: it takes down at Cloudflare what the old host's generation made (its tunnel only once
+  Cloudflare lists no connector of it), then makes a new one here. An install run with the token then
+  publishes it ([A tunnel the installer makes](#a-tunnel-the-installer-makes)). A proof restore never
+  puts the tunnel back.
+- **The old host's keys** stay in the repositories: `status` lists each as a key the record does not
+  name. The share's new password is what keeps the old host out until you remove them, at a terminal,
+  once the old host is fenced ([Removing an old host's keys](#removing-an-old-hosts-keys)).
+
+```sh
+sudo deploy/ekklesia-install restore --mode takeover --answers restore.env
+sudo deploy/ekklesia-install install --answers answers.env
+```
+
+#### Moving to another server
+
+`move` takes an installation that runs off its server, to be restored on another (ADR 0136 §3). Unlike
+`fence`, it can be undone until another server has taken over:
+
+```sh
+sudo deploy/ekklesia-install move --plan --instance main      # checks, and says for how long; changes nothing
+sudo deploy/ekklesia-install move --instance main             # asks for the instance's name
+sudo deploy/ekklesia-install move --cancel --instance main    # brings it back here
+```
+
+- **Before anything stops,** it checks that the installation has a share with claims ([Which server is
+  in charge](#which-server-is-in-charge)), a recovery kit with its record there, that a backup of it was
+  checked by restoring it, and that the share has room for another one. One from before the kit, with two
+  recovery records, [makes a kit first](#making-a-new-recovery-kit).
+- **One last backup,** with nothing running that could add to it, then checked by restoring it once, as
+  [the weekly check](#the-weekly-restore-check) does. From here on nobody can use the installation. When
+  the backup or its check fails, it runs again as before.
+- **Then this server lets go:** its next claim says so and names that backup. The installation stops
+  here as it does once another server is in charge, and stays stopped after a restart. Nothing is deleted.
+- **On the new server,** a [takeover restore](#taking-over) brings that backup back. The old server needs
+  no fence for it. Change the share account's password afterwards if the old server leaves your hands.
+- **`--cancel`** claims to be in charge again, with the number a takeover would need, so only one of the
+  two gets it. It then opens the tunnel path that the move closed, and runs `install` with the answers
+  this server was last installed with. Once another server has taken over, it refuses.
+- **Interrupted, it leaves one server that can go on.** Before the claim, the installation starts again
+  by itself. After it, the server finishes stopping. While the share can't say whether the claim was
+  written, nothing starts until it answers. A `--cancel` that was cut off goes on when it is run again,
+  or by `install`, once the share says that no other server has taken over since.
+
+#### Bringing it back to a server it left
+
+Once another server has taken over, its data is newer, so the copy that stayed on the old server never
+simply starts again (ADR 0136 §6). It stays there, stopped:
+
+- **The installation comes back as it is by now:** move it away from the other server, then restore its
+  newest backup here, or only restore it when that server is gone. It is a [takeover
+  restore](#taking-over) as on any server, with `INSTANCE` a name that nothing here has: the setup page
+  takes `main-2` after `main`. The copy's host names and address are free for it. The copy itself is not
+  read or changed.
+- **The copy can be discarded** (`discard --instance main`) once the installation runs here again and a
+  backup of it was checked by restoring it. Until then `discard` refuses.
+- **When the other server is gone and made no backup of its own,** `move --back` starts the copy with the
+  data it stopped with. Everything entered on the other server is lost, and it asks for the instance's
+  name first. It claims to be in charge, so the other server stops if it is ever switched on. A change of
+  the modules that this server stopped in the middle of is finished or undone first. While it can't be,
+  nothing else starts.
+- **It refuses** when any of these isn't so, or can't be told:
+  - no backup on the share is newer than this copy, also by the share's own clock;
+  - no server since has taken its backups to another place, or was moved away from;
+  - no server since has given a sign of life for three minutes;
+  - nothing answers for the installation, at its host names or at the address it had;
+  - the other server didn't replace a tunnel that the installer made.
+- **None of that shows that the other server is off** (ADR 0136 §8). Switch it off, leave it off, and say
+  so with `--old-server-off`. It needs `curl` on this server.
+
+```sh
+sudo deploy/ekklesia-install move --back --old-server-off --instance main
+```
+
+#### Fencing the old host
+
+`fence` stops an installation on its old host for good, once another host is, or is about to become,
+the live installation (ADR 0102 §15). Run it on the old host before the takeover, after you type the
+instance's name (`--confirm <name>` in a script):
+
+```sh
+sudo deploy/ekklesia-install fence --answers answers.env
+```
+
+- **It records the fence first.** From then on, `install`, `configure`, `backup`, `maintenance`,
+  `tunnel-provision`, `ca-rotate` and `proxy-client` (all but `list`) refuse the instance, so nothing
+  starts again what the fence stops.
+- **Then, in order,** it closes the tunnel's path (for `PROXY=tunnel`), removes the nightly
+  maintenance's, the anchors', the claims' and the modules' timers, stops every container of the
+  installation and of its backup service, and unmounts the backup share and removes its unit.
+- **It reports only what it confirmed.** A timer counts as removed once systemd answers that it is
+  stopped and no longer loaded, and the share as unmounted once the kernel's mount table, read whole,
+  shows nothing at its mount point. Until then the fence stays unfinished, and this installation's
+  claim on the timer or the share's unit stays, so a second run finds them and finishes.
+- **Nothing is removed.** The containers, their volumes, configuration and logs stay, for an
+  investigation. Nothing on the share is touched, and Cloudflare and the share's server are never
+  contacted.
+- **Change the share account's password on the share's server next,** and end the connections the old
+  one opened. That is what keeps a copy of the old password out.
+- **Interrupted, run it again.** It finishes the fence without asking again, and a second run on a
+  fenced instance confirms that nothing of it runs. `status` shows the fence.
+- **There is no undo.** A fenced instance comes back only by a restore. `discard` still removes it,
+  under its own rules (below): an instance with a backup is never discarded.
+- **An old host you can't reach** is cut off at the network instead: block its switch port or address.
+  If it ever comes back, fence it off the network before you reconnect it.
+
+#### Removing an old host's keys
+
+After a takeover, the old host's unattended keys are still in the data and anchors repositories, and
+whoever holds that host's key files could open them. The append-only backup service never removes a
+key, so this, like a prune, is **an operator at a terminal, with the recovery kit** (ADR 0102 §15).
+Run it on the new host once the old one is fenced or gone:
+
+```sh
+sudo deploy/ekklesia-install maintenance keys --instance main
+```
+
+1. **This host's own keys are read first,** through its backup service. They are never removed, nor
+   is the recovery key that opens each repository.
+2. **The kit's code, typed** (or R, then R′, from recovery record 1): each key must open its repository
+   and be the one this installation recorded. The screen is cleared after it. They reach restic on its standard input
+   alone, never an argument, a file, or the output, and the command refuses to run with shell tracing
+   on.
+3. **restic works on the repositories directly,** on the encrypted share, in the prune's container
+   with no network at all. The keys repository is never given to it: K is its only key.
+4. **Every other key is shown,** each with when it was added, and **nothing is removed until you type
+   the instance's name.** Remove them only once the host that holds them is fenced or gone: a running
+   host whose key is removed can no longer back up. Each repository's list of keys is read whole, as
+   restic writes it: a list that is torn, or holds anything restic would not list, stops it.
+5. **Both repositories' keys are read back,** whole again: what was removed is gone, and R, R′ and
+   this host's own keys are still there.
+
+It takes the instance's lock and the anchors' lock, so no backup, check, prune or anchors copy runs
+meanwhile. Locks restic finds stale in a repository (one a stopped run left, 30 minutes after its last
+refresh) are removed first; a live one never is, since another computer may be restoring from the
+repository or checking it. While one remains in either repository, nothing is removed: run it again
+once that restic has finished. The result goes to
+`<STATE_ROOT>/<instance>/backup-keys-status`, and `status` shows the last removal. With nothing to
+remove, it says so and asks nothing more.
+
+#### Restoring in place
+
+An `in-place` restore puts a complete run of the installation's own in the place of its data, on its
+own host: what an upgrade's rollback goes back with once the upgrade has begun to change the database
+(ADR 0102 §15). It replaces only the data, its database, its objects and its module storage, and keeps
+what was replaced aside until you remove it. The installation's configuration, credentials, internal
+trust, audit signing key, backups, proxy and tunnel stay as they are.
+
+```sh
+sudo deploy/ekklesia-install restore --mode in-place --instance main --plan
+sudo deploy/ekklesia-install restore --mode in-place --instance main [--run <run>]
+sudo deploy/ekklesia-install restore --mode in-place --instance main --put-back
+sudo deploy/ekklesia-install restore --mode in-place --instance main --remove-replaced
+```
+
+`--instance` alone reads the default roots, as `status` does; `--answers <file>` names other roots,
+and any answer it gives goes over the installation's saved ones. It reads the installation's own
+backup share (`BACKUP_SHARE`) with the share account it already has, under its own `BACKUP_COMPUTER`.
+
+- **Only a run of what the installation is now.** The run's composition and modules record must be
+  the installation's, and this installer's checkout that composition: its migration plan is then empty.
+  A rollback switches the composition back first. The plan says whether the run is the installation's
+  own composition. So a run made before a module was added or removed is restored in place only once
+  the same modules, at the same versions, are installed again.
+- **Attended.** The recovery kit's code typed (or R and R′, from recovery record 1); the keys repository
+  is never read: the signing key stays the installation's own.
+  Once every check has passed, it says what is lost (everything the installation recorded since the
+  run) and asks you to type the instance's name.
+- **Room for what it keeps.** Object storage's volume is copied whole before it is emptied, so the
+  filesystem Docker keeps its volumes on needs room for the copy, with 1 GiB to spare; the restore
+  measures it before anything is set aside, and stops if there is not.
+- **Set aside, never deleted.** Every service of the instance stops. Then, each once, its progress
+  recorded so a run that goes on never sets aside what the restore has put in its place: the audit
+  worker's state copied to `<STATE_ROOT>/<instance>/in-place/audit.before`; the database renamed
+  `<database>_replaced_<id>`, which accepts no connection (`scripts/set-aside-database.sh`), and a new,
+  empty one made and provisioned; the objects copied into the volume
+  `<project>_object-storage-data-replaced-<id>`, read back and compared whole, then emptied where they
+  were; module storage moved to `<STATE_ROOT>/<instance>/modules.replaced-<id>`.
+- **Restored isolated, as a takeover is.** The run's database, objects and module storage, with
+  `PROXY=none` for its own steps and the isolation overlay, never the proxy's or the tunnel's overlay:
+  nothing reaches it. Its audit history is checked against every anchors copy and against this host's
+  own checkpoint file as it was when the services stopped, which holds what was checkpointed after the
+  run: the check names that as the expected truncation and acknowledges it, so the audit worker keeps
+  the file in `retained/` and goes on from the restored head. A stop leaves it isolated
+  (below). Then every service starts, isolated, and Doctor must report `READY`.
+- **Out of isolation by an install run.** In the same command, an install run with the installation's
+  own answers starts it again as it is set up, under its normal steps and authorization; only then is
+  it recorded `restored`. Its record is `<STATE_ROOT>/<instance>/in-place/record`, its own: the record
+  of a restore that made the instance stays as it is.
+- **Nothing else runs meanwhile.** Until it is restored or put back, `install`, `configure`, `backup`,
+  `maintenance`, `upgrade` and every other command that would start, change or back up the instance
+  refuse it, and `status` says where the restore stands and the one command that goes on. Interrupted,
+  run the same command again: it continues from the run it began with, checking every step.
+- **`--put-back`** (with the instance's name typed, or `--confirm <name>`) works until the restore is
+  recorded `restored`, a stopped one included: it puts the database, the objects, module storage and
+  the audit worker's state back as they were, removes the run's, and starts the installation as it was
+  by an install run. Interrupted, run it again: it goes on from where it stopped.
+- **`--remove-replaced`**, once it is restored and you are satisfied, removes what was kept aside, for
+  good, after you type the instance's name. Until then nothing is put back: the installation has
+  written to the restored data since. A later in-place restore waits until it is removed.
+
+#### Replacing credentials
+
+`rotate` replaces every credential the installer generated and keeps on this host, on the live
+installation, together (ADR 0102 §15). Use it when one may have been copied: someone who held this
+host's configuration and should no longer, a lost copy of it, or a host that was looked into. It asks
+you to type the instance's name (`--confirm <name>` in a script):
+
+```sh
+sudo deploy/ekklesia-install rotate --instance main
+sudo deploy/ekklesia-install rotate --answers rotate.env   # with the share account's new password
+```
+
+It replaces:
+
+- **the identity secret** (`EKKLESIA_IDENTITY_SECRET`): every sign-in cookie made with the old one is
+  refused, so **everyone signs in again**;
+- **the database roles' passwords** (runtime, sealer, backup and owner), and the secret each module's
+  own password is made from, provisioned again. PostgreSQL starts again, which ends every session the old passwords opened;
+- **object storage's keys** and the backup's own storage identity, which object storage reads as it
+  starts again, keeping no other;
+- with backups, **the backup service's two REST passwords**, its server started again and each
+  repository opened with them; and, when you give it, **the share account's new password**: change it
+  on the share's server first, then put `BACKUP_SHARE_CREDENTIALS=<file>` (a file like the one the
+  install took) in an answers file of its own, which may also name `INSTANCE`, `ETC_ROOT` and
+  `STATE_ROOT` and nothing else. The share is mounted again with it. The same password as before is
+  refused;
+- **the certificate authorities, and every certificate they issued** (ADR 0112 §8, "Compromise"):
+  - **the installation CA**, with `ca-rotate`'s mechanism and none of its overlap: the new CA is
+    trusted beside the old everywhere the installation controls, every server certificate is issued
+    again from it and verified against it alone, then the old CA leaves every bundle and is archived,
+    root-only, in `tls/archive/`. All in one run, with no confirmation between. A `ca-rotate` under
+    way is set aside and archived the same way, since the CA it was bringing in was on this host too;
+  - with backups, **the backup service's own CA** and its server's certificate;
+  - with a listener for proxies on other machines, **its client CA**: the listener is closed, every
+    proxy's certificate is revoked (and any key made here deleted), and the old CA is archived in
+    `routing/client-ca.archive/`. The listener stays closed until a proxy is paired again with
+    `proxy-client issue`, from a request made on that machine; it then opens as it does today, the
+    address check still holding;
+  - with `CERTIFICATES=private-ca`, **the site CA**, the same way as the installation CA: the site
+    certificate is issued again from the new one and verified against it alone, then the old CA is
+    archived in `routing/site-ca/archive/`. A `ca-rotate --site` under way is set aside the same way;
+    the old CA that the site certificate in service needs stays trusted until it is reissued.
+
+What else the env files hold stays as it is: settings, the mail relay's password, module secrets.
+
+- **It checks first, and changes nothing if anything is wrong:** the install finished (Doctor passed),
+  the instance is not fenced or being restored, its services are running and healthy, its
+  credentials have the shape this installer writes, and its certificates are whole with no renewal
+  waiting to be verified (`maintenance certificates` says what to do otherwise).
+- **It stages the new set first,** in `<ETC_ROOT>/<instance>/rotate`, root's alone, and commits it in a
+  journal, `<STATE_ROOT>/<instance>/rotate`. Until then nothing in service has changed. From then on,
+  `install`, `configure`, `backup`, `maintenance`, `tunnel-provision`, `ca-rotate`, `proxy-client`
+  (all but `list`) and `upgrade` refuse the instance until the rotation ends. `fence` and `discard`
+  don't.
+- **Then, in order,** it stops api and audit, writes the new files, provisions the roles, starts
+  PostgreSQL and object storage again, then api and audit, rotates the installation CA (restarting
+  each service as its certificate is issued again) and the site CA, replaces the client CA, starts
+  the backup service again with its new CA, certificate and passwords (mounting the share again first
+  when you gave its new password), and runs Doctor. The services are down or restarting for a few
+  minutes. It holds the anchors' lock, so no anchors copy runs meanwhile.
+- **The share is mounted again only through this installation's own mount unit,** as it wrote it, and
+  only over its own share: that is checked before the new password is staged, and again before every
+  restart. The rotation ends only when both repositories open with the new passwords **and** are the
+  ones this installation made, by the identifiers it recorded: a share holding other repositories
+  stops it, committed, until the right share is mounted and it is run again.
+- **Interrupted, run it again.** It finishes the same set without asking again: every act repeats
+  safely. If the staged set is gone or changed, it stages a new one and applies that whole. If the
+  share refused its new password, run it again with the right file. `status` shows a rotation that
+  didn't finish, and when the credentials were last replaced.
+- **A backup made before the rotation** holds the old credentials in its copy of the configuration,
+  beside the database as it was then. A restore from it brings both back together; run `rotate` again
+  afterwards if the old ones may have been copied.
+
+It doesn't change what this host doesn't hold alone, and lists each at the end, with where to change
+it: the share account's password (unless you gave it), the mail relay's password (**Settings →
+Email**, or `EKKLESIA_SMTP_PASSWORD`), module secrets, the tunnel's token (in Cloudflare, then
+`tunnel-provision`), and a DNS provider's token. Nor the recovery keys R, R′ and K, or each
+repository's unattended key: every key of a restic repository opens its one master key, so a new key
+keeps out nothing that a copied old key opens with the repository's data. Only new repositories do
+that, after a compromise.
+
+**Then give the new installation CA to whatever outside the installation trusts it,** at once: until
+it has it, it cannot verify the installation. The run lists each: your proxy (`PROXY=existing` reads
+the copy in the routes directory, and `PROXY=other` the routing endpoint's; reload it), and each proxy
+on another machine, which also needs pairing again. With `private-ca`, **every device that trusted the
+old site CA** refuses the sites until it trusts the new one: remove the old one from each and trust
+the new one, after checking the fingerprint the run printed
+([Getting the site CA onto devices, securely](#getting-the-site-ca-onto-devices-securely)).
+
+#### Recovering from a compromise
+
+When the host, or a credential on it, is suspected or known to be exposed from a time *T*, the
+installation is restored on a clean host from a backup made before *T*, and everything the attacker
+could have read or held is replaced (ADR 0102 §15, compromise recovery). A takeover restore with
+`--compromised-from` does the restore's part:
+
+```sh
+sudo deploy/ekklesia-install restore --mode takeover --compromised-from 2026-12-01T09:30Z --answers restore.env
+```
+
+Before you run it:
+
+1. **Cut the old host off for good.** Block its switch port or address; it is never reconnected.
+   Revoke its certificate for the installation's name, and move the name, a tunnel connector or any
+   ingress away from it. Keep its disks as evidence if you want them.
+2. **On the storage server:** change the share account's password, end every connection the old host
+   holds, and expose the newest snapshot from **before *T*** read-only, or roll the share back to it.
+   Point `RESTORE_SHARE` at it (or, if the snapshot can't be read, at a share holding the offsite
+   copy's version from before *T*), with `RESTORE_SHARE_CREDENTIALS` holding the new password.
+
+What it does, beyond a takeover's steps:
+
+- **"Before *T*" comes from the storage server.** A backup's own times are set by the host that made
+  it, which held the keys to add backups, so they cannot show what existed before *T*. The restore asks
+  you to confirm that the share is that snapshot and that the old host is cut off, by typing the
+  instance's name. It also stops before anything is made if the share holds any run, or any anchors
+  copy, recorded at or after *T*: that share is not the snapshot from before *T*, or *T* is wrong.
+  `--compromised-from` takes an ISO 8601 time with its zone, never one in the future, and continues
+  only from the same *T*.
+- **Every credential the installer generated is made new, never restored,** as `rotate` replaces
+  them: the identity secret (so a cookie the old host signed is refused), each database role's
+  password (provisioned on the new cluster), object storage's keys, and the backup's own credentials,
+  which a takeover makes new anyway. The rest of the env files comes back as the run had it: settings,
+  the mail relay's password and module secrets. The restore lists those at its end, with the tunnel's
+  and a DNS provider's tokens: change each where it is kept before the installation serves again.
+- **The installation CA and its server certificates are made new,** as an install makes them
+  (`init-tls.sh`), never the run's: the CA's key was on the old host. A proxy of your own that
+  verifies the installation (`PROXY=existing` or `other`) must trust the new `ca.crt` instead.
+- **The site CA is made new too,** where the run had one (`CERTIFICATES=private-ca`), never the run's,
+  for the same reason. The takeover issues the site certificate from it. Every device that trusted the
+  old one must remove it and trust the new one, after checking the fingerprint the restore prints
+  ([Getting the site CA onto devices, securely](#getting-the-site-ca-onto-devices-securely)); the
+  restore lists it with what is held elsewhere.
+- **The signing key is replaced, never restored.** The keys repository is not read: the key in it is
+  the one to distrust, which the recovery kit's record names. Without a kit or its record, you type the
+  old key's `ekklesia-audit-key-v1` line (or its fingerprint). A new key is made as
+  `create-audit-key.sh` makes one, and its line is shown: keep it off the server, with the old one.
+- **The old key is recorded as suspect from *T*,** after the history is checked against every anchors
+  copy, in the audit service (`audit-suspect-key.js`, ADR 0080 A8): every anchors copy read from the
+  snapshot is the evidence. A checkpoint the old key signed counts only where one of those copies holds
+  it, never by its own time; Doctor and `audit:verify` apply the marker
+  ([what it changes](../docs/development/security-audit.md#a-signing-key-suspected-exposed)).
+- **Every session ends, and every password is replaced** with one nobody knows, before anything
+  starts (`account-recovery.js --end-every-session`, then `--invalidate-passwords`, as the owner
+  role). Accounts and their sign-in methods stay: each person sets a new password through password
+  reset. The backup from before *T* held every password's hash too, so none of them is kept.
+- **The storage-encryption attestations** come back voided as a recovery's (`void-recovery`).
+
+It ends verified and isolated, and `status` shows it as a compromise recovery. Change what the
+restore listed as held elsewhere, then take it over **at a terminal**, with the installation's own
+answers, `BACKUP_SHARE` naming the backup share (never `later`), and a `BACKUP_COMPUTER` that is not
+the old host's:
+
+```sh
+sudo deploy/ekklesia-install install --answers ekklesia.env
+```
+
+What the takeover does, beyond an ordinary takeover's:
+
+- **New backup repositories, never the old ones.** An ordinary takeover continues in the run's
+  repositories; this one makes new data, anchors and keys repositories under the new
+  `BACKUP_COMPUTER`, with new unattended keys and a recovery kit of their own, which you write down as
+  on a first install. The same `BACKUP_COMPUTER` as the run's is refused
+  before anything is changed: the old host could open those repositories and add to them. They stay
+  on the share, untouched, treated as readable by the attacker. Keep them, and their kit, for as
+  long as you might need the history from before *T*. The new signing key goes into the new keys
+  repository.
+- **The owner sets a new password here, at the terminal,** before anything is published
+  (`reset-owner-password.js --reason compromise`, ADR 0117): the restore replaced every password with
+  one nobody knows, and mail, which a reset link needs, may not work until the relay's password is
+  changed. The installer asks for the address the owner signs in with now (Enter for `OWNER_EMAIL`,
+  the bootstrap's, which the owner may have changed in the Dashboard since), or takes it from
+  `RECOVERY_OWNER_EMAIL`; the command resets it only if it is a platform owner's. The installer never
+  reads the password; the command reads it from the terminal and records the reset in the audit
+  history. Without a terminal the takeover stops before anything is changed. Everyone else sets a new
+  password through password reset once the installation serves.
+- **Nothing is published, and the takeover is not recorded, until all of it is made:** the owner's
+  new password, the new repositories and their recovery kit, each verified as its own step
+  verifies it. Until then every install run needs a terminal, and stops before publishing if one of
+  them is missing; it continues where it stopped.
+- **The record keeps what the recovery was:** `status` names the suspect key, the new computer, and
+  that the old computer's repositories stay. The restore's record keeps `compromised-from` and
+  `suspect` after the takeover.
 
 #### Internal certificates
 
@@ -1092,12 +2193,15 @@ restore check. It:
 
 - finishes any replacement an interruption left;
 - renews what is due;
-- reports the CA's end, and writes what Doctor reads.
+- reports the CA's end, and writes what Doctor reads;
+- with the [managed proxy](#the-managed-proxy), does the hourly task's work for its public
+  certificates too.
 
 It exits 1 when you are needed: a failed or pending renewal, damaged material, or a CA within 3
-months of its end. Otherwise it exits 0, with any warning printed. With a backup share, the
+months of its end (and, with the managed proxy, a public certificate's failed attempt, or one under 7
+days from its end). Otherwise it exits 0, with any warning printed. With a backup share, the
 [nightly backup's schedule](#the-nightly-backup) runs it once a night, after the backup. Without
-one (`BACKUP_SHARE=later`), run it daily from a timer of your own.
+one (`BACKUP_SHARE=later`), run it daily from a timer of your own, or hourly with the managed proxy.
 
 ```sh
 sudo deploy/ekklesia-install maintenance certificates --instance main
@@ -1137,7 +2241,10 @@ never makes new trust silently.
 `discard` removes the instance's containers, networks, volumes and directories, after you type its
 name (`--confirm <name>` in a script). It is how to start again after a failed install.
 - It refuses once the instance has an owner or any Account (ADR 0102 §5). Such an installation is
-  the one an upgrade starts from, and is never discarded.
+  the one an upgrade starts from, and is never discarded. A restore's copy is the exception, because its
+  Accounts are the copy's: a proof's is discarded with them once the proof is accepted, and a
+  takeover's, when it stopped or is not wanted, while no `install` has begun to take it over (ADR 0135
+  §10). The installation it was taken from, and its backups, are not touched.
 - It refuses, too, once the instance has a backup (ADR 0102 §5): a snapshot in its data or anchors
   repository, or its audit signing key backed up in its keys repository. When that can't be
   established, because the share isn't mounted with encryption, the backup service doesn't answer,
@@ -1165,7 +2272,9 @@ name (`--confirm <name>` in a script). It is how to start again after a failed i
 - **With `PROXY=tunnel`, it closes the tunnel's path first,** before anything is removed, exactly as
   `tunnel-remove` does ([An existing Cloudflare Tunnel](#an-existing-cloudflare-tunnel)): every
   connection through the tunnel ends. It never touches Cloudflare: your tunnel and its routes remain
-  in your account, to delete or rotate there.
+  in your account, to delete or rotate there. A tunnel the installer made is refused while its ledger
+  records anything at Cloudflare, unless `LEAVE_CLOUDFLARE_RESOURCES` names it, and its cleanup record
+  is then written first ([A tunnel the installer makes](#a-tunnel-the-installer-makes)).
 - **The nightly backup's timer is stopped and removed** before the backup service, when it is the
   installation's own.
 - **The backup service is removed and a backup share unmounted,** and its unit and empty mount point
@@ -1251,8 +2360,9 @@ or a commit that is not the base's only child on `main`. Nothing is made.
 
 **A re-run verifies the release again,** with the kept verifier, so GitHub must be reachable. The composition
 recorded in `<ETC_ROOT>/<instance>/composition` (the version, commit, manifest digest and release
-repository) must match. A different release is an upgrade, which this release of the installer
-refuses. So is changing an installation's kind.
+repository) must match. A different release is an upgrade, which an install run refuses
+([Upgrading with the installer](#upgrading-with-the-installer)). Changing an installation's kind is
+refused too.
 
 **The release repository is part of the composition.** A re-run without `RELEASE_REPOSITORY` keeps
 the recorded one. A different one is refused before anything is contacted: an ordinary run never
@@ -1263,6 +2373,229 @@ A release installed before the installer required release authorizations (Core u
 never acquired again by it: only a release from 0.2.11 on carries one.
 
 The image is built with the release's version and commit. Doctor reports `Release <version>`.
+
+#### Upgrading with the installer
+
+ADR 0102 §5. `upgrade` upgrades the installation to a newer release. It plans the upgrade and shows
+the plan; once you confirm it, it takes a restore point, starts the new release, applies its
+migrations and checks the installation with Doctor. `upgrade --plan` shows the plan alone, and
+changes nothing of the installation: it builds the new release's image beside the running one, and
+keeps it for the upgrade. An upgrade that stopped goes on when it is run again
+([An upgrade that stopped](#an-upgrade-that-stopped)), or is rolled back, until it has ended
+([Rolling an upgrade back](#rolling-an-upgrade-back)).
+
+```sh
+sudo /path/to/its/checkout/deploy/ekklesia-install upgrade --plan --instance main      # the plan alone
+sudo /path/to/its/checkout/deploy/ekklesia-install upgrade --instance main             # the newest release
+sudo /path/to/its/checkout/deploy/ekklesia-install upgrade --instance main --to 0.3.1  # that release
+```
+
+**Run it with the installed release's own installer,** the checkout it was installed from. That
+installer's kept verifier and trust state check the release it would go to before any of that
+release's code is on the host, as an install verifies one (ADR 0108 §18). Any other installer, or
+that checkout with uncommitted changes, is refused by its commit alone, before anything runs Docker
+or is contacted, and told which one to run: every finished install run records its installer, in
+`<ETC_ROOT>/<instance>/installed-with`. The plan verifies with a copy of the kept verifier and trust
+state, removed when it ends, so whatever the verifier renews while it checks the release changes
+nothing the installation keeps. An installation that keeps none is refused: an upgrade never starts
+fresh ones.
+
+**Its answers are the ones the installation was last installed with.** Every install run that goes
+through its steps keeps the answers it was given (in its answers file, or typed at a terminal) in
+`<ETC_ROOT>/<instance>/answers`, root's, mode `600`, beside the instance's name and roots. It leaves
+out the answers that hold for one run: `CONFIRM_MIGRATIONS`, `PRERELEASE`, `RELEASE`, a restore's,
+and the credential files a first run reads once (`BACKUP_SHARE_CREDENTIALS`, `TUNNEL_TOKEN_FILE`).
+`PRERELEASE` is asked for again only by what may bring another release: a cancelled move and an in-place
+restore bring back the one that is installed. A default is never kept, so the new release's defaults
+apply. No answer is a secret. An answers file
+given with `--answers` goes over them: each answer in it takes the saved one's place, so give only
+what changes, with `INSTANCE`, `ETC_ROOT` and `STATE_ROOT` if they are not the defaults. An
+installation without saved answers (installed before they were kept) needs its whole answers file,
+or one more install run, which keeps them.
+
+**The target** is the release `--to` names, or else the newest release the installation's release
+repository has a tag for. A prerelease counts only with `PRERELEASE=yes`, given in an answers file
+for this run. When the newest does not verify, the plan says why and stops: an older release is never
+taken in its place, and `--to` names another. An upgrade never goes to an older release, and never
+changes the installation's kind or its release repository. `RELEASE` in an answers file may name
+only the release installed, or the one `--to` names.
+
+**What it checks, and says.** Before anything else, the plan runs the installed release's Doctor,
+which must pass with the audit's and the event log's protections (`audit.capture` and `events.log`)
+among its required checks: an upgrade's migrations replace protections, and with them the evidence
+of what they were. It also needs the install finished (every step but publishing) and backups set
+up, since the upgrade starts from a restore point. Then it verifies the target exactly as an install
+verifies a release, clones its tag at the verified commit into a directory it removes when it ends,
+and checks the clone's files state that version.
+
+**The new release's image,** built from that clone in the installation's builder, is tagged beside
+the running one, as `<the running image's tag>-upgrade`, and kept for the upgrade; its build log is
+`<STATE_ROOT>/<instance>/logs/upgrade-image.log`. A later plan of the same release and commit uses it
+again; one of another release is replaced. Nothing else removes it: when you no longer mean to
+upgrade, `docker image rm` it. An image under that tag that this installation did not
+build stops the plan, and is neither used nor removed. With the new image, changing nothing, the plan
+checks every installed module as the new release validates modules, and makes the new release's
+migration plan for the database, read-only: a module it refuses, a migration that needs approval, or
+a plan that cannot be made blocks the upgrade. It shows what the plan would apply, never what is
+applied already. With backups set up, it checks what the restore point needs: the backup service
+running, both repositories there, opening with this host's keys, as the ones the installation
+recorded, and room for it on this host. A backup run first copies the objects, module storage and the
+configuration into its staging directory under `<STATE_ROOT>/<instance>` (the database's dump is
+streamed, and needs none), so that much must be free there, with 1 GiB to spare: object storage's
+volume is measured through a container, read-only and without a network. The backup share's own
+room is yours to keep (its `capacity` protection, [The backup destination](#the-backup-destination)),
+and the plan does not measure it: a restore point the share has no room for fails, and the upgrade
+stops before it changes anything. The plan says, in plain words:
+- the release installed and the one it would go to, verified, and which answers it would use;
+- each thing the upgrade needs, and each check made with the new image, ✓ or ✗, and for each ✗ what
+  to do;
+- what the upgrade does, in order: the new release checked out into
+  `<STATE_ROOT>/<instance>/releases/<version>`, and every installed module and the database's
+  migration plan checked again with the image the plan built, all while the installation runs;
+  then the Dashboard and its API stopped and a restore point taken, from when the Dashboard is
+  unavailable and displays show their offline state; then the new release started, its migrations
+  applied once you confirm them, and Doctor run;
+- what a failure means: the upgrade stops and says what to run next. Until the new release first
+  changes the database, a rollback only starts the old release again; after that, it restores the
+  restore point, losing what changed since, and only when you choose it at a terminal.
+
+With `--plan`, it exits 0 when the upgrade could go ahead, or when there is nothing to upgrade to,
+and 1 when something blocks it or the target is refused. It ends by naming the command that upgrades.
+
+**Confirming it.** `upgrade` without `--plan` makes the same plan, and goes on only when nothing
+blocks it. It says that the Dashboard and its API stop until the upgrade ends, and how many
+migrations it applies, then asks you to type the instance's name; `--confirm <instance>` confirms it
+without a terminal, once you have read the plan. Nothing is changed before that. **One confirmation
+covers the migrations the plan showed, and only those:** the upgrade records how many there were and
+their digest, and the new release applies them, without asking again, only if its own migration plan,
+made just before, shows exactly those; otherwise it applies none and stops. `CONFIRM_MIGRATIONS=no`
+refuses an upgrade that has migrations to apply.
+
+**What it does then, in order** (ADR 0102 §5 steps 4 to 8):
+1. **Its journal,** `<STATE_ROOT>/<instance>/upgrade`, root's, mode `600`: the release it upgrades
+   from and the one it upgrades to, with their commits, the migrations confirmed, when it began, the
+   restore point's run, and the step it is at. While the journal is there, the upgrade is under way.
+2. **The new release's checkout is kept,** in `<STATE_ROOT>/<instance>/releases/<version>`, root's,
+   mode `700`: the clone the plan verified. An `--answers` file given is kept beside the journal, as
+   `upgrade.answers`, for every run that goes on with the upgrade.
+3. **The restore point:** a backup run of its own kind, `upgrade`, taken as a quiesced run is, with
+   everything that writes stopped first ([A quiesced backup](#a-quiesced-backup)), complete and
+   checked. Unlike `backup --quiesced`, it leaves them stopped for the upgrade: from here on, the
+   Dashboard is unavailable and displays show their offline state. **No restore point, no upgrade:**
+   when the run fails, what it stopped starts again, the journal and the kept checkout are removed,
+   and the upgrade ends there, with the installed release running as before; the error says why and
+   what to run once it is fixed.
+4. **The hand-over.** The installed release's installer lets go of everything (its lock, its working
+   directory) and runs the new release's installer, from the kept checkout, in its place: `upgrade
+   --instance <instance>`, with the kept answers file and your terminal. No code of the new release
+   runs before this, and none runs that the installed release's verifier did not check first.
+5. **The new release's install run,** with the answers the installation was last installed with
+   (and the kept answers file over them), runs every step whose inputs changed: among them the image,
+   provisioning, migrations, services, Doctor and the backup schedule. Its composition must be exactly
+   the one the upgrade began with, and the installation's record must name the release it upgrades
+   from or the one it upgrades to: anything else is refused before anything changes. Then, before the
+   first step, the installation is switched to the new release: the image the plan built becomes the
+   installation's image, the installed release's is kept as `<the image's tag>-previous`, and the
+   composition record names the new release. The first step that can write to PostgreSQL (cluster
+   isolation when it runs again, else provisioning) is recorded in the journal before it runs: that
+   is the rollback boundary, from which going back means the restore point. The migrations are
+   shown, and applied under your confirmation. Doctor must pass with the audit's and the event log's
+   protections among its required checks, as it did before the upgrade.
+6. **The end.** The installation's history (`<STATE_ROOT>/<instance>/history`, and the record's)
+   gets one `upgrade` entry: when, from which release, to which, and the restore point's run. The
+   new release's answers and installer are saved: `installed-with` names the kept checkout's
+   installer, the one to run from then on, and `status` says so. The previous image, any other kept
+   checkout and the journal are removed. The restore point is kept as any upgrade's is
+   (`BACKUP_KEEP_UPGRADE_DAYS`, [Pruning](#pruning)).
+
+It exits 0 once the upgrade has ended, and 1 when it stopped. A run that leaves the owner step or the
+backups' recovery step pending (both need a terminal) has not ended the upgrade: run it again at a
+terminal.
+
+##### An upgrade that stopped
+
+An upgrade that stopped, for whatever reason (an error, a lost connection, a restart of the host),
+is still under way, and its journal says where: `ekklesia-install status` shows it (`Upgrade: UNDER
+WAY`, the step, and the command that goes on with it), and every error names that command. It is
+the upgrade again, with the installation's installer:
+
+```sh
+sudo /path/to/its/checkout/deploy/ekklesia-install upgrade --instance main
+```
+
+- **Run again, it goes on where it stopped,** to the release it began with (`--to` may name only
+  that one), with the answers it began with (a later `--answers` file is read only for the instance
+  and its roots), and asks for nothing again.
+- **Stopped while it took its restore point:** what the restore point stopped starts again, and the
+  upgrade begins again with its plan, which you confirm again.
+- **From the hand-over on,** the installed release's installer hands over again. When the kept
+  checkout is gone or changed, it verifies and clones the release again, and goes on only if GitHub's
+  release still names the commit the upgrade began with. The new release's installer, run itself,
+  goes on too. No other installer goes on with it, and each says which ones do.
+- **Until it ends, nothing else starts or changes the installation.** An install run, `configure`,
+  `backup`, the maintenance commands (their timers fail, and say why, until it ends), `ca-rotate`,
+  `tunnel-provision` and `remote` are refused, each naming the command that goes on with the upgrade.
+  `status`, `fence` and `discard` are not; `discard` names the upgrade's images it leaves behind. A
+  plan (`--plan`) is made only before an upgrade begins.
+- **Or roll it back,** with the same installer: every error and `status` name that command too
+  ([Rolling an upgrade back](#rolling-an-upgrade-back)).
+
+##### Rolling an upgrade back
+
+ADR 0102 §5. `rollback` undoes an upgrade that has not ended, and returns the installation to the
+release it was upgraded from. Run it with that release's installer, the same one an upgrade that
+stopped goes on with (`status` names it, as `Roll back:`); any other installer is refused by its
+commit, and says which one to run:
+
+```sh
+sudo /path/to/its/checkout/deploy/ekklesia-install rollback --instance main
+```
+
+- **Only while the upgrade is under way.** Once the installation's history records the upgrade (its
+  last steps), it is not rolled back: run the upgrade again to finish it. An upgrade that has ended is
+  not undone by an in-place restore either ([Restoring in place](#restoring-in-place)): that keeps the
+  composition the installation records, which the upgrade changed, so it refuses the restore point,
+  a run made by the release before. This release of the installer has no way back to an earlier
+  release once an upgrade has ended.
+- **It says what it does, and asks you to type the instance's name** (or give `--confirm
+  <instance>`). Nothing is changed before that. Once confirmed, the journal records the rollback, and
+  the upgrade never goes on: a rollback, stopped anywhere, goes on when it is run again, the same
+  way, without asking again. You may upgrade again once it has ended.
+- **Until the new release first changes the database** (the journal's step, before the rollback
+  boundary): the installed release's image and composition record are put back, if the new release's
+  install run had switched them, and the installed release's own install run, with the answers it was
+  last installed with, starts it again, as it was, with its data. Doctor must pass, as for any install
+  run.
+- **From then on,** the restore point is restored in place, as `restore --mode in-place` restores a
+  run ([Restoring in place](#restoring-in-place)), once the image and record are put back: it is
+  attended, at a terminal, with the recovery kit's code, checked against the anchors and the
+  host's checkpoint file, and isolated until it passes. **Everything recorded since the restore point
+  was taken is lost from the installation**, the upgrade's own changes with it. What the upgrade left
+  (the database, the objects and module storage as the new release had them) is kept aside, never
+  deleted by the rollback, until you remove it, once you are satisfied, with `restore --mode in-place
+  --remove-replaced`; it is not put back (`--put-back` is the restore's own, and is refused during a
+  rollback). The restore point's modules record becomes the installation's again. A restore that
+  STOPS (its audit history does not agree with the anchors) is never continued: the installation
+  stays isolated, and is investigated (ADR 0102 §15).
+- **Back to 0.2.14, with a module installed,** its installer can stop with `the services did not become
+  healthy`. It gives the database's rights while module storage is still empty, so a module that uses its
+  tables as it starts, as Signage does, stops the API. The restore point is restored by then, and nothing
+  is lost. Give the rights again with that release's own script, then run the same `rollback` again: it
+  goes on. Its `restore --mode in-place` stops the same way, and goes on the same way. Every later release
+  gives them again by itself.
+
+  ```sh
+  sudo bash /path/to/0.2.14/deploy/scripts/provision-database.sh --project-name ekklesia-main \
+    --project-directory /etc/ekklesia/main/compose --env-file /etc/ekklesia/main/compose.env \
+    --file /etc/ekklesia/main/compose/compose.yaml --file /etc/ekklesia/main/resources.yaml
+  ```
+- **The end.** The installation's history gets one `rollback` entry: when the rollback began (as its
+  journal records it, so that each attempt at an upgrade has its own), from which release, to which,
+  the restore point's run (`-` when it stopped before it had one) and the way (`restart` or
+  `in-place`). The upgrade's kept answers file, its checkout of the new release and, last, the
+  journal are removed, and the `-previous` tag. The new release's image is kept as
+  `<the image's tag>-upgrade`, which a later plan of that release uses again; `docker image rm` it
+  when you no longer mean to upgrade. The installed release's installer stays the installation's.
 
 #### Development builds
 
@@ -1308,8 +2641,10 @@ ADR 0102 §8. The installer asks, and records, two first-use answers before anyt
 - **The selection is always recorded,** in `<ETC_ROOT>/<instance>/modules`, an empty one too
   (`selection=0`). It holds each pin, and each package's identity: the SHA-256 of its
   `ekklesia.package.json`. The pins are recorded before the first package enters module storage, and
-  from then on never change in an install run: changing modules is not in this release of the
-  installer.
+  from then on never change in an install run: once these first modules are installed, modules are
+  added and removed in the Dashboard ([Modules from the Dashboard](#modules-from-the-dashboard)),
+  which keeps this record. An install run then keeps what is installed, whatever pins its answers
+  hold, and says so when they differ.
 - **Every run verifies the exact inventory:**
   - the record complete, with a package entry for every pin;
   - module storage holding exactly the recorded modules;
@@ -1336,7 +2671,7 @@ ADR 0102 §8. The installer asks, and records, two first-use answers before anyt
   - Every package is verified and extracted first, with module storage untouched. A run stopped
     there, or a package the verifier refuses, installs nothing, so the pins may still be corrected.
   - Then the pins, and each package's identity, are recorded, before the first package enters module
-    storage. From that moment every run must give exactly those pins.
+    storage. From that moment, until they are installed, every run must give exactly those pins.
   - A module already in storage counts as installed only if every file is the recorded package's,
     by the same check. Storage that holds anything else is refused.
 - **The initial owner:**
@@ -1355,6 +2690,123 @@ ADR 0102 §8. The installer asks, and records, two first-use answers before anyt
     interrupted. It does so whether `ekklesia.env` and the record disagree, or agree while the running
     API still has the previous setting.
   - Running `configure` again with the same value finishes it.
+
+#### Modules from the Dashboard
+
+The platform's owner installs, updates and removes modules in the Dashboard, under **Discover** (ADR 0143).
+The Dashboard's API can't do it: it has no root, no Docker, and module storage read-only. It asks, and
+this host does it, as root, with `ekklesia-install maintenance modules`.
+
+**What it can be asked.** The API writes an empty file in `<STATE_ROOT>/<instance>/module-requests/asked`.
+The file's name is the whole request, and what is in it is never read:
+
+| Name, after the request's own 32 hexadecimal characters | What it asks |
+| --- | --- |
+| `.look` | Look for modules now |
+| `.install.<module>.<SHA-256 of the offer>` | Install exactly that offer |
+| `.update.<module>.<SHA-256 of the offer>` | Put exactly that offer in the place of the version installed |
+| `.remove.<module>` | Remove an installed module. Its data stays |
+| `.restart.<module>` | Start the API again: that module was turned on or off |
+
+A name of any other shape is removed and never acted on. So whoever controls the API can do no more
+than the owner can: ask for a module of the reviewed catalog, from its own verified release, as this
+host found it. The answers are in `module-requests/told`, which the API reads and can't write.
+
+**What answers.** The install's `module-requests` step makes three systemd units, named
+`ekklesia-<instance>-<first 8 characters of its id>-modules`:
+- a path unit, which starts the service while anything is asked;
+- a timer, which starts it every hour;
+- the service, which runs `maintenance modules` as root, and starts with the host too. It runs a copy
+  of the installed revision's `deploy` directory, never the checkout, as
+  [the nightly backup](#the-nightly-backup) does.
+
+A host without systemd has none of them.
+
+**Looking.** About once a day, and whenever the owner asks, it looks at the releases of each module in
+the installed revision's `deploy/module-catalog`. A module's newest release that suits is **offered**
+only once all of this passed, with none of its code run and nothing stopped:
+- its release authorization, verified exactly as a first module's is
+  ([First use](#first-use-the-initial-owner-the-breach-check-and-first-modules));
+- its package, by the image: its digest, its safety, every file, and what its manifest says of it;
+- the migration plan of the database with it, read-only.
+
+A prerelease is offered only where the platform itself is a prerelease or a development build. The
+offer names the package by its SHA-256, and every migration by its own. The SHA-256 of the offer is
+what the owner's click approves. It stands for the pin of a first install, and for the approval of
+exactly those migrations. When GitHub can't be reached, what was found before stays.
+
+**Making a change.** One change at a time, under the instance's lock. Waiting for a backup to
+end is part of it.
+1. **First, everything that can refuse it,** with nothing changed: the offer is still the one that was
+   approved; the package's bytes; the image's own verifier, which loads the module once in a container
+   of its own; every installed module's rules with it; room on the disk (512 MiB, twice the module's
+   size, and what every module's tables take); the API, the database and object storage healthy. A module
+   another one needs isn't removed.
+2. **The change is recorded** in `<STATE_ROOT>/<instance>/module-change.journal`. While it is there, no
+   other command starts or changes the instance, and `status` says so.
+3. **The API stops,** and the Dashboard with it, for a few seconds. Paired screens keep playing.
+   `scripts/module-tables.sh` copies every module's tables to `module-change/tables`, and puts them back
+   once in a transaction that is rolled back, so the way back is known to work.
+   The package is put in module storage, or taken out of it. The database is provisioned again, which
+   makes the module's own login or closes it ([Database roles](#database-roles)). The approved
+   migrations are applied, in one transaction, and no others.
+4. **The API starts behind a closed door:** the file `closed` in `module-requests/told`. It starts every
+   module, says so with the file `started` in `module-requests/asked`, and answers nobody. Doctor has to
+   find nothing it did not find before.
+5. **The change is decided.** The journal says so, the copy of the tables goes, and only then is the
+   door opened.
+6. **The modules record** names what is installed, and the journal goes.
+
+**Anything that fails before it is decided is undone:** module storage as it was, the modules' database
+logins with it, every module's tables as they were, the migration history with them, and the API started
+again. The tables go back in one
+transaction, which changes nothing when something that is no module's would be lost with them.
+**Once it is decided it is only ever finished,** since people may be using it.
+
+**What a module does as it starts.** Every module starts before the decision, and any of them may write
+its own tables then. Everything else waits for the door: Core holds what a module stores, replaces or
+deletes in its files, and the access it gives or takes away; the work a module does by itself begins
+afterwards ([`start()` may be a trial](../docs/module-development/README.md#start-may-be-a-trial)). So
+there is nothing of that to undo.
+
+If the server stops in the middle, the service deals with it when the host is back. A change whose API
+had not started yet is undone. A later one is finished, unless it isn't decided and the platform isn't
+well with it. Until then nobody is answered by an API that isn't decided about, also when Docker starts
+it again by itself. While the service can do neither, it tries again every two minutes, and the journal
+stays. A removed module's tables stay ([Installed modules](#installed-modules)).
+
+**When tables can't be put back.** The journal says `undoing`, and **the API stays stopped**: starting it
+would run the old modules on tables that aren't theirs. The service tries again every two minutes, so
+once the cause is gone, a full disk or a database that isn't healthy, it ends by itself. The cause is in
+`logs/module-tables.log`. Don't remove `module-change.journal` or `module-change/` by hand: the only copy
+of the tables is in there.
+
+**Updating.** Nothing updates by itself. An update puts the approved version in the place of the one that is
+installed. Once it is decided there is no way back to the old version. The Dashboard says so before the
+owner updates.
+
+**Who can use it.** Removing a module suspends its permissions, and the roles that list them keep them.
+- Right before a removal, the permissions that are active are written to
+  `<STATE_ROOT>/<instance>/module-access/<module>`. One that waits for review isn't among them.
+- An offer to install that module again names them in `returns`, so the owner approves them with it.
+- Once the install is decided, and before anyone is answered, exactly those are reactivated, as `pnpm
+  permissions:reactivate -- --permission <id>` does: what they were, as far as the module still
+  declares it. If that fails, the module is installed all the same, and they wait in Permission review.
+- Everything else waits there too: what waited before the removal, what the new version declares wider,
+  and all of a module that was removed without such a record, for example at a terminal.
+
+Access somebody took away in the meantime stays away. An update alone gives nobody anything new.
+
+After a rollback to a release from before this, the units stay and do
+nothing. To look at what it did, or to see why something was refused:
+
+```sh
+journalctl -u 'ekklesia-*-modules.service'
+sudo deploy/ekklesia-install maintenance modules --instance main   # the same, at a terminal
+```
+
+**Backups.** A run holds the modules it was made with. A restore elsewhere brings those back. A restore
+[in place](#restoring-in-place) takes only a run made with the modules installed now.
 
 ### Networking: a proxy, host names of their own, and exposure
 
@@ -1394,6 +2846,13 @@ them; one that omits them uses the recorded ones.
   through an exposure gate that keeps it closed until the installation is ready and its initial owner
   exists. Nothing is published, and Cloudflare is never called
   ([An existing Cloudflare Tunnel](#an-existing-cloudflare-tunnel)).
+- **`PROXY=caddy`: the managed proxy.** The same routing service serves the installation itself, on
+  `LISTEN_ADDRESS` ports 80 and 443, with certificates it obtains from Let's Encrypt. Until `publish`
+  it answers only certificate challenges ([The managed proxy](#the-managed-proxy)).
+- **`ADDRESS_ONLY=yes`: a trial, reached by this server's address alone,** with no host name, no DNS
+  and no outside service: the managed proxy with the installation's own site CA, locked to that one
+  address. It is for trying Ekklesia on your own network, never for a church's real data
+  ([Trying it on your own network](#trying-it-on-your-own-network-reached-by-its-address-alone)).
 - **`ORIGINS=split`** serves the Dashboard on `DASHBOARD_HOSTNAME` and the API on `HOSTNAME`
   ([Split Dashboard and API origins](#split-dashboard-and-api-origins)). The installer sets the
   identity settings ADR 0045 asks for.
@@ -1414,9 +2873,26 @@ installations started at once cannot both take one, and discarding an installati
   With `PROXY=other` it checks this host's TCP and UDP listeners on ports 80, 443 and `PROXY_PORTS`
   the same way (UDP 443 is HTTP/3). That is all it verifies: your proxy's other ports, and anything
   beyond this host (a firewall, NAT, port forwarding), are yours, and the run says so. Otherwise the
-  run stops and says which address is public.
+  run stops and says which address is public. With `PROXY=caddy` the managed proxy also closes the
+  connection of every visitor whose address is not a private network's, whatever they ask for, on
+  every port it listens on (ADR 0135 §6): RFC 1918's ranges, 100.64.0.0/10, which many VPNs use,
+  link-local and this host's own are private. So a port forwarded on the router by mistake opens
+  nothing: such a visitor learns the certificate's host names at most. A router that puts its own
+  address in the place of a visitor's hides them from this check.
 - **`PRIVATE=no`** makes a proxy path public, which needs `PUBLIC_HOSTNAMES` naming exactly the
   installation's host names. It is checked on every run, and refused when nothing is public.
+- **A new installation can't be public yet (ADR 0160 §3).** An address that opens from anywhere comes in
+  a later release, with checks of its own. Until then an installation of a release is refused with
+  `PRIVATE=no` and any proxy, or with `PROXY=tunnel`, before anything is made, and setup in the browser
+  says that *Anywhere* comes later. What is written below about public installations is for these:
+  - one that is public already stays so. It is upgraded as before, and after a restore it opens at the
+    address it had. A tunnel that `tunnel-remove` took away is not made again. The checks that a new one
+    waits for aren't made for it yet, so keep its Dashboard to the owner's account, with no information
+    about people in it;
+  - a [development build](#development-builds) can open one, to try it with invented information.
+
+  The installer can't see a router that forwards a port, or your own proxy that lets the internet in.
+  Don't put either in front of a private installation.
 - A database port, or an infrastructure or administrative endpoint, is never published, in any mode.
 
 **Readiness, reported at the end of every install run:**
@@ -1450,7 +2926,8 @@ installations started at once cannot both take one, and discarding an installati
 3. **Generate secrets** with `sh deploy/scripts/gen-secrets.sh`, and paste each line into the file
    named above it. It prints five different database passwords: the superuser's (`postgres.env`),
    the owner role's (`migrations.env`), the runtime role's (`ekklesia.env`), the sealer role's
-   (`audit.env`), and the read-only backup role's (`backup.env`).
+   (`audit.env`), and the read-only backup role's (`backup.env`). `EKKLESIA_MODULE_DATABASE_SECRET`
+   goes in `module-database.env`, even if you install no module yet.
 4. **Write the env files** from [`env/`](env/), then install each one owned by root with mode 600:
 
    ```sh
@@ -1590,15 +3067,20 @@ never loads or unloads a module while it runs. Change module storage only while 
 it reads browser artifacts from disk as it serves them, so files changed under a running API would
 serve one version's browser code beside another's server code.
 
-The installer installs first modules this way, pinned, from the reviewed catalog
-([First use](#first-use-the-initial-owner-the-breach-check-and-first-modules)).
+**With the installer, none of the rest is yours to do.** It installs first modules this way, pinned,
+from the reviewed catalog
+([First use](#first-use-the-initial-owner-the-breach-check-and-first-modules)), and adds and removes
+them when the owner asks in the Dashboard
+([Modules from the Dashboard](#modules-from-the-dashboard)). It never adopts a module put there by
+hand, so on its installations don't follow the steps below. They are the manual deployment's.
 
 To **install or update** a module, with `<id>` its module id and the package and its `.sha256` in
 the current directory, first **verify** it with the image's own verifier. It checks the archive's
 digest, its safety (no links, special files, or escaping paths), every file's digest, the package's
 identity, target, and Node.js range against this platform, runs the platform's module and migration
-validation, and loads the backend once in a short-lived process with no environment. Only then does
-it write the verified module directory, to a new directory outside module storage:
+validation, and loads the backend once in a short-lived process with no environment. Other modules
+it requires aren't looked for here: `validate-modules.js`, below, checks them once it is installed.
+Only then does it write the verified module directory, to a new directory outside module storage:
 
 The backend probe executes the package's server-side code; the verifier container is its isolation
 boundary. Keep the general-purpose `/tmp` mount `noexec`, and give only this one-shot verifier a
@@ -1631,18 +3113,20 @@ sudo chmod -R a+rX,go-w /var/lib/ekklesia/modules/.incoming-<id>
 sudo mv /var/lib/ekklesia/modules/<id> /var/lib/ekklesia/modules/.previous-<id>   # update only
 sudo mv /var/lib/ekklesia/modules/.incoming-<id> /var/lib/ekklesia/modules/<id>
 docker compose run --rm migrate node core/dist/cli/validate-modules.js
+bash scripts/provision-database.sh                                         # the module's own database login
 docker compose run --rm migrations                                         # plan: review it
 docker compose run --rm migrations node core/dist/cli/apply-migrations.js  # only when the plan is right
 docker compose up -d --wait api
 ```
 
-Applying also grants the runtime role exactly the new module's tables, by its prefix: a module's
-tables are reachable only once `migrations` has run with the module installed. Back up before an
+Applying also grants the module's own login exactly its tables, by their prefix: a module's tables are
+reachable only once `migrations` has run with the module installed, and only by that login. Back up before an
 update that brings migrations: migrations are forward-only. A newly installed
 module is enabled unless an administrator disabled it before; set its configuration and grants as
 its documentation says. Keep `.previous-<id>` until the update has proven itself, then delete it.
 
-To **remove** a module, stop the API, delete (or move away) its directory, and start the API again.
+To **remove** a module, stop the API, delete (or move away) its directory, run
+`bash scripts/provision-database.sh`, which closes the module's database login, and start the API again.
 Remove first any module that *requires* it, or the API refuses to start. Removing a module's code
 deletes nothing else. Its tables and rows, its buckets and objects, its enablement, configuration,
 Dashboard placement, and grants all stay. Its applied migration history stays too, and the
@@ -1781,21 +3265,23 @@ conversion changes ownership and grants only, never data, history, or the audit.
 image, during a maintenance window:
 
 1. **Back up** ([Backups](#backups)).
-2. **Generate three new passwords** with `sh deploy/scripts/gen-secrets.sh`; use its `DATABASE_URL`,
-   `EKKLESIA_MIGRATION_DATABASE_URL`, and `EKKLESIA_SEALER_DATABASE_URL` lines, not its superuser
-   password, which is already set. Put the sealer line in `audit.env`, replacing its `DATABASE_URL`.
+2. **Generate three new passwords and the modules' secret** with `sh deploy/scripts/gen-secrets.sh`; use
+   its `DATABASE_URL`, `EKKLESIA_MIGRATION_DATABASE_URL`, `EKKLESIA_SEALER_DATABASE_URL`, and
+   `EKKLESIA_MODULE_DATABASE_SECRET` lines, not its superuser password, which is already set. Put the
+   sealer line in `audit.env`, replacing its `DATABASE_URL`, and the secret in `module-database.env`,
+   root-owned with mode 600.
 3. **Write `migrations.env`** from [`env/migrations.env.example`](env/migrations.env.example), with
    the owner URL and the TLS lines from `ekklesia.env`, and install it root-owned with mode 600.
 4. **Change `DATABASE_URL` in `ekklesia.env`** to the runtime role's URL. The running API keeps its
    old connection until it restarts.
-5. **Provision:** `bash scripts/provision-database.sh`. In one transaction it creates the three roles,
-   gives schema `public` and everything in it to the owner role, and applies the grants. If it
+5. **Provision:** `bash scripts/provision-database.sh`. In one transaction it creates the three roles
+   and each installed module's login, gives schema `public` and everything in it to the owner role, and applies the grants. If it
    refuses, nothing changed: it names the cause.
 6. **Apply migrations as the owner:** `docker compose run --rm migrations node core/dist/cli/apply-migrations.js`.
    It applies anything pending and reconciles the grants again, which changes nothing new.
 7. **Restart:** `docker compose -f compose.yaml -f compose.proxy.yaml up -d --wait`. The API now
-   connects as the runtime role.
-8. **Check:** `docker compose run --rm migrate node core/dist/cli/doctor.js` passes all three
+   connects as the runtime role, and each module as itself.
+8. **Check:** `docker compose run --rm migrate node core/dist/cli/doctor.js` passes all the
    `database.*` checks, `audit.privileges`, and `audit.worker`.
 
 **If it goes wrong.** Every step is one transaction or a file change, and the superuser is never
@@ -1836,6 +3322,35 @@ credential only: no migration, no data change. During a maintenance window:
 variable: it never runs with the API's credential. The worker checks the role it actually connected as
 before it starts either job, so a credential that reaches the owner, the runtime role or a superuser is
 refused whatever its URL says.
+
+### Upgrading an installation already on the roles to modules' own database logins (ADR 0153)
+
+The installer does this itself. By hand, during a maintenance window, in this order:
+
+1. **Back up** ([Backups](#backups)).
+2. **Write the modules' secret:** run `sh deploy/scripts/gen-secrets.sh`, take its
+   `EKKLESIA_MODULE_DATABASE_SECRET` line alone, and put it in `module-database.env`, from
+   [`env/module-database.env.example`](env/module-database.env.example), root-owned, mode 600. Use the new
+   release's `compose.yaml`, which reads it.
+3. **Change `EKKLESIA_IMAGE`** to the new release and pull it.
+4. **Stop the API:** `docker compose stop api`. The next step takes modules' tables from the role the old
+   API reads them as.
+5. **Provision:** `bash scripts/provision-database.sh`. It makes each installed module's login.
+6. **Plan, then apply:** `docker compose run --rm migrations`, then
+   `docker compose run --rm migrations node core/dist/cli/apply-migrations.js`.
+7. **Restart:** `docker compose -f compose.yaml -f compose.proxy.yaml up -d --wait`.
+8. **Check:** Doctor's `database.roles`, `database.privileges` and `database.modules` pass.
+
+Step 5 refuses, and changes nothing, when one module's id continues another's after a hyphen, as `songs`
+and `songs-import` do: nobody could say whose their tables are. A removed module counts, because its tables
+stay. No two modules we publish are like that.
+
+Without the secret, provisioning and the API refuse to run and name the variable. `apply-migrations.js`
+before step 5 refuses with `MIGRATION_MODULE_ROLES_MISSING` and changes nothing.
+
+**PostgreSQL's `max_connections`.** Each module has a small pool of its own, of up to five connections,
+which it opens only when it needs them and closes when idle. With the default of 100 that is enough for
+about a dozen modules. Doctor's `database.modules` warns before there are too few.
 
 ### Recovery mode
 
@@ -2083,6 +3598,15 @@ ADR 0102 §9).**
 - **To recover,** roll forward: nothing is applied again, every check passes, and the name, logo, and
   sidebar choice are as they were. Or restore the backup taken in step 2.
 
+**Rolling back past the church's time zone (`core:0029_installation_time_zone`, ADR 0142).**
+- **What the previous image does.** It runs, reads and saves the church's name, seals, and verifies,
+  including the records this release wrote about the time zone. It leaves the time zone alone, and
+  modules go back to their own setting, if they have one.
+- **It cannot migrate.** Its `migrations:apply` refuses the database and changes nothing, and its Doctor
+  fails the migration plan for the same reason. Never run with Doctor failing.
+- **To recover,** roll forward: nothing is applied again, and the time zone is as it was. Or restore the
+  backup taken in step 2.
+
 **Rolling back past the administrative Account reads (ADR 0097 §16, task 19a).** It adds no
 migration, so the previous image runs and is ready.
 - **Its audit keeps working.** It seals and verifies the chain this release wrote, the
@@ -2138,6 +3662,15 @@ other:
   lasts. Put the runtime role's `DATABASE_URL` back in `audit.env` for the previous image's worker.
 - **Return to P4:** with the new image, run provisioning or `migrations:apply`; either restores P4's
   grants exactly.
+
+**Rolling back past modules' own database logins (ADR 0153 §1).** The previous image starts, but reads
+modules' tables as the runtime role, which this release took them from: every module fails until you go
+one way or the other. The installer's rollback does all of this itself, from the upgrade's restore point.
+- **Roll forward** (preferred): put the new image back, run `bash scripts/provision-database.sh`, and
+  `up -d --wait`.
+- **Roll back deliberately:** with the previous image and the API stopped, run
+  `bash scripts/provision-database.sh`. It gives the runtime role modules' tables again. Modules' logins
+  stay, unused.
 
 ### Recovering suspended permission records
 
@@ -2271,9 +3804,10 @@ docker compose run --rm migrations node core/dist/cli/permission-records.js --ac
 The installer configures the backup destination, an encrypted SMB 3 share, and records its storage's
 protections ([The backup destination](#the-backup-destination); ADR 0102 §11, ADR 0103), and runs
 the backup service and makes its repositories there ([The backup service](#the-backup-service)),
-and, at a terminal, their recovery keys and records ([Recovery keys and records](#recovery-keys-and-records)).
+and, at a terminal, their recovery kit ([The recovery kit](#the-recovery-kit)).
 Backups then run nightly ([The nightly backup](#the-nightly-backup)), and each week the newest is
-restored into a disposable PostgreSQL ([The weekly restore check](#the-weekly-restore-check)).
+restored into a disposable PostgreSQL ([The weekly restore check](#the-weekly-restore-check)). Old
+runs are removed only by an operator at a terminal ([Pruning](#pruning)).
 Restoring an installation comes with ADR 0102's slice S8. Until then, take a quiesced backup before
 each upgrade ([A quiesced backup](#a-quiesced-backup)); restoring its database by hand follows the
 order below.
@@ -2281,7 +3815,8 @@ order below.
 **Restoring with the database roles (ADR 0084 §7).** `pg_dump` carries no roles. Restore in this
 order:
 
-1. Start `postgres`, and run `bash scripts/provision-database.sh`.
+1. Start `postgres`, and run `bash scripts/provision-database.sh`. No login of a module is in the dump
+   either: with the backed-up modules in module storage, provisioning makes them.
 2. Restore as the owner role, with `pg_restore --no-owner --no-privileges`, into an empty UTF-8
    database. It loads the data before it creates triggers, so existing Accounts restore whatever
    their identifiers; a data-only restore into an existing schema isn't supported.
@@ -2389,6 +3924,10 @@ a proxy that runs in Docker.
     the run stops the routing service (fences it) and stops itself, saying what it found;
   - a group or mode of root's that drifted is fenced first, then set back, and the routing service
     starts again.
+- **Which server it is:** each answer carries `Ekklesia-Server`, a digest that stands for this
+  installation on this server and tells nothing else. An installation restored elsewhere has the same
+  names and certificates' CA, and another value here, so the guided setup can tell which one your proxy
+  leads to. Let the header through.
 - **Nothing published:** no port, so the Docker version and the host's firewall play no part. The
   routing service sits on the installation's internal ingress network, at the one address the API
   trusts.
@@ -2789,7 +4328,8 @@ ensures, as `compose.proxy.yaml` does for its own proxy.
 ### An existing Cloudflare Tunnel
 
 `PROXY=tunnel` with `TUNNEL=existing` connects a tunnel you made in Cloudflare's dashboard, by its
-connector token alone (ADR 0104 §7, §12; ADR 0109 §7–§8; ADR 0113). The installer never calls
+connector token alone (ADR 0104 §7, §12; ADR 0109 §7–§8; ADR 0113). A new one needs a development build
+for now ([Networking](#networking-a-proxy-host-names-of-their-own-and-exposure)). The installer never calls
 Cloudflare and never needs an administrative credential: the tunnel, its public host names and their
 origin settings are yours, in your dashboard. A tunnel is public, so it needs `PRIVATE=no` and
 `PUBLIC_HOSTNAMES` naming exactly the installation's host names.
@@ -2870,7 +4410,7 @@ fence stays. Your tunnel and its routes remain in your Cloudflare account: delet
 rotate its token, when it is no longer needed. Run again, it finishes an interrupted removal.
 
 **A new token, or reopening: `tunnel-provision`.** The only way to replace the token, or to reopen a
-removed or closed tunnel. Its answers file holds `TUNNEL_TOKEN_FILE` and `PUBLIC_HOSTNAMES`, and it
+removed or closed tunnel; a removed one only in a development build, for now. Its answers file holds `TUNNEL_TOKEN_FILE` and `PUBLIC_HOSTNAMES`, and it
 asks you to type the instance's name. In order, it closes the path first, ending every connection;
 starts a new generation; stores the new token; verifies the new configuration (the journal and the
 gate agree, the stored token is the one given, the routing service's tunnel listener answers the
@@ -2881,6 +4421,184 @@ An ordinary install run given another token is refused, naming `tunnel-provision
 **Restores and clones.** The connector's token is not backed up. A restored or cloned installation
 does not match its host binding, so it stays closed until a later slice rebinds it (ADR 0102 S12), or
 `tunnel-provision` connects a token you rotated in the dashboard.
+
+### A tunnel the installer makes
+
+`PROXY=tunnel` with `TUNNEL=managed` has the installer make a tunnel of the installation's own through
+Cloudflare's API (ADR 0109). A new one needs a development build for now
+([Networking](#networking-a-proxy-host-names-of-their-own-and-exposure)). It needs your Cloudflare account's and zone's ids and, for each run that
+changes something at Cloudflare, an administrative token that Ekklesia never keeps. A tunnel is
+public, so it needs `PRIVATE=no` and `PUBLIC_HOSTNAMES` naming exactly the installation's host names.
+Everything of [An existing Cloudflare Tunnel](#an-existing-cloudflare-tunnel) about how it is reached,
+the guard, the exposure gate, the clearance and the fence holds for it too.
+
+**Not tried on a real Cloudflare account yet.** It has only been tested against a stand-in for
+Cloudflare's API. Don't rely on it for an installation in real use until that has been done
+(ADR 0123 §7).
+
+**The installer provisions, publishes, removes and reprovisions it:** the tunnel, with its routes
+closed, and its connector, at `tunnel`; its routes and DNS records at `publish`; everything it made at
+Cloudflare taken down by `tunnel-remove`; a new tunnel by `tunnel-provision`. `discard` never changes
+anything at Cloudflare. `discard` is refused when the tunnel's
+journal is here but its ledger is missing: that is lost state, never taken to mean nothing was made.
+
+**Before the first install:**
+- `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_ZONE_ID`, from the zone's overview page in Cloudflare's
+  dashboard. The zone must hold every host name of the installation.
+- An API token (**My Profile → API Tokens → Create Token**, a custom token) with exactly: **Account,
+  Cloudflare Tunnel, Edit** on that one account; **Zone, DNS, Edit** and **Zone, Zone, Read** on that
+  one zone. Give it an expiry. Put it in a file of root's, mode 600, such as `/root/cloudflare-token`,
+  and give its path as `CLOUDFLARE_API_TOKEN_FILE`. The installer checks that file as it checks
+  `TUNNEL_TOKEN_FILE`, and that it holds one line of 20 to 256 letters, digits, hyphens and
+  underscores. It never deletes your file. Once the runs that need the token are done, delete the file
+  and revoke the token in the dashboard.
+
+**What a run with the token does,** at the `tunnel` step:
+1. It reads the zone: it must belong to the account, and every host name must be in it, judged label
+   by label (`evilexample.org` is not in `example.org`). Nothing is changed before this check passes.
+2. It makes one tunnel, named `ekklesia-<installation id>-<32 hexadecimal characters>`. Every attempt
+   is recorded before it is sent. An attempt whose answer was lost is looked up by its exact name, and
+   is never presumed absent: a later run looks it up again. A tunnel that appears late is kept as a
+   spare, never used. At most three attempts are made in one run.
+3. It writes the tunnel's routes closed, the catch-all rule `http_status:404` alone, and reads them
+   back.
+4. It fetches the connector's token and stores it as an existing tunnel's,
+   `<ETC_ROOT>/<instance>/tunnel/connector/token` (root's, mode 400).
+5. It writes the journal, the gate's configuration and the clearance, so that the connector connects.
+   With the routes closed, nothing reaches the installation through it.
+
+Every later run with the token does this again: what was made is read back, and what is already as it
+should be is left alone. An attempt still unresolved is looked up again.
+
+**At `publish`,** the last step, once Doctor's required checks have passed and the initial owner
+exists, a run with the token:
+1. Asks the connector which it is: its own `/ready` gives its connector id once it has a connection to
+   Cloudflare's edge. Without one, nothing is published.
+2. Reads the zone again, then the tunnel and its routes, which must still be as the installation made
+   them.
+3. Reads Cloudflare's list of the tunnel's connectors, which must hold exactly that one. Another
+   connector there (a copy of the token run somewhere else) is an unexpected replica: nothing is
+   published while it is connected, and it is never disconnected automatically. Find where it runs,
+   or rotate the tunnel's token.
+4. Checks each host name: a record of any type already at that exact name stops publication, and is
+   never overwritten or adopted. A wildcard record that covers the name is reported, and never changed:
+   the name resolves through it until the installation's own record exists, and again once that is
+   removed.
+5. Opens the routes: one rule per host name, to `https://tunnel-gate:8443` with the host name as the
+   origin server name, verified against the installation's CA (No TLS Verify stays off), then the
+   catch-all.
+6. Makes one proxied CNAME per host name, to `<tunnel id>.cfargotunnel.com`, its comment naming the
+   installation, one at a time. Each is recorded before it is sent and read back after. A run that stops
+   part way has published some host names: it says "published: k of n host names", and the next run
+   with the token resumes.
+
+The connector is never restarted for this: the routes change at Cloudflare, not here. Other ways
+Cloudflare can route a host name (Workers routes, Load Balancing, Spectrum) are not readable with this
+token: check that none of them takes the installation's host names. Every later run with the token reads
+the routes, the records and the list of connectors back, and stops on drift.
+
+**The API client** runs, one phase at a time, in a short-lived container of the installation's own
+image, as root with every capability dropped and a read-only root, on Docker's default bridge and on
+no network of the installation's, with no Docker socket and nothing in its environment. It talks only
+to `https://api.cloudflare.com`, verified against the image's public trust: no answer, variable or file
+changes either, and it refuses to start if a variable that could (such as `NODE_EXTRA_CA_CERTS` or a
+proxy variable) is set. It refuses redirects. The token reaches it on standard input alone: it is
+never in an argument, the environment, a file the installer writes, the record or a log. Its errors
+name the operation, the HTTP status and Cloudflare's error codes, never a response body.
+
+**The ledger,** `<ETC_ROOT>/<instance>/tunnel/cloudflare/ledger` (root's, mode 600), records every
+attempt and everything made at Cloudflare, with no token. Never edit or delete it: a ledger that is
+damaged or not this installation's, or one missing once the tunnel was set up, stops every remote step
+before it changes anything.
+
+**Drift.** If the tunnel is deleted, renamed or switched to local configuration in the dashboard, its
+routes are changed there, or one of its DNS records is changed or deleted, the next run with the token
+stops and says so. It never repairs, overwrites or replaces anything, and never uses a spare instead.
+
+**Readiness,** the four lines of an existing tunnel, with Cloudflare's view where a run has it: the
+**Connector** line says that Cloudflare lists it as the tunnel's one connector when this run published
+or read it back, and that Cloudflare was not re-read when the run had no token. **Public DNS and TLS**
+is checked once the tunnel is published. Until then it says what the ledger records, never assumed from
+the steps a run finished: nothing published yet, only partly published (the ledger's lines and the host
+names still to publish, which a run with the token finishes), or unknown, when the ledger cannot be read.
+Only the ledger's own record of the journal's generation says nothing is published: a missing ledger is
+lost state, and a ledger whose latest generation is another records nothing of this one, so both are
+unknown, like a damaged one. A published tunnel's run without the token ends by saying that the state at Cloudflare was not re-read.
+`ekklesia-install status` reads the same ledger, with no token and no remote call: published, nothing
+published, PARTLY published with the host names still to publish, or UNKNOWN. For a tunnel closed here
+(its removal begun, or its fence present), status and the run's report say what the ledger records still
+at Cloudflare, which `tunnel-remove` with the token takes down, or that it was removed there.
+
+**Runs without the token** make no remote call:
+
+| State | Exit status |
+| --- | --- |
+| Not provisioned yet, or its provisioning interrupted | 4: waiting for the administrative token |
+| Provisioned, the initial owner pending | 3 |
+| Provisioned, the initial owner in place, not published or only partly | 4 at `publish`, naming the host names that remain: waiting for the administrative token |
+| Published | 0: the local parts checked, Cloudflare not re-read |
+| Closed: its removal begun (`closing`), or its fence present | 4, naming `tunnel-remove` (and `tunnel-provision`): the local close completed, no connector started, nothing published |
+| Taken over from a backup, still bound to the old host (below) | 4, naming `tunnel-provision`: every other step runs, and the takeover completes |
+| On a host that does not match its binding otherwise (a clone) | 1 |
+
+**Removing it: `tunnel-remove`.** It needs `CLOUDFLARE_API_TOKEN_FILE` in the answers, and the tunnel's
+name typed (or `--confirm <name>`) once it has listed, from the ledger, everything it deletes: the
+account and zone, the tunnel's name (`tunnel name`), then every tunnel (spares included) and DNS record,
+each by id and name, and every attempt whose outcome is not known. Then, in order (ADR 0109 §8):
+1. It closes the path here, as an existing tunnel's `tunnel-remove` does: the fence, the clearance
+   removed, the connector stopped with no token, and the gate refusing.
+2. It closes the tunnel's routes at Cloudflare to the catch-all rule alone, read back.
+3. It deletes each DNS record the installation made, by id, after reading it back.
+4. It removes the connector's container and deletes its stored token here.
+5. It waits, for up to 30 seconds, until Cloudflare lists no connector for any tunnel it made. One
+   still listed (a copy of the token running somewhere else included) stops removal before any tunnel is
+   deleted: Ekklesia never disconnects a connector. Stop it where it runs, then run `tunnel-remove`
+   again.
+6. It deletes every tunnel it made, by id. The tunnel's own routes are read back first: one whose
+   routes could not be closed, or changed since, is kept.
+7. It looks up every attempt whose outcome is not known again; one found is deleted too.
+
+A resource changed outside the installation (drift) is never deleted: every deletion, a retry after a
+lost answer included, reads the resource back first, and removal goes on with the others and lists it. Routes changed outside the installation keep their tunnel too, since deleting the tunnel
+would delete them. Removal is complete only when the ledger holds nothing that is not confirmed
+removed, no unresolved attempt, and the run left nothing as it is: until then the tunnel stays closed
+here (`closing`), the command exits 1 listing what is left, and running it again with the token
+resumes. Every run goes through every generation again, the DNS records of a tunnel already deleted
+included, so a record left by an earlier run, or one that appears late, is still deleted. A record put
+back as the installation made it is deleted by the next run, and anything deleted at Cloudflare by
+whoever looks after the account is found gone. Once complete, the journal records
+it removed, and a later install run makes no remote call and starts no connector. Deleting a DNS record
+does not prove traffic has stopped: resolvers may keep it for its time to live. `tunnel-remove` is
+refused on a host the tunnel is not bound to (a restored or cloned installation): the installation it
+came from may still be served by it.
+
+**A new tunnel: `tunnel-provision`.** After `tunnel-remove`, only in a development build, for now. It needs `PUBLIC_HOSTNAMES`, `CLOUDFLARE_API_TOKEN_FILE` and the
+tunnel's name typed, and never `TUNNEL_TOKEN_FILE`. It closes the path here, takes every earlier
+generation down at Cloudflare in removal's order (steps 2 to 7 above), then makes a new generation: a
+new tunnel, its routes closed, its connector's token stored, the gate's configuration verified, and,
+once Doctor's required checks pass and the initial owner exists, the clearance, then the fence removed.
+It stops, the path closed, while anything earlier is left at Cloudflare; attempts whose outcome is not
+known stay in the ledger, and every `tunnel-remove` looks them up again. The routes at Cloudflare stay
+closed until the next install run with the token publishes them. On a restored or cloned host,
+`tunnel-provision` binds the tunnel here: stop the installation it came from first, since its tunnel is
+deleted only once Cloudflare lists no connector of it.
+
+**After a takeover.** A backup holds the journal and the ledger, never the connector's token, the
+clearance or the fence, and a takeover puts them back closed and still bound to the old host
+([Taking over](#taking-over), ADR 0123). Its install runs exit 4 until `tunnel-provision` binds the
+tunnel here, as above: the old generation is taken down at Cloudflare, so its DNS records no longer
+stand in the way of the new one's. Nothing needs deleting in the dashboard.
+
+**Discard** never changes anything at Cloudflare, and never forgets what is there. While the ledger
+records anything there not confirmed removed, or an attempt whose outcome is not known, discard is
+refused, listing it and naming `tunnel-remove`. To leave it there instead, give
+`LEAVE_CLOUDFLARE_RESOURCES=<the tunnel's name>` in the answers: discard then writes, before it removes
+anything, a cleanup record, `<ETC_ROOT>/.cloudflare-cleanup/<instance>-<installation id>` (root's, mode
+600), holding the account and zone, every tunnel and record by id and name with its last known state,
+and the attempts to search for (by name, or by the record's comment). It holds no credential, survives
+the discard, and its path is printed. Delete what it lists in the dashboard when it is no longer needed.
+A copy restored or cloned onto this host, whose tunnel is still bound to the host it came from, is
+discarded without either: what its ledger lists is that installation's, which may still use it.
 
 ### Fixed addresses on `edge`
 
@@ -2937,9 +4655,513 @@ verification is never turned off. An installation that also serves local display
 same hostnames a LAN path to the proxy (split-horizon DNS), so displays do not depend on the
 Internet link.
 
+### The managed proxy
+
+`PROXY=caddy` makes the installation its own reverse proxy (ADR 0112): its routing service, the one
+every other path uses (ADR 0104 §12), serves the installation's host names on one address of this
+host, `LISTEN_ADDRESS`, TCP ports 80 and 443 alone, with certificates it obtains and renews itself.
+Nothing else of the installation is published. With `CERTIFICATES=http-01` the certificates come from
+Let's Encrypt, which must reach this host on port 80, so the installation is public: `PRIVATE=no`,
+and `PUBLIC_HOSTNAMES` naming exactly its host names. With `CERTIFICATES=dns-01` they come from Let's
+Encrypt too, through the DNS provider's API, so the installation may be private
+([Certificates through DNS-01](#certificates-through-dns-01)). With `CERTIFICATES=private-ca` they come
+from the installation's own site CA, with no public DNS and no outside CA, for a private installation
+alone ([Certificates from the installation's own site CA](#certificates-from-the-installations-own-site-ca)).
+
+```text
+INSTANCE=main
+HOSTNAME=ekklesia.example.org
+STORAGE_HOSTNAME=storage.example.org
+PROXY=caddy
+CERTIFICATES=http-01
+LISTEN_ADDRESS=192.168.1.10
+PRIVATE=no
+PUBLIC_HOSTNAMES=ekklesia.example.org storage.example.org
+```
+
+**Before the first install:** both host names (three with split origins) resolve, in public DNS, to
+the address that reaches this host, and TCP ports 80 and 443 there reach `LISTEN_ADDRESS`, directly
+or through your router's port forwarding. Nothing else on this host may listen on `LISTEN_ADDRESS`
+port 80 or 443, nor on every address: the first install refuses, and says what it found. Two
+installations under one root cannot share the address: it is claimed under the root's lock, like
+the host names. A rootless Docker daemon is refused: it relays every published connection, so every
+visitor would seem to come from one address.
+
+**Before `publish`, only certificate challenges.** The routing service starts with the other
+services and begins obtaining the certificates at once. Port 80 answers only Let's Encrypt's
+challenges and drops every other request; nothing answers on 443, and no page of the installation is
+reachable. Doctor's required checks and the initial owner come first, as on every path. The `publish`
+step then waits, up to three minutes, for every certificate, and checks each as the routing service
+stored it: exactly its host name, a chain to the public roots, Let's Encrypt as its issuer, and its
+dates. Only then does it write `<ETC_ROOT>/<instance>/managed-proxy/published`, restart the routing
+service with the sites, and check each certificate again through the listener, with the
+installation's own answers. Port 80 then redirects to HTTPS. When a certificate is missing, the run
+says why, in plain words, from the routing service's own record of its attempts (DNS not pointing
+here, port 80 not reaching it, a rate limit), and stops with nothing opened. The routing service keeps
+trying on its own schedule, and is never restarted to hurry it, which would only spend attempts; run
+the installer again once DNS and the ports are right.
+
+**Renewal** is the routing service's own, with no restart: Caddy renews each certificate when Let's
+Encrypt's renewal information says to, or when a third of its lifetime remains, and puts it in service
+as it is. Every install run and `status` list each certificate's state:
+- **valid**, with its end date;
+- **warning** once less than a third of its lifetime remains;
+- **error** under 7 days, or once expired. A certificate whose whole lifetime is under 45 days (a
+  six-day profile, say) is an error in the same share of it instead, its last 7/45, not from the
+  moment it is issued.
+
+An expired certificate stays in service as it is until a renewal succeeds: the installation is never
+served over plain HTTP, or with an unverified certificate, instead. Each host name whose last attempt
+failed is named, with why.
+
+**Reports.** Every install run (before Doctor, and at its end), `status`, and the hourly task write what
+they read into the installation report, and Doctor reads it there:
+- `certificates.public`: each site's certificate, by its place in `PUBLIC_HOSTNAMES` (the report names
+  no host). A warning with a third of its lifetime left, or when an attempt to obtain or renew it
+  failed, at once, until one succeeds. Once published, a **failure** (`NOT READY`) under 7 days, once
+  expired, or when the listener does not serve it as it must. Before `publish` nothing is served, so
+  what would fail is a warning, and `publish` is the gate.
+- `network.managed-proxy`: before `publish` or published, and what the client addresses are (below).
+  It passes once published with client addresses *verified*; *to check again* and *unverified* are
+  warnings, and so is a trial whatever its check says.
+
+**The hourly task** reads the routing service's certificate events (its own log, in its ACME volume,
+from where it last read) and reports each failed attempt **once, as it occurs**, not when a threshold is
+reached: its run fails, so its systemd unit shows the failure, and `status` keeps the outcome. Every
+failed attempt is kept until the hourly task has reported it, so one that a success followed within the
+hour is still reported, and two attempts for one host name are two reports, whatever an install run or
+`status` read in between. At most the newest 1,000 wait; the report says how many earlier ones it let go. It also
+fails while a certificate is under 7 days from its end, expired, or not served as it must be. With
+backups, `maintenance due` runs it once an hour. Without backups, run
+`sudo deploy/ekklesia-install maintenance certificates --instance NAME` hourly from a timer of your own:
+it also does the installation's own certificates' daily work, and exits 1 when someone is needed.
+
+**What the routing service runs with:**
+- One CA, explicitly: Let's Encrypt's production directory, from `deploy/acme-endpoint.conf` in the
+  checkout. There is no fallback to another CA, and no contact address is sent. The challenge chosen
+  is the one challenge: HTTP-01, or DNS-01 (TLS-ALPN is always off). With `private-ca`, no ACME issuer
+  at all: the site CA's certificate is the one it serves, and it obtains nothing.
+- No administration endpoint, and its configuration is its two files alone, in
+  `<ETC_ROOT>/<instance>/managed-proxy/`: `challenge.json` before publish, and `Caddyfile`, the routes
+  of `Caddyfile.example` (or `Caddyfile.split.example`), once published. HTTP/1.1 and HTTP/2 only: no
+  HTTP/3, so nothing on UDP.
+- A read-only container with no capability beyond the one its binary carries. Its one writable place
+  is the volume `ekklesia-<instance>_acme-data`, which holds Let's Encrypt's account key, the
+  certificates and their keys, and its record of each attempt. It is replaceable, and never backed up
+  (ADR 0112 §7): a restored installation obtains new certificates, and its published marker is not
+  restored either, so it stays closed until its own `publish`.
+- A network of its own, `ekklesia-<instance>_public`, through which its ports are published and it
+  reaches Let's Encrypt. Nothing else of the installation is on it.
+
+**Client addresses.** Every visitor reaches the routing service through Docker's publication, and it
+trusts no forwarding header from anyone: the client address is the connection's own. Docker may
+replace that with a gateway's address for some paths (ADR 0114 found local connections arrive that
+way). Until the attended check from another machine has passed for this listener
+([Checking client addresses](#checking-client-addresses)), every run and `status` say *client
+addresses unverified: audit attribution reduced*. Rate limiting stays on all the while, never loosened
+because addresses may be shared, and nothing about the listener changes with the check's result.
+
+#### Checking client addresses
+
+Only a request from another machine can show that the listener sees each visitor's own address (ADR
+0112 §2, ADR 0126). Run the check once the sites are published, on this host, at a terminal, with a
+second machine on the server's network at hand (a laptop is enough):
+
+```sh
+sudo deploy/ekklesia-install verify-client-addresses --instance main
+```
+
+The sites keep serving throughout; the routing service restarts twice, for a moment each time.
+
+1. It adds a **one-time check address** to the main site, `https://<HOSTNAME>/.well-known/ekklesia-client-address/<token>`,
+   with a token made for this run alone. It answers `peer <the address the listener saw>`, and it is
+   the one address whose requests the routing service writes in its output, without their headers.
+   Port 80 keeps redirecting to HTTPS meanwhile, exactly as always, but the check's configuration
+   writes that redirect out for the main site so that it logs nothing: Caddy's own port-80 redirect
+   would log every plain-HTTP request and every certificate challenge there under the check (#319).
+   The check address answers for an hour at most: the routing service itself stops answering it then, whatever
+   becomes of the command, and the command waits no longer for you.
+2. It asks for it itself, from this host, which must be seen as this host's own address or Docker's.
+3. It prints the request to make **from the second machine**, for example:
+
+   ```sh
+   curl --resolve ekklesia.example.org:443:192.168.1.10 \
+     https://ekklesia.example.org/.well-known/ekklesia-client-address/<token>
+   ```
+
+   `--resolve` sends it to `LISTEN_ADDRESS` directly, so a router that cannot loop a request back to
+   its own public address does not get in the way. With `CERTIFICATES=private-ca`, add
+   `--cacert <file>` with the site CA from `site-ca export`. It must answer `peer <that machine's own
+   address>`; read that machine's address on it (`ip -4 addr`, or `ipconfig` on Windows).
+4. When you press Enter, it shows every address that asked for the check address since its own
+   request. It fails, recording nothing, when none did, and also when one is this host's or Docker's:
+   then the request was made on this server, or Docker's publication replaces visitors' addresses on
+   this host, and any earlier result is removed too.
+5. You confirm by **typing the second machine's own address**, which must be one of those shown.
+6. It reads the configuration the result depends on before and after, and records nothing if they
+   differ. Otherwise it records, in `<ETC_ROOT>/<instance>/managed-proxy/client-addresses` (root's,
+   mode 600): the date, the addresses seen and the one you typed, the Docker engine's version, the
+   daemon's rootless and user-namespace state, `LISTEN_ADDRESS` and the interface holding it, this
+   host's addresses, every Docker network's subnet and gateway, and the routing service's published
+   ports.
+7. It removes the check address, restarts the routing service without it, and says the result.
+
+A failed check removes the check address and records nothing, and an earlier result stands (except
+as step 4 says). An interrupted one leaves its check address, which still answers nothing past its
+hour, for the next `verify-client-addresses`, install run or hourly task to remove. Each says so if
+it cannot confirm the routing service is running without it, or stopped, and the next one tries
+again.
+
+**What the result says afterwards.** Every install run, `status`, the hourly task and Doctor compare
+the record with the configuration now:
+- **verified**: nothing it depends on changed. Doctor's `network.managed-proxy` passes.
+- **to check again**: only Docker's version changed. The result is not counted under the new version;
+  run the check again.
+- **unverified**, saying what changed: `LISTEN_ADDRESS`, the interface holding it, the published
+  ports, or the daemon becoming rootless or remapping user ids. Run the check again.
+
+The record is in a directory no backup holds, so a restored installation, or a takeover, starts
+unverified: run the check again once it is published. Removing the record by hand makes the
+installation unverified, never the other way round.
+
+#### Certificates through DNS-01
+
+`CERTIFICATES=dns-01` proves each host name to Let's Encrypt with a TXT record that the routing service
+writes through the DNS provider's API, so nothing needs to reach this host for it. It serves a private
+installation (`PRIVATE=yes`, on a private `LISTEN_ADDRESS`) as well as a public one. Cloudflare is the
+one provider (`DNS_PROVIDER=cloudflare`).
+
+```text
+INSTANCE=main
+HOSTNAME=ekklesia.example.org
+STORAGE_HOSTNAME=storage.example.org
+PROXY=caddy
+CERTIFICATES=dns-01
+LISTEN_ADDRESS=192.168.1.10
+PRIVATE=yes
+DNS_PROVIDER=cloudflare
+DNS_TOKEN_FILE=/root/cloudflare-dns-token
+```
+
+**The token.** In Cloudflare's dashboard, create a custom API token with exactly two permissions,
+*Zone · Zone · Read* and *Zone · DNS · Edit*, for one zone: the zone that answers the challenges (with
+delegation, below, the challenge zone alone). Put it alone on one line of a file, root's and mode 600
+(`sudo install -m 600 /dev/null /root/cloudflare-dns-token`, then paste it in), and give the file's path
+as `DNS_TOKEN_FILE`. The installer checks the file as it checks a tunnel's token (a regular file,
+root's, mode 600 or stricter, one link, no symbolic link) and that it holds one line of a token's
+characters, then stores a copy, root's and mode 400, in `<ETC_ROOT>/<instance>/routing/dns/token`. Your
+own file is never deleted: delete it once the run says the token is stored. The token is never in the
+environment, a command's arguments, a log, the installation record or report, or a backup: Caddy reads
+it, through its `{file.*}` placeholder, from that directory, mounted read-only into the routing service
+alone. What the token may change is not checked, which only Cloudflare's API could tell, so keep it to
+those two permissions on that one zone.
+
+**Replacing it.** Give `DNS_TOKEN_FILE` again, naming a file with the new token, on any install run.
+It is checked before anything changes: a file that fails a check is refused, and the stored token, the
+certificates and the routing service stay exactly as they were. A new token is written atomically
+(a temporary name, synced, renamed) and the routing service started again with it. If Cloudflare
+refuses it, the certificates already obtained keep serving, and the failed attempt is named at once by
+every run, `status` and the hourly task: give a corrected token. Nothing returns to an older token by
+itself. A run without `DNS_TOKEN_FILE` keeps the stored one; while none is stored, it is required.
+
+**Delegation (optional).** So that the token never needs your main zone, the challenges can be answered
+in a zone of their own, `DNS_CHALLENGE_DOMAIN` (for example `challenges.example.net`, a zone of its own
+on Cloudflare). Once, for each host name, add a CNAME in the host name's own zone:
+`_acme-challenge.<host name>` → `_acme-challenge.<host name>.<DNS_CHALLENGE_DOMAIN>`, and scope the token
+to the challenge zone alone. Let's Encrypt follows the CNAME, and the routing service writes the TXT
+record in the challenge zone itself, so a stolen token can change only challenge records.
+`DNS_CHALLENGE_DOMAIN` is recorded with the first install; an install run never moves it.
+
+**The build.** The stock Caddy image has no DNS provider. The installer builds the routing service's
+own Caddy from `deploy/caddy-dns/`: the Caddy version and image `compose.proxy.yaml` pins, with
+Cloudflare's module (`github.com/caddy-dns/cloudflare`, pinned with every other Go module in `go.mod`
+and `go.sum`), compiled with a Go toolchain image pinned by digest, in the installation's limited
+builder (`BUILD_CPUS`, `BUILD_MEMORY`). The build needs Docker Hub and the Go module proxy
+(`proxy.golang.org`, checked against `sum.golang.org`) reachable from this host. Its image,
+`ekklesia-<instance>-routing-dns:<tree>`, is made once for each version of that directory, checked to
+list exactly the modules `deploy/caddy-dns/modules` names, and recorded: in
+`<ETC_ROOT>/<instance>/managed-proxy/dns-image`, and in the installation record's composition
+(`routingBuild`, with the Go toolchain among its dependency images). `discard` keeps it, and says how
+to remove it.
+
+**Before `publish`, nothing at all.** The challenges never come to this host, so nothing answers on
+port 80 or 443 until `publish`. Once published, port 80 only redirects to HTTPS.
+
+**Failures**, named in plain words by every run, `status` and the hourly task: the provider refused the
+record or could not be reached (the token, its permissions, or Cloudflare's API from this host); the
+zone of the record was not found in DNS; the record did not appear at the zone's DNS servers in time;
+or Let's Encrypt did not find the record (with delegation, check the CNAME).
+
+**Private mode's host names become public.** Let's Encrypt's certificates are logged in Certificate
+Transparency, so a private installation's host names are visible there, though nothing on them can be
+reached from outside.
+
+#### Certificates from the installation's own site CA
+
+`CERTIFICATES=private-ca` serves a private installation over HTTPS with no public DNS and no outside
+CA (ADR 0112 §3a). The installation makes a CA of its own for browsers, the **site CA**, and each
+device that uses the installation trusts it once. It is only for `PRIVATE=yes`, on a private
+`LISTEN_ADDRESS`; a public installation keeps publicly trusted certificates, and the installer refuses
+`private-ca` without `PRIVATE=yes`. There is no fallback between modes, in either direction.
+
+```text
+PROXY=caddy
+CERTIFICATES=private-ca
+LISTEN_ADDRESS=192.168.1.10
+PRIVATE=yes
+```
+
+**The site CA** is made by the first install, in `<ETC_ROOT>/<instance>/routing/site-ca/`:
+- It is a CA of its own, never the installation CA that the database, object storage and the routing
+  hops verify each other with.
+- Its certificate is named *Site CA for* the installation's host name (`HOSTNAME`), and lasts 10 years. A
+  certificate's name holds at most 64 characters, so a longer one is cut at its end behind `...`; its
+  Name Constraints, below, always name every host name in full.
+- It carries a critical **Name Constraints** extension permitting exactly the installation's host
+  names and excluding every IP address, IPv4 and IPv6. A device that trusts it trusts it for those
+  names alone, so its key, if it were ever stolen, could not impersonate any other site to the church's
+  devices, nor anything reached by its address, such as a router's or a NAS's admin page. By the X.509
+  rules a name constraint also covers names *under* each host name (`x.ekklesia.example.org`), which
+  are the installation's own names anyway. A site CA made by an installer from before this exclusion
+  carries none: `ekklesia-install ca-rotate --site` replaces it with one that does.
+- Its key is root's, mode 600, in a 700 directory. The installer alone uses it, to issue the site
+  certificate. It is never mounted into a container, never exported, and never printed.
+- It is made once. If it is ever missing or damaged, the installer stops and says to restore it from a
+  backup: a new one would have to be trusted again by every device. Backups keep it, as trust state,
+  with the site certificate (`routing/` is backed up; only `routing/dns/` never is), and a takeover
+  restore puts it back as it was. Only a rotation replaces it (below), and, after a compromise,
+  `rotate` or a compromise recovery.
+
+**The site certificate** (`routing/site/`) is for exactly the installation's host names, for 397 days,
+never past the site CA's end. The installer renews it, as it renews the installation's own
+certificates: in the last third of its life, by every install run and by
+`maintenance certificates` (the daily task), restarting the routing service and checking the new
+certificate through the listener by name and against the site CA alone. A renewal that fails keeps the
+certificate in use, and is reported at once. The routing service reads `routing/site/` alone,
+read-only, and never sees `routing/site-ca/`.
+
+**Before `publish`, nothing at all:** nothing answers on port 80 or 443. At `publish` the sites open
+with the site certificate, checked first from its file and then through the listener, and port 80
+redirects to HTTPS.
+
+**Reports.** Every install run, `status` and Doctor show the site CA's end date and its fingerprint:
+a warning from 12 months before its end, an error from 3 months before it: rotate it before then
+(below, "Rotating the site CA"). `certificates.public` and `certificates.internal` in Doctor show the
+site certificate, and `certificates.internal` the site CA.
+
+##### Getting the site CA onto devices, securely
+
+Export its **public certificate**, on the server:
+
+```sh
+sudo deploy/ekklesia-install site-ca export --instance main --out /root/site-ca.crt
+```
+
+It writes the certificate alone, never the key, and prints its **SHA-256 fingerprint** on the server's
+terminal. Copy the file to each device by any means (a USB drive, email, a file share): the file is
+public. **Before trusting it on a device, check that the fingerprint the device shows is the one the
+server printed**, ignoring spaces, colons and letter case. Never trust a certificate whose fingerprint
+you have not checked against the server's: anyone could hand a device a certificate with the same
+name. Never copy the site CA's key anywhere.
+
+Trust it **for websites only**. Each platform, roughly (menu names change between versions):
+
+- **Windows:** check the fingerprint with `certutil -dump site-ca.crt` (its `Cert Hash(sha256)` line).
+  Then, as an administrator, `certutil -addstore -f Root site-ca.crt`, or open the file, choose
+  *Install Certificate*, *Local Machine*, and place it in *Trusted Root Certification Authorities*.
+  Remove it from `certlm.msc`, under *Trusted Root Certification Authorities*.
+- **macOS:** open the file in Keychain Access, add it to the *System* keychain, check its SHA-256
+  fingerprint in its details, then under *Trust* set *Secure Sockets Layer (SSL)* to *Always Trust*.
+  Or: `sudo security add-trusted-cert -d -r trustRoot -p ssl -k /Library/Keychains/System.keychain site-ca.crt`
+  after checking `openssl x509 -noout -fingerprint -sha256 -in site-ca.crt`. Remove it from Keychain
+  Access.
+- **iPhone and iPad:** open the file (AirDrop or Mail), then *Settings*, *Profile Downloaded*,
+  *Install*; its details show the SHA-256 fingerprint before you install it. Then turn on full trust
+  for it in *Settings*, *General*, *About*, *Certificate Trust Settings*. Remove it in *Settings*,
+  *General*, *VPN & Device Management*.
+- **Android:** *Settings*, *Security* (or *Security & privacy*), *Encryption & credentials*, *Install a
+  certificate*, *CA certificate*. Check its fingerprint afterwards under *Trusted credentials*, *User*,
+  and remove it there. Browsers trust it; many apps on Android 7 and later trust only the system's own
+  CAs, so an app may still refuse the installation.
+- **ChromeOS:** *Settings*, *Privacy and security*, *Security*, *Manage certificates*, *Authorities*
+  (or *Local certificates*), *Import*, and tick *Trust this certificate for identifying websites*
+  alone. Remove it there.
+- **Linux:** Debian and Ubuntu: copy it to `/usr/local/share/ca-certificates/site-ca.crt` and run
+  `sudo update-ca-certificates`; Fedora: copy it to `/etc/pki/ca-trust/source/anchors/` and run
+  `sudo update-ca-trust`. Chrome and Chromium read their own store:
+  `certutil -d sql:$HOME/.pki/nssdb -A -t "C,," -n "Site CA" -i site-ca.crt` (from `libnss3-tools`).
+  Remove it the same ways (`--fresh`, `-D -n "Site CA"`).
+- **Firefox**, which may keep a store of its own: *Settings*, *Privacy & Security*, *Certificates*,
+  *View Certificates*, *Authorities*, *Import*, and tick *Trust this CA to identify websites* alone.
+  Remove it there.
+- **Many devices at once:** a device-management service can install it as a trusted root on the
+  devices it manages; give it the exported file, and check the fingerprint the service shows.
+- **Displays:** a screen that shows Signage must trust the site CA the same way, by its own platform,
+  before it can reach the installation.
+
+##### Rotating the site CA
+
+The site CA lasts 10 years. Rotate it before then, when `status` or Doctor warns that its end is near,
+or whenever you want a new one. Its devices are the ones that must take part, so the rotation waits
+for you between its steps, and every device keeps working throughout: each trusts the old CA and the
+new side by side until the site certificate comes from the new one.
+
+1. **Begin**, on the server:
+
+   ```bash
+   sudo deploy/ekklesia-install ca-rotate --site --instance <instance>
+   ```
+
+   This makes the new site CA, constrained to the same host names. The site certificate still comes
+   from the old one, so nothing changes for any device yet.
+2. **Give every device the new CA.** `site-ca export` now writes the **new** CA, and says its
+   fingerprint:
+
+   ```bash
+   sudo deploy/ekklesia-install site-ca export --instance <instance> --out site-ca-new.crt
+   ```
+
+   Install it on each device exactly as above, checking its fingerprint first, and **keep the old one**
+   for now. `status` shows both fingerprints while the rotation is under way.
+3. **Confirm**, once every device trusts the new CA, by typing the instance's name:
+
+   ```bash
+   sudo deploy/ekklesia-install ca-rotate --site --instance <instance> --confirm <instance>
+   ```
+
+   The site certificate is reissued from the new CA, served by the routing service, and checked
+   through the listener against the new CA alone. A device that does not trust the new CA stops
+   trusting the sites from here, so confirm only once every device does.
+4. **Finish**, right after:
+
+   ```bash
+   sudo deploy/ekklesia-install ca-rotate --site --instance <instance> --finish --confirm <instance>
+   ```
+
+   The old CA leaves the installation's trust, and is archived, root-only, in
+   `routing/site-ca/archive/`. Then remove the old site CA from every device, as above.
+
+Each step can be interrupted and run again. A step run out of order is refused and changes nothing.
+
+**After a compromise of the server,** the site CA is replaced at once, without this overlap: by
+`rotate` on the same host ([Replacing credentials](#replacing-credentials)), or by a compromise
+recovery's restore on a clean one ([Recovering from a compromise](#recovering-from-a-compromise)). Its
+key was on the compromised host, so no device may keep trusting the old one. Until a device trusts the
+new one, it refuses the sites' certificate: on every device, remove the old site CA and trust the new
+one, after checking the fingerprint the run printed, as above.
+
+**Which clients enforce the Name Constraints** on a CA you installed yourself is not yet confirmed for
+every platform. The installer suite confirms that OpenSSL 3 and Node refuse a certificate from the site
+CA for any other name or for an IP address; each platform above is confirmed in the attended
+acceptance (S11). Until a platform is confirmed, treat the constraint as defence in depth: install the
+site CA only on devices the church manages, and keep its key where the installer keeps it.
+
+#### Names on your own network
+
+Phones and computers look for a name ending in `.local` by asking the network they are on (multicast
+DNS). With `ANNOUNCE=yes` this server answers them itself (ADR 0135 §6), so an installation can have
+names with no domain, no DNS server and nothing typed into a router:
+
+```text
+HOSTNAME=church.local
+STORAGE_HOSTNAME=church-files.local
+PROXY=caddy
+CERTIFICATES=private-ca
+PRIVATE=yes
+LISTEN_ADDRESS=192.168.1.10
+ANNOUNCE=yes
+```
+
+- **Every host name is one word and `.local`.** Many Linux computers do not ask the network for a name
+  with more, such as `storage.church.local`.
+- **The names must be free.** At the first install the network is asked whether another device already
+  answers for one of them, with an IPv4 or an IPv6 address. If one does, the installer names it and
+  stops before anything is made.
+- **Only on the network of `LISTEN_ADDRESS`,** and only once the installation is published. A device on
+  another network, such as a guest Wi-Fi or a VPN, does not find the names.
+- **The `announce` container answers.** It is the installation's one container on the host's own
+  network, because these questions reach nothing else. It has no root, no capability, nothing it can
+  write and no secret: it reads its own program and whether the installation is published, and it talks
+  on UDP port 5353 alone. It runs beside Avahi, if the server has it. The checks that no container uses
+  the host's network allow this one alone, made exactly so.
+- **It gives way.** If another device answers for a name later, it stops answering for that name, tries
+  again every minute, and every install run and `status` say which device it is. A browser led to that
+  device shows a certificate warning: only this server has a certificate from the site CA.
+- **A firewall on this server** has to let UDP port 5353 in. Ubuntu's own (`ufw`) does as it comes.
+
+`status` says whether the names are found, and lead here:
+
+```text
+Names on your network: church-files.local, church.local, found, and leading here.
+```
+
+The server itself may not find them, so the last check is a phone or another computer on that network.
+
+#### Trying it on your own network: reached by its address alone
+
+To look at Ekklesia on a spare machine at home or at church, you need no domain name, no DNS and no
+outside service: the installation can be reached by the server's own address on your network, such as
+`https://192.168.1.10` (ADR 0125). **Such an installation is a trial:** every install run, `status`
+and Doctor say so. It is for trying Ekklesia, never for a church's real data:
+- passkeys and security keys, which a church's governance keyholders will use, need a host name;
+- the address is its name for good, and an installation is never moved to another, so it cannot grow
+  into a church's real one. A church installs again, with host names;
+- its backups are never restored onto another installation: a proof restore or a takeover of one is
+  refused. An upgrade's own roll back works, as for any installation.
+
+Nothing else is relaxed: it has HTTPS, an initial owner, the password policy, Doctor's checks, the
+`publish` step and backups like any installation.
+
+**1. Reserve the server's address.** In your router's settings, give the server a fixed address (often
+called a *DHCP reservation* or *static lease*). If the router later gave it another address, the trial
+could no longer be reached.
+
+**2. Write the answers file,** outside the checkout:
+
+```text
+INSTANCE=trial
+COMPOSITION=release
+RELEASE=0.2.12
+PRERELEASE=yes
+ADDRESS_ONLY=yes
+LISTEN_ADDRESS=192.168.1.10
+OWNER_EMAIL=you@example.org
+```
+
+`ADDRESS_ONLY=yes` chooses everything else: `PROXY=caddy`, `CERTIFICATES=private-ca`, `PRIVATE=yes`
+and one origin. It refuses a host name answer, a tunnel's, a proxy's and DNS-01's. `LISTEN_ADDRESS` is
+the reserved address: one private IPv4 address of this server. Run at a terminal with no answers file
+and no host name, the installer offers this choice itself.
+
+**3. Install, then publish,** as [The installer](#the-installer) says. The installation answers on:
+- `https://<address>/`: the Dashboard and the API, on port 443 (port 80 redirects there);
+- `https://<address>:8443/`: object storage, where browsers fetch pictures and files with signed links.
+  `STORAGE_PORT` chooses another port, from 1024 to 65535 (not 2020), and is kept for good.
+
+Nothing else on the server may listen on that address, or on every address, on any of the three
+ports: the first install refuses, and says what it found.
+
+**4. Trust the site CA on each device you use,** after checking its fingerprint, as
+[Getting the site CA onto devices, securely](#getting-the-site-ca-onto-devices-securely) says. This
+site CA is locked to the one address: it permits that address alone, as an IP address, and the host
+name `invalid` alone, which can never exist (RFC 6761), so it can vouch for no other device on your
+network and for no website. Its site certificate names the address and lasts 397 days, renewed as
+every site certificate is. Then open `https://<address>/` and sign in as the initial owner.
+
+**Object storage on its own port.** To a browser a different port is a different origin, so a page on
+one cannot read the other. Cookies ignore ports, though, so the storage port's site removes the
+`Cookie` header before a request reaches object storage and any `Set-Cookie` from its answers, and
+sends every answer with `Content-Security-Policy: sandbox` and `X-Content-Type-Options: nosniff`, so
+nothing there runs as a page.
+
+**Removing a trial.** [`discard`](#discard) removes one only until it has an initial owner, as for any
+installation (ADR 0102 §5). How to remove one after that is open in #289.
+
 ### DNS-01
 
-For an installation off the public Internet, LAN-only, or tunnel-only. DNS-01 needs a DNS provider
+With the installer, choose `PROXY=caddy` and `CERTIFICATES=dns-01`
+([Certificates through DNS-01](#certificates-through-dns-01)). By hand, for the reference deployment:
+for an installation off the public Internet, LAN-only, or tunnel-only. DNS-01 needs a DNS provider
 module, which the stock Caddy image does not contain:
 
 1. Build a Caddy image with the module (for example
@@ -2956,7 +5178,7 @@ deployment:
 | # | Item | Where it is met |
 | --- | --- | --- |
 | 1 | The proxy forwards the Dashboard and `/api` on the intended origin | `Caddyfile.example` routes `/`, `/api/*`, `/display/*`, `/assets/*`, and every module-shaped top-level path (the Dashboard's pages) on one hostname to `api`; the API serves the Dashboard itself. In the split topology, `Caddyfile.split.example` gives each hostname exactly its own paths and the exact trusted-origin CORS of ADR 0045 covers the rest. |
-| 2 | The origin port is unreachable from the Internet | The base publishes no port; only `proxy` publishes 80 and 443. An installation made by the installer is checked on every run: nothing of it publishes a port or uses the host's network, and with `PRIVATE=yes` an existing proxy listens only on private addresses ([Networking](#networking-a-proxy-host-names-of-their-own-and-exposure)). |
+| 2 | The origin port is unreachable from the Internet | The base publishes no port; only `proxy` publishes 80 and 443. An installation made by the installer is checked on every run: nothing of it publishes a port or uses the host's network (but for the managed proxy's own ports, and the container that answers for `.local` names), and with `PRIVATE=yes` an existing proxy listens only on private addresses, and the managed proxy closes the connection of a visitor from a public one ([Networking](#networking-a-proxy-host-names-of-their-own-and-exposure)). |
 | 3 | The origin port is unreachable from untrusted networks | `api` is reachable only on Docker networks; `EKKLESIA_PUBLISH_ADDRESS` limits the proxy to one interface. Firewall the host itself. |
 | 4 | The proxy overwrites the trusted client-IP header | `header_up X-Forwarded-For {client_ip}` in `Caddyfile.example`. |
 | 5 | Rotating forwarding headers cannot rotate the rate-limit bucket | The same, plus stripping `CF-Connecting-IP`, `X-Real-IP`, `Forwarded`, and `True-Client-IP`; the API overwrites its internal header. Proven by the smoke test. |
@@ -2986,10 +5208,11 @@ deployment:
   - initial-owner sign-in and sign-out;
   - that the API's database connection is TLS 1.3, and that it, and the `migrations` service's, are
     refused by a foreign CA and by a wrong host name;
-  - the database roles (ADR 0084): provisioning, twice, before the first migration; migrations applied
+  - the database roles (ADR 0084): provisioning, twice, before the first migration and again whenever a
+    module comes or goes, without which applying is refused (ADR 0153); migrations applied
     by `migrations` as the owner, reconciling the runtime and sealer roles, while `migrate` (the
-    runtime role) is refused; every API connection is `ekklesia_runtime`, which is no superuser and
-    owns nothing; the API's environment, mounts, and container configuration hold neither the
+    runtime role) is refused; every API connection is `ekklesia_runtime`, or an installed module's own login, and
+    neither is a superuser or owns anything; the API's environment, mounts, and container configuration hold neither the
     owner's, the sealer's, nor the superuser's password, and no private key or other service's
     credential file; `migrations` holds the owner's credential and no identity, storage, runtime, or
     sealer secret; `audit` holds the sealer's credential alone, and every one of its connections is
@@ -3095,7 +5318,7 @@ docker build \
   .
 ```
 
-Build from a release tag (`git checkout v0.2.11`) for a release image: its files state that release's
+Build from a release tag (`git checkout v0.2.12`) for a release image: its files state that release's
 version. A checkout of `main` states a development version, `0.2.0-development` (ADR 0082), and the
 image reports itself as a development build of that line, with its revision.
 
@@ -3211,6 +5434,7 @@ reports direct mode for an API that trusts its proxy. The running API's own valu
 | List suspended permission records, and what recovery would do (read-only) | `docker compose run --rm migrations node core/dist/cli/permission-records.js --list` |
 | Recover suspended permission records ([how](#recovering-suspended-permission-records); records `permission.reactivate`) | `docker compose run --rm migrations node core/dist/cli/permission-records.js --reactivate --core` (or `--module <id>`, `--permission <id>`; add `--dry-run` first) |
 | Verify the security audit's chain (read-only, except one `audit.verify.failed` record on a problem) | `docker compose run --rm migrate node core/dist/cli/audit-verify.js` (add `--anchors <files>` for anchors you kept, mounted in) |
+| Check a restored database against the anchors kept off this server (ADR 0102 §15's classification; only the files given count as anchors; exits 0 to proceed, 1 to stop) | `docker compose run --rm -v /path/to/kept:/kept:ro migrate node core/dist/cli/audit-verify.js --restore-check --anchors /kept/…`; the last line is `Restore check: verified`, `expected-truncation`, `unanchored-tail` or `stop` |
 | Create the audit signing key | `sudo sh scripts/create-audit-key.sh /etc/ekklesia/audit-key "$EKKLESIA_IMAGE"` |
 | Show the key's fingerprint | `docker compose run --rm --no-deps audit node core/dist/cli/audit-signing-key.js show` |
 | Record the key's registration (informational) | `docker compose run --rm --no-deps audit node core/dist/cli/audit-signing-key.js register --operator "<name>"` |
@@ -3218,6 +5442,7 @@ reports direct mode for an API that trusts its proxy. The running API's own valu
 | Export the audit (records `audit.export`) | `docker compose run --rm -T migrate node core/dist/cli/audit-export.js --out - --operator "<name>" > audit.jsonl` |
 | Verify an export anywhere, with no database | `node core/dist/cli/audit-verify-export.js audit.jsonl --public-key signing-key.pub --anchors <kept files>` |
 | Acknowledge a restore gap (records `audit.gap.acknowledge` and marks it in the audit directory; erases nothing; `restored-from-backup` only for an expected truncation) | `docker compose run --rm --no-deps audit node core/dist/cli/audit-acknowledge-gap.js --record <id> --reason restored-from-backup --operator "<name>"` |
+| Acknowledge again on this host every restore gap the database holds acknowledged with no marker here, as after a restore onto another host (each checked against its anchor among the files given; [#240](../docs/development/security-audit.md#restores)) | `docker compose run --rm --no-deps -v /path/to/kept:/kept:ro audit node core/dist/cli/audit-acknowledge-gap.js --acknowledged-elsewhere --reason restored-from-backup --operator "<name>" --anchors /kept/…` |
 | Mark a replaced signing key suspect after a compromise (records `audit.signing-key.suspect` and writes the marker in the audit directory; [what it changes](../docs/development/security-audit.md#a-signing-key-suspected-exposed)) | `docker compose run --rm --no-deps -v /path/to/kept:/kept:ro audit node core/dist/cli/audit-suspect-key.js --key <fingerprint> --from <time> --evidence /kept/… --operator "<name>"` |
 
 Every command reads installed modules from the same `EKKLESIA_MODULES_DIR` the API does. The plan,

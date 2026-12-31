@@ -36,6 +36,7 @@ import {
   isUnderRegistry,
   tagsSettled,
 } from "./publish-package-train.ts";
+import { parseReleasedModules } from "./lib/released-modules.mjs";
 import {
   anonymousBytes,
   api,
@@ -52,6 +53,7 @@ import {
   mainProtection,
   type ReleaseAsset,
   type ReleaseObject,
+  releaseRefRulesetProblems,
   repositoryRoute,
   request,
   rulesetVerdict,
@@ -65,6 +67,7 @@ import {
   firstPartyModulesFromFile,
   type ModuleRangeContracts,
   moduleReleaseRecordsFromFile,
+  RELEASED_MODULES_FILE,
 } from "./release-module-ranges.ts";
 import { pinnedModuleVerifier } from "./release-module-verifier.ts";
 import {
@@ -177,6 +180,15 @@ export interface ReleaseEnvironment extends GitHubEnvironment {
    * the kept copy, as a repository administrator verified them with `release.ts rulesets` (§20).
    */
   readonly authorizationRulesets?: string;
+  /**
+   * The job's own token (`RELEASE_STORE_TOKEN`), with which the steps that hold the release App's
+   * token read this repository's attestation store (#198). GitHub lets a repository's own token
+   * list a public repository's attestations without the attestations permission, and answers it
+   * 404 only for a subject nothing was signed for. Without it the store is read without a
+   * credential, which GitHub limits to 60 requests an hour per address: a hosted runner shares its
+   * address with other people's jobs, so that allowance may be spent before the job starts.
+   */
+  readonly storeToken?: string;
 }
 
 /** What the pinned verifier reports of a release authorization it verified. */
@@ -1226,6 +1238,11 @@ export interface PlanInput {
   readonly ref: string;
   /** The commit the run checked out. */
   readonly sha: string;
+  /**
+   * The Source commit input: the commit the maintainer says this run releases, as its dry run's
+   * summary names it. A release refuses any other; a dry run may leave it empty.
+   */
+  readonly sourceCommit: string;
   readonly dryRun: boolean;
   readonly title: string;
   readonly notes: string;
@@ -1312,6 +1329,34 @@ export async function generatedNotes(
 const localTreeOf = (environment: ReleaseEnvironment) => async (commit: string) =>
   (await git(environment, ["rev-parse", `${commit}^{tree}`]).catch(() => undefined)) ??
   (await apiTreeOf(environment, commit));
+
+/**
+ * Whether the run releases the commit the maintainer named. A release must name its base, the commit
+ * of `main` it is made from, in full, as the dry run's summary states it: so `main` moving after the
+ * dry run, or a commit typed wrongly, refuses instead of releasing something else. A dry run may
+ * name none; one that names a commit checks it the same way.
+ */
+export function sourceCommitProblems(given: string, base: string, dryRun: boolean): string[] {
+  const commit = given.trim().toLowerCase();
+  if (commit === "") {
+    return dryRun
+      ? []
+      : [
+          "A release needs its Source commit: run a dry run of this version first, and enter the source commit its summary names.",
+        ];
+  }
+  if (!/^[0-9a-f]{40}$/u.test(commit)) {
+    return [
+      "Source commit must be the full 40-character commit the dry run's summary names, not a short one.",
+    ];
+  }
+  if (commit !== base) {
+    return [
+      `This run releases ${base.slice(0, 12)}, not the Source commit ${commit.slice(0, 12)}: main has moved since that dry run, or another commit was entered. Run a dry run again, and enter the source commit its summary names.`,
+    ];
+  }
+  return [];
+}
 
 export async function planRelease(
   environment: ReleaseEnvironment,
@@ -1460,6 +1505,8 @@ export async function planRelease(
       );
     }
   }
+  // Only the commit the maintainer named, which is the one the dry run checked.
+  problems.push(...sourceCommitProblems(input.sourceCommit, base, input.dryRun));
   if (classified) {
     problems.push(
       ...requestedVersionProblems(
@@ -1649,6 +1696,17 @@ export async function fetchMain(environment: ReleaseEnvironment): Promise<string
   });
 }
 
+/** A commit's one parent, as Git reads it from the commit itself, or nothing when it has none or more. */
+async function onlyParent(
+  environment: ReleaseEnvironment,
+  commit: string,
+): Promise<string | undefined> {
+  const parents = (await git(environment, ["rev-list", "--parents", "-n", "1", commit]))
+    .split(" ")
+    .slice(1);
+  return parents.length === 1 ? parents[0] : undefined;
+}
+
 /** What is wrong with a release commit, or nothing: one parent that is main's history, exactly the
  * version edit and nothing else, and a tree that is consistent at the version. */
 export async function releaseCommitProblems(
@@ -1658,12 +1716,9 @@ export async function releaseCommitProblems(
   options: { ancestorOf: string },
 ): Promise<string[]> {
   const problems: string[] = [];
-  const parents = (await git(environment, ["rev-list", "--parents", "-n", "1", commit]))
-    .split(" ")
-    .slice(1);
-  if (parents.length !== 1)
+  const parent = await onlyParent(environment, commit);
+  if (parent === undefined)
     return [`Release commit ${commit.slice(0, 8)} must have exactly one parent.`];
-  const parent = parents[0] as string;
   const ancestor = await git(environment, [
     "merge-base",
     "--is-ancestor",
@@ -2190,6 +2245,8 @@ export interface Actors {
 
 export interface RecordOptions {
   readonly actors: Actors;
+  /** The Source commit input, read again from the run's own inputs: the release's base must be it. */
+  readonly sourceCommit: string;
   /** The release manifest's SHA-256 from the prepare job's outputs. */
   readonly expectedManifestSha256?: string | undefined;
   readonly appId?: number | undefined;
@@ -2253,6 +2310,19 @@ async function ensureRef(
  * concurrent run is about to delete, and GitHub's list can lag a write: more than one is read again
  * a few times before it is refused as drafts a person made.
  */
+/**
+ * An edit of this release's draft. GitHub keeps a draft's tag only while every edit of it names the
+ * tag: an edit without `tag_name`, whether of its notes, its target or its publication, leaves the
+ * draft `untagged-<hash>`, which no lookup by tag finds and which publishing would release under
+ * that name. So every edit names the tag again.
+ */
+function draftEdit(
+  state: Pick<ReleaseState, "tag">,
+  fields: Readonly<Record<string, unknown>>,
+): Record<string, unknown> {
+  return { ...fields, tag_name: state.tag };
+}
+
 async function currentDrafts(
   environment: ReleaseEnvironment,
   tag: string,
@@ -2285,7 +2355,7 @@ async function ensureDraft(
     const keepNotes = state.notes.source !== "inputs" && (draft.body ?? "").trim() !== "";
     return (
       (await api<ReleaseObject>(environment, "PATCH", `/releases/${draft.id}`, {
-        json: keepNotes ? { prerelease: state.prerelease } : fields,
+        json: draftEdit(state, keepNotes ? { prerelease: state.prerelease } : fields),
       })) ?? draft
     );
   }
@@ -2347,6 +2417,19 @@ export async function recordRelease(
   if ("problems" in verdict) problems.push(...verdict.problems);
   if ((await git(environment, ["rev-parse", `${state.commit}^{tree}`])) !== state.tree) {
     problems.push("The release commit's tree is not the one that was built and proven.");
+  }
+  // What is released is the release commit's own parent, as Git reads it from the commit this job
+  // holds, not the base prepare sealed: the two must agree, and the Source commit, read from this
+  // run's own inputs, must be that parent. (verifyReleaseCommit has said why when there is no one
+  // parent.)
+  const parent = await onlyParent(environment, state.commit);
+  if (parent !== undefined) {
+    if (parent !== state.parent) {
+      problems.push(
+        `The release commit's parent ${parent.slice(0, 12)} is not the base ${state.parent.slice(0, 12)} this release was sealed with.`,
+      );
+    }
+    problems.push(...sourceCommitProblems(options.sourceCommit, parent, false));
   }
   if (refs.get(branchRef) === undefined && refs.get("refs/heads/main") !== state.parent) {
     problems.push(
@@ -2436,7 +2519,7 @@ export async function recordRelease(
   const branch = await ensureRef(environment, branchRef, state.commit, refs.get(branchRef));
   const tag = await ensureRef(environment, tagRef, state.commit, refs.get(tagRef));
   await api(environment, "PATCH", `/releases/${draft.id}`, {
-    json: { target_commitish: state.commit },
+    json: draftEdit(state, { target_commitish: state.commit }),
   });
   const manifest = await draftManifest(environment, draft.id, state, outDirectory);
   await ensureAssets(environment, draft.id, [
@@ -2780,6 +2863,28 @@ export function trustedEvidenceSha256(
 ): string | undefined {
   if (kept !== undefined) return sha256(kept);
   return given === undefined || given === "" ? undefined : given;
+}
+
+/**
+ * Brings the draft's staging evidence back to the copy an earlier attempt of this run kept as its
+ * own artifact, before a re-run restores it (#396). An attempt keeps its evidence on the draft and
+ * then as the run's copy whatever the draft push did, so a push that failed (a refused read, the
+ * network) leaves the draft behind the run's copy, and the restore would refuse it on every re-run.
+ * The run's copy is what the run itself wrote, which nothing outside the run can change (§9), so it
+ * replaces the draft's under the draft push's own rules: the same train, every package the draft's
+ * copy names, never evidence an authorization covers. Once the version's authorization is kept, or
+ * with no draft, nothing is changed and the restore decides.
+ */
+export async function catchUpEvidence(
+  environment: ReleaseEnvironment,
+  state: ReleaseState,
+  kept: Uint8Array,
+): Promise<"current" | "attached" | "replaced"> {
+  if ((await readKeptCopy(environment, state.version)) !== undefined) return "current";
+  const { draft } = await theDraft(environment, state);
+  if (draft === undefined) return "current";
+  const outcome = await pushEvidence(environment, state, kept);
+  return outcome === "unchanged" ? "current" : outcome;
 }
 
 /**
@@ -3321,10 +3426,24 @@ const isKeptCopyRule = (value: unknown): value is KeptCopyRule =>
 /** A ruleset as a repository administrator verified it: the rules it holds, and its last change. */
 export interface VerifiedRuleset {
   readonly id: number;
-  /** GitHub's `updated_at` when it was verified. Any change to the ruleset moves it on. */
+  /**
+   * GitHub's `updated_at` when it was verified, written in UTC. Any change to the ruleset moves it
+   * on. GitHub writes it in the reader's time zone, so it is compared as a moment, never as text.
+   */
   readonly updatedAt: string;
   readonly holds: readonly KeptCopyRule[];
 }
+
+/**
+ * The moment one of GitHub's times names, in milliseconds; undefined when it names none. GitHub
+ * writes a ruleset's times in the reader's time zone: an administrator may read `10:59:23.088-06:00`
+ * where the release App reads `16:59:23.088Z`, the same moment.
+ */
+const momentOf = (value: unknown): number | undefined => {
+  if (typeof value !== "string" || value === "") return undefined;
+  const moment = Date.parse(value);
+  return Number.isFinite(moment) ? moment : undefined;
+};
 
 /** A ruleset as GitHub shows it to this credential: `bypass_actors` only to an administrator. */
 interface RulesetView {
@@ -3405,7 +3524,8 @@ export async function verifyAuthorizationRulesets(
       );
       continue;
     }
-    if (typeof ruleset.updated_at !== "string" || ruleset.updated_at === "") {
+    const changedAt = momentOf(ruleset.updated_at);
+    if (changedAt === undefined) {
       problems.push(`GitHub does not say when ${rulesetName(id, ruleset)} last changed.`);
       continue;
     }
@@ -3417,7 +3537,10 @@ export async function verifyAuthorizationRulesets(
     const holds = restricts.filter((type) =>
       type === "creation" ? onlyTheApp : bypass.length === 0,
     );
-    if (holds.length > 0) record.push({ holds, id, updatedAt: ruleset.updated_at });
+    // In UTC, so the record is the same whoever prints it, wherever they are.
+    if (holds.length > 0) {
+      record.push({ holds, id, updatedAt: new Date(changedAt).toISOString() });
+    }
   }
   const held = new Set(record.flatMap((entry) => entry.holds));
   if (!held.has("creation")) {
@@ -3455,15 +3578,18 @@ export function verifiedRulesetsFrom(
       !Number.isSafeInteger(entry.id) ||
       entry.id <= 0 ||
       record.has(entry.id) ||
-      typeof entry.updatedAt !== "string" ||
-      entry.updatedAt === "" ||
+      momentOf(entry.updatedAt) === undefined ||
       !Array.isArray(entry.holds) ||
       entry.holds.length === 0 ||
       !entry.holds.every(isKeptCopyRule)
     ) {
       return undefined;
     }
-    record.set(entry.id, { holds: entry.holds, id: entry.id, updatedAt: entry.updatedAt });
+    record.set(entry.id, {
+      holds: entry.holds,
+      id: entry.id,
+      updatedAt: entry.updatedAt as string,
+    });
   }
   return record;
 }
@@ -3510,7 +3636,9 @@ export async function keptCopyRuleProblems(
       unreadable.add(`Ruleset ${entry.id}, which protects ${ref}, could not be read.`);
       continue;
     }
-    if (ruleset.updated_at !== entry.updatedAt) {
+    // The same moment, whatever time zone GitHub wrote it in for this credential or the
+    // administrator's: any change to the ruleset moves it on.
+    if (momentOf(ruleset.updated_at) !== momentOf(entry.updatedAt)) {
       changed.add(
         `${rulesetName(entry.id, ruleset)} changed after a repository administrator verified it.`,
       );
@@ -3736,21 +3864,29 @@ export async function keepAuthorization(
 
 /**
  * Whether GitHub's attestation store holds an authorization of the version for any of these subjects.
- * `record`, `push-evidence` and `abandon` ask it holding the release App's token, so the store is read
- * without a credential (#181). A full page is more than one page can show: counted as one, never as
- * none. GitHub's 404 is its "none", but also its answer for a repository it does not show: so when
- * any subject read none, the repository is asked again after the last listing, before the answer is
- * used, and must still be public. Asking once per call rather than once per 404 keeps a step within
- * the 60 requests an hour GitHub allows without a credential. Anything unreadable refuses.
+ * `record`, `push-evidence` and `abandon` ask it holding the release App's token, whose grant names
+ * Contents only (#181), so the store is read with the job's own token when the workflow gives it
+ * (`storeToken`, #198). That token sees its own repository, so GitHub's 404 is its "none".
+ *
+ * Without it, the store is read without a credential. GitHub's 404 is then its "none", but also its
+ * answer for a repository it does not show: so when any subject read none, the repository is asked
+ * again after the last listing, before the answer is used, and must still be public. Asking once per
+ * call rather than once per 404 keeps a step within the 60 requests an hour GitHub allows without a
+ * credential. A full page is more than one page can show: counted as one, never as none. Anything
+ * unreadable refuses.
  */
 async function storeAuthorizes(
   environment: ReleaseEnvironment,
   version: string,
   digests: Iterable<string>,
 ): Promise<boolean> {
+  const signedIn = environment.storeToken !== undefined;
+  const reader: ReleaseEnvironment = signedIn
+    ? { ...environment, token: environment.storeToken }
+    : environment;
   let none = false;
   for (const digest of new Set(digests)) {
-    const listed = await storeListing(environment, digest, { anonymous: true });
+    const listed = await storeListing(reader, digest, { anonymous: !signedIn });
     if (listed === undefined) {
       none = true;
       continue;
@@ -3760,7 +3896,7 @@ async function storeAuthorizes(
       return true;
     }
   }
-  if (none) await requirePublic(environment);
+  if (none && !signedIn) await requirePublic(environment);
   return false;
 }
 
@@ -4109,11 +4245,11 @@ export async function finalizeRelease(
       accept404: true,
     });
     await api<ReleaseObject>(environment, "PATCH", `/releases/${release.id}`, {
-      json: {
+      json: draftEdit(state, {
         draft: false,
         make_latest: makeLatest(state.version, state.prerelease, latest?.tag_name),
         prerelease: state.prerelease,
-      },
+      }),
     });
   }
 
@@ -4350,9 +4486,11 @@ export function environmentFromProcess(): ReleaseEnvironment {
     ]);
   }
   const authorizationRulesets = variable("RELEASE_AUTHORIZATION_RULESETS");
+  const storeToken = variable("RELEASE_STORE_TOKEN");
   return {
     ...github,
     ...(authorizationRulesets === undefined ? {} : { authorizationRulesets }),
+    ...(storeToken === undefined ? {} : { storeToken }),
     registry: registry.endsWith("/") ? registry : `${registry}/`,
     workdir: process.cwd(),
   };
@@ -4392,6 +4530,60 @@ function settleFromProcess(): FinalizeOptions["settle"] {
   };
 }
 
+const STAGE_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
+
+/**
+ * The run summary's account of the release's packages on npm, for the maintainer who approves them
+ * (ADR 0108 §9): the release commit and the `main` commit it was made from, and for each package its
+ * version, its state and stage ID as this run's staging evidence records them, and its SHASUM
+ * (SHA-1, which npm's Staged Packages page shows) and integrity (SHA-512), computed from the sealed
+ * tarball itself. Only the run writes its summary, so nobody with Write can change what it says.
+ * A SHASUM that matches identifies the submission; `scripts/inspect-staged.ts` compares every byte.
+ */
+export function stagedPackagesSummary(
+  state: ReleaseState,
+  manifest: PackageTrainManifest,
+  tarballs: ReadonlyMap<string, Uint8Array>,
+  evidence: Uint8Array,
+): string[] {
+  let recorded = new Map<string, { state?: unknown; stageId?: unknown }>();
+  try {
+    const parsed = JSON.parse(Buffer.from(evidence).toString("utf8")) as { packages?: unknown };
+    if (Array.isArray(parsed.packages)) {
+      recorded = new Map(
+        parsed.packages
+          .filter(
+            (entry): entry is { name: string; state?: unknown; stageId?: unknown } =>
+              typeof entry === "object" && entry !== null && typeof entry.name === "string",
+          )
+          .map((entry) => [entry.name, entry]),
+      );
+    }
+  } catch {
+    // The evidence was checked before it was kept; a table without its states still helps.
+  }
+  const rows = manifest.packages.map((entry) => {
+    const bytes = tarballs.get(entry.file);
+    const shasum = bytes === undefined ? "missing" : createHash("sha1").update(bytes).digest("hex");
+    const kept = recorded.get(entry.name);
+    const where =
+      kept?.state === "staged" || kept?.state === "published" ? kept.state : "not staged";
+    const stageId =
+      typeof kept?.stageId === "string" && STAGE_ID.test(kept.stageId)
+        ? `\`${kept.stageId}\``
+        : "none";
+    return `| \`${entry.name}\` | ${entry.version} | ${where} | ${stageId} | \`${shasum}\` | \`${entry.integrity}\` |`;
+  });
+  return [
+    `Packages of ${state.tag}, built from the release commit \`${state.commit}\` (\`main\` at \`${state.parent}\` plus the version edit). Approve on npm only a submission whose package, version, stage ID and SHASUM are listed here; \`scripts/inspect-staged.ts\` compares every byte:`,
+    "",
+    "| Package | Version | On npm | Stage ID | SHASUM (SHA-1) | Integrity (SHA-512) |",
+    "| --- | --- | --- | --- | --- | --- |",
+    ...rows,
+    "",
+  ];
+}
+
 /**
  * Lines for the run's summary, which only the run writes: what the maintainer checks the draft's
  * files against before inspecting staged packages (`scripts/inspect-staged.ts`, ADR 0108 §9).
@@ -4428,7 +4620,9 @@ const USAGE =
 /**
  * `release.ts rulesets`: a repository administrator's step, never the workflow's. It needs only
  * GitHub and the administrator's token, and only the record goes to stdout, to be set as the
- * `release` environment's variable (§20, issue #179).
+ * `release` environment's variable (§20, issue #179). It also checks the rulesets of the release
+ * tags and branches (§4), which the workflow cannot fully read, and prints nothing to set unless
+ * those hold too.
  */
 async function printVerifiedRulesets(): Promise<void> {
   const github = gitHubFromProcess();
@@ -4442,8 +4636,14 @@ async function printVerifiedRulesets(): Promise<void> {
       "RELEASE_TOKEN must be a repository administrator's token: only that is shown who may bypass a ruleset.",
     ]);
   }
-  const { problems, record } = await verifyAuthorizationRulesets(github, appIdFromProcess());
-  if (problems.length > 0) throw new ReleaseRefusal([...problems, "Nothing to set was printed."]);
+  const appId = appIdFromProcess();
+  const refProblems = await releaseRefRulesetProblems(github, appId);
+  const { problems, record } = await verifyAuthorizationRulesets(github, appId);
+  const all = [...new Set([...refProblems, ...problems])];
+  if (all.length > 0) throw new ReleaseRefusal([...all, "Nothing to set was printed."]);
+  process.stderr.write(
+    "Every v* tag, release/v* branch and release-authorization/v* branch is created only by the release App and never moved or deleted, as ADR 0108 §4 and §20 need.\n",
+  );
   for (const entry of record) {
     process.stderr.write(
       `Ruleset ${entry.id} stops ${entry.holds.join(", ")} of ${authorizationRef("*")} as ADR 0108 §20 needs (last changed ${entry.updatedAt}).\n`,
@@ -4486,6 +4686,7 @@ async function main(argv: readonly string[]): Promise<void> {
         ref: process.env.GITHUB_REF ?? "",
         runId: process.env.GITHUB_RUN_ID ?? "local",
         sha: process.env.GITHUB_SHA ?? (await git(environment, ["rev-parse", "HEAD"])),
+        sourceCommit: process.env.RELEASE_SOURCE_COMMIT ?? "",
         title: process.env.RELEASE_TITLE ?? "",
         version: process.env.RELEASE_VERSION ?? "",
       };
@@ -4496,6 +4697,11 @@ async function main(argv: readonly string[]): Promise<void> {
         `Release ${plan.tag}: ${plan.mode}${plan.dryRun ? " (dry run)" : ""} from ${plan.base.slice(0, 12)}, ${plan.prerelease ? "a pre-release" : "a release"}; notes: ${plan.notes.source}.\nCI passed: ${plan.ciDescription ?? "not shown (a dry run on another branch)"}.\n`,
       );
       for (const warning of plan.warnings) process.stdout.write(`warning: ${warning}\n`);
+      await writeSummary([
+        plan.dryRun
+          ? `Source commit of ${plan.tag}: \`${plan.base}\`. To release what this dry run checked, enter it as Source commit; the release refuses any other.`
+          : `Source commit of ${plan.tag}: \`${plan.base}\`, as entered.`,
+      ]);
       await writeOutputs({ mode: plan.dryRun ? "dry-run" : "release", version: plan.version });
       break;
     }
@@ -4534,6 +4740,7 @@ async function main(argv: readonly string[]): Promise<void> {
       });
       await writeSummary([
         `Release manifest of ${state.tag} (${RELEASE_MANIFEST}): SHA-256 \`${state.releaseManifest.sha256}\``,
+        `Release commit of ${state.tag}: \`${state.commit}\`, \`main\` at \`${state.parent}\` plus the version edit`,
       ]);
       break;
     }
@@ -4543,6 +4750,7 @@ async function main(argv: readonly string[]): Promise<void> {
         actors: actorsFromProcess(),
         appId: appIdFromProcess(),
         expectedManifestSha256: variable("RELEASE_MANIFEST_SHA256"),
+        sourceCommit: process.env.RELEASE_SOURCE_COMMIT ?? "",
       });
       process.stdout.write(
         result.published
@@ -4562,6 +4770,14 @@ async function main(argv: readonly string[]): Promise<void> {
           keptPath === undefined || keptPath === ""
             ? undefined
             : await readFile(keptPath).catch(() => undefined);
+        if (kept !== undefined) {
+          const caughtUp = await catchUpEvidence(environment, state, kept);
+          if (caughtUp !== "current") {
+            process.stdout.write(
+              `${STAGING_EVIDENCE} on ${state.tag}'s draft was not the copy this run kept earlier, so it was ${caughtUp === "attached" ? "attached" : "replaced"} with that copy (SHA-256 ${sha256(kept)}).\n`,
+            );
+          }
+        }
         const trusted = trustedEvidenceSha256(kept, process.env.EARLIER_EVIDENCE_SHA256);
         const data = await pullEvidence(environment, state, trusted);
         if (data !== undefined) await writeFile(target, data);
@@ -4588,8 +4804,21 @@ async function main(argv: readonly string[]): Promise<void> {
         process.stdout.write(
           `Staging evidence for ${state.tag}: ${outcome}, SHA-256 ${sha256(data)}.\n`,
         );
+        const trainDirectory = path.join(out, state.trainDirectory);
+        const manifest = JSON.parse(
+          await readFile(path.join(trainDirectory, PACKAGE_TRAIN_MANIFEST), "utf8"),
+        ) as PackageTrainManifest;
+        const tarballs = new Map<string, Uint8Array>();
+        for (const entry of manifest.packages) {
+          const bytes = await readFile(path.join(trainDirectory, entry.file)).catch(
+            () => undefined,
+          );
+          if (bytes !== undefined) tarballs.set(entry.file, bytes);
+        }
         await writeSummary([
           `Staging evidence of ${state.tag} kept in the draft (${STAGING_EVIDENCE}): SHA-256 \`${sha256(data)}\``,
+          "",
+          ...stagedPackagesSummary(state, manifest, tarballs, data),
         ]);
       } else {
         throw new ReleaseRefusal([USAGE]);
@@ -4778,9 +5007,10 @@ async function main(argv: readonly string[]): Promise<void> {
       const recordText = await readListedFile(environment, FIRST_PARTY_MODULE_RELEASES_FILE);
       const records =
         recordText === ""
-          ? { problems: [], records: [] }
+          ? { problems: [], records: [], unreleased: [] }
           : moduleReleaseRecordsFromFile(recordText);
       if (records.problems.length > 0) throw new ReleaseRefusal(records.problems);
+      const testedText = await readListedFile(environment, RELEASED_MODULES_FILE);
       const version = (process.env.RELEASE_VERSION ?? "").trim();
       // The pinned verifier and Sigstore's trust state, in a private directory of this run's own,
       // fetched only if a module has a GitHub release to verify.
@@ -4789,6 +5019,8 @@ async function main(argv: readonly string[]): Promise<void> {
       );
       const verdict = await firstPartyModuleRangeVerdict(environment, version, modules, contracts, {
         records: records.records,
+        tested: testedText === "" ? [] : parseReleasedModules(testedText),
+        unreleased: records.unreleased,
         verify: pinnedModuleVerifier({ directory: verification }),
       }).finally(() => rm(verification, { force: true, recursive: true }));
       for (const line of verdict.basis) process.stdout.write(`${line}\n`);

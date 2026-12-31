@@ -12,7 +12,6 @@ import { AuthorizationEvaluationError } from "@ekklesia/core/authorization";
 import type {
   AnyModuleRuntimeServices,
   ModuleConfigurationLookup,
-  ModuleDatabase,
   ModuleRealtimeRegistry,
   ModuleRuntimeServicesLookup,
   ModuleStorageLookup,
@@ -374,14 +373,14 @@ export function mountModuleHttpRoutes(
               }),
             }
           : {}),
-      }) as ModuleRouteHandlerContext<ModuleDatabase | ModuleDatabaseExecutor>;
+      }) as ModuleRouteHandlerContext<ModuleDatabaseExecutor>;
 
       let response: Response;
       try {
         response = await (
           route.handler as (
             request: Request,
-            context: ModuleRouteHandlerContext<ModuleDatabase | ModuleDatabaseExecutor>,
+            context: ModuleRouteHandlerContext<ModuleDatabaseExecutor>,
           ) => PromiseLike<Response> | Response
         )(c.req.raw, context);
       } catch (error) {

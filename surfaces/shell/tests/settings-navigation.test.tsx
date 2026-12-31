@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HostApp } from "../src/browser/HostApp.js";
 import { createMemoryHostHistory, type MemoryHostHistory } from "../src/browser/host-history.js";
 import { createMemoryHostViewport } from "../src/browser/host-viewport.js";
+import { SHELL_STYLESHEET } from "../src/browser/shell-styles.js";
 import { createMemorySidebarPreference } from "../src/browser/sidebar-preference.js";
 import { type DashboardSettings, NO_SETTINGS_ACCESS } from "../src/host-protocol.js";
 import { act, beginSteps, endSteps } from "./support/react-steps.js";
@@ -70,7 +71,8 @@ const ADMINISTRATOR: DashboardSettings = {
     { available: false, id: "archive", name: "Archive" },
     { available: true, id: "signage", name: "Signage" },
   ],
-  sections: ["general", "branding", "displays", "discover", "system"],
+  sections: ["branding", "displays", "discover", "system"],
+  updates: 0,
 };
 
 const DEVICES = [
@@ -110,7 +112,7 @@ const MAIL_READY = {
 /** The platform owner: every section the build ships, Email included (ADR 0107 §1). */
 const OWNER: DashboardSettings = {
   ...ADMINISTRATOR,
-  sections: ["general", "branding", "email", "displays", "discover", "system"],
+  sections: ["branding", "email", "displays", "discover", "system"],
 };
 
 const LIFECYCLE = [
@@ -138,6 +140,18 @@ async function settle(): Promise<void> {
     }
   });
 }
+
+/** What `GET /api/v1/installation/system` answers the owner: a release, with nothing to worry about. */
+const SYSTEM = {
+  backups: { lastSuccessAt: "2026-12-20T03:15:00Z", state: "backed-up" },
+  certificates: { state: "ok", validUntil: "2027-03-01T00:00:00Z" },
+  channel: "release",
+  modules: [
+    { id: "signage", name: "Signage", restartRequired: false, state: "running", version: "0.3.0" },
+  ],
+  setup: false,
+  version: "0.2.11",
+};
 
 interface Rendered {
   readonly history: MemoryHostHistory;
@@ -211,9 +225,9 @@ async function render(
         ? Response.json({ modules: LIFECYCLE })
         : Response.json({ code: "AUTHORIZATION_DENIED" }, { status: 403 });
     }
-    // Settings → General and Branding (ADR 0102 §9): the owner's alone. Nothing set yet.
+    // Settings → Branding (ADR 0102 §9, ADR 0129): the owner's alone. Nothing set yet.
     if (url.endsWith("/api/v1/installation/settings")) {
-      return sections.includes("general") || sections.includes("branding")
+      return sections.includes("branding")
         ? Response.json({
             logo: null,
             logoRevision: 0,
@@ -222,6 +236,12 @@ async function render(
             sidebar: "name",
             sidebarRevision: 0,
           })
+        : Response.json({ code: "AUTHORIZATION_DENIED" }, { status: 403 });
+    }
+    // Settings → System (ADR 0130): the owner's alone, as the platform-owner gate decides.
+    if (url.endsWith("/api/v1/installation/system")) {
+      return sections.includes("system")
+        ? Response.json(SYSTEM)
         : Response.json({ code: "AUTHORIZATION_DENIED" }, { status: 403 });
     }
     // Settings → Email (ADR 0107): the owner's alone, as the platform-owner gate decides.
@@ -282,6 +302,10 @@ const current = () =>
   );
 
 describe("the Settings landing page", () => {
+  it("wraps a long name inside its card, since the page never scrolls sideways", () => {
+    expect(SHELL_STYLESHEET).toMatch(/\n\.ek-shell-summary \{[^}]*overflow-wrap: anywhere;/u);
+  });
+
   it("is a real page, not a redirect: an overview of the installation, not a copy of the sidebar", async () => {
     const { history, titles, calls } = await render("/settings");
     await settle();
@@ -296,12 +320,14 @@ describe("the Settings landing page", () => {
     );
     expect(required("settings-summary-modules-status").textContent).toBe("2 modules installed");
     expect(required("settings-summary-modules").textContent).toContain("1 turned off");
-    // The church's identity, read once for both General and Branding (ADR 0102 §9).
-    expect(required("settings-summary-general-status").textContent).toBe("No church name yet");
+    // The church's name and logo, on Branding's card (ADR 0102 §9, ADR 0129).
+    expect(query("settings-summary-general")).toBeNull();
     expect(required("settings-summary-branding-status").textContent).toBe(
-      "No logo yet · Sidebar: name only",
+      "No church name yet · No logo yet",
     );
+    expect(required("settings-summary-system-status").textContent).toBe("Version 0.2.11");
     expect(calls.filter((call) => call === "/api/v1/installation/settings")).toHaveLength(1);
+    expect(calls.filter((call) => call === "/api/v1/installation/system")).toHaveLength(1);
     expect(calls).toContain("/api/v1/devices");
     expect(calls).toContain("/api/v1/module-lifecycle");
     // The one link that changes each area, rather than the sidebar's list again.
@@ -313,7 +339,6 @@ describe("the Settings landing page", () => {
       "/settings/displays",
       "/settings/discover/installed",
       "/settings/signage",
-      "/settings/general",
       "/settings/branding",
       "/settings/system",
     ]);
@@ -323,7 +348,7 @@ describe("the Settings landing page", () => {
     expect(query("settings-home-module-archive")).toBeNull();
     expect(
       [...container.querySelectorAll("main h2")].map((heading) => heading.textContent),
-    ).toEqual(["Displays", "Modules", "General", "Branding", "System"]);
+    ).toEqual(["Displays", "Modules", "Branding", "System"]);
     // Nothing on it takes focus by itself.
     expect(document.activeElement?.tagName).not.toBe("INPUT");
     expect(titles.at(-1)).toBe("Settings");
@@ -336,6 +361,7 @@ describe("the Settings landing page", () => {
         access: NO_SETTINGS_ACCESS,
         modules: [{ available: true, id: "signage", name: "Signage" }],
         sections: [],
+        updates: 0,
       },
     });
     await settle();
@@ -344,6 +370,7 @@ describe("the Settings landing page", () => {
     expect(required("settings-summary-modules-status").textContent).toBe("Module settings");
     expect(calls).not.toContain("/api/v1/devices");
     expect(calls).not.toContain("/api/v1/module-lifecycle");
+    expect(calls).not.toContain("/api/v1/installation/system");
   });
 
   it("says plainly when nothing is paired yet, and when a summary cannot be read", async () => {
@@ -355,7 +382,7 @@ describe("the Settings landing page", () => {
 
   it("says plainly when there is nothing for this person to change", async () => {
     await render("/settings", {
-      settings: { access: NO_SETTINGS_ACCESS, modules: [], sections: [] },
+      settings: { access: NO_SETTINGS_ACCESS, modules: [], sections: [], updates: 0 },
     });
 
     expect(query("settings-home")?.textContent).toContain(
@@ -365,38 +392,29 @@ describe("the Settings landing page", () => {
 });
 
 describe("the platform sections", () => {
-  it("gives System a page of its own, with Back to Settings and an honest placeholder", async () => {
-    for (const section of ["system"] as const) {
-      await act(async () => {
-        root.unmount();
-      });
-      root = createRoot(container);
-      const { titles } = await render(`/settings/${section}`);
+  it("gives System a page of its own, with Back to Settings and what the installation runs", async () => {
+    const { titles } = await render("/settings/system");
+    await settle();
 
-      const page = required(`settings-section-${section}`);
-      expect(page.querySelector("h1")?.textContent, section).toBeTruthy();
-      expect(page.textContent, section).toContain("Not available yet");
-      // No fake controls.
-      expect(page.querySelector("input, select, textarea, form"), section).toBeNull();
-      const back = page.querySelector(".ek-page-header__back");
-      expect(back?.getAttribute("href"), section).toBe("/settings");
-      expect(back?.textContent, section).toContain("Back to Settings");
-      expect(current(), section).toEqual([`select-settings-${section}`]);
-      expect(titles.at(-1), section).toMatch(/ settings$/u);
-    }
+    const page = required("settings-section-system");
+    expect(page.querySelector("h1")?.textContent).toBe("System");
+    expect(required("system-version-status").textContent).toContain("0.2.11");
+    expect(required("system-module-signage").textContent).toContain("Signage");
+    // Read-only: no controls.
+    expect(page.querySelector("input, select, textarea, form")).toBeNull();
+    const back = page.querySelector(".ek-page-header__back");
+    expect(back?.getAttribute("href")).toBe("/settings");
+    expect(back?.textContent).toContain("Back to Settings");
+    expect(current()).toEqual(["select-settings-system"]);
+    expect(titles.at(-1)).toMatch(/ settings$/u);
   });
 
   it("opens Discover itself at /settings/discover, as the place modules are found", async () => {
     const { history, titles } = await render("/settings/discover");
 
     expect(history.entries).toEqual(["/settings/discover"]);
-    expect(query("settings-discover-browse")?.querySelector("h1")?.textContent).toBe(
-      "Discover modules",
-    );
-    expect(query("settings-discover-browse")?.textContent).toContain(
-      "Modules add capabilities to your church's Dashboard. Install and manage the modules your church uses.",
-    );
-    expect(titles.at(-1)).toBe("Discover modules");
+    expect(query("settings-discover-browse")?.querySelector("h1")?.textContent).toBe("Discover");
+    expect(titles.at(-1)).toBe("Discover");
     // Discover is the current page; it is not a parent of some separate Browse page.
     expect(current()).toEqual(["select-settings-discover"]);
     expect(query("select-settings-discover")?.getAttribute("href")).toBe("/settings/discover");
@@ -413,15 +431,36 @@ describe("the platform sections", () => {
     expect(container.querySelector('a[href^="/settings/discover/browse"]')).toBeNull();
   });
 
-  it("has Installed and Updates — and no Browse — beneath Discover, each speaking of modules", async () => {
+  it("opens Branding at the earlier /settings/general, respelled in place (ADR 0129)", async () => {
+    const { history, titles } = await render("/settings/general?return=%2Fsignage");
+
+    expect(history.entries).toEqual(["/settings/branding?return=%2Fsignage"]);
+    expect(query("settings-section-branding")).not.toBeNull();
+    expect(current()).toEqual(["select-settings-branding"]);
+    expect(titles.at(-1)).toBe("Branding settings");
+    // Nothing links to it, and it is no section of its own.
+    expect(container.querySelector('a[href^="/settings/general"]')).toBeNull();
+    expect(query("select-settings-general")).toBeNull();
+  });
+
+  it("respells the earlier /settings/discover/updates in place, as Installed (ADR 0127)", async () => {
+    const { history } = await render("/settings/discover/updates?return=%2Fsignage");
+
+    expect(history.entries).toEqual(["/settings/discover/installed?return=%2Fsignage"]);
+    expect(query("settings-discover-installed")).not.toBeNull();
+    expect(current()).toEqual(["select-discover-installed"]);
+    // Nothing links to the alias.
+    expect(container.querySelector('a[href^="/settings/discover/updates"]')).toBeNull();
+  });
+
+  it("has Installed alone beneath Discover", async () => {
     const { history } = await render("/settings/discover");
 
     const children = required("discover-subnavigation");
     const views = [...children.querySelectorAll("a")];
-    expect(views.map((view) => view.textContent)).toEqual(["Installed", "Updates"]);
+    expect(views.map((view) => view.textContent)).toEqual(["Installed"]);
     expect(views.map((view) => view.getAttribute("href"))).toEqual([
       "/settings/discover/installed",
-      "/settings/discover/updates",
     ]);
     // Children: text only, marked as children, and listed beneath Discover by name.
     expect(children.getAttribute("aria-label")).toBe("Discover");
@@ -434,28 +473,38 @@ describe("the platform sections", () => {
 
     await click(required("select-discover-installed"));
     expect(query("settings-discover-installed")?.querySelector("h1")?.textContent).toBe(
-      "Installed modules",
+      "Installed",
     );
     // The child is the current page and Discover is marked as its parent, never also current.
     expect(current()).toEqual(["select-discover-installed"]);
     expect(required("select-settings-discover").dataset.navAncestor).toBe("");
-    await click(required("select-discover-updates"));
-    expect(query("settings-discover-updates")?.querySelector("h1")?.textContent).toBe(
-      "Module updates",
-    );
     await click(required("select-settings-discover"));
     expect(current()).toEqual(["select-settings-discover"]);
     expect(required("select-settings-discover").dataset.navAncestor).toBeUndefined();
     expect(history.entries).toEqual([
       "/settings/discover",
       "/settings/discover/installed",
-      "/settings/discover/updates",
       "/settings/discover",
     ]);
   });
 
+  it("says how many updates there are beside Installed, or beside Discover while that is hidden", async () => {
+    const settings: DashboardSettings = { ...ADMINISTRATOR, updates: 2 };
+    await render("/settings/discover", { settings });
+    expect(query("select-settings-discover-count")).toBeNull();
+    expect(required("select-discover-installed-count").textContent).toBe("2");
+    expect(required("select-discover-installed").textContent).toBe("Installed2, 2 updates");
+    await click(required("select-settings-branding"));
+    expect(required("select-settings-discover-count").textContent).toBe("2");
+
+    await act(async () => root.unmount());
+    root = createRoot(container);
+    await render("/settings/discover", { settings: { ...settings, updates: 0 } });
+    expect(required("select-discover-installed").textContent).toBe("Installed");
+  });
+
   it("shows Discover closed, with no children, while another Settings page is open", async () => {
-    await render("/settings/general");
+    await render("/settings/branding");
 
     expect(query("discover-subnavigation")).toBeNull();
     expect(required("select-settings-discover-disclosure").dataset.open).toBe("false");
@@ -479,7 +528,7 @@ describe("the platform sections", () => {
 
   it("says a section is unavailable to someone who may not see it, rather than showing it", async () => {
     await render("/settings/discover/installed", {
-      settings: { access: NO_SETTINGS_ACCESS, modules: [], sections: ["displays"] },
+      settings: { access: NO_SETTINGS_ACCESS, modules: [], sections: ["displays"], updates: 0 },
     });
 
     expect(query("settings-no-access")).not.toBeNull();
@@ -530,7 +579,6 @@ describe("module settings", () => {
       },
       modules: [],
       sections: [
-        "general",
         "branding",
         "email",
         "accounts",
@@ -617,11 +665,9 @@ describe("Settings → Email (ADR 0107, slice S5c)", () => {
     const items = [...container.querySelectorAll('[data-testid^="select-settings-"]')]
       .map((item) => item.getAttribute("data-testid"))
       .filter((id) => id !== "select-settings-disclosure");
-    expect(items.slice(0, 3)).toEqual([
-      "select-settings-general",
-      "select-settings-branding",
-      "select-settings-email",
-    ]);
+    // Branding comes first, since General joined it (ADR 0129).
+    expect(items.slice(0, 2)).toEqual(["select-settings-branding", "select-settings-email"]);
+    expect(query("select-settings-general")).toBeNull();
     expect(required("settings-summary-email-status").textContent).toBe("Sending email");
     expect(required("settings-home-email").getAttribute("href")).toBe("/settings/email");
     // The card reads the state once, and never the relay or the sender.
@@ -711,7 +757,6 @@ describe("Settings in the navigation", () => {
       "Modules",
     ]);
     expect([...sub.querySelectorAll("a")].map((link) => link.textContent)).toEqual([
-      "General",
       "Branding",
       "Displays",
       "Discover",
@@ -730,6 +775,7 @@ describe("Settings in the navigation", () => {
         access: NO_SETTINGS_ACCESS,
         modules: [{ available: true, id: "signage", name: "Signage" }],
         sections: ["displays"],
+        updates: 0,
       },
     });
 
@@ -741,7 +787,9 @@ describe("Settings in the navigation", () => {
   });
 
   it("is not offered at all to someone with nothing to change", async () => {
-    await render("/", { settings: { access: NO_SETTINGS_ACCESS, modules: [], sections: [] } });
+    await render("/", {
+      settings: { access: NO_SETTINGS_ACCESS, modules: [], sections: [], updates: 0 },
+    });
 
     expect(query("select-settings")).toBeNull();
   });
@@ -790,7 +838,7 @@ describe("Settings in the navigation", () => {
   });
 
   it("moves focus to the page when moving between two Settings pages", async () => {
-    await render("/settings/general");
+    await render("/settings/system");
     const main = required("host-main-region");
 
     await click(required("select-settings-branding"));
@@ -808,7 +856,7 @@ describe("Settings in the navigation", () => {
       [...drawer.querySelectorAll('[data-testid="settings-subnavigation"] a')].map(
         (link) => link.textContent,
       ),
-    ).toEqual(["General", "Branding", "Displays", "Discover", "System", "Signage"]);
+    ).toEqual(["Branding", "Displays", "Discover", "System", "Signage"]);
     for (const link of drawer.querySelectorAll('[data-testid="settings-subnavigation"] a')) {
       expect((link as HTMLElement).style.minHeight).toBe("var(--ekklesia-control-height-lg)");
     }
@@ -869,7 +917,7 @@ describe("the sidebar is navigation only (ADR 0064)", () => {
 
 describe("collapsed navigation geometry (ADR 0064)", () => {
   it("leaves every item's layout to the stylesheet, so the rail can centre each glyph", async () => {
-    await render("/settings/general", { collapsed: true });
+    await render("/settings/branding", { collapsed: true });
 
     const sidebar = required("host-sidebar");
     expect(sidebar.dataset.sidebar).toBe("collapsed");
@@ -879,7 +927,6 @@ describe("collapsed navigation geometry (ADR 0064)", () => {
       "select-signage",
       "select-calendar",
       "select-settings",
-      "select-settings-general",
       "select-settings-branding",
       "select-settings-displays",
       "select-settings-discover",
@@ -952,7 +999,7 @@ describe("the phone header (ADR 0064)", () => {
     await click(required("mobile-navigation-trigger"));
     await click(required("select-settings-discover"));
     expect(query("navigation-drawer")).toBeNull();
-    expect(required("mobile-header-title").textContent).toBe("Discover modules");
+    expect(required("mobile-header-title").textContent).toBe("Discover");
     expect(document.activeElement).toBe(required("host-main-region"));
   });
 });

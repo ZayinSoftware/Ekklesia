@@ -6,12 +6,14 @@ import path from "node:path";
  * The installation report (ADR 0102 §3, §16; slice S10b): the small, versioned, credential-free copy
  * of what the installer knows that Doctor may read. The installer writes it on the host, atomically,
  * beside its root-only installation record, and mounts it read-only into the container Doctor runs
- * in. `EKKLESIA_INSTALLATION_REPORT_FILE` names it. A manual deployment has none, and every check that
- * reads it is then skipped.
+ * in and into the API, whose Settings → System shows the platform owner states and dates derived from
+ * it (ADR 0130). `EKKLESIA_INSTALLATION_REPORT_FILE` names it. A manual deployment has none, and
+ * every check that reads it is then skipped.
  *
  * **One format.** Each part of the installation the installer reports on is one optional section of
  * this report, validated here: `storageEncryption` (S10), `backups` (S6, ADR 0103 §3),
- * `remoteProxy` (S3a part 2c) and `certificates` (S3b, ADR 0112 §8) now, and recovery (S7) later.
+ * `remoteProxy` (S3a part 2c), `certificates` (S3b, ADR 0112 §8) and `managedProxy` (S3b-2, ADR 0112
+ * §2 and §6) now, and recovery (S7) later.
  * A new section is added to this file, never as a second report.
  *
  * **Strict.** The report is read whole or not at all: a wrong format or version, anything larger
@@ -209,6 +211,8 @@ export interface BackupCheckPass {
 export interface BackupRuns {
   /** BACKUP_WARN_HOURS: how old the last successful backup may be before Doctor warns. */
   readonly warnAfterHours: number;
+  /** When the first backup of all started; only until a run has ended (ADR 0135 §9). */
+  readonly firstStartedAt?: string | undefined;
   /** Absent before the first run. */
   readonly last?: BackupRun | undefined;
   /** Absent before the first successful run; carried forward through runs that fail after it. */
@@ -228,6 +232,24 @@ export interface BackupRuns {
   readonly lastCheckPass?: BackupCheckPass | undefined;
 }
 
+/**
+ * The off-host anchors (ADR 0102 §14; slice S7), as the installer's uploader last recorded them: the
+ * audit worker's checkpoint file, copied to the anchors repository on the backup share. Times,
+ * results and a sequence number only; why a copy failed stays on the host.
+ */
+export interface BackupAnchors {
+  /** The uploader's last attempt: a copy made, or one due that failed. */
+  readonly lastAttempt: { readonly result: "succeeded" | "failed"; readonly at: string };
+  /** The last copy made; absent before the first, carried forward through failures after it. */
+  readonly lastCopy?:
+    | {
+        readonly at: string;
+        /** The newest checkpoint's sequence number in that copy; absent for a file with none. */
+        readonly through?: string | undefined;
+      }
+    | undefined;
+}
+
 export type BackupsSection =
   | { readonly destination: "not-configured" }
   | {
@@ -236,6 +258,8 @@ export type BackupsSection =
       readonly transport?: BackupTransport | undefined;
       /** Absent until the installer has set up the nightly schedule. */
       readonly runs?: BackupRuns | undefined;
+      /** Absent until the anchors uploader has first tried a copy. */
+      readonly anchors?: BackupAnchors | undefined;
       /** Every protection, each exactly once, in {@link BACKUP_PROTECTIONS}' order. */
       readonly protections: readonly BackupProtection[];
     };
@@ -244,13 +268,15 @@ export const BACKUP_NOTE_MAX_LENGTH = 500;
 
 /**
  * The installation's own server certificates (ADR 0112 §8), each signed by its installation CA: the
- * database's, object storage's, and, with an operator's proxy, the routing service's. In the order
- * Doctor lists them.
+ * database's, object storage's, and, with an operator's proxy, the routing service's. With
+ * `CERTIFICATES=private-ca` (ADR 0112 §3a; slice S3b-4), the site certificate too, which the site CA
+ * signs and §8's renewal keeps. In the order Doctor lists them.
  */
 export const INTERNAL_CERTIFICATES = Object.freeze([
   "postgres",
   "object-storage",
   "routing",
+  "site",
 ] as const);
 export type InternalCertificateId = (typeof INTERNAL_CERTIFICATES)[number];
 /** The two every installation has; the routing service's exists only with an operator's proxy. */
@@ -358,6 +384,11 @@ export interface CertificatesSection {
   /** When the installer last read the certificates, RFC 3339 in UTC. */
   readonly inspectedAt: string;
   readonly authority: CertificateAuthorityRecord;
+  /**
+   * The site CA (`CERTIFICATES=private-ca`, ADR 0112 §3a): the browser-facing CA, separate from the
+   * installation CA, that signs the `site` certificate. Present exactly when that certificate is.
+   */
+  readonly siteAuthority?: CertificateAuthorityRecord | undefined;
   /** Each server certificate the installation has, once, in {@link INTERNAL_CERTIFICATES}' order. */
   readonly servers: readonly ServerCertificateRecord[];
   /** The last renewal that failed, kept until that certificate is renewed. */
@@ -399,11 +430,149 @@ export interface RemoteProxySection {
   readonly verifiedAt: string | null;
 }
 
+/**
+ * The managed proxy (`PROXY=caddy`; ADR 0112 §2, §6; slice S3b-2): its publicly trusted certificates,
+ * **as the installer last read them**, before `publish` from the routing service's storage and after it
+ * through the listener. Present only for an installation with `PROXY=caddy`.
+ *
+ * Each site is named by its place in `PUBLIC_HOSTNAMES` (1 for the first), never by its name: the
+ * report holds no address, a host name included. `ekklesia-install status` names them on the host.
+ */
+export type ManagedProxyPhase =
+  /**
+   * Before `publish`: nothing answers on 443, and port 80 answers HTTP-01's certificate challenges alone
+   * (with DNS-01, nothing at all).
+   */
+  "challenge-only" | "published";
+
+/** ADR 0112 §6's states, each relative to the certificate's own lifetime: a warning when less than a
+ * third is left, an error under 7 days. */
+export const PUBLIC_CERTIFICATE_STATES = Object.freeze([
+  "valid",
+  "warning",
+  "error",
+  "expired",
+] as const);
+export type PublicCertificateState = (typeof PUBLIC_CERTIFICATE_STATES)[number];
+
+/** Why a site's certificate could not be judged (`deploy/scripts/acme-check.mjs`): none in the
+ * routing service's storage yet (`missing`), one there that can't be read, one with other names, from
+ * another issuer, or not chaining to the public roots, one not valid yet; or, through the listener,
+ * no answer in time, a failed handshake, a refused connection. `unchecked`: the check itself could not
+ * run. */
+export const PUBLIC_CERTIFICATE_PROBLEMS = Object.freeze([
+  "missing",
+  "unreadable",
+  "names",
+  "issuer",
+  "chain",
+  "not-yet-valid",
+  "timeout",
+  "handshake",
+  "refused",
+  "unchecked",
+] as const);
+export type PublicCertificateProblem = (typeof PUBLIC_CERTIFICATE_PROBLEMS)[number];
+
+/** Why the routing service's last attempt to obtain or renew a site's certificate failed, from its own
+ * certificate events, in fixed words: never the CA's message. */
+export const PUBLIC_CERTIFICATE_FAILURES = Object.freeze([
+  "connection",
+  "dns",
+  "unauthorized",
+  "rate-limited",
+  "rejected",
+  "caa",
+  // DNS-01 (S3b-3): the provider refused the record or was unreachable, the zone was not found, or the
+  // record did not reach the zone's servers in time.
+  "dns-provider",
+  "dns-zone",
+  "dns-propagation",
+  "ca-unreachable",
+  "other",
+] as const);
+export type PublicCertificateFailureReason = (typeof PUBLIC_CERTIFICATE_FAILURES)[number];
+
+export interface PublicCertificateFailure {
+  readonly reason: PublicCertificateFailureReason;
+  /** When it failed, RFC 3339 in UTC. */
+  readonly at: string;
+}
+
+export type ManagedProxySite = (
+  | ({ readonly state: PublicCertificateState } & CertificateValidity)
+  | { readonly state: "unavailable"; readonly reason: PublicCertificateProblem }
+) & {
+  /** The last attempt that failed, kept until one succeeds for this site. */
+  readonly lastFailure?: PublicCertificateFailure | undefined;
+};
+
+/**
+ * ADR 0112 §2 and ADR 0126: the installer's last comparison of the attended client-address check
+ * (`ekklesia-install verify-client-addresses`, from a second machine) with the configuration as it now
+ * is. No state closes the listener or changes rate limiting; each changes only what is reported.
+ */
+export type ManagedProxyClientAddresses =
+  /** No check recorded, or one the configuration no longer matches (`clientAddressesReason`). */
+  | "unverified"
+  /** Docker's version changed since the check: due again, and never verified under the new one. */
+  | "revalidate"
+  | "verified";
+
+export const MANAGED_PROXY_CLIENT_ADDRESSES: readonly ManagedProxyClientAddresses[] = Object.freeze(
+  ["unverified", "revalidate", "verified"],
+);
+
+/** Why a recorded check no longer holds: what changed since it passed. */
+export type ManagedProxyClientAddressChange =
+  | "listen-address"
+  | "daemon"
+  | "listen-interface"
+  | "binding"
+  | "unreadable"
+  | "docker-version";
+
+export const MANAGED_PROXY_CLIENT_ADDRESS_CHANGES: readonly ManagedProxyClientAddressChange[] =
+  Object.freeze([
+    "listen-address",
+    "daemon",
+    "listen-interface",
+    "binding",
+    "unreadable",
+    "docker-version",
+  ]);
+
+export interface ManagedProxySection {
+  /** When the installer last read the certificates, RFC 3339 in UTC. */
+  readonly inspectedAt: string;
+  readonly phase: ManagedProxyPhase;
+  /** ADR 0112 §2, ADR 0126: unverified until the attended check against this listener has passed. */
+  readonly clientAddresses: ManagedProxyClientAddresses;
+  /**
+   * When the recorded check passed, RFC 3339 in UTC: with `verified` and `revalidate`, and with
+   * `unverified` when a recorded check no longer holds. Absent when none was recorded.
+   */
+  readonly clientAddressesCheckedAt?: string | undefined;
+  /**
+   * What changed since the recorded check: `docker-version` with `revalidate`, another with
+   * `unverified`. Absent with `verified`, and when none was recorded.
+   */
+  readonly clientAddressesReason?: ManagedProxyClientAddressChange | undefined;
+  /** ADR 0125 §6: present, and true, only for an installation reached by its address alone. */
+  readonly trial?: true | undefined;
+  /** One per name of `PUBLIC_HOSTNAMES`, in its order. */
+  readonly sites: readonly ManagedProxySite[];
+}
+
+/** At most this many sites: far more than any installation names, and a bound on what is read. */
+export const MANAGED_PROXY_MAX_SITES = 64;
+
 export interface InstallationReport {
   readonly version: typeof INSTALLATION_REPORT_VERSION;
   readonly storageEncryption?: StorageEncryptionSection | undefined;
   readonly backups?: BackupsSection | undefined;
   readonly certificates?: CertificatesSection | undefined;
+  readonly managedProxy?: ManagedProxySection | undefined;
   readonly remoteProxy?: RemoteProxySection | undefined;
 }
 
@@ -432,7 +601,8 @@ export type InstallationReportRule =
   | "summary"
   | "backups"
   | "remote-proxy"
-  | "certificates";
+  | "certificates"
+  | "managed-proxy";
 
 export type InstallationReportReading =
   | { readonly kind: "not-configured" }
@@ -699,14 +869,22 @@ function serverCertificate(value: unknown): ServerCertificateRecord {
 }
 
 function certificatesSection(value: unknown): CertificatesSection {
-  const section = exactObject(value, ["inspectedAt", "authority", "servers"], ["renewalFailure"]);
+  const section = exactObject(
+    value,
+    ["inspectedAt", "authority", "servers"],
+    ["renewalFailure", "siteAuthority"],
+  );
   const inspectedAt = timestamp(section.inspectedAt);
   const authority = certificateAuthority(section.authority);
+  const siteAuthority =
+    section.siteAuthority === undefined ? undefined : certificateAuthority(section.siteAuthority);
   if (!Array.isArray(section.servers)) invalid("structure");
   const servers = section.servers.map(serverCertificate);
   const seen = new Set(servers.map((entry) => entry.id));
   if (seen.size !== servers.length) invalid("certificates");
   if (REQUIRED_INTERNAL_CERTIFICATES.some((id) => !seen.has(id))) invalid("certificates");
+  // The site certificate and the site CA come together, with private-ca, or not at all.
+  if (seen.has("site") !== (siteAuthority !== undefined)) invalid("certificates");
   let renewalFailure: CertificateRenewalFailure | undefined;
   if (section.renewalFailure !== undefined) {
     const entry = exactObject(section.renewalFailure, ["id", "reason", "at"]);
@@ -728,6 +906,7 @@ function certificatesSection(value: unknown): CertificatesSection {
   return Object.freeze({
     inspectedAt,
     authority,
+    ...(siteAuthority === undefined ? {} : { siteAuthority }),
     servers: Object.freeze(
       [...servers].sort(
         (a, b) => INTERNAL_CERTIFICATES.indexOf(a.id) - INTERNAL_CERTIFICATES.indexOf(b.id),
@@ -780,6 +959,86 @@ function remoteProxySection(value: unknown): RemoteProxySection {
   return Object.freeze({ checkedAt, hold, listener, verification, verifiedAt });
 }
 
+function managedProxySite(value: unknown): ManagedProxySite {
+  if (!isRecord(value)) invalid("managed-proxy");
+  const entry =
+    value.state === "unavailable"
+      ? exactObject(value, ["state", "reason"], ["lastFailure"])
+      : exactObject(value, ["state", "notBefore", "notAfter"], ["lastFailure"]);
+  let lastFailure: PublicCertificateFailure | undefined;
+  if (entry.lastFailure !== undefined) {
+    const failure = exactObject(entry.lastFailure, ["reason", "at"]);
+    lastFailure = Object.freeze({
+      reason: oneOf(failure.reason, PUBLIC_CERTIFICATE_FAILURES, "managed-proxy"),
+      at: timestamp(failure.at),
+    });
+  }
+  const failure = lastFailure === undefined ? {} : { lastFailure };
+  if (entry.state === "unavailable") {
+    return Object.freeze({
+      state: "unavailable",
+      reason: oneOf(entry.reason, PUBLIC_CERTIFICATE_PROBLEMS, "managed-proxy"),
+      ...failure,
+    });
+  }
+  const state = oneOf(entry.state, PUBLIC_CERTIFICATE_STATES, "managed-proxy");
+  const notBefore = timestamp(entry.notBefore);
+  const notAfter = timestamp(entry.notAfter);
+  if (notBefore > notAfter) invalid("managed-proxy");
+  return Object.freeze({ state, notBefore, notAfter, ...failure });
+}
+
+function managedProxySection(value: unknown): ManagedProxySection {
+  const section = exactObject(
+    value,
+    ["inspectedAt", "phase", "clientAddresses", "sites"],
+    ["trial", "clientAddressesCheckedAt", "clientAddressesReason"],
+  );
+  const inspectedAt = timestamp(section.inspectedAt);
+  const phase = oneOf(section.phase, ["challenge-only", "published"] as const, "managed-proxy");
+  const clientAddresses = oneOf(
+    section.clientAddresses,
+    MANAGED_PROXY_CLIENT_ADDRESSES,
+    "managed-proxy",
+  );
+  const checkedAt =
+    section.clientAddressesCheckedAt === undefined
+      ? undefined
+      : timestamp(section.clientAddressesCheckedAt);
+  const reason =
+    section.clientAddressesReason === undefined
+      ? undefined
+      : oneOf(section.clientAddressesReason, MANAGED_PROXY_CLIENT_ADDRESS_CHANGES, "managed-proxy");
+  // ADR 0126: a check holds, is due again after Docker's version changed, or no longer holds for a
+  // named change; a report without a recorded check carries neither field. Anything else was not
+  // written by these rules.
+  const consistent =
+    clientAddresses === "verified"
+      ? checkedAt !== undefined && reason === undefined
+      : clientAddresses === "revalidate"
+        ? checkedAt !== undefined && reason === "docker-version"
+        : (checkedAt === undefined) === (reason === undefined) && reason !== "docker-version";
+  if (!consistent) invalid("managed-proxy");
+  if (section.trial !== undefined && section.trial !== true) invalid("managed-proxy");
+  if (
+    !Array.isArray(section.sites) ||
+    section.sites.length === 0 ||
+    section.sites.length > MANAGED_PROXY_MAX_SITES
+  ) {
+    invalid("managed-proxy");
+  }
+  const sites = (section.sites as unknown[]).map(managedProxySite);
+  return Object.freeze({
+    inspectedAt,
+    phase,
+    clientAddresses,
+    ...(checkedAt === undefined ? {} : { clientAddressesCheckedAt: checkedAt }),
+    ...(reason === undefined ? {} : { clientAddressesReason: reason }),
+    ...(section.trial === true ? { trial: true as const } : {}),
+    sites: Object.freeze(sites),
+  });
+}
+
 /**
  * Validates a parsed report. Throws nothing: an unusable report is a reading, with a fixed reason.
  */
@@ -828,7 +1087,15 @@ function backupRuns(value: unknown): BackupRuns {
   const entry = exactObject(
     value,
     ["warnAfterHours", "stagingLeft"],
-    ["last", "lastSuccess", "checkSchedule", "checkScheduledAt", "lastCheck", "lastCheckPass"],
+    [
+      "firstStartedAt",
+      "last",
+      "lastSuccess",
+      "checkSchedule",
+      "checkScheduledAt",
+      "lastCheck",
+      "lastCheckPass",
+    ],
   );
   const hours = entry.warnAfterHours;
   if (
@@ -864,6 +1131,10 @@ function backupRuns(value: unknown): BackupRuns {
     invalid("backups");
   }
   if (entry.stagingLeft && last === undefined) invalid("backups");
+  // The first backup is under way only while no run has ended.
+  if (entry.firstStartedAt !== undefined && last !== undefined) invalid("backups");
+  const firstStartedAt =
+    entry.firstStartedAt === undefined ? undefined : backupTimestamp(entry.firstStartedAt);
   let checkSchedule: string | undefined;
   if (entry.checkSchedule !== undefined) {
     if (
@@ -911,6 +1182,7 @@ function backupRuns(value: unknown): BackupRuns {
   }
   return Object.freeze({
     warnAfterHours: hours,
+    ...(firstStartedAt === undefined ? {} : { firstStartedAt }),
     ...(last === undefined ? {} : { last }),
     ...(lastSuccess === undefined ? {} : { lastSuccess }),
     stagingLeft: entry.stagingLeft,
@@ -921,6 +1193,34 @@ function backupRuns(value: unknown): BackupRuns {
   });
 }
 
+const ANCHOR_SEQUENCE_PATTERN = /^(?:0|[1-9]\d{0,18})$/u;
+
+/** The anchors, consistent with themselves: an attempt that succeeded is the last copy. */
+function backupAnchors(value: unknown): BackupAnchors {
+  const entry = exactObject(value, ["lastAttempt"], ["lastCopy"]);
+  const attempt = exactObject(entry.lastAttempt, ["result", "at"]);
+  const lastAttempt = Object.freeze({
+    result: oneOf(attempt.result, ["succeeded", "failed"], "backups"),
+    at: backupTimestamp(attempt.at),
+  });
+  let lastCopy: BackupAnchors["lastCopy"];
+  if (entry.lastCopy !== undefined) {
+    const copy = exactObject(entry.lastCopy, ["at"], ["through"]);
+    if (
+      copy.through !== undefined &&
+      (typeof copy.through !== "string" || !ANCHOR_SEQUENCE_PATTERN.test(copy.through))
+    ) {
+      invalid("backups");
+    }
+    lastCopy = Object.freeze({
+      at: backupTimestamp(copy.at),
+      ...(copy.through === undefined ? {} : { through: copy.through as string }),
+    });
+  }
+  if (lastAttempt.result === "succeeded" && lastCopy?.at !== lastAttempt.at) invalid("backups");
+  return Object.freeze({ lastAttempt, ...(lastCopy === undefined ? {} : { lastCopy }) });
+}
+
 function backupsSection(value: unknown): BackupsSection {
   if (!isRecord(value)) invalid("structure");
   if (value.destination === "not-configured") {
@@ -928,7 +1228,11 @@ function backupsSection(value: unknown): BackupsSection {
     return Object.freeze({ destination: "not-configured" });
   }
   if (value.destination !== "share") invalid("backups");
-  const section = exactObject(value, ["destination", "protections"], ["transport", "runs"]);
+  const section = exactObject(
+    value,
+    ["destination", "protections"],
+    ["transport", "runs", "anchors"],
+  );
   let transport: BackupTransport | undefined;
   if (section.transport !== undefined) {
     const entry = exactObject(section.transport, ["state", "checkedAt"]);
@@ -954,6 +1258,7 @@ function backupsSection(value: unknown): BackupsSection {
     destination: "share",
     ...(transport === undefined ? {} : { transport }),
     ...(section.runs === undefined ? {} : { runs: backupRuns(section.runs) }),
+    ...(section.anchors === undefined ? {} : { anchors: backupAnchors(section.anchors) }),
     protections: Object.freeze(protections),
   });
 }
@@ -969,7 +1274,7 @@ export function parseInstallationReport(value: unknown): InstallationReportReadi
     const report = exactObject(
       value,
       ["format", "version"],
-      ["storageEncryption", "backups", "remoteProxy", "certificates"],
+      ["storageEncryption", "backups", "remoteProxy", "certificates", "managedProxy"],
     );
     return Object.freeze({
       kind: "read",
@@ -985,6 +1290,9 @@ export function parseInstallationReport(value: unknown): InstallationReportReadi
         ...(report.certificates === undefined
           ? {}
           : { certificates: certificatesSection(report.certificates) }),
+        ...(report.managedProxy === undefined
+          ? {}
+          : { managedProxy: managedProxySection(report.managedProxy) }),
       }),
     });
   } catch (error) {

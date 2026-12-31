@@ -1,0 +1,129 @@
+name: Guided setup on real servers
+
+# The guided setup's acceptance runs (ADR 0135, ADR 0136): virtual servers with their own systems, a
+# storage machine and a phone, on one runner for each run (scripts/test-setup-servers.sh). They take too
+# long, and a virtual machine on a hosted runner is offered and not promised, so no pull request and no
+# release waits for them. They run on `main` every night, by hand on any branch, and for a pull request
+# that changes the runs themselves. With them, the setup line finds and verifies the newest release that
+# is published on GitHub (scripts/test-setup-release.sh).
+#
+# It has read access to this repository and nothing else. What it keeps are screenshots and logs of
+# servers that are gone, with TEST-ONLY passwords.
+on:
+  schedule:
+    - cron: "23 8 * * *"
+  workflow_dispatch:
+    inputs:
+      run:
+        description: One of the runs alone, or all of them
+        type: choice
+        options: [all, replace, move, upgrade, back]
+        default: all
+  pull_request:
+    paths:
+      - .github/workflows/setup-servers.yml
+      - scripts/test-setup-release.sh
+      - scripts/test-setup-servers.sh
+      - scripts/lib/setup-lab*
+      - scripts/setup-lab-storage.Dockerfile
+      - surfaces/setup/scripts/paper.mjs
+      - surfaces/setup/scripts/person.mjs
+
+permissions: {}
+
+concurrency:
+  group: setup-servers-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  release:
+    name: the newest release
+    if: github.event_name != 'workflow_dispatch' || inputs.run == 'all'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    permissions:
+      contents: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      # As root on this disposable runner, and to GitHub as a stranger: it is given no token.
+      - name: Find and verify the newest release, as the setup line does
+        run: sudo bash scripts/test-setup-release.sh
+
+  servers:
+    name: servers (${{ matrix.run }})
+    strategy:
+      fail-fast: false
+      matrix:
+        run: ${{ fromJSON(github.event_name == 'workflow_dispatch' && inputs.run != 'all' && format('["{0}"]', inputs.run) || '["replace", "move", "upgrade", "back"]') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    permissions:
+      contents: read
+    env:
+      EKKLESIA_CI_JOB_KEY: setup-servers-${{ matrix.run }}
+    steps:
+      # With its history and its tags: an upgrade begins at a published release's own commit.
+      - name: Check out repository
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # Two servers' disks, each with its own images and one build of the platform.
+      - name: Free disk space on the hosted runner, if it is short
+        run: |
+          df -h / | tail -n 1
+          if (($(df --output=avail -k / | tail -n 1) < 40 * 1024 * 1024)); then
+            sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup \
+              /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/local/share/powershell
+            docker image prune --all --force >/dev/null
+            df -h / | tail -n 1
+          fi
+
+      # From Ubuntu's own archive alone, as ci.yml installs its tools (#204).
+      - name: Install what runs the virtual servers
+        run: |
+          ubuntu_only="$(mktemp -d)"
+          test -f /etc/apt/sources.list.d/ubuntu.sources ||
+            { echo "::error::The runner has no /etc/apt/sources.list.d/ubuntu.sources to install from."; exit 1; }
+          cp /etc/apt/sources.list.d/ubuntu.sources "$ubuntu_only/"
+          apt_sources=(-o "Dir::Etc::sourcelist=/dev/null" -o "Dir::Etc::sourceparts=${ubuntu_only}")
+          sudo apt-get "${apt_sources[@]}" update -qq
+          sudo apt-get "${apt_sources[@]}" install -y -qq --no-install-recommends genisoimage qemu-system-x86 qemu-utils
+
+      - name: Set up Node.js
+        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version-file: .node-version
+
+      - name: Activate pinned pnpm
+        run: |
+          corepack enable
+          corepack prepare pnpm@11.12.0 --activate
+
+      - name: Build the setup page
+        run: |
+          pnpm install --frozen-lockfile --filter "@ekklesia/setup..."
+          pnpm --filter "@ekklesia/setup..." run build
+
+      # As root on this disposable runner, for the virtual machines and their network.
+      - name: Set up, lose, move and bring back a church's server (${{ matrix.run }})
+        run: sudo --preserve-env=GITHUB_RUN_ID,GITHUB_RUN_ATTEMPT,EKKLESIA_CI_JOB_KEY bash scripts/test-setup-servers.sh ${{ matrix.run }}
+
+      - name: Keep the screenshots and the servers' records
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: setup-servers-${{ matrix.run }}
+          path: .setup-servers/
+          include-hidden-files: true
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Remove this job's CI stacks
+        if: always()
+        run: bash scripts/ci-sweep.sh --job

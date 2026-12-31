@@ -69,13 +69,23 @@ the same helper. The suite's limit is 20 s per test and per hook (`surfaces/shel
 lighter than the 60 s of suites that spawn Git and bundlers; `tests/vitest-timeouts.test.ts` keeps
 both policies in place.
 
+**`verify` in CI** is three parts at once, one `verify-part` job each (#244): `code`
+(`pnpm ci:verify:code`), which is everything but the root test suite, and that suite in two halves,
+`tests-1` and `tests-2` (`pnpm ci:verify:tests -- --shard=1/2`, and `2/2`). Vitest divides the files,
+so a new one is in exactly one half without being listed anywhere. The required check is `verify`,
+which passes only when every part has. `pnpm ci:verify` runs all of it in one go. When a half comes
+near the job's limit, divide the suite into more: only the matrix in `ci.yml` names the shards, and
+`tests/ci-verify-parts.test.ts` proves that they hold every root test file once.
+
 **Test parallelism in `pnpm verify`** (issue #181). Turbo runs up to ten test tasks at once, and each
 `vitest run` starts one worker per CPU less one, unless `maxWorkers` or `VITEST_MAX_WORKERS` says
-otherwise; no configuration here does. On the 8-CPU CI runner that is 7 workers per suite, and
-`verify` alone holds the CPUs at or near 100% for about 40 s. In CI it runs first and alone
-(#183 in the previous tracker), so no other job in its run competes with it.
+otherwise; no configuration here does. On the previous tracker's 8-CPU CI runner that was 7 workers
+per suite, and `verify` alone held the CPUs at or near 100% for about 40 s. Every job shared that one
+machine, so `verify` ran first and alone (#183 there). On GitHub each job has a hosted runner of its
+own, a fresh virtual machine, so `verify`'s parts start with the other jobs and none competes with them
+(`tests/ci-independence.test.ts`); waiting for it had added 7 to 12 minutes to every run.
 
-Capping the workers was measured on the runner itself (2026-11-12): a complete `pnpm verify` in a fresh
+Capping the workers was measured on that runner (2026-11-12): a complete `pnpm verify` in a fresh
 `node:24.18.0` container, Turbo's cache cleared, twice per setting, nothing else running:
 
 | Workers per suite | `pnpm verify` | Peak memory | Peak load | Time at ≥ 95% CPU | Failures |
@@ -166,8 +176,9 @@ rejection that names no limit, size, or body content. The live suite uploads a r
 a real socket end to end and proves the server is healthy immediately afterwards.
 
 **Display offline fallback** (ADR 0043). The worker's caching logic is exercised directly, because it
-touches no global: first online load, offline reload after one successful visit, a missing uncached
-artifact failing honestly, contributed-renderer fallback, version upgrade with pruning that keeps
+touches no global: first online load, offline reload after one successful visit, a proxy that answers
+`502`, `503` or `504` for an API that is away (the stored copy is used, while every other answer is
+passed on), a missing uncached artifact failing honestly, contributed-renderer fallback, version upgrade with pruning that keeps
 every artifact of the current version and never touches another module's, superseded cache
 generations removed while unrelated ones survive, network-first behaviour picking up rebuilt bytes,
 and an explicit inventory proving the descriptor, principal, module API, realtime stream, pairing
@@ -347,6 +358,24 @@ before the first install, naming the same mirror. The installer itself is unchan
 workstation, the builders pull from Docker Hub. `tests/ci-docker-hub-mirror.test.ts` holds every Docker
 job to the step.
 
+**The merge queue reuses a pull request run that passed on the same files** (ADR 0120). Every CI
+run starts with `queue-reuse`. In a merge queue run it runs `scripts/ci-already-passed.ts`, which
+decides from GitHub's own records alone whether the newest pull request run of `ci.yml` on the pull
+request's head tested exactly the queue commit's files: the head contains the queue's base, no other
+pull request from the branch and no retarget came after the head arrived, `main` was not rewritten
+since, the run started after GitHub's first record of the head arriving, and every job of that run
+passed, every required check among them. Nothing a run says about
+itself counts. A release's pull request evidence (ADR 0071, #207) reads the same records through the
+same function, `pullRequestRunIntoMain` in `scripts/release-github.ts`. Its `QUEUE_REUSE` setting is
+`reuse`: when the files match, every other job runs one step that names that run and reports success
+under its own name. It was `report` first, running every job and noting what it would have reused,
+until 28 live queue verdicts had been compared with real queue runs (ADR 0120 §5); setting it back to
+`report` turns reuse off, in a reviewed change like any other. A pull request's run and `main`'s push
+run always run everything. `tests/ci-already-passed.test.ts` holds the workflow to that wiring (every
+step guarded, no job skipped, `installer` still `always()`, the setting pinned) and proves the decision
+against a stubbed GitHub, every way it must decline included. To see what a queue run decided, open
+its `queue-reuse` job.
+
 **Database roles (ADR 0084, phase P1a).** Each scenario's database is provisioned exactly as an
 installation is, with the SQL `pnpm database:provision` emits: migrations run as its owner role and
 everything else as its runtime role, which is neither a superuser nor an owner. The disposable
@@ -482,7 +511,7 @@ A third dedicated suite (`apps/api/tests/module-database.integration.ts`, includ
 installed test module (`core/tests/fixtures/module-database-integration/db-facade/` — never the
 repository's live `modules/` directory, and invisible to normal discovery/Doctor/`modules:validate`
 unless a test explicitly points discovery at it): the module's own table does not exist until its
-migration is explicitly applied, and constructing the pool or facade never creates it; `start`,
+migration is explicitly applied, and constructing the pool or an executor never creates it; `start`,
 `stop`, and an authorized HTTP handler all receive the identical `ModuleRuntimeServices` object,
 proven by reference equality; a real authorized mutation persists and a later read observes it,
 gated by the same permission/trusted-Origin enforcement every other module route uses; a real
@@ -493,6 +522,22 @@ own response untouched, while an uncaught one sanitizes to the existing
 completes and is independently verifiable, through the harness's own administrative connection —
 never the API's own pool — before that pool closes. See
 [ADR 0016](../architecture/decisions/0016-module-database-access.md).
+
+**A change of modules that isn't decided yet** changes nothing that undoing it couldn't take back
+([ADR 0143](../architecture/decisions/0143-modules-are-installed-from-the-dashboard.md) §6):
+
+- `apps/api/tests/module-changes-undecided.integration.ts` runs the real API as a process of its own. A
+  new version of a module writes its own tables and another module's, replaces and deletes stored files,
+  gives and takes away access, and has work that calls an outside service. The API is cut off and starts
+  again by itself, is stopped as when the change is undone, and at last the change is decided: until
+  then only tables have changed, and from then on all of it is done, once.
+- `core/tests/module-tables.integration.ts`, on a PostgreSQL of its own, copies every module's tables,
+  lets a migration and starting modules change them, and puts them back: the same dump as before, with
+  who may use them, and nothing of Core's touched.
+- `core/tests/module-hold.test.ts`, `module-door.test.ts` and `module-storage.test.ts` cover the order of
+  what waits, a start that waits for it, and a failure of the work itself.
+- `tests/installer-modules.test.ts` cuts a change off after every step, and the installer suite's
+  `releases` part does it all with real packages.
 
 A fourth dedicated suite (`core/tests/database-tls.integration.ts`, included in the same
 `pnpm test:migrations:integration` run) proves the production PostgreSQL transport policy against a
@@ -507,6 +552,14 @@ key is generated at test runtime into a temporary directory and deleted afterwar
 key material is ever committed to this repository** — and the disposable container is removed in
 `afterAll` even when an assertion fails. See
 [ADR 0018](../architecture/decisions/0018-identity-session-resolution-and-database-transport.md).
+
+`core/tests/database-pool.integration.ts` (in the same run) holds Core's three connection pools
+(`createValidatedPostgresPool`, the identity database, the authorization database) to what a
+database restart does to a connection a caller holds for a transaction (#229). pg's pool listens
+for errors only on its idle clients, so a checked-out client whose connection ends emits an `error`
+nothing hears, an uncaught exception. For each pool it ends the session from outside, once between
+two statements of a transaction and once during a statement that the caller then rolls back, and
+requires the transaction to fail, no uncaught exception, and the pool to serve the next query.
 
 A fifth dedicated suite (`core/tests/module-lifecycle-store.integration.ts`, included in the same
 `pnpm test:migrations:integration` run) proves the module enablement store against real PostgreSQL:
@@ -558,7 +611,9 @@ It exists because mocking would have hidden a real divergence: probing the pinne
 directly showed that `CreateBucket` on an existing bucket reports `BucketAlreadyExists`, **not** AWS's
 `BucketAlreadyOwnedByYou`. A provider treating only the AWS spelling as success would have failed on
 every second boot against this repository's own development storage, and no unit test would have
-caught it. The suite pins that idempotency, plus a real round trip with content type and unquoted
+caught it. (SeaweedFS 4.53, pinned since #45, answers with the AWS spelling;
+`core/tests/module-storage.test.ts` now holds the 4.28 spelling, through the real SDK reading a real
+409.) The suite pins that idempotency, plus a real round trip with content type and unquoted
 ETag preserved, streaming a body without buffering, a Web stream going straight into a `Response`,
 prefix listing and real pagination, a missing object mapping to a structured not-found error carrying
 no endpoint or XML, two modules declaring the same logical bucket staying genuinely isolated on one
@@ -756,13 +811,14 @@ The Stage 1 review corrections
 ([ADR 0064](../architecture/decisions/0064-stage-1-shell-review-corrections.md)) are proven here:
 
 - `surfaces/shell/tests/dashboard-routes.test.ts` reads Discover's own page at `/settings/discover`,
-  Installed and Updates beneath it, and `/settings/discover/browse` only as an alias that respells to
-  `/settings/discover`.
+  Installed beneath it, and `/settings/discover/browse` and `/settings/discover/updates` only as
+  aliases that respell to `/settings/discover` and `/settings/discover/installed` (ADR 0127); and
+  `/settings/general` only as an alias for Branding, which respells to `/settings/branding` (ADR 0129).
 - `surfaces/shell/tests/settings-navigation.test.tsx` covers:
   - the Settings overview's summaries, read only for what the person may see;
   - Discover with no Browse child, its parent and child marking, and the collapsed rail showing
     Discover alone;
-  - the alias respelled in place, keeping `?return=`;
+  - the aliases respelled in place, keeping `?return=`, and General listed nowhere (ADR 0129);
   - no display-pairing block in the sidebar or drawer, and no field focused on arrival;
   - the collapsed geometry left to the stylesheet;
   - the sticky phone header and the drawer opening from it.
@@ -773,6 +829,28 @@ The Stage 1 review corrections
   `accent-color`, and the strong accent for the selected state.
 - None of these defects showed until the product was assembled, so a change to the shell's layout
   also gets a real-browser look at wide, collapsed, and phone widths in Light and Dark.
+
+Installing, updating and removing modules from the Dashboard
+([ADR 0143](../architecture/decisions/0143-modules-are-installed-from-the-dashboard.md)) is proven here:
+
+- `surfaces/shell/tests/modules-pages.test.tsx` covers Discover and Installed: what each person may
+  do, each change followed from its question to its result, a page opened while a change runs, and
+  every way a change ends.
+- `surfaces/shell/tests/module-installer-protocol.test.ts` holds what the Dashboard reads and asks for
+  to the exact answers of the API, and `apps/api/tests/module-installer-routes.test.ts` runs those
+  same requests against the real routes.
+- `surfaces/shell/tests/server-presence.test.ts` and `server-away.test.tsx` cover the short absence of
+  a server that starts again: which answers mean it, the line that says so, and what is read again
+  once it is back.
+- `tests/installer-modules.test.ts` and `tests/installer-module-updates.test.ts` run the server's side
+  against stand-ins for Docker, GitHub and systemd (`tests/fixtures/module-requests/host.sh`): what is
+  refused, what an interruption at each step leaves, and that every failure puts everything back.
+- `apps/api/tests/permission-records-startup.integration.ts` proves that a start that fails suspends
+  nobody's access. `core/tests/permission-review.integration.ts` and
+  `core/tests/permission-recovery.integration.ts` cover what comes back with a module and what waits.
+- `apps/api/tests/http-drain.test.ts` holds the API to a prompt stop while an open page keeps asking:
+  every change of a module stops it once.
+- The rest is in [the API's guide](api.md) and `deploy/README.md`.
 
 The second review's corrections
 ([ADR 0065](../architecture/decisions/0065-display-setup-phone-forms-and-drawer-scroll-lock.md)) are
@@ -1047,6 +1125,32 @@ suites that share `core/tests/support/event-installation.ts`:
   of the data directory are shown never to be mistaken for one. `core/tests/event-delivery.test.ts` and
 `core/tests/account-event-registration.test.ts` run in `pnpm verify`. What it guarantees is in
 [event-delivery.md](event-delivery.md).
+
+Each module's own database login (ADR 0153) is proven in the same run by
+`core/tests/module-logins.integration.ts`, on databases provisioned as an installation's is:
+- the login is a bounded role without attributes, memberships, or anything it owns;
+- it reads and writes its own tables, no other module's, one whose name begins the same included, and none
+  of Core's, and may execute only Core's functions for a module's transaction;
+- the runtime role reaches no module's table;
+- another module's password, and one session more than its bound, are refused;
+- provisioning again closes a removed module's login, opens it when the module is back, repairs one that
+  somebody changed, and changes every password with a new secret;
+- a role that has a login's name without its marker is never taken over, and no migration is applied for a
+  module without a login.
+
+`apps/api/tests/module-start-failure.integration.ts` shows that the API stops, naming the module, before
+any module's code runs when a login is missing or refused. `core/tests/module-roles.test.ts` and
+`tests/installer-module-logins.test.ts` cover the names, the secret, and the installer's part in `pnpm
+verify`.
+
+Core's part of a module's transaction (ADR 0153 §4, migration 0030) is proven in the same run by
+`core/tests/module-transaction-functions.integration.ts`, on such logins:
+- the functions work there with the module's own change, together or not at all, though the login can
+  read none of Core's tables;
+- they act as the module the login's marker names, and refuse every other session, a superuser's too;
+- another module's consumer is `E1N01`, and the runtime role can't execute these forms;
+- they decide as the code they replaced: the same suspended permission for 280 random cases, the same
+  record, and the same refusals.
 
 The security audit (`core/src/audit/`, Stage 2 plan task 8) is proven by
 `core/tests/security-audit.integration.ts` in the same run, against Core's real migrations, stepping
@@ -1792,8 +1896,9 @@ The release automation ([ADR 0070](../architecture/decisions/0070-one-workflow-r
   own guarantees (manual start only, read-only `prepare` and `verify`, no job with write access to
   contents of its own, `attestations: write` and the pinned `actions/attest` only in `authorize`,
   which signs only when no authorization exists and verifies what it hands on with the pinned
-  verifier, the release App's token minted only in `publish`, `finalize` and `abandon` and given only
-  to the release tool's writing steps, the `release` environment only in those jobs and `authorize`,
+  verifier, the release App's token minted only in `publish`, `approval`, `finalize` and `abandon`
+  and given only to the release tool's writing steps, the `release` environment only in those jobs
+  and `authorize`,
   the npm token in the staging and promoting steps only, only the pinned npm and the allowed actions
   pinned by commit,
   no install or cache after `prepare`, every handed-on file checked at the digest its job reported
@@ -1839,6 +1944,20 @@ The release automation ([ADR 0070](../architecture/decisions/0070-one-workflow-r
   composition, build provenance, a disagreeing predicate and an archive that does not match its pin;
   the shipped verifier refuses the same bundles and, in CI, keeps Sigstore's TUF state where it is
   told. Set `EKKLESIA_TEST_GH_ARCHIVE` to a downloaded archive to run it without the download.
+- `pnpm test:module-release` (the next step of the same job) proves the release tool every first-party
+  module runs, `scripts/module-release/` (ADR 0141,
+  [Releasing a module](../module-development/releasing.md)). It is Python, with no dependency, and its
+  tests need Python 3.11 or later. They run every phase as a module's workflow does, for a repository
+  laid out as Announcements is, against a fake GitHub that enforces the rulesets, with this
+  repository's own verifier, the pinned GitHub CLI, and the same test Sigstore instance: a clean module
+  checkout that fetches the tool it pins with the workflow's own commands and runs it, a first
+  release and later ones, a module Ekklesia does not list refused before anything is built, reruns,
+  one release at a time, one authorization per version, abandoning a version, a release refused while
+  its environments would not ask the maintainer or would give the key to another branch (ADR 0159), and
+  every refusal in between. `tests/module-release-workflow.test.ts`, in `pnpm test`, checks the release workflow every
+  module keeps a copy of (`scripts/module-release/release.yml`): which job holds which credential, in
+  which order, that one approval stands before everything that writes or signs, and that only the pinned
+  release's code runs.
 
 ## The generic platform image and the reference deployment
 
@@ -1854,6 +1973,60 @@ These need Docker and build images locally; nothing is pushed or published.
 
   It then builds again from the same checkout with a populated `modules/` directory, and requires
   the same checks and an identical runtime file system. CI's `image-build` job runs it.
+- `bash scripts/test-setup-page.sh` proves the browser setup's page and its pairing (ADR 0135 §3, §4)
+  as a person meets them. It builds the setup connector's image, runs it as the installer does (unprivileged, read-only,
+  no capabilities, one published UDP port) and pairs the built page with it in Chromium, Firefox and
+  WebKit: the code typed and scanned, a wrong code, five wrong codes, a second browser, a second tab, a
+  reload, a lost connection, a release's own page, no server at all, and, on a computer with IPv6, a
+  page that came over it. It then goes through a trial installation on the page, with the installer's
+  side played by the test: the choice, the browser's Back, progress, work that stopped and is tried
+  again, a refused password, the certificate, and the end. Then through one only at church: a name
+  that is taken, the storage that was found, a login and a folder that don't work, and the recovery
+  kit, downloaded and read back. And through two that can be opened from anywhere, which only a
+  development build offers for now (ADR 0160 §3): a key from Cloudflare, and a router whose names and
+  ports become right while the page waits. The browsers are Playwright's own image, by digest. CI's `image-build` job
+  runs it. Real Safari, on a Mac and an iPhone, is checked by hand before a release that changes the
+  pairing. The installer's real side is proved without a browser by `tests/installer-setup.test.ts`.
+
+  `tests/installer-setup.test.ts` also covers the one line (`setup`): what it adds to a server, what it
+  refuses, the release it takes, and coming back after a restart, with `apt-get`, GitHub, Docker and
+  systemd faked. Nothing in CI installs Docker with it yet.
+
+  To go through it by hand on a server of your own, with a checkout whose changes are committed:
+  `sudo deploy/ekklesia-setup open --development` prints the server's address and the code. Build the
+  page from the same commit (`node surfaces/setup/scripts/build-page.mjs --out <directory>`), serve that
+  directory on your own computer (`python3 -m http.server --bind 127.0.0.1 --directory <directory>`),
+  and open it with `#` and the server's address at the end. `sudo deploy/ekklesia-setup close` ends it,
+  and never touches an installation.
+
+  A web address can be gone through without a real one. In a commit that is never pushed, let
+  `deploy/scripts/cloudflare-endpoint.mjs` name `scripts/lib/cloudflare-fake-server.mjs`, and
+  `deploy/acme-endpoint.conf` and `deploy/public-check.conf` a Pebble and a DNS server of your own, as
+  `scripts/test-installer.sh` does for its managed parts.
+- `sudo bash scripts/test-setup-servers.sh replace`, `… move`, `… upgrade` and `… back` are the guided setup's acceptance runs
+  (ADR 0135, ADR 0136): virtual servers with Ubuntu's own image, a storage machine, and a phone-sized
+  browser that answers the real pages as a person would. `replace` sets a church up, cuts its power
+  twice, destroys it, brings it back on a new server from the kit, and switches the old server on again.
+  `move` sets backups up later, from the Dashboard, makes a new kit, changes the backup place, moves,
+  cancels, moves again, and restores at another web address. What a page says is then compared with
+  every row of the database, what runs, and what the network answers. `upgrade` and `back` begin at a
+  published release, with the published modules, both from GitHub itself. `upgrade` takes 0.2.13 to the commit
+  through two power cuts. `back` proves modules' own database logins (ADR 0153 §10): from 0.2.14 to the commit,
+  back with 0.2.14's own installer after a power cut, and forward again, then a restore in place cut off and put
+  back, an older backup restored in place, and a module's removal undone. After each, the modules are used, and the database says which logins there are
+  and what each reaches; each login is also tried with its password (`first-logins.log` among what is kept).
+
+  They need a computer that can run virtual machines (KVM), root, and about half an hour, or an hour and a half
+  for the last two, so no other pull request waits for them: `.github/workflows/setup-servers.yml` runs them on
+  `main` every night, by hand on any branch, all or one alone, and when they change themselves, and keeps the
+  screenshots and the servers' journals. Build the page first
+  (`pnpm --filter "@ekklesia/setup..." run build`). The servers build the commit that is checked out, so
+  what is not committed is not tested. `replace` reaches setup in its development mode. `move` starts from
+  a release of the commit, as a church does, with a stand-in for GitHub that signs it as an early version,
+  so it needs the repository's whole history. An installation from anywhere is not in them yet.
+- `sudo bash scripts/test-setup-release.sh` runs what the one line does against GitHub itself: it finds the
+  newest release that is published and verifies it. It changes the server it runs on, so it needs one that
+  is thrown away; the same workflow runs it.
 - `pnpm deploy:smoke` (`scripts/smoke-deploy.sh`) runs the reference deployment end to end on the
   generic image with empty module storage. With `EKKLESIA_SMOKE_TOPOLOGY=split`, the same image also
   runs the installed-module lifecycle:
@@ -1874,6 +2047,16 @@ These need Docker and build images locally; nothing is pushed or published.
   requires each by its own check, so a failure in either blocks a merge with no aggregate job
   (`tests/ci-split-smoke.test.ts` holds the names and the coverage). The display-device
   run (`EKKLESIA_SMOKE_DISPLAY_DEVICE`) needs the whole lifecycle, so it refuses a single half.
+
+  **The modules that were really published** run too, unchanged (ADR 0175):
+  `EKKLESIA_SMOKE_TOPOLOGY=split EKKLESIA_SMOKE_SCENARIO=released bash scripts/smoke-deploy.sh` fetches the
+  packages in `.github/released-modules.json` from their release pages, checks their SHA-256, and installs them all
+  on one installation. A real browser stores something through each and reads it back, then opens every page the
+  module's own package declares and its display. What has to be there is never taken from Core's answer: a page Core had
+  lost would then be one nobody looks for. The modules are turned off and on, the API's container is made again, and
+  everything is looked at again; what each has in its tables must be the same, row for row. CI runs it in
+  `deploy-smoke (same-origin)`. `tests/released-modules.test.ts` shows that each kind of break fails it. If it fails,
+  Core broke a module that churches have: fix Core, and leave the list as it is.
 
   **The image is tested as one exact release.** `main` states a development version
   (`0.2.0-development`, ADR 0082), and a development build is never presented as a release, so the
@@ -1903,13 +2086,13 @@ These need Docker and build images locally; nothing is pushed or published.
   - **storage encryption (S10c), reported and never required:** inside the harness's container every
     location is inspected as cannot be confirmed, and every install still succeeds. The record,
     `status` and Doctor show each location and the inspection's time. The report is root's, holds no
-    path or storage identity, and reaches `migrate` alone, read-only. `confirm storage-encryption`
-    refuses words out of bounds, the backup share, a location this host could not judge, and a second
-    verification without `--replace`, void or not. A verification another installation recorded is
+    path or storage identity, and reaches `migrate` and `api` alone, read-only (ADR 0130).
+    `confirm storage-encryption` refuses words out of bounds, the backup share, a location this host
+    could not judge, and a second verification without `--replace`, void or not. A verification another installation recorded is
     voided by the next inspection, kept void, never applied, and removed only by `--revoke`. A
     `confirm` killed part way leaves the report with no storage-encryption section, and `status` and
     the record say a change was interrupted, until `--revoke` completes one. An installation from
-    before the report gains it on the next run, with no container recreated. That a verification
+    before the report gains it on the next run, with only `api` recreated, to mount it. That a verification
     applies only over the installation, host and storage it was recorded against, and stays void once
     void, is proved by `tests/storage-encryption-report.test.ts`. The installer's own handling, with
     Docker, the host and the check stubbed, is proved by `tests/installer-storage-encryption.test.ts`:
@@ -2040,20 +2223,40 @@ These need Docker and build images locally; nothing is pushed or published.
     It leaves nothing behind but the lock file after interruptions at four points, and refuses once
     an owner exists.
 
-  CI runs the suite in four parts at once, one `installer-part` job each, on its own runner:
+  CI runs the suite in six parts at once, one `installer-part` job each, on its own runner:
   `lifecycle` (the refusals, instance A killed at every step, B beside it, credentials and limits,
-  discard, and the damaged installation), `builder` (the image builder, a proxy on this host, and
-  an existing Cloudflare Tunnel), `remote` (a proxy on another machine), and `releases` (release
-  composition, first modules, first use, and networking). Each part makes every instance it uses.
+  discard, and the damaged installation), `builder` (the image builder, and a proxy on this host
+  with its certificates), `tunnel` (an existing Cloudflare Tunnel), `managed` (a tunnel the
+  installer makes, through a TEST-ONLY fake of Cloudflare's API that the part starts, never
+  Cloudflare), `remote` (a proxy on another machine), and `releases` (release composition, first
+  modules, modules from the Dashboard, first use, and networking). Each part makes every instance it uses.
   The required check is `installer`, which passes only when every part has, so branch
   protection names one check. `EKKLESIA_INSTALLER_PART=builder pnpm test:installer` runs one part;
   without it, every part runs in one go, as CI ran it before the split. Each part prints its
   duration and its number of installer runs, and the parts' runs add up to one full run's, but for
-  H's install, which `remote` makes again when it runs without `builder`.
+  H's install, which `tunnel` and `remote` each make again when they run without `builder`. A seventh
+  leg, `upgrade`, runs `scripts/test-upgrade-host.sh` (below) instead of a part of the suite.
+  The `tunnel` and `managed` parts restart Docker itself, for ADR 0109 §10's proof that a tunnel's
+  fence holds across a Docker restart, but only on a GitHub Actions runner, which is the job's own
+  machine. Run anywhere else, they say so and leave out only those checks: the suite never restarts
+  a workstation's Docker.
 
   It prints the services' memory peaks under their limits.
-- `sudo bash scripts/test-storage-encryption-host.sh` (CI `storage-encryption`, a required check:
-  `CI / storage-encryption (pull_request)` in `main`'s branch protection) proves the
+- `sudo bash scripts/test-upgrade-host.sh` (CI `installer-part (upgrade)`, a leg of the
+  `installer-part` job, so the required check `installer` covers it) proves the upgrade (ADR 0102
+  §5, slices S9-2 and S9-2b) on a real host: real systemd, a real SMB 3 backup share, and two real
+  releases of the commit under test on a disposable GitHub under GitHub's names (the installer reaches
+  it through a hosts file in a mount namespace of its own, never the host's), the newer one carrying
+  one real Core migration. It installs the older release with backups and recovery keys, plans the
+  upgrade, then kills the upgrade at each stage (while the restore point has the writers stopped,
+  before the hand-over, in the image switch, before provisioning, after the migration, after the
+  history line, and just before the end) and runs it again each time with the command `status`
+  names, until it ends: the newer release runs with its migration applied, Doctor passes, and the
+  upgrade leaves nothing behind. It runs as root and changes the machine's systemd units, mounts and
+  Docker, so it runs only on a disposable machine.
+- `sudo bash scripts/test-storage-encryption-host.sh` (CI `storage-part (proof)`, judged with the
+  backup share's suite by `storage-encryption`, a required check: `CI / storage-encryption
+  (pull_request)` in `main`'s branch protection) proves the
   storage-encryption check, `deploy/scripts/storage-encryption.sh` (ADR 0102 §16, slice S10), on a
   real kernel. It runs as root and changes the machine's mounts and swap, so it runs only on a
   disposable machine. It compares the check's view of the machine with `lsblk` and
@@ -2064,6 +2267,17 @@ These need Docker and build images locally; nothing is pushed or published.
   identity survives a move to another loop device and changes with a new filesystem. The fixture
   tests in `tests/storage-encryption.test.ts` (part of `pnpm verify`) cover what one machine can't
   build: virtual machines, containers, every disk bus, RAID, ZFS, and missing identifiers.
+- `sudo bash scripts/test-backup-share-host.sh` (CI `storage-part`, also judged by
+  `storage-encryption`) proves the backup share, the backups, anchors, restores, takeover and the
+  recoveries after it on a real host, against disposable SMB 3 servers; its header lists every
+  section. It runs as root, so only on a disposable machine. CI runs it as three parts at once:
+  `EKKLESIA_BACKUP_SHARE_PART=proof` runs sections 1 to 14, with the proof restore;
+  `EKKLESIA_BACKUP_SHARE_PART=takeover` runs sections 1 to 12 again, then the takeover and the
+  recoveries after it; `EKKLESIA_BACKUP_SHARE_PART=tunnel` runs only its last sections, where a
+  managed Cloudflare tunnel's installation, made against a TEST-ONLY fake of Cloudflare's API as the
+  installer suite's managed part makes one, is backed up, taken over onto another host and bound
+  there by `tunnel-provision` (ADR 0123). Unset, it runs every section in one run
+  (`tests/ci-storage-parts.test.ts`).
 
 ## The upgrade path
 
@@ -2098,7 +2312,7 @@ Two layers, both in CI, neither a job of its own:
 | PostgreSQL, directly | No 0.2.8 table, column, constraint, or index dropped or changed, but a change listed with its rollback stance (`EXPECTED_CHANGES_SINCE_0_2_8`: since migration 0023, the grant table's two actor checks, widened to admit a module). Every 0.2.8 row unchanged, over 0.2.8's own columns, so an added column is not a change. The migration history only grows. The Better Auth duplicate sign-in method check passes. | The restore succeeds, once the database itself answers over TCP, not merely a healthy container (issue #177). The Better Auth duplicate check passes |
 | Authorization | Every 0.2.8 decision, recomputed by the current evaluator over the upgraded rows, is identical but those the test lists with why: an escalation or a lost permission is named. Four are listed: a scoped grant of a permission that accepts no scope type (ADR 0090 §2), and the fixture's relationship grant, of a permission not approved for them (ADR 0096 §7, three decisions) | An explicit Signage grant opens Signage, and a grant scoped elsewhere does not |
 | Through the API | Every account signs in with its 0.2.8 password; live sessions stay signed in as their owner; each account sees exactly 0.2.8's Settings, the owner all of them; a Core grant reaches its route; the display is still itself and the revoked one is not; preferences are kept | The same sign-ins and sessions over HTTPS; Settings including module settings; the Dashboard group; the paired display reads its Signage channel and the revoked one cannot; the initial-owner command refuses; Doctor `READY` |
-| Rollback | Every schema change since 0.2.8 is additive or a listed widening, so the previous image runs against the upgraded database | With `EKKLESIA_SMOKE_ROLLBACK_IMAGE`, it runs that image against the upgraded database and checks everything again, then rolls forward and checks again |
+| Rollback | Every schema change since 0.2.8 is additive or a listed widening, so the previous image runs against the upgraded database | With `EKKLESIA_SMOKE_ROLLBACK_IMAGE`, it runs that image's provisioning, which gives the runtime role modules' tables again (ADR 0153), then that image against the upgraded database, and checks everything again; then it rolls forward and checks again |
 
 **Harness authority versus Core's.** Restoring the fixture, comparing schemas and rows, and reviving
 sessions use the disposable cluster's superuser: they build and inspect the historical installation.
@@ -2220,6 +2434,9 @@ EKKLESIA_EARLIER_CORE_DIST=/tmp/ekklesia-c144ed6/core/dist \
   bash scripts/test-migrations-integration.sh core/tests/earlier-release-0025.integration.ts
 ```
 
+`earlier-release-0029` (ADR 0142) needs the build of `0ad5369`, a `main` before migration 0029, in the
+same way.
+
 ### The church's name and branding (migration 0025)
 
 - **`core/tests/installation-store.integration.ts`**: the seeded rows, which the runtime role can
@@ -2247,21 +2464,36 @@ EKKLESIA_EARLIER_CORE_DIST=/tmp/ekklesia-c144ed6/core/dist \
     logo URL that isn't the API's own logo path refused, and failures that carry no cause.
   - `installation-identity.test.tsx`: each of the four sidebar choices against each combination of
     a name and a logo, on the full sidebar, the collapsed rail, and the phone drawer, with no card
-    and no space for one when nothing is shown; sign-in, recovery, and verification with the name
+    and no space for one when nothing is shown, and with Hidden no identity row at all, the collapse
+    button above the account area (ADR 0134 §4); the sidebar taking its new width at once when
+    collapsed or expanded, with no slide; sign-in, recovery, and verification with the name
     and the logo for **every** choice, `name` and `hidden` included; neutral wording when nothing is
     set or the presentation can't be read; a presentation request that stalls, which neither keeps
     sign-in or the Dashboard from starting nor is waited on past its bound, and one that answers
     late but within it; the tab title; a logo that fails to load; and the pairing screen.
-  - `identity-settings.test.tsx`: Settings → General and Branding through the real `HostApp`: each
-    of the four choices saved and shown in the sidebar at once; the name saved and cleared, and a
+  - `identity-settings.test.tsx`: Settings → Branding and the sidebar choice at the top of Settings →
+    Navigation (ADR 0134) through the real `HostApp`: the church's name
+    saved once it is complete, when its field is left or Enter is pressed, never while it is typed,
+    with Undo, Escape, a too-long name said while typed, a refused name kept in the field with no
+    Retry, and a name the server keeps spelled another way sent once (ADR 0129); the field keeping
+    one width while it is edited, with no list of earlier entries; a logo uploaded
+    through the upload dialog, with its rules said only there or when a dropped file is wrong, and
+    its round buttons named for a screen reader with no tag drawn beside them; each
+    of the four choices saved as it is picked on Navigation, with no Save button, and shown in the
+    sidebar at once; the choice shown to the owner alone, and not on Branding; its live picture of
+    the sidebar, with the church's own name and logo and the first two running modules; Undo, which puts back what was stored before; picks made while one is on its way, of which
+    only the newest is sent next; a pick that still saves when the owner leaves straight after it; a
+    refusal that keeps the pick on screen with Retry (issue #296); a logo dropped on the logo's tile,
+    checked as a chosen one is, and a drop while a change is on its way taken from the browser but
+    ignored; the name cleared, and a
     logo uploaded and removed, with each refusal in words; a stale revision; a change with an
     unknown outcome, which shows no control until the settings are read again and offers only Retry
     if that read fails; the explicit list of refusals that say nothing changed, for each change, with
-    every other answer, an unknown `4xx` code included, an unknown outcome; a save answered after
-    the owner moved between General and Branding, which never puts back an older name or choice;
-    and a change the server made whose answer is lost after the owner left its page, for the other
-    page (which shows no control until the shell's own read of the settings answers, then the
-    change, and only Retry if that read fails), for a page outside Settings (the sidebar still shows
+    every other answer, an unknown `4xx` code included, an unknown outcome; a name and a sidebar
+    choice on their way at once, neither of whose answers puts back the other's older value; and a
+    change the server made whose answer is lost after the owner left the page, for Branding or
+    Navigation opened again (which shows no control until the shell's own read of the settings
+    answers, then the change, and only Retry if that read fails), for a page outside Settings (the sidebar still shows
     it), and for a page opened after that read failed (which reads again first).
 
 ### Account identifiers in the database (migration 0024)

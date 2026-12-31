@@ -31,7 +31,7 @@ export function isValidStorageBucketPrefix(value: unknown): value is string {
 
 /**
  * S3's own bucket-name ceiling, which every S3-compatible provider shares. Verified against the
- * pinned SeaweedFS 4.28 development image: a 63-character name is accepted.
+ * pinned SeaweedFS development image (4.28, and 4.53 since #45): a 63-character name is accepted.
  */
 const PHYSICAL_BUCKET_MAX_LENGTH = 63;
 /** Long enough that a collision is not a practical concern, short enough to leave the readable part

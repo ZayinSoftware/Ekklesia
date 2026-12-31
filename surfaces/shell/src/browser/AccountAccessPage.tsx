@@ -1132,7 +1132,7 @@ export function AccountAccessPage(props: {
         back={props.back}
         description={
           named === "typed"
-            ? "As you typed it in Find an Account, while this page stays open."
+            ? "As typed in Find an Account, while this page stays open."
             : "Roles and access given to this Account."
         }
         title={

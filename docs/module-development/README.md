@@ -132,17 +132,17 @@ import it yourself, because what it exports is the platform's, not a supported a
     "build": "tsc --project tsconfig.build.json && ekklesia-build-module-ui"
   },
   "dependencies": {
-    "@ekklesia/module-database": "^0.2.11",
-    "@ekklesia/module-sdk": "^0.2.11",
-    "@ekklesia/module-ui-sdk": "^0.2.11",
-    "@ekklesia/ui": "^0.2.11",
+    "@ekklesia/module-database": "^0.2.15",
+    "@ekklesia/module-sdk": "^0.2.15",
+    "@ekklesia/module-ui-sdk": "^0.2.15",
+    "@ekklesia/ui": "^0.2.15",
     "react": "19.2.8",
     "react-dom": "19.2.8"
   },
   "devDependencies": {
-    "@ekklesia/module-pack": "0.2.11",
-    "@ekklesia/module-ui-build": "^0.2.11",
-    "@ekklesia/typescript-config": "^0.2.11",
+    "@ekklesia/module-pack": "0.2.15",
+    "@ekklesia/module-ui-build": "^0.2.15",
+    "@ekklesia/typescript-config": "^0.2.15",
     "typescript": "7.0.2"
   }
 }
@@ -153,7 +153,7 @@ import it yourself, because what it exports is the platform's, not a supported a
   `compatibility.moduleSdk` against it. Ranges in your `package.json` are fine; your lockfile pins
   exact artifacts, and you install with a frozen lockfile.
 - **Pin `@ekklesia/module-pack` exactly** in `package.json`, not only in the lockfile: its version
-  decides the package it produces.
+  decides the package it produces. A module that ships `sharp` needs 0.2.14 or newer to be released (#408).
 - **Declare only what you support.** See [Compatibility ranges](#compatibility-ranges).
 - **`engines.node` is required.** The packager records your module's supported Node.js range from
   `engines.node` in your `package.json`, and refuses to package without it
@@ -186,20 +186,20 @@ range, when you add them; never add them without one.
 - **An exact version** installs exactly that release:
 
   ```bash
-  pnpm add @ekklesia/module-sdk@0.2.11
-  npm install --save-exact @ekklesia/module-sdk@0.2.11
+  pnpm add @ekklesia/module-sdk@0.2.15
+  npm install --save-exact @ekklesia/module-sdk@0.2.15
   ```
 
   Pin `@ekklesia/module-pack` this way.
 - **`next`** is the newest pre-release. pnpm and npm write the version it resolved to into your
-  `package.json`, as `^0.2.11`:
+  `package.json`, as `^0.2.15`:
 
   ```bash
   pnpm add @ekklesia/module-sdk@next
   ```
-- **A range** such as `^0.2.11` or `>=0.2.11 <0.3.0` selects the newest release inside it,
+- **A range** such as `^0.2.15` or `>=0.2.15 <0.3.0` selects the newest release inside it,
   pre-releases included, whatever `latest` names. Ekklesia's pre-releases have ordinary numeric
-  versions such as `0.2.11`, not semver pre-release suffixes such as `-rc.1`, so a range matches
+  versions such as `0.2.15`, not semver pre-release suffixes such as `-rc.1`, so a range matches
   them like any other version.
 - **`latest`** is the newest full release. Until the first one exists, it names `0.0.0-stage`. That
   is an empty placeholder npm made when the packages were first staged. It is deprecated, and it is
@@ -339,21 +339,23 @@ The archive holds one directory named with your module id:
 - **Deterministic.** The same packager version and the same built inputs produce the same archive,
   byte for byte, wherever the checkout is.
 
-**Database ABI v1 is the current path.** A module that declares `"database": { "abi": 1 }` keeps
-Drizzle and its exact version inside its own bundle as an implementation detail. Its package omits
+**A module with tables declares `"database": { "abi": 1 }`.** It keeps Drizzle and its exact version inside its own bundle as an implementation detail. Its package omits
 `transitional.databaseRuntime`; Core validates the module's plain schema metadata and never compares
 the bundled Drizzle version with its own. The canonical template demonstrates this path with
 `@ekklesia/module-database/drizzle`.
 
-A manifest-v8 module that omits `database` remains on the temporary legacy facade. Only that legacy
-package records bundled Drizzle under `transitional.databaseRuntime`, and the verifier continues to
-require exact agreement with Core. The legacy facade has not been removed.
+A module that brings tables or migrations and omits `database` is refused by name, when its package is
+verified (`MODULE_PACKAGE_DATABASE_UNDECLARED`) and when it is discovered (`MODULE_DATABASE_UNDECLARED`),
+which stops the API from starting. Such a module once shared Core's own connection
+([ADR 0153](../architecture/decisions/0153-a-database-user-for-each-module.md) §7).
 
 #### Verifying a package
 
 `node core/dist/cli/verify-module-package.js <archive> --sha256-file <archive>.sha256`, run from an
 Ekklesia installation (`/opt/ekklesia` in the image), checks a package against that platform without
-installing it. Pass `--extract-to <new directory>` to receive the verified module directory.
+installing it. Pass `--extract-to <new directory>` to receive the verified module directory. The
+modules and capabilities your module requires aren't looked for: they are checked once it is
+installed, with the modules it is installed with (`validate-modules.js`).
 [deploy/README.md](../../deploy/README.md#installed-modules) shows the supported hardened container
 invocation; use it rather than inventing mount flags. Backend verification executes package code.
 Its container is therefore the isolation boundary: general `/tmp` remains `noexec`, while a narrow,
@@ -388,12 +390,18 @@ with source obligations
   relationship to the binary. Every source file and patch is recorded by origin, size, and SHA-256,
   and every exclusion has a reason. Like supplements, recipes are reviewed data, and the mechanism
   knows no particular library.
+- **Kept copies.** An address can stop serving the file that was recorded, for example when a project
+  moves a tag. The recorded size and SHA-256 stay, because they name what the binary was built from.
+  The file itself is then kept beside the recipe, as `kept/<its SHA-256>`, and acquisition takes it
+  from there. Its `origin` then names the exact commit. A copy is accepted only of a file the recipe
+  records, with exactly its bytes. Keep one only when its licence allows passing it on.
 
 Releasing a native package publicly takes three steps after packaging:
 
 ```bash
 # 1. Acquisition: the only step that uses the network. It fetches each recorded file once into a
-#    cache keyed by SHA-256, refusing any response that differs from the recipe.
+#    cache keyed by SHA-256, refusing any response that differs from the recipe. A file kept beside
+#    the recipe is not fetched.
 pnpm exec ekklesia-corresponding-source acquire --package ../packages/<id>-<version>-linux-x64-glibc.tar.gz \
   --cache ~/.cache/ekklesia/corresponding-sources
 
@@ -447,6 +455,9 @@ inside the Module Package, and `THIRD_PARTY_NOTICES` is unchanged.
   bytes under the same name. A correction is a new release, or an explicitly versioned compliance
   artifact.
 
+A first-party module makes and publishes all of these with one release workflow
+([Releasing a module](releasing.md)).
+
 **Available today:** a recipe for `@img/sharp-libvips-linux-x64` 1.3.4, used by sharp 0.35.5. Its
 artifact is about 200 MB: 27 library archives, 5 patches, 353 Rust crates, and the Rust standard
 library source of the recorded toolchain. Following its `BUILDING.md` rebuilds
@@ -459,6 +470,9 @@ verified cache, two byte-identical builds, the gate, and sharp running from the 
 - curate and review its supplement (ADR 0052);
 - curate and review its source recipe and `BUILDING.md`, recording every source input the
   dependency's build fetches;
+- never record a source by a tag that its project moves. libimagequant, inside sharp's libvips, gives
+  every release the version 2.4.1 and moves the tag `v2.4.1`. For each new sharp or libvips version, find
+  the commit that tag named when the binary was built, record that commit, and keep the file;
 - prove both with the native packaging tests and `pnpm test:corresponding-source`.
 
 ### License
@@ -499,13 +513,13 @@ without executing module code:
 
 ```json
 {
-  "manifestVersion": 10,
+  "manifestVersion": 11,
   "id": "calendar",
   "name": "Calendar",
   "version": "0.1.0",
   "compatibility": {
-    "platform": "^0.2.0",
-    "moduleSdk": "^0.2.0"
+    "platform": ">=0.2.15 <0.3.0",
+    "moduleSdk": ">=0.2.15 <0.3.0"
   },
   "dependencies": {
     "modules": {
@@ -531,12 +545,25 @@ without executing module code:
   "permissions": [
     {
       "id": "calendar.events.read",
+      "label": "Events",
+      "access": "read",
       "baseline": "restricted",
       "description": "Read calendar events.",
       "protection": "internal"
     },
     {
+      "id": "calendar.events.write",
+      "label": "Events",
+      "access": "write",
+      "implies": ["calendar.events.read"],
+      "baseline": "restricted",
+      "description": "Create and change calendar events.",
+      "protection": "internal"
+    },
+    {
       "id": "calendar.display.view",
+      "label": "Display",
+      "access": "read",
       "baseline": "authenticated",
       "description": "View the calendar display.",
       "protection": "internal"
@@ -561,6 +588,14 @@ without executing module code:
       "description": "Renders an upcoming-events slide for a signage timeline."
     }
   ],
+  "externalConnections": [
+    {
+      "id": "maps",
+      "name": "OpenStreetMap",
+      "purpose": "Shows where an event is."
+    }
+  ],
+  "dataReadableBy": [],
   "navigation": {
     "icon": "calendar",
     "pages": [
@@ -589,12 +624,20 @@ module that declares one (`MODULE_ID_RESERVED`, reported by discovery, `pnpm mod
 package verification): `account`, `api`, `assets`, `display`, and `settings` at the top level;
 `access`, `accounts`, `branding`, `discover`, `displays`, `general`, `navigation`, and `system`, the
 platform's own Settings sections (`access` and `accounts` reserved by
-[ADR 0097](../architecture/decisions/0097-settings-accounts-and-access.md) before their pages ship);
+[ADR 0097](../architecture/decisions/0097-settings-accounts-and-access.md) before their pages ship;
+`general` kept since its page joined Branding, [ADR 0129](../architecture/decisions/0129-settings-general-joins-branding.md));
 and `setup`, the platform's own display page.
 The same refusal covers `ekklesia`, `ekklesia-core`, and any id beginning `ekklesia-core-`: a module's
 table prefix comes from its id, and those would overlap the platform's own tables (`ekklesia_core_…`).
-An id such as `ekklesia-calendar` is fine. Your
-module id is a **stable URL identifier**: if your module declares `configuration`, its settings live at
+An id such as `ekklesia-calendar` is fine.
+
+**Don't continue another module's id after a hyphen.** `songs` and `songs-import` can't be used in one
+installation: a table `songs_import_rows` could be either's, so Core couldn't say whose login may read it
+([ADR 0153](../architecture/decisions/0153-a-database-user-for-each-module.md)). Core refuses the second
+one before it changes anything (`MODULE_ID_OVERLAP`). A module that was removed counts as well, because
+its tables stay (`MIGRATION_MODULE_IDS_OVERLAP`). `songster` or `import-songs` beside `songs` is fine.
+
+Your module id is a **stable URL identifier**: if your module declares `configuration`, its settings live at
 `/settings/<module-id>` — `/settings/calendar` for this one — as a first-class Settings destination,
 visible to whoever holds `core.modules.configuration.manage`
 ([ADR 0061](../architecture/decisions/0061-settings-hierarchy-and-module-settings-routes.md)).
@@ -607,9 +650,11 @@ module release. Capability dependencies use semantic-version ranges. Optional me
 may be absent; if it is installed, its capability version must be compatible.
 
 `manifestVersion` (`packages/contracts/src/module-manifest.ts`) is required and selects exactly one
-strict schema: **10**, the current version and what a new module declares, or **9** or **8**, which
-stay accepted so released modules keep working unchanged
-([ADR 0063](../architecture/decisions/0063-module-navigation-contract-manifest-v9.md)). Version 10
+strict schema: **11**, the current version and what a new module declares, or **10**, **9** or **8**,
+which stay accepted so released modules keep working unchanged
+([ADR 0063](../architecture/decisions/0063-module-navigation-contract-manifest-v9.md)). Version 11
+is version 10 plus the additions described in
+[Manifest version 11](#manifest-version-11-rows-outside-services-and-going-back). Version 10
 classifies every permission and bucket and adds the declarations described in
 [Manifest version 10](#manifest-version-10-permissions-accounts-and-audit). Version 9 is
 version 8 plus the optional `navigation` field; a version 8 manifest that names `navigation` is
@@ -644,6 +689,53 @@ module's own HTTP routes ([HTTP routes](#http-routes)) and creating relationship
 module's own business logic ([Relationship grants](#relationship-grants)) are described below; this
 section only makes a declared permission *usable* through Core's existing, generic surface.
 
+### Manifest version 11: rows, outside services, and going back
+
+**Manifest version 11** is version 10 with four fields, all **required**, so that you have decided each
+one. Nothing else about version 10 changes: everything under
+[Manifest version 10](#manifest-version-10-permissions-accounts-and-audit) holds for version 11 too.
+Core reads it from **0.2.15**, so its platform range starts there
+([Compatibility ranges](#compatibility-ranges)).
+
+| Field | Meaning | Decided by |
+| --- | --- | --- |
+| `permissions[].label` | The permission's row in the matrix a role is edited as: a short name in plain words, 1 to 24 characters, such as "Events" | [ADR 0128](../architecture/decisions/0128-roles-as-a-read-write-permission-matrix.md) §2 |
+| `permissions[].access` | The box it fills in that row: `read` or `write` | ADR 0128 §2 |
+| `externalConnections` | The outside services your module talks to: `{ id, name, purpose }`. The owner reads `name` (up to 40 characters) and `purpose` (one short sentence, up to 80) before installing it. `[]` when it talks to none. | [ADR 0143](../architecture/decisions/0143-modules-are-installed-from-the-dashboard.md) §9 |
+| `dataReadableBy` | The exact earlier versions of your module that can go on working with everything this version may have stored. `[]` when you have proven none. | ADR 0143 §7 |
+
+To move from version 10: take the `@ekklesia/*` packages of 0.2.15 or newer, change `10` to `11`, start
+both ranges at `0.2.15`, give every permission a `label` and an `access`, and add the two lists.
+
+**Rows.** Permissions with the same `label` form one row, with at most one `read` and one `write`. When
+a row has both, the write must name the read in its own `implies`, so that Write always includes Read.
+A row may hold only one of them. A permission that is neither the plain reading nor the plain changing
+of an area, such as publishing, gets a row of its own. Both fields are presentation only: authorization
+never reads them, so changing one never changes what anyone may do.
+
+**Outside services are a statement, never a grant.** Declaring one opens nothing, and Core does not
+enforce the list: a service your module uses without declaring it is a defect in your module. Name the
+service as people know it, and say what it is used for, not how.
+
+**Name a version in `dataReadableBy` only when a test proves it.** An owner may go back to the version
+before when an update without migrations disappoints, and that version then works on the data the newer
+one wrote. Having no migration proves nothing: a new value in an old column can break the older version
+too. So your integration test must store everything the new version can store, and then run each version
+you name on it. The list stays in the manifest from release to release, so the test proves every version
+it names each time, or you take that version out.
+
+Each entry is an exact version, never a range, listed once, and earlier than your module's own version.
+While `version` is exactly `0.0.0-development`, which a module's `main` states between releases, the
+order isn't checked; the release commit states the real version, and there it is.
+
+Each rule is refused with a stable code: `MANIFEST_PERMISSION_ROW_DUPLICATED`,
+`MANIFEST_PERMISSION_ROW_WRITE_MUST_IMPLY_READ`, `MANIFEST_EXTERNAL_CONNECTION_DUPLICATED`,
+`MANIFEST_DATA_READABLE_BY_DUPLICATED`, and `MANIFEST_DATA_READABLE_BY_NOT_EARLIER`.
+
+**What loading means today.** Core validates and keeps these fields. The Dashboard names your outside
+services before an owner installs your module, and marks what an update adds or changes among them. The
+matrix, and going back by `dataReadableBy`, arrive with the releases that build them.
+
 ### Manifest version 10: permissions, accounts, and audit
 
 Stage 2 adds **manifest version 10**
@@ -654,10 +746,12 @@ reads it beside versions 8 and 9.
 
 **Which Core loads it.** Release 0.2.9 published the contract, but its Core refuses a version 10
 module. Core reads version 10 from **0.2.10**, the first release that includes Stage 2 task 5.
-Declare `"platform": ">=0.2.10 <0.3.0"`, as the template does. `moduleSdk` is the oldest Module SDK
-whose API your code uses (the template's `>=0.2.6 <0.3.0`); at runtime the SDK is always the
-platform's own version, so the platform range decides where the module loads. A version 10 manifest
-whose platform range admits anything older is refused
+Loading is not everything, though: account events, route scopes, scope directories, and relationship
+grants all arrived in **0.2.12**, the first release on npm. Start a version 10 module at **0.2.13**
+(`"platform": ">=0.2.13 <0.3.0"`): 0.2.12's installer refuses every release, so it can't install a
+released module (#390). `moduleSdk` is the oldest Module SDK whose API your code uses; at runtime the
+SDK is always the platform's own version, so the platform range decides where the module loads. A
+version 10 manifest whose platform range admits anything older is refused
 (`MANIFEST_COMPATIBILITY_PLATFORM_PRECEDES_MANIFEST_VERSION`): an older Core would refuse the whole
 module, and a refused module stops the platform from starting. See
 [Compatibility ranges](#compatibility-ranges).
@@ -831,19 +925,24 @@ the module from module storage (its data is kept, and it comes back with the mod
 
 So the range is a promise to every installation:
 
-- **Start it at the first platform that reads your manifest version.** A platform older than that
-  refuses the manifest outright.
+- **Start it at the first platform that provides everything you use,** and never before the first one
+  that reads your manifest version. A platform older than that refuses the manifest outright.
 
   | Manifest version | First platform that reads it |
   | --- | --- |
   | 8 | 0.2.0 |
   | 9 | 0.2.6 |
   | 10 | 0.2.10 |
+  | 11 | 0.2.15 |
 
-  A version 10 manifest that admits anything older is refused. Versions 8 and 9 are not refused for
+  A version 10 or 11 manifest that admits anything older is refused. Versions 8 and 9 are not refused for
   this, because modules made from earlier templates declared `^0.2.0`, but `pnpm doctor` names them.
+- **Your released version keeps working until 0.3.0**
+  ([ADR 0175](../architecture/decisions/0175-released-modules-keep-working-until-0-3-0.md)). What runs on one 0.2 release
+  runs on every later one, so you need no new version because Ekklesia got one, and `<0.3.0` is a safe end. It
+  covers what this guide describes. Ekklesia checks it on every change by running the published first-party modules.
 - **End it before the next minor release, until you have tested on it.** Before 1.0 a minor release
-  may break modules, so write `>=0.2.10 <0.3.0` and widen it in a release you have tested on the next
+  may break modules, so write `>=0.2.15 <0.3.0` and widen it in a release you have tested on the next
   minor line. `pnpm doctor` names each installed module whose range excludes the next minor
   (`modules.compatibility`), and Ekklesia's release workflow refuses to release a version that a
   first-party module's latest release excludes (#153).
@@ -971,8 +1070,9 @@ artifact is the role selection.
 
 ### What the host gives you
 
-`mount` receives these members, and nothing else is available. `navigation` is optional: a host that
-has no addressable pages leaves it out, so feature-detect it.
+`mount` receives these members, and nothing else is available. `navigation` and `installation` are
+optional, so feature-detect them: a host that has no addressable pages leaves out the first, and an
+earlier host the second.
 
 | Member | What it is |
 | --- | --- |
@@ -984,8 +1084,9 @@ has no addressable pages leaves it out, so feature-detect it.
 | `contributions` | Renderers other modules contributed to capabilities **you** provide — see [Browser contributions](#browser-contributions) |
 | `display` | Your display page's URL, or `undefined` when you publish none |
 | `navigation` | Where your module is, and how it moves between its own pages and to its Settings page — see [Module navigation](#module-navigation). Optional: absent on the display host |
+| `installation` | The church's time zone — see [The church's time zone](#the-churchs-time-zone). Optional: absent when the host doesn't say |
 
-Module configuration, organization context, and diagnostics reporting are **not** in the contract.
+Module configuration and diagnostics reporting are **not** in the contract.
 They need designs that do not exist, and a speculative field frozen into a public contract is harder
 to remove than to add.
 
@@ -1112,6 +1213,9 @@ const link = navigation?.link("media/sermons/123");
   `MODULE_NAVIGATION_PATH_UNKNOWN`). There is no way to navigate into another module.
 - **You stay mounted.** Your UI is not remounted as it moves between its own pages. Subscribe and
   re-render from `location()`, which returns the same object until something moves.
+- **A move takes the focus; a replace doesn't interrupt typing.** Opening another page moves the
+  focus to the page and scrolls to its top. With `{ replace: true }`, both stay as they are while the
+  focus is inside your module, so a record saved while someone types can get its own address.
 
 **Your Settings page.** If your module declares `configuration`, its settings live at
 `/settings/<module-id>` (ADR 0061). `navigation.settings` opens that page, or `undefined` means this
@@ -1329,6 +1433,17 @@ paints it over the sidebar's flyouts.
 .calendar-menu { position: fixed; z-index: var(--ekklesia-layer-popover); }
 ```
 
+**Build forms from the shared controls.** Put each one in a `Field`, which ties its label, hint, and
+error to it: `TextInput` for one line, `TextArea` for a message or a description, `Select` or
+`SelectMenu` for a choice, and `Checkbox`. For a date or a time, use `TextInput` with `type="date"` or
+`type="time"`: the browser's own picker, in the shared look.
+
+```tsx
+<Field hint="Shown on the church's displays." label="Message">
+  {(control) => <TextArea {...control} name="message" rows={6} />}
+</Field>
+```
+
 **Animate for a motion token, not a literal duration.** `motion.duration-short` (transitions) and
 `motion.duration-ambient` (a gentle, continuous indication) are zero when motion is reduced — by the
 system or by the person's preference — so an animation that uses them needs no
@@ -1428,6 +1543,12 @@ Plain `.css` only. `.scss`, `.less`, and other dialects stay rejected — adding
 toolchain decision that needs its own ADR. A CSS `url()` pointing at a local image or font also fails
 the build: no asset loader is configured. Use a data URL, or serve real media from your module's
 object storage.
+
+**Fit the page's width.** The Dashboard page scrolls up and down as a whole and never sideways:
+whatever is wider than it is cut off. Let long words and addresses wrap
+(`overflow-wrap: anywhere`, `min-width: 0` on grid and flex children), and give something that has to
+be wide, such as a table, its own `overflow-x: auto`. `position: sticky` works: a bar with the main
+action can stay at the bottom of a phone's screen (pad it with `env(safe-area-inset-bottom)`).
 
 `pnpm boundaries` allows `.css` inside `src/ui/` and `src/display/` only. A stylesheet anywhere else
 in your module is a file no build reads and no host loads.
@@ -1859,14 +1980,51 @@ contains `moduleId`, capability access, the frozen configuration snapshot, and t
 declaration registrars, plus `accounts` for a module that declares account events and `scopes` for one
 that declares scope types ([Scope directories](#scope-directories-labels-and-containment)) — never live
 `services` or storage. `start` and `stop` share one context shape:
-capability access, configuration, `services`, storage, and a module-scoped realtime publisher. The
-same scoped objects are also supplied to the module's HTTP handlers; see
-[Database access](#database-access), [Object storage](#object-storage), and
+capability access, configuration, `services`, storage, a module-scoped realtime publisher, and
+`whenOpen` ([`start()` may be a trial](#start-may-be-a-trial)). The same scoped objects are also supplied to the module's HTTP handlers; see
+[Database access](#module-database-abi-v1), [Object storage](#object-storage), and
 [Realtime state](#realtime-state).
 
 Entrypoint imports must have no top-level side effects. Modules are trusted backend plugins, and ESM
 evaluation cannot be rolled back. Keep registration declarative; open resources in `start` and
 close them in `stop`.
+
+### The church's time zone
+
+The owner sets one time zone for the installation in Settings → System
+([ADR 0142](../architecture/decisions/0142-the-churchs-time-zone.md)). Use it for every time of day your
+module shows or works out, so that your module and every other agree. It is the IANA name of a place
+(`America/Denver`), ready for `Intl.DateTimeFormat`, or `null` while nobody has chosen one.
+
+On the server, in `start`, `stop` and every handler:
+
+```ts
+const timeZone = (await context.services.installation?.timeZone()) ?? null;
+```
+
+In your UI, on the Dashboard and on a display:
+
+```ts
+const timeZone = context.installation?.timeZone ?? null;
+```
+
+- **Ask each time on the server, and don't keep the answer.** The owner can change it while your module
+  runs, with no restart and nothing to tell you. Your UI is mounted again with the new one.
+- **`null` is an answer.** Core never guesses. Say that the time zone isn't set and that it is in
+  Settings → System, and never show a guessed time as the church's. Don't use the viewer's own: they may
+  be somewhere else.
+- **Both members are optional.** `installation` is absent on a Core that doesn't have it yet, and in your
+  UI also when the host couldn't read it just now.
+- **If your module has a `timezone` setting of its own,** use it only while the church's is `null` or
+  absent. Once the church's is set, it wins. Remove your setting in a later version, once the lowest Core
+  you support has this. A new module that requires a Core with it should declare none.
+- **Store what the person meant.** For something at a time of day, such as a service at 9:00, keep the
+  date and the time as typed, and work out the moment when you need it. A stored moment moves by an hour
+  if the rules or the church's time zone change.
+- **Work a time out in one place.** PostgreSQL, the server and a browser each have their own copy of the
+  time zone rules, and one can be older than another.
+- **A failed read** on the server rejects like your own failed query
+  (`isModuleDatabaseError`, `MODULE_DATABASE_QUERY_FAILED`).
 
 ### `stop()` may run after a partially completed `start()`
 
@@ -1878,10 +2036,52 @@ acquired — guard on what you actually took, and never assume `start` completed
 
 Stop and rollback hooks have finite time: the platform waits at most **10 seconds** per module hook,
 then records a timeout and continues with the next module in reverse order. Settle promptly. A hook
-that exceeds its deadline is not killed — the platform simply stops waiting for it — but the shared
-PostgreSQL pool closes after the bounded stop sequence, so **a timed-out hook cannot rely on
+that exceeds its deadline is not killed — the platform simply stops waiting for it — but your module's
+database connections close after the bounded stop sequence, so **a timed-out hook cannot rely on
 database availability afterwards**, and any late query will fail. The platform cannot undo side
 effects your module performed outside its stop hook.
+
+### `start()` may be a trial
+
+When the owner adds, updates, removes or turns on a module in the Dashboard, the server starts every
+module, yours included, before it decides that the change stays
+([ADR 0143](../architecture/decisions/0143-modules-are-installed-from-the-dashboard.md) §6). If anything
+fails, it puts every module's tables back and starts again as before. Nobody is answered until then, so
+no request reaches you. What you do in the meantime must not outlive a change that is undone:
+
+| In `start()`, and in what it sets going | |
+| --- | --- |
+| Read: tables, objects, an account's status | Do it. |
+| Write your own tables | Do it. An undone change puts them back. |
+| `storage` `put` and `delete`, `relationshipGrants` `grant` and `revoke` | Do them in `whenOpen`. Called earlier, they wait until the change is decided, and then go on. **Never wait for one in `start()`:** the decision comes only after every `start()` has returned, so Core ends such a start after ten seconds and the change is undone. |
+| Schedules, queues, clean-ups, messages, calls to an outside service or a device | Begin them in `whenOpen`. |
+
+```ts
+  async start(context) {
+    await prepareTables(context.services.database);
+    const begin = () => {
+      timer = setInterval(() => {
+        sendReminders(context).catch(() => console.error("Reminders could not be sent."));
+      }, 60_000);
+    };
+    // Absent before Core had it: there, nothing is undone, so begin at once.
+    if (context.whenOpen === undefined) begin();
+    else context.whenOpen(begin);
+  },
+```
+
+`whenOpen` returns at once and runs its work once every module has started and the change is decided. On
+any other start that is as soon as every module has started. It never runs when the change is undone, so
+`stop()` must not expect that it did. Handle errors in the work itself: Core logs only that it failed.
+Don't leave a promise that nobody waits for, there or in `start()`: when it fails, the whole server stops.
+
+`start()` can run more than once before a change is decided, for example after a power cut. Write it so
+that a second run does no harm.
+
+Core can't see a connection your module opens itself, so this rule is yours to keep. Prove it in your
+integration test: start the API with a file `told/closed` in the directory that
+`EKKLESIA_MODULE_REQUESTS_DIR` names, wait until it writes `asked/started` there, and check that nothing
+went out. Then take the file away, and check that your work begins.
 
 ## HTTP routes
 
@@ -1925,8 +2125,8 @@ wildcard/all-method registration.
 
 ### Scoped routes and checking access in your handler
 
-A permission whose version 10 declaration accepts scope types (`"scopes": ["example.board"]`) can be
-held for one board and not the others (ADR 0076 §2, §7). Core decides every scoped question with its
+A permission whose declaration accepts scope types (`"scopes": ["example.board"]`, from manifest version
+10) can be held for one board and not the others (ADR 0076 §2, §7). Core decides every scoped question with its
 one evaluator (ADR 0094); your module says **where the scope comes from**, never who may pass.
 
 **The route's `scope`** says which holders its gate lets in:
@@ -2004,7 +2204,7 @@ const visible = await context.authorization.filter("example.notes.read", rows, (
 Core stores no hierarchy and no name for your scopes. When it explains someone's access, it asks
 your module what a scope is called, and whether the viewer may know it. When an administrator makes
 someone a manager of one of your scopes (`core.authorization.roles.assign` or `grants.manage` held at
-`example.board:youth`), it asks your module what lies within it. A module whose version 10 manifest
+`example.board:youth`), it asks your module what lies within it. A module whose manifest (version 10 or later)
 declares scope types receives `context.scopes` during `register`, and provides one **directory** per
 type it declares (ADR 0095):
 
@@ -2083,7 +2283,7 @@ A **relationship grant** is access your module gives because of a relationship i
 board, a team, or a rota (ADR 0076 §4, ADR 0096). Your module writes the relationship and the grant
 **in the same database transaction**, so they commit together or not at all.
 
-**Declare it.** Mark the permission `"relationshipGrantable": true` in your version 10 manifest. Only
+**Declare it.** Mark the permission `"relationshipGrantable": true` in your manifest (version 10 or later). Only
 your own permissions can be. Core never approves it from your manifest: a new permission's flag waits
 until the host operator accepts it (`pnpm permissions:accept-expansion`), which shows it first, and
 declaring it later for an existing permission waits the same way. Until then, `grant` is refused with
@@ -2414,8 +2614,7 @@ export default moduleDrizzleSchemaMetadata("calendar", { events });
 ```
 
 A module without an ORM declares the same metadata directly with `defineModuleSchemaMetadata` from
-`@ekklesia/module-database`. A legacy-v8 module's schema entrypoint default-exports
-`{ moduleId, tables }` with the Drizzle table objects themselves.
+`@ekklesia/module-database`.
 
 The prefix callback converts the module ID to a snake-case namespace and prefixes every local table
 name. Here the physical PostgreSQL name is `calendar_events`; `care-team` plus `members` becomes
@@ -2454,8 +2653,7 @@ export default defineConfig({
 Keep `tables.ts` limited to Drizzle declarations so the stable generator can load it without
 executing the ESM module wrapper. For an ABI-v1 module, `src/schema/index.ts` remains the production
 compiled schema entrypoint and converts those same table objects to plain metadata with
-`moduleDrizzleSchemaMetadata`; tables are not declared twice. A legacy-v8 module continues to export
-them as `{ moduleId, tables }` while that facade exists.
+`moduleDrizzleSchemaMetadata`; tables are not declared twice.
 
 Run the module's `migration:generate` script with a lowercase snake-case name, review the generated
 SQL and snapshot, and add the matching entry to `drizzle/meta/_ekklesia.json`. Every entry must
@@ -2498,10 +2696,10 @@ remain trusted SQL.
 
 The stable database boundary is Module Database ABI v1: SQL text, ordered bound values, an explicit
 row mode, low-level PostgreSQL result values, and callback-scoped transactions. ORM objects never
-cross it. A manifest version 8 module opts in with `"database": { "abi": 1 }`; omitting `database`
-selects the temporary legacy facade. “Legacy” here describes that facade, never a version 7
-manifest. Core selects the service from the validated manifest and gives each ABI module its own
-executor, reused by that module's lifecycle hooks and route handlers.
+cross it. A module that has tables declares `"database": { "abi": 1 }` in its manifest. A module without
+tables omits `database`, and its `services` hold no database. Core reads which from the validated
+manifest and gives each module that declares one its own executor, reused by that module's lifecycle
+hooks and route handlers. It is the only supported way for module code to reach PostgreSQL.
 
 A Drizzle module imports the optional adapter subpath and declares its own exact compatible
 `drizzle-orm` dependency. The adapter's peer range (`>=0.45.2 <0.46.0`) describes adapter API
@@ -2524,9 +2722,8 @@ export default defineModuleRuntime({
 ```
 
 The repeated runtime discriminator is what gives lifecycle and route-handler code the exact
-`ModuleDatabaseExecutor` type instead of a legacy-or-ABI union. Core still chooses from the static
-manifest and refuses startup when the runtime discriminator disagrees with it; neither contract can
-silently receive the other service.
+`ModuleDatabaseExecutor` type. Core still chooses from the static manifest and refuses startup when the
+runtime discriminator disagrees with it.
 
 Drizzle compiles SQL and parameters before calling the ABI. The adapter always requests positional
 (`rowMode: "array"`) results, gives those rows back to Drizzle in column order, and Drizzle applies
@@ -2595,82 +2792,21 @@ plain schema metadata derived with `moduleDrizzleSchemaMetadata`. Its Module Pac
 bundles Drizzle, but carries no `transitional.databaseRuntime`: that version belongs to the module,
 not Core.
 
-## Legacy database access
+### Using it well
 
-> **New modules use [Module Database ABI v1](#module-database-abi-v1).** Core still serves the
-> legacy facade described here for its deprecation window
-> ([ADR 0050](../architecture/decisions/0050-module-database-abi-v1.md)), so existing legacy modules
-> keep running. But the Module SDK no longer exposes the facade's type
-> ([ADR 0053](../architecture/decisions/0053-standalone-module-development-packages.md)): built
-> against the current SDK, a module that declares no database sees `services.database` as `never`,
-> and the example below no longer typechecks. Migrate to ABI v1 rather than reaching for the type
-> elsewhere.
-
-For a version 8 manifest that omits `database`, `context.services.database` — available in `start`, `stop`, and every authorized route handler,
-never in `register` — is a `ModuleDatabase`: a typed Drizzle query surface over exactly `select`,
-`selectDistinct`, `selectDistinctOn`, `insert`, `update`, `delete`, `execute`, and `transaction`,
-preserving Drizzle's own table-aware argument and result inference. It is the platform's only
-supported way for module code to reach PostgreSQL:
-
-```ts
-import { defineModuleRuntime } from "@ekklesia/module-sdk";
-import { events } from "./schema/tables.js";
-
-export default defineModuleRuntime({
-  id: "calendar",
-  version: "0.1.0",
-
-  register({ http }) {
-    http.route({
-      method: "GET",
-      path: "/events",
-      permission: "calendar.events.read",
-      maxBodyBytes: 0,
-      async handler(_request, context) {
-        const rows = await context.services.database
-          .select({ id: events.id, title: events.title })
-          .from(events);
-        return Response.json(rows);
-      },
-    });
-  },
-});
-```
-
-Import your module's own table objects (`src/schema/tables.js` — the same declarations
-[Drizzle schema definition](#drizzle-schema-definition) already covers) exactly as you would with
-an independently constructed Drizzle instance; the only difference is that `services.database`,
-not a client you built yourself, executes the query. Never:
-
-- Construct a `Pool`, a `Client`, or a Drizzle instance in module code.
-- Read `DATABASE_URL` or any other connection configuration.
-- Access `$client`, a session, or a dialect object — `ModuleDatabase` exposes none of them, and not
-  merely at the type level: the constructed facade physically has no such property.
-- Stash `services` (or `services.database`) in a module-global variable. The platform provides the
-  identical object directly to `start`, `stop`, and every authorized handler; there is nothing to
-  cache.
-- Run or generate a migration from `register`, `start`, `stop`, or a route handler. Schema and
-  migration changes remain [explicit deployment work](#drizzle-migrations) — generate, review,
-  commit, and apply them the same way as any other module migration, *before* starting code that
-  depends on the new shape. Nothing in discovery, registration, or startup infers a schema or
-  creates a table automatically.
-
-A handler's database error is sanitized through the same `500 {"code":"MODULE_HANDLER_FAILED"}`
-boundary as any other handler failure (see [HTTP routes](#http-routes)) — there is no separate,
-database-specific error contract. Catch a failure yourself if your route should return something
-more specific; an uncaught one is sanitized automatically.
-
-`ModuleDatabase` is an integration boundary for trusted, compiled backend module code, not a
-sandbox: it exists so your module never has to construct or configure a PostgreSQL connection
-itself, not to defend against malicious code, since a module already runs arbitrary code in this
-process. It provides no tenant isolation and does not stop your own code from querying a table it
-imports; `execute` in particular lets trusted code run arbitrary SQL, exactly as every other
-operation already lets it construct arbitrary queries. Keep querying only your own module's tables
-— the same convention [Drizzle schema definition](#drizzle-schema-definition) already establishes
-for imports, just extended to runtime queries. See
-[API](../development/api.md#module-database-access) for how `apps/api` composes and wires the
-facade, and [ADR 0016](../architecture/decisions/0016-module-database-access.md) for the complete
-design.
+- **Never construct a `Pool`, a `Client`, or a driver of your own, and never read `DATABASE_URL`.**
+  `services.database` is the connection.
+- **Don't stash `services` in a module-global variable.** The platform gives `start`, `stop`, and every
+  authorized handler the identical object.
+- **Never run or generate a migration from code.** Schema changes remain
+  [explicit deployment work](#drizzle-migrations), applied before the code that depends on them starts.
+- **Query only your own tables.** To get another module's information, use a capability it offers. Your
+  module signs in to the database as itself, so PostgreSQL refuses every other table, Core's included,
+  with SQLSTATE `42501` ([ADR 0153](../architecture/decisions/0153-a-database-user-for-each-module.md)).
+- **Your module has at most five connections.** A transaction holds one until it ends, so keep it short, and
+  never wait in it for something that needs another connection.
+- **A database error in a handler** becomes the same `500 {"code":"MODULE_HANDLER_FAILED"}` as any other
+  failure (see [HTTP routes](#http-routes)). Catch it yourself to answer something more specific.
 
 ## Discovery and lifecycle
 
@@ -2801,7 +2937,7 @@ that stores configuration somewhere else entirely.
 | `secret` | — | deployment-supplied; no `default` |
 
 No nested objects, arrays, or regular expressions. If you need structured data, own a table for it
-(see [Database access](#database-access)).
+(see [Database access](#module-database-abi-v1)).
 
 ### Defaults, required, and the difference
 

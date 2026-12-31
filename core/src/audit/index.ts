@@ -81,6 +81,7 @@ export {
   EVENT_LOG_TABLES,
   EXPECTED_EVENT_LOG_FUNCTIONS,
   EXPECTED_EVENT_LOG_TRIGGERS,
+  EXPECTED_MODULE_FUNCTIONS,
   EXPECTED_SECURITY_AUDIT_FUNCTIONS,
   EXPECTED_SECURITY_AUDIT_TRIGGERS,
   type ExpectedSecurityAuditFunction,
@@ -103,12 +104,23 @@ export {
   registerSecurityAuditSigningKey,
 } from "./operations.js";
 export {
+  classifySecurityAuditRestore,
+  formatSecurityAuditRestoreCheck,
+  type SecurityAuditBranchEvidence,
+  type SecurityAuditRestoreCheck,
+  type SecurityAuditRestoreCheckResult,
+  type SecurityAuditRestoreCheckState,
+  securityAuditAbandonedBranches,
+} from "./restore-check.js";
+export {
   classifySecurityAuditGap,
+  readSecurityAuditRecordedRestores,
   type SecurityAuditGapAnchorCheckpoint,
   type SecurityAuditGapClassification,
   type SecurityAuditGapEvidence,
   type SecurityAuditGapExpectedTruncation,
   type SecurityAuditGapFacts,
+  type SecurityAuditRecordedRestore,
   securityAuditCheckpointIsGapAnchor,
   securityAuditFindingIsExpectedTruncation,
   securityAuditGapDisagreements,

@@ -29,6 +29,9 @@ import { installationReportProblemDetails } from "./storage-encryption-check.js"
  * - **A renewal that failed:** a warning at once, not at a threshold (D5), until that certificate is
  *   renewed. So is a renewal not yet verified everywhere its certificate is served (`unverified`),
  *   until it is.
+ * - **With `CERTIFICATES=private-ca`** (ADR 0112 §3a; slice S3b-4), the site CA by the same
+ *   thresholds as the installation CA, and the site certificate it signs as a server certificate.
+ *   Rotating the site CA means every device that trusts it trusting the new one, which its lines say.
  *
  * It reports; it stops nothing (ADR 0112 §6). A failure makes Doctor's result NOT READY, which is
  * what it is: an installation whose own TLS is about to fail, or has. No service is stopped, and no
@@ -64,6 +67,7 @@ const NAMES: Readonly<Record<InternalCertificateId, string>> = Object.freeze({
   postgres: "Database server certificate",
   "object-storage": "Object storage's certificate",
   routing: "Routing service's certificate",
+  site: "Site certificate (what browsers are served, from the site CA)",
 });
 
 const AUTHORITY_DAMAGE: Readonly<Record<CertificateAuthorityDamage, string>> = Object.freeze({
@@ -134,22 +138,54 @@ function plural(days: number): string {
   return days === 1 ? "1 day" : `${days} days`;
 }
 
-/** The CA's line, and how serious it is. */
-function authority(record: CertificateAuthorityRecord, now: Date): [Severity, string[]] {
+/** What a CA's lines say: the installation CA's, or the site CA's (private-ca). */
+interface AuthorityWords {
+  readonly title: string;
+  readonly rotate: string;
+  readonly damaged: string;
+  readonly ended: string;
+  readonly overlap: string;
+  readonly issuedUpTo: string;
+}
+
+const INSTALLATION_AUTHORITY: AuthorityWords = Object.freeze({
+  title: "Installation CA",
+  rotate: "ekklesia-install ca-rotate",
+  damaged: "",
+  ended: "Every connection inside the installation that verifies it fails.",
+  overlap: "verifiers outside the installation, such as an operator's proxy, trust the new one",
+  issuedUpTo: "Server certificates are issued",
+});
+
+const SITE_AUTHORITY: AuthorityWords = Object.freeze({
+  title: "Site CA",
+  rotate: "ekklesia-install ca-rotate --site",
+  damaged: " A new one would have to be trusted again by every device.",
+  ended: "Every device that trusts it refuses the sites.",
+  overlap: "every device that trusts it trusts the new one",
+  issuedUpTo: "The site certificate is issued",
+});
+
+/** A CA's lines, and how serious they are. */
+function authority(
+  record: CertificateAuthorityRecord,
+  now: Date,
+  words: AuthorityWords = INSTALLATION_AUTHORITY,
+): [Severity, string[]] {
   const lines: string[] = [];
   const severities: Severity[] = [];
   if (record.state === "damaged") {
     return [
       "failure",
       [
-        `Installation CA: damaged, ${AUTHORITY_DAMAGE[record.reason]}. Nothing can be renewed until it is restored from a backup of the configuration directory; the installer on the host says what is affected.`,
+        `${words.title}: damaged, ${AUTHORITY_DAMAGE[record.reason]}. Nothing can be renewed until it is restored from a backup of the configuration directory; the installer on the host says what is affected.${words.damaged}`,
       ],
     ];
   }
   if (record.state === "keyless") {
     severities.push("warning");
     lines.push(
-      "Installation CA: its key is not on this server, so no certificate can be renewed here. Put it back, then run ekklesia-install maintenance certificates, which renews what is due.",
+      `${words.title}: its key is not on this server, so no certificate can be renewed here. Put it back, then run ekklesia-install maintenance certificates, which renews what is due.`,
     );
   }
   if (record.notAfter !== undefined) {
@@ -157,29 +193,36 @@ function authority(record: CertificateAuthorityRecord, now: Date): [Severity, st
     if (days < 0) {
       severities.push("failure");
       lines.push(
-        `Installation CA: ended on ${date(record.notAfter)}. Every connection inside the installation that verifies it fails. Rotate it: ekklesia-install ca-rotate.`,
+        `${words.title}: ended on ${date(record.notAfter)}. ${words.ended} Rotate it: ${words.rotate}.`,
       );
     } else if (days < CERTIFICATE_AUTHORITY_FAILURE_DAYS) {
       severities.push("failure");
       lines.push(
-        `Installation CA: ends on ${date(record.notAfter)}, in ${plural(days)}, less than 3 months. Rotate it now: ekklesia-install ca-rotate, which keeps the old CA trusted beside the new one until verifiers outside the installation, such as an operator's proxy, trust the new one.`,
+        `${words.title}: ends on ${date(record.notAfter)}, in ${plural(days)}, less than 3 months. Rotate it now: ${words.rotate}, which keeps the old CA trusted beside the new one until ${words.overlap}.`,
       );
     } else if (days < CERTIFICATE_AUTHORITY_WARNING_DAYS) {
       severities.push("warning");
       lines.push(
-        `Installation CA: ends on ${date(record.notAfter)}, in ${plural(days)}, less than 12 months. Server certificates are issued only up to its end; plan its rotation (ekklesia-install ca-rotate).`,
+        `${words.title}: ends on ${date(record.notAfter)}, in ${plural(days)}, less than 12 months. ${words.issuedUpTo} only up to its end; plan its rotation (${words.rotate}).`,
       );
     } else {
-      lines.push(`Installation CA: valid until ${date(record.notAfter)}, ${plural(days)} left.`);
+      lines.push(`${words.title}: valid until ${date(record.notAfter)}, ${plural(days)} left.`);
     }
   }
   if (record.rotation !== "none") {
     severities.push("warning");
     lines.push(
-      `A CA rotation is under way: ${ROTATION[record.rotation]}. Continue it with ekklesia-install ca-rotate.`,
+      `${words === SITE_AUTHORITY ? "A rotation of the site CA" : "A CA rotation"} is under way: ${ROTATION[record.rotation]}. Continue it with ${words.rotate}.`,
     );
   }
   return [worst(severities), lines];
+}
+
+/** Why a certificate is due, in words, naming the site CA for the site certificate. */
+function dueWords(id: InternalCertificateId, reason: ServerCertificateDueReason): string {
+  if (id === "site" && reason === "untrusted") return "the site CA does not verify it";
+  if (id === "site" && reason === "beyond-authority") return "it ends after the site CA does";
+  return DUE[reason];
 }
 
 /** A server certificate's line, and how serious it is. */
@@ -195,7 +238,7 @@ function server(record: ServerCertificateRecord, now: Date): [Severity, string] 
     // Only a due certificate can come without its dates.
     return [
       "warning",
-      `${name}: due for renewal${record.state === "due" ? `, ${DUE[record.reason]}` : ""}.`,
+      `${name}: due for renewal${record.state === "due" ? `, ${dueWords(record.id, record.reason)}` : ""}.`,
     ];
   }
   const days = daysLeft(record.notAfter, now);
@@ -211,13 +254,13 @@ function server(record: ServerCertificateRecord, now: Date): [Severity, string] 
   if (days < SERVER_CERTIFICATE_FAILURE_DAYS) {
     return [
       "failure",
-      `${name}: ends on ${date(record.notAfter)}, in ${plural(days)}, and is due for renewal${reason === undefined ? "" : `: ${DUE[reason]}`}. Renew it: ekklesia-install maintenance certificates.`,
+      `${name}: ends on ${date(record.notAfter)}, in ${plural(days)}, and is due for renewal${reason === undefined ? "" : `: ${dueWords(record.id, reason)}`}. Renew it: ekklesia-install maintenance certificates.`,
     ];
   }
   if (reason !== undefined) {
     return [
       "warning",
-      `${name}: ends on ${date(record.notAfter)}, in ${plural(days)}, and is due for renewal: ${DUE[reason]}. The installer renews it on its next run, or ekklesia-install maintenance certificates now.`,
+      `${name}: ends on ${date(record.notAfter)}, in ${plural(days)}, and is due for renewal: ${dueWords(record.id, reason)}. The installer renews it on its next run, or ekklesia-install maintenance certificates now.`,
     ];
   }
   return ["pass", `${name}: valid until ${date(record.notAfter)}, ${plural(days)} left.`];
@@ -228,7 +271,11 @@ function failure(record: CertificateRenewalFailure): string {
   if (record.reason === "unverified") {
     return `The renewal of the ${name}, at ${record.at}, is not finished: ${FAILURES[record.reason]}. The installer verifies it again on its next run, or ekklesia-install maintenance certificates now. This is reported until it is verified.`;
   }
-  return `The last renewal of the ${name} failed, at ${record.at}: ${FAILURES[record.reason]}. The certificate in use was kept. This is reported until a renewal succeeds.`;
+  const why =
+    record.id === "site" && record.reason === "authority-key"
+      ? "the site CA's key was not on the server to sign it"
+      : FAILURES[record.reason];
+  return `The last renewal of the ${name} failed, at ${record.at}: ${why}. The certificate in use was kept. This is reported until a renewal succeeds.`;
 }
 
 function unusable(details: readonly string[]): CertificatesCheck {
@@ -264,8 +311,16 @@ export function certificatesCheck(
   }
 
   const [authoritySeverity, authorityLines] = authority(section.authority, now);
+  const [siteSeverity, siteLines] =
+    section.siteAuthority === undefined
+      ? (["pass", []] as [Severity, string[]])
+      : authority(section.siteAuthority, now, SITE_AUTHORITY);
   const servers = section.servers.map((record) => server(record, now));
-  const severities: Severity[] = [authoritySeverity, ...servers.map(([severity]) => severity)];
+  const severities: Severity[] = [
+    authoritySeverity,
+    siteSeverity,
+    ...servers.map(([severity]) => severity),
+  ];
   if (section.renewalFailure !== undefined) severities.push("warning");
   const status = worst(severities);
 
@@ -273,6 +328,7 @@ export function certificatesCheck(
     details: Object.freeze([
       `As the installer last read them, at ${section.inspectedAt}; days left are counted from now. ${RECORDED_ONLY}`,
       ...authorityLines,
+      ...siteLines,
       ...servers.map(([, line]) => line),
       ...(section.renewalFailure === undefined ? [] : [failure(section.renewalFailure)]),
       ...(status === "pass"

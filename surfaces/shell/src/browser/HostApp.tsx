@@ -39,12 +39,14 @@ import {
   type HostBootstrap,
   HostProtocolError,
   loadDashboardNavigation,
+  loadDashboardSettings,
   loadHostPrincipal,
   NO_SETTINGS_ACCESS,
 } from "../host-protocol.js";
 import { type InstallationSettings, NEUTRAL_PRESENTATION } from "../installation-protocol.js";
 import { resolveModuleRoute } from "../module-navigation.js";
 import { parseReturnTarget } from "../return-target.js";
+import { retryDelayMs, type ServerPresence } from "../server-presence.js";
 import { AccountAccessPage } from "./AccountAccessPage.js";
 import { AccountLinkPage } from "./AccountLinkPage.js";
 import { AccountHomePage, AccountLoadFailedPage, AppearancePage } from "./AccountPages.js";
@@ -74,12 +76,12 @@ import { DisplaysSettingsPage } from "./DisplaysSettingsPage.js";
 import { dashboardBack } from "./dashboard-back.js";
 import { EmailSettingsPage } from "./EmailSettingsPage.js";
 import { ForgotPasswordForm } from "./ForgotPasswordForm.js";
-import { GeneralSettingsPage } from "./GeneralSettingsPage.js";
-import { ModuleUnavailablePage, NotFoundPage, OverviewPage } from "./HostPages.js";
+import { ModuleUnavailablePage, NotFoundPage } from "./HostPages.js";
 import type { HostHistory } from "./host-history.js";
 import { createBrowserHostViewport, type HostViewport } from "./host-viewport.js";
 import { type SharedIdentity, useSharedIdentity } from "./identity-settings.js";
 import { LoginForm } from "./LoginForm.js";
+import { ModulesPage } from "./ModulesPages.js";
 import { ModuleUiFrame } from "./ModuleUiFrame.js";
 import { createModuleUiNavigation } from "./module-ui-navigation.js";
 import { NavigationSettingsPage } from "./NavigationSettingsPage.js";
@@ -87,22 +89,23 @@ import {
   createMemoryNavigationExpansion,
   type NavigationExpansionPreference,
 } from "./navigation-expansion.js";
+import { OverviewPage } from "./OverviewPage.js";
 import { PermissionReviewItemPage, PermissionReviewPage } from "./PermissionReviewPages.js";
 import { ResetPasswordForm } from "./ResetPasswordForm.js";
 import { RolesAccessPage } from "./RolesAccessPage.js";
 import { NewRolePage, RolePage, RolesPage } from "./RolesPages.js";
+import { ServerAwayStrip } from "./ServerAwayStrip.js";
 import { SystemReviewCard } from "./review-count.js";
 import {
-  DiscoverPage,
   ModuleSettingsPage,
   SettingsHomePage,
   SettingsLoadFailedPage,
   type SettingsReturn,
-  SettingsSectionPage,
   SettingsUnavailablePage,
   settingsBack,
 } from "./SettingsPages.js";
 import { ShellLayout } from "./ShellLayout.js";
+import { SystemSettingsPage } from "./SystemSettingsPage.js";
 import {
   isAccessRoute,
   resolveSettingsPage,
@@ -219,6 +222,12 @@ export interface HostAppProps {
    * reference.
    */
   readonly appearance?: AppearancePreference;
+  /**
+   * Whether the server is answering, watched through {@link config}'s own requests. While it starts
+   * again the Dashboard says so, and then shows the modules there are. The entry point passes it; left
+   * unset, nothing is watched. Must be a stable reference.
+   */
+  readonly presence?: ServerPresence;
   /** Test-only seam, forwarded to {@link ModuleUiFrame}. Production composition leaves it unset. */
   readonly importModule?: ModuleUiImporter;
   /**
@@ -238,6 +247,7 @@ export interface HostAppProps {
  * The host's full-page messages (loading, failure, sign-out), in the platform's semantic tokens
  * (ADR 0039). The signed-in Dashboard's own frame is `ShellLayout` (ADR 0058).
  */
+const NO_SECTIONS: DashboardSettings["sections"] = [];
 const shellStyles = {
   actions: { display: "flex", gap: designToken("spacing.sm"), justifyContent: "center" },
   message: {
@@ -270,9 +280,16 @@ function SettingsPageView(props: {
   readonly history: HostHistory;
   readonly onRetry: () => void;
   readonly onNavigationChanged: () => void;
-  /** What General and Branding share with the shell: what they read or save, and the shell's own
-   * read after a change whose outcome isn't known. */
+  /** Modules were installed, removed, turned on or off: resolves once the Dashboard shows them. */
+  readonly onModulesChanged: () => Promise<void>;
+  readonly hasModulePage: (moduleId: string) => boolean;
+  /** How often the server was away and came back. */
+  readonly serverReturns: number;
+  /** What Branding shares with the shell: what it reads or saves, and the shell's own read after a
+   * change whose outcome isn't known. */
   readonly identity: SharedIdentity;
+  /** Told the church's time zone whenever Settings → System reads or saves it (ADR 0142). */
+  readonly onTimeZone: (timeZone: string | null) => void;
   readonly returnTo: SettingsReturn;
   readonly access: (settings: DashboardSettings) => AccessEnvironment;
   readonly settings: DashboardSettings | undefined;
@@ -414,17 +431,10 @@ function SettingsPageView(props: {
         />
       ) : page.section === "email" ? (
         <EmailSettingsPage back={settingsBack(history, returnTo)} config={config} />
-      ) : page.section === "general" ? (
-        <GeneralSettingsPage
-          back={settingsBack(history, returnTo)}
-          config={config}
-          identity={props.identity}
-        />
       ) : page.section === "branding" ? (
         <BrandingSettingsPage
           back={settingsBack(history, returnTo)}
           config={config}
-          history={history}
           identity={props.identity}
         />
       ) : page.section === "navigation" ? (
@@ -432,25 +442,45 @@ function SettingsPageView(props: {
           back={settingsBack(history, returnTo)}
           config={config}
           onNavigationChanged={props.onNavigationChanged}
+          // What the top of the sidebar shows is the platform owner's (ADR 0134), whom Settings
+          // offers Branding.
+          sidebarChoice={
+            props.settings?.sections.includes("branding") === true ? props.identity : undefined
+          }
         />
       ) : page.section === "access" || page.section === "accounts" ? (
         <NotFoundPage history={history} />
-      ) : page.section === "system" && props.settings !== undefined ? (
-        // System is still a placeholder; it gains only the review card (design §3.15).
-        <SettingsSectionPage history={history} returnTo={returnTo} section="system">
-          {showsSystemReviewCard(props.settings) ? (
+      ) : page.section === "system" ? (
+        // What the installation runs (ADR 0130), under Permission review's card (design §3.15).
+        <SystemSettingsPage
+          back={settingsBack(history, returnTo)}
+          config={config}
+          onTimeZone={props.onTimeZone}
+        >
+          {props.settings !== undefined && showsSystemReviewCard(props.settings) ? (
             <SystemReviewCard
               config={config}
               history={history}
               key={props.access(props.settings).viewerId}
             />
           ) : undefined}
-        </SettingsSectionPage>
+        </SystemSettingsPage>
       ) : (
-        <SettingsSectionPage history={history} returnTo={returnTo} section={page.section} />
+        <NotFoundPage history={history} />
       );
     case "discover":
-      return <DiscoverPage history={history} returnTo={returnTo} view={page.view} />;
+      return (
+        <ModulesPage
+          back={settingsBack(history, returnTo)}
+          config={config}
+          hasPage={props.hasModulePage}
+          history={history}
+          onModulesChanged={props.onModulesChanged}
+          revision={props.serverReturns}
+          settings={page.settings}
+          view={page.view}
+        />
+      );
     case "module":
       return <ModuleSettingsPage history={history} module={page.module} returnTo={returnTo} />;
     case "unavailable":
@@ -503,8 +533,10 @@ function MountedModule(props: {
   readonly history: HostHistory;
   readonly importModule?: ModuleUiImporter;
   readonly onAuthorizationResponse: (status: 401 | 403) => void;
+  /** Told of each address this module puts in place of its current one; stable for the shell's life. */
+  readonly onReplace: (path: string) => void;
 }): ReactElement {
-  const { bootstrap, entry, history } = props;
+  const { bootstrap, entry, history, onReplace } = props;
   const settingsRef = useRef(bootstrap.settings);
   settingsRef.current = bootstrap.settings;
   const moduleId = entry.descriptor.id;
@@ -520,9 +552,10 @@ function MountedModule(props: {
         },
         history,
         moduleId,
+        onReplace,
         pages: entry.pages,
       }),
-    [entry.pages, history, moduleId],
+    [entry.pages, history, moduleId, onReplace],
   );
   return (
     <ModuleUiFrame
@@ -532,6 +565,7 @@ function MountedModule(props: {
       navigation={navigation}
       onAuthorizationResponse={props.onAuthorizationResponse}
       principal={bootstrap.principal}
+      timeZone={bootstrap.timeZone}
     />
   );
 }
@@ -548,6 +582,9 @@ function HostMessage(props: {
     </main>
   );
 }
+
+/** An answer that hasn't come by then isn't coming: what the Dashboard opens with is asked for again. */
+const OPENING_LIMIT_MS = 30_000;
 
 /**
  * Principal first, navigation second. A 403 after an authenticated principal is authorization, not
@@ -618,7 +655,23 @@ export function HostApp(props: HostAppProps): ReactElement {
   const mountedRef = useRef(true);
   const mainRef = useRef<HTMLElement>(null);
   const shownRouteRef = useRef<string | undefined>(undefined);
+  // The address a module is putting in place of the shown page's while someone is working inside it.
+  const respelledRouteRef = useRef<string | undefined>(undefined);
   const { config, history, importModule, setDocumentTitle } = props;
+  const onModuleReplace = useCallback(
+    (path: string): void => {
+      const main = mainRef.current;
+      // Focus in a module shows here as the module's container: its content is in a shadow root.
+      // Focus on the page's region itself is only where the last move left it.
+      const focused = main?.ownerDocument.activeElement ?? null;
+      const insideModule = focused !== main && main?.contains(focused) === true;
+      // A module that opens another of its pages and corrects that address at once has still moved.
+      const from = routeKey(parseDashboardPath(history.pathname()));
+      const onShownPage = from === shownRouteRef.current || from === respelledRouteRef.current;
+      respelledRouteRef.current = insideModule && onShownPage ? path : undefined;
+    },
+    [history],
+  );
   // Fallbacks for a composition that supplies neither; created once, so they stay stable.
   const [fallbackViewport] = useState(() => createBrowserHostViewport(undefined));
   const [fallbackPreference] = useState(() => createMemorySidebarPreference());
@@ -722,6 +775,65 @@ export function HostApp(props: HostAppProps): ReactElement {
   }, [config]);
   useEffect(() => () => navigationReload.current?.abort(), []);
 
+  /** The church's time zone as Settings → System last read or saved it (ADR 0142), so a module opened
+   * next is given it without another load. */
+  const recordTimeZone = useCallback((timeZone: string | null): void => {
+    setState((current) =>
+      current.status === "ready" && current.bootstrap.timeZone !== timeZone
+        ? { ...current, bootstrap: { ...current.bootstrap, timeZone } }
+        : current,
+    );
+  }, []);
+
+  /**
+   * There are other modules than before (ADR 0143): the sidebar and the settings are read again, and
+   * everything else stays as it is. What can't be read stays as it was.
+   */
+  const refreshModules = useCallback(async (): Promise<void> => {
+    navigationReload.current?.abort();
+    const controller = new AbortController();
+    navigationReload.current = controller;
+    const [navigation, settings] = await Promise.allSettled([
+      loadDashboardNavigation(config, controller.signal),
+      loadDashboardSettings(config, controller.signal),
+    ]);
+    if (controller.signal.aborted || !mountedRef.current) {
+      return;
+    }
+    if (navigation.status === "rejected" || settings.status === "rejected") {
+      console.error("[ekklesia] navigation could not be refreshed");
+    }
+    setState((current) =>
+      current.status === "ready"
+        ? {
+            ...current,
+            bootstrap: {
+              ...current.bootstrap,
+              ...(navigation.status === "fulfilled" ? { navigation: navigation.value } : {}),
+              ...(settings.status === "fulfilled" ? { settings: settings.value } : {}),
+            },
+          }
+        : current,
+    );
+  }, [config]);
+
+  const { presence } = props;
+  const [serverReturns, setServerReturns] = useState(0);
+  useEffect(() => {
+    if (presence === undefined) {
+      return;
+    }
+    let was = presence.state();
+    return presence.subscribe(() => {
+      const now = presence.state();
+      if (was !== "here" && now === "here") {
+        setServerReturns((count) => count + 1);
+        void refreshModules();
+      }
+      was = now;
+    });
+  }, [presence, refreshModules]);
+
   /** A saved preference, as the account answered, kept in the bootstrap's copy of the account. */
   const recordSavedPreferences = useCallback((preferences: HostAccountPreferences): void => {
     setState((current) =>
@@ -762,37 +874,88 @@ export function HostApp(props: HostAppProps): ReactElement {
     };
   }, []);
 
+  /**
+   * Reads what the Dashboard opens with, and shows it. What it returns gives that up.
+   *
+   * The church's name and logo are asked for beside the principal, so a healthy API adds no wait, and
+   * the first screen already shows them. Signing in never depends on them: once the principal is
+   * known, they get at most IDENTITY_WAIT_MS more, and a failure or a stall is neutral wording.
+   */
+  const open = useCallback(
+    (onFailed: () => void): (() => void) => {
+      const { controller, generation } = beginTransition();
+      const reading = new AbortController();
+      const giveUp = (): void => reading.abort();
+      const limit = setTimeout(giveUp, OPENING_LIMIT_MS);
+      controller.signal.addEventListener("abort", giveUp, { once: true });
+      const principal = resolveBootstrapState(config, reading.signal);
+      const identity = startPresentationRead(config, controller.signal);
+      void principal
+        .finally(() => clearTimeout(limit))
+        .then(async (resolved) => ({ read: await identity.within(), resolved }))
+        .then(({ read, resolved }) => {
+          if (!isCurrent(controller, generation)) {
+            return;
+          }
+          activeTransitionRef.current = undefined;
+          setIdentityShown(shellIdentity(read));
+          if (resolved.status === "failed") {
+            onFailed();
+          } else {
+            commitResolvedState(resolved);
+          }
+        });
+      return () => {
+        if (activeTransitionRef.current === controller) {
+          controller.abort();
+          activeTransitionRef.current = undefined;
+        }
+      };
+    },
+    [beginTransition, commitResolvedState, config, isCurrent],
+  );
+
   useEffect(() => {
     // The value is an explicit manual-retry generation; reading it is what makes Retry re-run this
     // otherwise config-driven bootstrap effect.
     void bootstrapAttempt;
-    const { controller, generation } = beginTransition();
     setState({ status: "loading" });
-    // The church's name and logo are asked for beside the principal, so a healthy API adds no wait,
-    // and the first screen already shows them. Signing in never depends on them: once the principal
-    // is known, they get at most IDENTITY_WAIT_MS more, and a failure or a stall is neutral wording.
-    const principal = resolveBootstrapState(config, controller.signal);
-    const identity = startPresentationRead(config, controller.signal);
-    void principal
-      .then(async (resolved) => ({ read: await identity.within(), resolved }))
-      .then(({ read, resolved }) => {
-        if (!isCurrent(controller, generation)) {
-          return;
-        }
-        if (resolved.status === "failed") {
-          console.error("[ekklesia] host bootstrap failed");
-        }
-        setIdentityShown(shellIdentity(read));
-        commitResolvedState(resolved);
-        activeTransitionRef.current = undefined;
-      });
-    return () => {
-      if (activeTransitionRef.current === controller) {
-        controller.abort();
-        activeTransitionRef.current = undefined;
-      }
+    return open(() => {
+      console.error("[ekklesia] host bootstrap failed");
+      setState({ status: "failed" });
+    });
+  }, [bootstrapAttempt, open]);
+
+  // A Dashboard that couldn't open goes on trying, and opens once the server is back. Nothing is on the
+  // page then, so there is nothing to lose; one that is open is never opened again by itself.
+  const failed = state.status === "failed";
+  useEffect(() => {
+    if (!failed) {
+      return;
+    }
+    let tries = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let giveUp: (() => void) | undefined;
+    const again = (): void => {
+      clearTimeout(timer);
+      giveUp = open(later);
     };
-  }, [beginTransition, bootstrapAttempt, commitResolvedState, config, isCurrent]);
+    function later(): void {
+      timer = setTimeout(again, retryDelayMs(tries));
+      tries += 1;
+    }
+    later();
+    const stop = presence?.subscribe(() => {
+      if (presence.state() === "here") {
+        again();
+      }
+    });
+    return () => {
+      clearTimeout(timer);
+      stop?.();
+      giveUp?.();
+    };
+  }, [failed, open, presence]);
 
   const authenticate = useCallback(
     async (credentials: HostSignInCredentials, formSignal: AbortSignal): Promise<void> => {
@@ -983,14 +1146,22 @@ export function HostApp(props: HostAppProps): ReactElement {
 
   // Moving to another page moves keyboard and screen-reader focus to the new page's content, as a
   // full page load would have. The first page shown after sign-in or a refresh is left alone, and a
-  // canonical respelling of the same page is not a move.
+  // canonical respelling of the same page is not a move. Neither is a module giving its page another
+  // address while someone is typing in it, as when a new record is first saved: moving the focus
+  // would lose what they type next.
   const currentRouteKey = routeKey(route);
   useEffect(() => {
+    const respelled = respelledRouteRef.current === currentRouteKey;
+    respelledRouteRef.current = undefined;
     if (state.status !== "ready") {
       shownRouteRef.current = undefined;
       return;
     }
-    if (shownRouteRef.current !== undefined && shownRouteRef.current !== currentRouteKey) {
+    if (
+      shownRouteRef.current !== undefined &&
+      shownRouteRef.current !== currentRouteKey &&
+      !respelled
+    ) {
       // A new page starts at its top, as a full page load would, and focusing it must not scroll
       // it: focus() alone would scroll the page's top to the very top of the viewport, beneath
       // the phone's sticky header, so every page opened from the drawer started under it.
@@ -1061,7 +1232,7 @@ export function HostApp(props: HostAppProps): ReactElement {
   if (state.status === "failed") {
     return (
       <HostMessage actions={<Button onClick={retryBootstrap}>Retry</Button>} testId="host-error">
-        The server could not be reached.
+        Can’t reach the server. Still trying.
       </HostMessage>
     );
   }
@@ -1115,92 +1286,114 @@ export function HostApp(props: HostAppProps): ReactElement {
   });
 
   return (
-    <ShellLayout
-      history={history}
-      mainRef={mainRef}
-      account={bootstrap.account}
-      navigation={bootstrap.navigation}
-      navigationExpansion={navigationExpansion}
-      onSignOut={() => void signOut()}
-      pageTitle={pageTitle}
-      presentation={presentation}
-      returnTarget={usableReturnTarget(returnTargetFromSearch(search), allEntries(bootstrap))}
-      route={route}
-      settings={bootstrap.settings}
-      sidebarPreference={sidebarPreference}
-      viewport={viewport}
-    >
-      {({ moduleNavigation }) =>
-        settingsPage !== undefined ? (
-          <SettingsPageView
-            access={accessEnvironment}
-            config={config}
-            history={history}
-            settings={bootstrap.settings === "unavailable" ? undefined : bootstrap.settings}
-            onNavigationChanged={refreshNavigation}
-            identity={sharedIdentity}
-            onRetry={retryBootstrap}
-            page={settingsPage}
-            returnTo={{
-              moduleName: (moduleId) =>
-                allEntries(bootstrap).find((entry) => entry.descriptor.id === moduleId)?.name,
-              target: usableReturnTarget(returnTargetFromSearch(search), allEntries(bootstrap)),
-              moduleNavigation,
-            }}
-          />
-        ) : route.kind === "account" || route.kind === "account-section" ? (
-          bootstrap.account === "unavailable" ? (
-            <AccountLoadFailedPage onRetry={retryBootstrap} />
-          ) : route.kind === "account" ? (
-            <AccountHomePage
-              account={bootstrap.account}
-              history={history}
-              onSignOut={() => void signOut()}
-            />
-          ) : route.section === "access" ? (
-            <AccessEnvironmentProvider
-              value={accessEnvironment(
-                bootstrap.settings === "unavailable"
-                  ? { access: NO_SETTINGS_ACCESS, modules: [], sections: [] }
-                  : bootstrap.settings,
-              )}
-            >
-              <YourAccessPage />
-            </AccessEnvironmentProvider>
-          ) : (
-            <AppearancePage
-              account={bootstrap.account}
-              appearance={appearance}
+    <>
+      <ShellLayout
+        history={history}
+        mainRef={mainRef}
+        account={bootstrap.account}
+        navigation={bootstrap.navigation}
+        navigationExpansion={navigationExpansion}
+        onSignOut={() => void signOut()}
+        pageTitle={pageTitle}
+        presentation={presentation}
+        returnTarget={usableReturnTarget(returnTargetFromSearch(search), allEntries(bootstrap))}
+        route={route}
+        settings={bootstrap.settings}
+        sidebarPreference={sidebarPreference}
+        viewport={viewport}
+      >
+        {({ moduleNavigation }) =>
+          settingsPage !== undefined ? (
+            <SettingsPageView
+              access={accessEnvironment}
               config={config}
               history={history}
-              onSaved={recordSavedPreferences}
-              onSessionCheck={() => onAuthorizationResponse(403)}
+              settings={bootstrap.settings === "unavailable" ? undefined : bootstrap.settings}
+              hasModulePage={(moduleId) =>
+                allEntries(bootstrap).some((entry) => entry.descriptor.id === moduleId)
+              }
+              onModulesChanged={refreshModules}
+              onNavigationChanged={refreshNavigation}
+              serverReturns={serverReturns}
+              identity={sharedIdentity}
+              onRetry={retryBootstrap}
+              onTimeZone={recordTimeZone}
+              page={settingsPage}
+              returnTo={{
+                moduleName: (moduleId) =>
+                  allEntries(bootstrap).find((entry) => entry.descriptor.id === moduleId)?.name,
+                target: usableReturnTarget(returnTargetFromSearch(search), allEntries(bootstrap)),
+                moduleNavigation,
+              }}
             />
-          )
-        ) : route.kind === "overview" ? (
-          <OverviewPage />
-        ) : route.kind === "module" ? (
-          openEntry === undefined ? (
-            // Installed but not running, or not known at all: never mounted, whatever the path.
-            <ModuleUnavailablePage history={history} />
-          ) : openModuleRoute === undefined ? (
+          ) : route.kind === "account" || route.kind === "account-section" ? (
+            bootstrap.account === "unavailable" ? (
+              <AccountLoadFailedPage onRetry={retryBootstrap} />
+            ) : route.kind === "account" ? (
+              <AccountHomePage
+                account={bootstrap.account}
+                history={history}
+                onSignOut={() => void signOut()}
+              />
+            ) : route.section === "access" ? (
+              <AccessEnvironmentProvider
+                value={accessEnvironment(
+                  bootstrap.settings === "unavailable"
+                    ? { access: NO_SETTINGS_ACCESS, modules: [], sections: [], updates: 0 }
+                    : bootstrap.settings,
+                )}
+              >
+                <YourAccessPage />
+              </AccessEnvironmentProvider>
+            ) : (
+              <AppearancePage
+                account={bootstrap.account}
+                appearance={appearance}
+                config={config}
+                history={history}
+                onSaved={recordSavedPreferences}
+                onSessionCheck={() => onAuthorizationResponse(403)}
+              />
+            )
+          ) : route.kind === "overview" ? (
+            <OverviewPage
+              config={config}
+              history={history}
+              offerDiscover={
+                allEntries(bootstrap).length === 0 &&
+                bootstrap.settings !== "unavailable" &&
+                bootstrap.settings.sections.includes("discover")
+              }
+              presentation={presentation}
+              sections={
+                bootstrap.settings === "unavailable" ? NO_SECTIONS : bootstrap.settings.sections
+              }
+            />
+          ) : route.kind === "module" ? (
+            openEntry === undefined ? (
+              // Installed but not running, or not known at all: never mounted, whatever the path.
+              <ModuleUnavailablePage history={history} />
+            ) : openModuleRoute === undefined ? (
+              <NotFoundPage history={history} />
+            ) : (
+              <MountedModule
+                bootstrap={bootstrap}
+                config={config}
+                entry={openEntry}
+                history={history}
+                {...(importModule ? { importModule } : {})}
+                // Keyed by module identity, not path: moving between its own pages never remounts it.
+                key={moduleKey(openEntry)}
+                onAuthorizationResponse={onAuthorizationResponse}
+                onReplace={onModuleReplace}
+              />
+            )
+          ) : (
             <NotFoundPage history={history} />
-          ) : (
-            <MountedModule
-              bootstrap={bootstrap}
-              config={config}
-              entry={openEntry}
-              history={history}
-              {...(importModule ? { importModule } : {})}
-              // Keyed by module identity, not path: moving between its own pages never remounts it.
-              key={moduleKey(openEntry)}
-              onAuthorizationResponse={onAuthorizationResponse}
-            />
           )
-        ) : (
-          <NotFoundPage history={history} />
-        )
-      }
-    </ShellLayout>
+        }
+      </ShellLayout>
+      {presence === undefined ? undefined : <ServerAwayStrip presence={presence} />}
+    </>
   );
 }

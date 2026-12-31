@@ -3,6 +3,9 @@
 - Status: Accepted
 - Date: 2026-11-22 (revised after two reviews, same day; accepted by the maintainer, with its startup
   and disabled-state choices)
+- Room, name, role and replacement records for devices added by: [0138](0138-devices-rooms-and-managed-computers.md)
+- Records for programs, updates, copies and containers on computers added by: [0178](0178-one-devices-install-for-every-managed-computer.md) §14
+- What a module may ask others for, recorded with the inventory, added by: [0153](0153-a-database-user-for-each-module.md) §8
 - Amends [0080](0080-security-audit.md) §3 (three actions added), §5 (the device and module tables'
   coverage, and two tables added) and §6 (what the consistency check counts), for its slice 7 (Stage 2
   implementation plan, task 13). Everything else in 0080 stands.
