@@ -159,6 +159,7 @@ export const CORE_TABLE_MANIFEST: Readonly<Record<string, CoreTableManifestEntry
     "Stream heads: advanced only by the definer capture trigger (ADR 0085).",
   ),
   ekklesia_core_grant: table(dml),
+  ekklesia_core_installed_scope_type: table(dml),
   ekklesia_core_installation: auditTable(
     readOnly,
     readOnly,
@@ -305,6 +306,25 @@ export const CORE_FUNCTION_MANIFEST: Readonly<Record<string, CoreFunctionManifes
     // PostgreSQL fires it for every insert, whoever inserts.
     "ekklesia_core_account_identifier_creation_rule()": fn(false),
     "ekklesia_core_event_refuse_truncate()": fn(false),
+    // Core's part of a module's transaction (ADR 0153 §4; migration 0030). The `_as` forms take the
+    // module's id: the runtime role calls them while modules share it. The others take the module from
+    // the login that opened the session, and no role may call them until modules have logins.
+    "ekklesia_core_module_account_status(text[])": definer(),
+    "ekklesia_core_module_account_status_as(text, text[])": transition(),
+    "ekklesia_core_module_event_acknowledge(integer, bigint, text, bigint)": definer(),
+    "ekklesia_core_module_event_reconcile_fence(integer, bigint, integer, text, boolean)":
+      definer(),
+    "ekklesia_core_module_event_replay_acknowledge(integer, bigint, text, bigint)": definer(),
+    "ekklesia_core_module_grant_create(text, text, text, text, integer)": definer(),
+    "ekklesia_core_module_grant_create_as(text, text, text, text, text, integer)": transition(),
+    "ekklesia_core_module_grant_revoke(text, text, integer)": definer(),
+    "ekklesia_core_module_grant_revoke_as(text, text, text, integer)": transition(),
+    // Their helpers, called by them as the owner only.
+    "ekklesia_core_module_of_session()": fn(false),
+    "ekklesia_core_module_own_consumer(integer)": fn(false),
+    "ekklesia_core_module_grant_check(text, text, text, integer)": fn(false),
+    "ekklesia_core_module_grant_record(text, text, uuid, text, text, text)": fn(false),
+    "ekklesia_core_module_text_length(text)": fn(false),
     // The one append function: a definer from P2, so the runtime role appends without INSERT. The
     // sealer role calls it too, for `audit.restore.detected` and `audit.gap.acknowledge` (P4).
     "ekklesia_core_security_audit_append(jsonb)": shared(),
@@ -338,13 +358,15 @@ function fn(runtimeExecute: boolean): CoreFunctionManifestEntry {
   return Object.freeze({ runtimeExecute, sealerExecute: false, securityDefiner: false });
 }
 
-/** A Core `SECURITY DEFINER` trigger function: no `EXECUTE` for any role, ever. */
+/** A Core `SECURITY DEFINER` function no role may execute: a trigger function, which never needs it,
+ * or a form for modules' own logins, which don't exist yet (ADR 0153 §10). */
 function definer(): CoreFunctionManifestEntry {
   return Object.freeze({ runtimeExecute: false, sealerExecute: false, securityDefiner: true });
 }
 
-/** A delivery transition (ADR 0085 §4.2): a `SECURITY DEFINER` function the runtime role may call,
- * because the role holds `SELECT` only on the tables it changes. */
+/** A `SECURITY DEFINER` function the runtime role may call: a delivery transition (ADR 0085 §4.2),
+ * because the role holds `SELECT` only on the tables it changes, or Core's part of a module's
+ * transaction (ADR 0153 §4). */
 function transition(): CoreFunctionManifestEntry {
   return Object.freeze({ runtimeExecute: true, sealerExecute: false, securityDefiner: true });
 }

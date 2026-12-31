@@ -732,7 +732,7 @@ restores access. A device principal is a separate path and is unaffected.
   user-agent header of whoever signs in. The same session-creation hook replaces them before the row is
   written: `ip_address` holds the IPv4 `/24` or IPv6 `/56` network, and `user_agent` holds a short text
   such as "Firefox on Linux". They are the two values the security audit records, made by the same
-  functions (`core/src/audit/client.ts`). Migration `core:0029_session_client_reduced` reduced the
+  functions (`core/src/audit/client.ts`). Migration `core:0031_session_client_reduced` reduced the
   sessions already stored, because a session in use is extended and could otherwise have kept its full
   values indefinitely. An earlier release's API that still runs while the migration is applied, or runs
   again afterwards, stores full values once more: the hourly pass below reduces those the same way.

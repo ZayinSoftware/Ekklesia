@@ -84,12 +84,15 @@ describe("module template", () => {
     expect(manifest.id).toBe("example");
     expect(manifest.database).toEqual({ abi: 1 });
     expect(manifest.capabilities).toEqual([{ id: "example.records", version: "1.0.0" }]);
-    // Manifest version 10: every permission is classified. Both are `internal`, the level of
-    // ordinary church data; a protected level would be refused by Core today (ADR 0078).
-    expect(manifest.manifestVersion).toBe(10);
+    // Manifest version 11: every permission is classified, and has its row and box in the matrix a
+    // role is edited as (ADR 0128). All are `internal`, the level of ordinary church data; a
+    // protected level would be refused by Core today (ADR 0078).
+    expect(manifest.manifestVersion).toBe(11);
     expect(manifest.permissions).toEqual([
       {
         id: "example.records.read",
+        label: "Records",
+        access: "read",
         baseline: "restricted",
         description: "Read example records.",
         implies: [],
@@ -99,6 +102,8 @@ describe("module template", () => {
       },
       {
         id: "example.display.view",
+        label: "Display",
+        access: "read",
         baseline: "restricted",
         description: "View the example full-screen display.",
         implies: [],
@@ -110,6 +115,8 @@ describe("module template", () => {
       // the relationship-grant worked example's (ADR 0096): a board's members hold it there.
       {
         id: "example.notes.read",
+        label: "Notes",
+        access: "read",
         baseline: "restricted",
         description: "Read the notes on example boards.",
         implies: [],
@@ -119,6 +126,8 @@ describe("module template", () => {
       },
       {
         id: "example.boards.members.manage",
+        label: "Board members",
+        access: "write",
         baseline: "restricted",
         description: "Add and remove the members of example boards.",
         implies: [],
@@ -127,9 +136,12 @@ describe("module template", () => {
         scopes: ["example.board"],
       },
     ]);
-    expect(manifest.manifestVersion === 10 ? manifest.scopeTypes : []).toEqual([
+    expect(manifest.manifestVersion === 11 ? manifest.scopeTypes : []).toEqual([
       { id: "example.board", description: "One board of example notes." },
     ]);
+    // It talks to no outside service, and no earlier version is proven to read this one's data.
+    expect(manifest.manifestVersion === 11 ? manifest.externalConnections : null).toEqual([]);
+    expect(manifest.manifestVersion === 11 ? manifest.dataReadableBy : null).toEqual([]);
     // The template declares **no** logical storage bucket, deliberately. Since ADR 0030 a declared
     // bucket is a real requirement: a module that declares one is blocked on an installation with no
     // object-storage provider. A starting point that could not run without S3 configured would be a

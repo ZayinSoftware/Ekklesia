@@ -34,7 +34,7 @@ export async function deleteExpiredIdentityRows(
 
 /**
  * Reduces what a stored session says about the client, for the rows an earlier release wrote after
- * migration 0029 had reduced those it found: its API was still running while the migration was applied,
+ * migration 0031 had reduced those it found: its API was still running while the migration was applied,
  * or was run again against the migrated database. Better Auth extends a session that stays in use, so
  * such a row could otherwise keep its full address and user agent for as long as it is used. The two
  * functions are the migration's own, and leave a row this release wrote untouched. No session ends.

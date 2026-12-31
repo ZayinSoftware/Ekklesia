@@ -116,12 +116,12 @@ const EXPECTED_CHANGES_SINCE_0_2_8: Readonly<Record<string, string>> = Object.fr
     "widened to admit the module actor (migration 0023)",
   "constraint ekklesia_core_grant_revoked_actor_type_check":
     "widened to admit the module actor (migration 0023)",
-  // Migration 0029 (ADR 0081 §1): a stored session's address and user agent are reduced to the
+  // Migration 0031 (ADR 0081 §1): a stored session's address and user agent are reduced to the
   // network and browser family. No code reads either column back, 0.2.8's included. "keeps every
   // session" below holds every other column to what 0.2.8 wrote, and "stored sign-ins" what happens to
   // a session an earlier image makes after the migration.
   "rows of ekklesia_core_session":
-    "address and user agent reduced to the network and browser family (migration 0029)",
+    "address and user agent reduced to the network and browser family (migration 0031)",
 });
 
 async function reservePort(): Promise<number> {

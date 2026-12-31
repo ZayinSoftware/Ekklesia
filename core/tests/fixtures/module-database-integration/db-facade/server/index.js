@@ -155,6 +155,16 @@ export default {
 
     http.route({
       method: "GET",
+      path: "/church-time-zone",
+      permission: "db-facade.records.read",
+      maxBodyBytes: 0,
+      async handler(_request, context) {
+        return Response.json({ timeZone: await context.services.installation.timeZone() });
+      },
+    });
+
+    http.route({
+      method: "GET",
       path: "/boom",
       permission: "db-facade.records.read",
       maxBodyBytes: 0,

@@ -340,6 +340,25 @@ export const ekklesiaCorePermissionRecord = pgTable(
   ],
 );
 
+/**
+ * The scope types the installed modules declare, enabled or not (ADR 0076 §2, ADR 0153 §4). The API
+ * writes them when it starts, with the permission records, from the manifests it has read. The
+ * database needs them because a module's relationship grant is checked and written by a database
+ * function: nothing is given at a type that no installed module owns.
+ */
+export const ekklesiaCoreInstalledScopeType = pgTable(
+  "ekklesia_core_installed_scope_type",
+  {
+    scopeType: text("scope_type").primaryKey(),
+  },
+  (table) => [
+    check(
+      "ekklesia_core_installed_scope_type_check",
+      sql`length(${table.scopeType}) between 3 and 96`,
+    ),
+  ],
+);
+
 export const ekklesiaCoreGrantRelations = relations(ekklesiaCoreGrant, ({ one }) => ({
   user: one(ekklesiaCoreUser, {
     fields: [ekklesiaCoreGrant.userId],
@@ -365,6 +384,7 @@ export const ekklesiaCorePlatformOwnerRelations = relations(
 export const authorizationSchema = {
   authorizationAudit: ekklesiaCoreAuthorizationAudit,
   grant: ekklesiaCoreGrant,
+  installedScopeType: ekklesiaCoreInstalledScopeType,
   platformOwner: ekklesiaCorePlatformOwner,
   platformOwnerBootstrap: ekklesiaCorePlatformOwnerBootstrap,
   permissionRecord: ekklesiaCorePermissionRecord,

@@ -1,5 +1,5 @@
 {
-  "id": "40dad2d8-21a4-4d2c-87ea-67cfad96250f",
+  "id": "68afc5ff-0e31-4171-a16c-b073558a5bd0",
   "prevId": "cec1d771-3a6a-4a54-b185-00263ffde63e",
   "version": "7",
   "dialect": "postgresql",
@@ -100,20 +100,20 @@
             }
           ],
           "isUnique": false,
-          "with": {},
+          "concurrently": false,
           "method": "btree",
-          "concurrently": false
+          "with": {}
         }
       },
       "foreignKeys": {
         "ekklesia_core_account_user_id_ekklesia_core_user_id_fk": {
           "name": "ekklesia_core_account_user_id_ekklesia_core_user_id_fk",
           "tableFrom": "ekklesia_core_account",
-          "columnsFrom": ["user_id"],
           "tableTo": "ekklesia_core_user",
+          "columnsFrom": ["user_id"],
           "columnsTo": ["id"],
-          "onUpdate": "no action",
-          "onDelete": "cascade"
+          "onDelete": "cascade",
+          "onUpdate": "no action"
         }
       },
       "compositePrimaryKeys": {},
@@ -188,28 +188,28 @@
             }
           ],
           "isUnique": false,
-          "with": {},
+          "concurrently": false,
           "method": "btree",
-          "concurrently": false
+          "with": {}
         }
       },
       "foreignKeys": {
         "ekklesia_core_session_user_id_ekklesia_core_user_id_fk": {
           "name": "ekklesia_core_session_user_id_ekklesia_core_user_id_fk",
           "tableFrom": "ekklesia_core_session",
-          "columnsFrom": ["user_id"],
           "tableTo": "ekklesia_core_user",
+          "columnsFrom": ["user_id"],
           "columnsTo": ["id"],
-          "onUpdate": "no action",
-          "onDelete": "cascade"
+          "onDelete": "cascade",
+          "onUpdate": "no action"
         }
       },
       "compositePrimaryKeys": {},
       "uniqueConstraints": {
         "ekklesia_core_session_token_unique": {
           "name": "ekklesia_core_session_token_unique",
-          "columns": ["token"],
-          "nullsNotDistinct": false
+          "nullsNotDistinct": false,
+          "columns": ["token"]
         }
       },
       "policies": {},
@@ -272,8 +272,8 @@
       "uniqueConstraints": {
         "ekklesia_core_user_email_unique": {
           "name": "ekklesia_core_user_email_unique",
-          "columns": ["email"],
-          "nullsNotDistinct": false
+          "nullsNotDistinct": false,
+          "columns": ["email"]
         }
       },
       "policies": {},
@@ -335,9 +335,9 @@
             }
           ],
           "isUnique": false,
-          "with": {},
+          "concurrently": false,
           "method": "btree",
-          "concurrently": false
+          "with": {}
         }
       },
       "foreignKeys": {},
@@ -420,9 +420,9 @@
             }
           ],
           "isUnique": false,
-          "with": {},
+          "concurrently": false,
           "method": "btree",
-          "concurrently": false
+          "with": {}
         }
       },
       "foreignKeys": {},
@@ -548,9 +548,9 @@
             }
           ],
           "isUnique": false,
-          "with": {},
+          "concurrently": false,
           "method": "btree",
-          "concurrently": false
+          "with": {}
         },
         "ekklesia_core_grant_module_source_ref_idx": {
           "name": "ekklesia_core_grant_module_source_ref_idx",
@@ -563,21 +563,21 @@
             }
           ],
           "isUnique": false,
-          "with": {},
-          "method": "btree",
           "where": "\"ekklesia_core_grant\".\"source_kind\" = 'relationship'",
-          "concurrently": false
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
         }
       },
       "foreignKeys": {
         "ekklesia_core_grant_user_id_ekklesia_core_user_id_fk": {
           "name": "ekklesia_core_grant_user_id_ekklesia_core_user_id_fk",
           "tableFrom": "ekklesia_core_grant",
-          "columnsFrom": ["user_id"],
           "tableTo": "ekklesia_core_user",
+          "columnsFrom": ["user_id"],
           "columnsTo": ["id"],
-          "onUpdate": "no action",
-          "onDelete": "cascade"
+          "onDelete": "cascade",
+          "onUpdate": "no action"
         }
       },
       "compositePrimaryKeys": {},
@@ -721,9 +721,9 @@
             }
           ],
           "isUnique": false,
-          "with": {},
+          "concurrently": false,
           "method": "btree",
-          "concurrently": false
+          "with": {}
         }
       },
       "foreignKeys": {},
@@ -803,11 +803,11 @@
         "ekklesia_core_platform_owner_user_id_ekklesia_core_user_id_fk": {
           "name": "ekklesia_core_platform_owner_user_id_ekklesia_core_user_id_fk",
           "tableFrom": "ekklesia_core_platform_owner",
-          "columnsFrom": ["user_id"],
           "tableTo": "ekklesia_core_user",
+          "columnsFrom": ["user_id"],
           "columnsTo": ["id"],
-          "onUpdate": "no action",
-          "onDelete": "cascade"
+          "onDelete": "cascade",
+          "onUpdate": "no action"
         }
       },
       "compositePrimaryKeys": {},
@@ -1051,9 +1051,9 @@
             }
           ],
           "isUnique": false,
-          "with": {},
+          "concurrently": false,
           "method": "btree",
-          "concurrently": false
+          "with": {}
         },
         "ekklesia_core_role_assignment_role_idx": {
           "name": "ekklesia_core_role_assignment_role_idx",
@@ -1066,29 +1066,29 @@
             }
           ],
           "isUnique": false,
-          "with": {},
+          "concurrently": false,
           "method": "btree",
-          "concurrently": false
+          "with": {}
         }
       },
       "foreignKeys": {
         "ekklesia_core_role_assignment_user_id_ekklesia_core_user_id_fk": {
           "name": "ekklesia_core_role_assignment_user_id_ekklesia_core_user_id_fk",
           "tableFrom": "ekklesia_core_role_assignment",
-          "columnsFrom": ["user_id"],
           "tableTo": "ekklesia_core_user",
+          "columnsFrom": ["user_id"],
           "columnsTo": ["id"],
-          "onUpdate": "no action",
-          "onDelete": "cascade"
+          "onDelete": "cascade",
+          "onUpdate": "no action"
         },
         "ekklesia_core_role_assignment_role_id_ekklesia_core_role_id_fk": {
           "name": "ekklesia_core_role_assignment_role_id_ekklesia_core_role_id_fk",
           "tableFrom": "ekklesia_core_role_assignment",
-          "columnsFrom": ["role_id"],
           "tableTo": "ekklesia_core_role",
+          "columnsFrom": ["role_id"],
           "columnsTo": ["id"],
-          "onUpdate": "no action",
-          "onDelete": "restrict"
+          "onDelete": "restrict",
+          "onUpdate": "no action"
         }
       },
       "compositePrimaryKeys": {},
@@ -1151,11 +1151,11 @@
         "ekklesia_core_role_permission_role_id_ekklesia_core_role_id_fk": {
           "name": "ekklesia_core_role_permission_role_id_ekklesia_core_role_id_fk",
           "tableFrom": "ekklesia_core_role_permission",
-          "columnsFrom": ["role_id"],
           "tableTo": "ekklesia_core_role",
+          "columnsFrom": ["role_id"],
           "columnsTo": ["id"],
-          "onUpdate": "no action",
-          "onDelete": "restrict"
+          "onDelete": "restrict",
+          "onUpdate": "no action"
         }
       },
       "compositePrimaryKeys": {
@@ -1236,9 +1236,9 @@
             }
           ],
           "isUnique": false,
-          "with": {},
+          "concurrently": false,
           "method": "btree",
-          "concurrently": false
+          "with": {}
         }
       },
       "foreignKeys": {},
@@ -1317,20 +1317,20 @@
             }
           ],
           "isUnique": false,
-          "with": {},
+          "concurrently": false,
           "method": "btree",
-          "concurrently": false
+          "with": {}
         }
       },
       "foreignKeys": {
         "ekklesia_core_dashboard_placement_group_id_ekklesia_core_dashboard_group_id_fk": {
           "name": "ekklesia_core_dashboard_placement_group_id_ekklesia_core_dashboard_group_id_fk",
           "tableFrom": "ekklesia_core_dashboard_placement",
-          "columnsFrom": ["group_id"],
           "tableTo": "ekklesia_core_dashboard_group",
+          "columnsFrom": ["group_id"],
           "columnsTo": ["id"],
-          "onUpdate": "no action",
-          "onDelete": "set null"
+          "onDelete": "set null",
+          "onUpdate": "no action"
         }
       },
       "compositePrimaryKeys": {},
@@ -1437,9 +1437,9 @@
             }
           ],
           "isUnique": false,
-          "with": {},
+          "concurrently": false,
           "method": "btree",
-          "concurrently": false
+          "with": {}
         }
       },
       "foreignKeys": {},
@@ -1585,9 +1585,9 @@
             }
           ],
           "isUnique": true,
-          "with": {},
+          "concurrently": false,
           "method": "btree",
-          "concurrently": false
+          "with": {}
         },
         "ekklesia_core_device_revoked_idx": {
           "name": "ekklesia_core_device_revoked_idx",
@@ -1600,29 +1600,29 @@
             }
           ],
           "isUnique": false,
-          "with": {},
+          "concurrently": false,
           "method": "btree",
-          "concurrently": false
+          "with": {}
         }
       },
       "foreignKeys": {
         "ekklesia_core_device_created_by_user_id_ekklesia_core_user_id_fk": {
           "name": "ekklesia_core_device_created_by_user_id_ekklesia_core_user_id_fk",
           "tableFrom": "ekklesia_core_device",
-          "columnsFrom": ["created_by_user_id"],
           "tableTo": "ekklesia_core_user",
+          "columnsFrom": ["created_by_user_id"],
           "columnsTo": ["id"],
-          "onUpdate": "no action",
-          "onDelete": "set null"
+          "onDelete": "set null",
+          "onUpdate": "no action"
         },
         "ekklesia_core_device_revoked_by_user_id_ekklesia_core_user_id_fk": {
           "name": "ekklesia_core_device_revoked_by_user_id_ekklesia_core_user_id_fk",
           "tableFrom": "ekklesia_core_device",
-          "columnsFrom": ["revoked_by_user_id"],
           "tableTo": "ekklesia_core_user",
+          "columnsFrom": ["revoked_by_user_id"],
           "columnsTo": ["id"],
-          "onUpdate": "no action",
-          "onDelete": "set null"
+          "onDelete": "set null",
+          "onUpdate": "no action"
         }
       },
       "compositePrimaryKeys": {},
@@ -1738,10 +1738,10 @@
             }
           ],
           "isUnique": true,
-          "with": {},
-          "method": "btree",
           "where": "\"ekklesia_core_device_pairing_request\".\"state\" <> 'consumed'",
-          "concurrently": false
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
         },
         "ekklesia_core_device_pairing_claim_idx": {
           "name": "ekklesia_core_device_pairing_claim_idx",
@@ -1754,29 +1754,29 @@
             }
           ],
           "isUnique": false,
-          "with": {},
+          "concurrently": false,
           "method": "btree",
-          "concurrently": false
+          "with": {}
         }
       },
       "foreignKeys": {
         "ekklesia_core_device_pairing_request_approved_by_user_id_ekklesia_core_user_id_fk": {
           "name": "ekklesia_core_device_pairing_request_approved_by_user_id_ekklesia_core_user_id_fk",
           "tableFrom": "ekklesia_core_device_pairing_request",
-          "columnsFrom": ["approved_by_user_id"],
           "tableTo": "ekklesia_core_user",
+          "columnsFrom": ["approved_by_user_id"],
           "columnsTo": ["id"],
-          "onUpdate": "no action",
-          "onDelete": "set null"
+          "onDelete": "set null",
+          "onUpdate": "no action"
         },
         "ekklesia_core_device_pairing_request_device_id_ekklesia_core_device_id_fk": {
           "name": "ekklesia_core_device_pairing_request_device_id_ekklesia_core_device_id_fk",
           "tableFrom": "ekklesia_core_device_pairing_request",
-          "columnsFrom": ["device_id"],
           "tableTo": "ekklesia_core_device",
+          "columnsFrom": ["device_id"],
           "columnsTo": ["id"],
-          "onUpdate": "no action",
-          "onDelete": "set null"
+          "onDelete": "set null",
+          "onUpdate": "no action"
         }
       },
       "compositePrimaryKeys": {},
@@ -1863,29 +1863,29 @@
             }
           ],
           "isUnique": false,
-          "with": {},
+          "concurrently": false,
           "method": "btree",
-          "concurrently": false
+          "with": {}
         }
       },
       "foreignKeys": {
         "ekklesia_core_device_permission_device_id_ekklesia_core_device_id_fk": {
           "name": "ekklesia_core_device_permission_device_id_ekklesia_core_device_id_fk",
           "tableFrom": "ekklesia_core_device_permission",
-          "columnsFrom": ["device_id"],
           "tableTo": "ekklesia_core_device",
+          "columnsFrom": ["device_id"],
           "columnsTo": ["id"],
-          "onUpdate": "no action",
-          "onDelete": "cascade"
+          "onDelete": "cascade",
+          "onUpdate": "no action"
         },
         "ekklesia_core_device_permission_granted_by_user_id_ekklesia_core_user_id_fk": {
           "name": "ekklesia_core_device_permission_granted_by_user_id_ekklesia_core_user_id_fk",
           "tableFrom": "ekklesia_core_device_permission",
-          "columnsFrom": ["granted_by_user_id"],
           "tableTo": "ekklesia_core_user",
+          "columnsFrom": ["granted_by_user_id"],
           "columnsTo": ["id"],
-          "onUpdate": "no action",
-          "onDelete": "set null"
+          "onDelete": "set null",
+          "onUpdate": "no action"
         }
       },
       "compositePrimaryKeys": {},
@@ -1922,11 +1922,11 @@
         "ekklesia_core_account_status_user_id_ekklesia_core_user_id_fk": {
           "name": "ekklesia_core_account_status_user_id_ekklesia_core_user_id_fk",
           "tableFrom": "ekklesia_core_account_status",
-          "columnsFrom": ["user_id"],
           "tableTo": "ekklesia_core_user",
+          "columnsFrom": ["user_id"],
           "columnsTo": ["id"],
-          "onUpdate": "no action",
-          "onDelete": "cascade"
+          "onDelete": "cascade",
+          "onUpdate": "no action"
         }
       },
       "compositePrimaryKeys": {},
@@ -1977,11 +1977,11 @@
         "ekklesia_core_user_preference_user_id_ekklesia_core_user_id_fk": {
           "name": "ekklesia_core_user_preference_user_id_ekklesia_core_user_id_fk",
           "tableFrom": "ekklesia_core_user_preference",
-          "columnsFrom": ["user_id"],
           "tableTo": "ekklesia_core_user",
+          "columnsFrom": ["user_id"],
           "columnsTo": ["id"],
-          "onUpdate": "no action",
-          "onDelete": "cascade"
+          "onDelete": "cascade",
+          "onUpdate": "no action"
         }
       },
       "compositePrimaryKeys": {},
@@ -2047,15 +2047,15 @@
           "primaryKey": true,
           "notNull": true,
           "identity": {
+            "type": "always",
             "name": "ekklesia_core_security_audit_position_seq",
+            "schema": "public",
             "increment": "1",
+            "startWith": "1",
             "minValue": "1",
             "maxValue": "9223372036854775807",
-            "startWith": "1",
             "cache": "1",
-            "cycle": false,
-            "schema": "public",
-            "type": "always"
+            "cycle": false
           }
         },
         "id": {
@@ -2258,9 +2258,9 @@
             }
           ],
           "isUnique": true,
-          "with": {},
+          "concurrently": false,
           "method": "btree",
-          "concurrently": false
+          "with": {}
         },
         "ekklesia_core_security_audit_xid_idx": {
           "name": "ekklesia_core_security_audit_xid_idx",
@@ -2273,9 +2273,9 @@
             }
           ],
           "isUnique": false,
-          "with": {},
+          "concurrently": false,
           "method": "btree",
-          "concurrently": false
+          "with": {}
         },
         "ekklesia_core_security_audit_subject_idx": {
           "name": "ekklesia_core_security_audit_subject_idx",
@@ -2288,9 +2288,9 @@
             }
           ],
           "isUnique": false,
-          "with": {},
+          "concurrently": false,
           "method": "btree",
-          "concurrently": false
+          "with": {}
         },
         "ekklesia_core_security_audit_idempotency_key": {
           "name": "ekklesia_core_security_audit_idempotency_key",
@@ -2303,8 +2303,8 @@
             },
             {
               "expression": "coalesce(\"module_id\", '')",
-              "isExpression": true,
               "asc": true,
+              "isExpression": true,
               "nulls": "last"
             },
             {
@@ -2315,10 +2315,10 @@
             }
           ],
           "isUnique": true,
-          "with": {},
-          "method": "btree",
           "where": "\"ekklesia_core_security_audit\".\"idempotency_key\" is not null",
-          "concurrently": false
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
         },
         "ekklesia_core_security_audit_mail_applied_idx": {
           "name": "ekklesia_core_security_audit_mail_applied_idx",
@@ -2331,10 +2331,10 @@
             }
           ],
           "isUnique": false,
-          "with": {},
-          "method": "btree",
           "where": "\"ekklesia_core_security_audit\".\"source\" = 'core' and \"ekklesia_core_security_audit\".\"action\" = 'settings.mail.update.result' and \"ekklesia_core_security_audit\".\"outcome\" = 'succeeded'",
-          "concurrently": false
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
         }
       },
       "foreignKeys": {},
@@ -2461,15 +2461,15 @@
           "primaryKey": true,
           "notNull": true,
           "identity": {
+            "type": "always",
             "name": "ekklesia_core_security_audit_checkpoint_number_seq",
+            "schema": "public",
             "increment": "1",
+            "startWith": "1",
             "minValue": "1",
             "maxValue": "9223372036854775807",
-            "startWith": "1",
             "cache": "1",
-            "cycle": false,
-            "schema": "public",
-            "type": "always"
+            "cycle": false
           }
         },
         "seq": {
@@ -2527,9 +2527,9 @@
             }
           ],
           "isUnique": true,
-          "with": {},
+          "concurrently": false,
           "method": "btree",
-          "concurrently": false
+          "with": {}
         }
       },
       "foreignKeys": {},
@@ -2690,9 +2690,9 @@
             }
           ],
           "isUnique": true,
-          "with": {},
+          "concurrently": false,
           "method": "btree",
-          "concurrently": false
+          "with": {}
         }
       },
       "foreignKeys": {},
@@ -2786,15 +2786,15 @@
           "primaryKey": true,
           "notNull": true,
           "identity": {
+            "type": "always",
             "name": "ekklesia_core_event_position_seq",
+            "schema": "public",
             "increment": "1",
+            "startWith": "1",
             "minValue": "1",
             "maxValue": "9223372036854775807",
-            "startWith": "1",
             "cache": "1",
-            "cycle": false,
-            "schema": "public",
-            "type": "always"
+            "cycle": false
           }
         },
         "id": {
@@ -2858,9 +2858,9 @@
             }
           ],
           "isUnique": true,
-          "with": {},
+          "concurrently": false,
           "method": "btree",
-          "concurrently": false
+          "with": {}
         },
         "ekklesia_core_event_stream_version_key": {
           "name": "ekklesia_core_event_stream_version_key",
@@ -2879,9 +2879,9 @@
             }
           ],
           "isUnique": true,
-          "with": {},
+          "concurrently": false,
           "method": "btree",
-          "concurrently": false
+          "with": {}
         },
         "ekklesia_core_event_xid_idx": {
           "name": "ekklesia_core_event_xid_idx",
@@ -2894,9 +2894,9 @@
             }
           ],
           "isUnique": false,
-          "with": {},
+          "concurrently": false,
           "method": "btree",
-          "concurrently": false
+          "with": {}
         }
       },
       "foreignKeys": {},
@@ -2937,15 +2937,15 @@
           "primaryKey": true,
           "notNull": true,
           "identity": {
+            "type": "always",
             "name": "ekklesia_core_event_consumer_id_seq",
+            "schema": "public",
             "increment": "1",
+            "startWith": "1",
             "minValue": "1",
             "maxValue": "2147483647",
-            "startWith": "1",
             "cache": "1",
-            "cycle": false,
-            "schema": "public",
-            "type": "always"
+            "cycle": false
           }
         },
         "module_id": {
@@ -3075,9 +3075,9 @@
             }
           ],
           "isUnique": true,
-          "with": {},
+          "concurrently": false,
           "method": "btree",
-          "concurrently": false
+          "with": {}
         }
       },
       "foreignKeys": {},
@@ -3190,11 +3190,11 @@
         "ekklesia_core_event_deferred_stream_consumer_fk": {
           "name": "ekklesia_core_event_deferred_stream_consumer_fk",
           "tableFrom": "ekklesia_core_event_deferred_stream",
-          "columnsFrom": ["consumer_id"],
           "tableTo": "ekklesia_core_event_consumer",
+          "columnsFrom": ["consumer_id"],
           "columnsTo": ["id"],
-          "onUpdate": "no action",
-          "onDelete": "no action"
+          "onDelete": "no action",
+          "onUpdate": "no action"
         }
       },
       "compositePrimaryKeys": {
@@ -3293,15 +3293,15 @@
           "primaryKey": true,
           "notNull": true,
           "identity": {
+            "type": "always",
             "name": "ekklesia_core_event_retention_snapshot_id_seq",
+            "schema": "public",
             "increment": "1",
+            "startWith": "1",
             "minValue": "1",
             "maxValue": "9223372036854775807",
-            "startWith": "1",
             "cache": "1",
-            "cycle": false,
-            "schema": "public",
-            "type": "always"
+            "cycle": false
           }
         },
         "snapshot": {
@@ -3330,9 +3330,9 @@
             }
           ],
           "isUnique": false,
-          "with": {},
+          "concurrently": false,
           "method": "btree",
-          "concurrently": false
+          "with": {}
         }
       },
       "foreignKeys": {},
@@ -3479,6 +3479,19 @@
           "notNull": true,
           "default": 0
         },
+        "time_zone": {
+          "name": "time_zone",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "time_zone_revision": {
+          "name": "time_zone_revision",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
         "updated_at": {
           "name": "updated_at",
           "type": "timestamp with time zone",
@@ -3504,6 +3517,14 @@
         "ekklesia_core_installation_identity_revision_check": {
           "name": "ekklesia_core_installation_identity_revision_check",
           "value": "\"ekklesia_core_installation_identity\".\"name_revision\" >= 0"
+        },
+        "ekklesia_core_installation_identity_time_zone_check": {
+          "name": "ekklesia_core_installation_identity_time_zone_check",
+          "value": "\"ekklesia_core_installation_identity\".\"time_zone\" is null or char_length(\"ekklesia_core_installation_identity\".\"time_zone\") between 1 and 64"
+        },
+        "ekklesia_core_installation_identity_time_zone_revision_check": {
+          "name": "ekklesia_core_installation_identity_time_zone_revision_check",
+          "value": "\"ekklesia_core_installation_identity\".\"time_zone_revision\" >= 0"
         }
       },
       "isRLSEnabled": false
@@ -3713,10 +3734,10 @@
             }
           ],
           "isUnique": true,
-          "with": {},
-          "method": "btree",
           "where": "\"ekklesia_core_key\".\"purpose\" <> 'root'",
-          "concurrently": false
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
         },
         "ekklesia_core_key_active_uidx": {
           "name": "ekklesia_core_key_active_uidx",
@@ -3747,10 +3768,10 @@
             }
           ],
           "isUnique": true,
-          "with": {},
-          "method": "btree",
           "where": "\"ekklesia_core_key\".\"purpose\" <> 'root' and \"ekklesia_core_key\".\"state\" = 'active'",
-          "concurrently": false
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
         },
         "ekklesia_core_key_root_version_uidx": {
           "name": "ekklesia_core_key_root_version_uidx",
@@ -3763,10 +3784,10 @@
             }
           ],
           "isUnique": true,
-          "with": {},
-          "method": "btree",
           "where": "\"ekklesia_core_key\".\"purpose\" = 'root'",
-          "concurrently": false
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
         },
         "ekklesia_core_key_root_active_uidx": {
           "name": "ekklesia_core_key_root_active_uidx",
@@ -3779,10 +3800,10 @@
             }
           ],
           "isUnique": true,
-          "with": {},
-          "method": "btree",
           "where": "\"ekklesia_core_key\".\"purpose\" = 'root' and \"ekklesia_core_key\".\"state\" = 'active'",
-          "concurrently": false
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
         },
         "ekklesia_core_key_wrapped_by_idx": {
           "name": "ekklesia_core_key_wrapped_by_idx",
@@ -3795,20 +3816,20 @@
             }
           ],
           "isUnique": false,
-          "with": {},
+          "concurrently": false,
           "method": "btree",
-          "concurrently": false
+          "with": {}
         }
       },
       "foreignKeys": {
         "ekklesia_core_key_wrapped_by_ekklesia_core_key_id_fk": {
           "name": "ekklesia_core_key_wrapped_by_ekklesia_core_key_id_fk",
           "tableFrom": "ekklesia_core_key",
-          "columnsFrom": ["wrapped_by"],
           "tableTo": "ekklesia_core_key",
+          "columnsFrom": ["wrapped_by"],
           "columnsTo": ["id"],
-          "onUpdate": "no action",
-          "onDelete": "no action"
+          "onDelete": "no action",
+          "onUpdate": "no action"
         }
       },
       "compositePrimaryKeys": {},
@@ -3853,10 +3874,10 @@
   },
   "enums": {},
   "schemas": {},
-  "views": {},
   "sequences": {},
   "roles": {},
   "policies": {},
+  "views": {},
   "_meta": {
     "columns": {},
     "schemas": {},

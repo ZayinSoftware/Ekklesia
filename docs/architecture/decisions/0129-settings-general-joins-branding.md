@@ -6,6 +6,8 @@
   - **16:41 UTC:** this goes into 0.2.11 ("small fixes in, big ones after").
   - **16:51 UTC:** the plan in #299 is built: General joins Branding, after Branding saves as it is
     picked (#296).
+- §2 amended by [0162](0162-governance-protects-the-church.md) (2026-12-30), once it is built: with keyholders named, a new name becomes a request to
+  them instead of saving when one leaves the field.
 - Date: 2026-12-20
 - §1 amended by [0145](0145-windowlight-materials-backgrounds-and-accessibility.md): once it is built, Settings → Branding also holds the background and the amount
   of glass.

@@ -2,6 +2,10 @@
 
 - Status: Accepted on the maintainer's approval of the pull request that accepts it, after two rounds of independent review of
   its text (#413) and a third of what that pull request adds to §5. Not built.
+- §5 amended by [0162](0162-governance-protects-the-church.md) (2026-12-30), once it is built: who may agree to somebody's access is somebody with the right
+  to give it, not everybody who has it, and not somebody who got that right from the one who asks. The 72 hours never get easier by that.
+  And an administrator may help anybody but administrators and protected accounts with a lost sign-in. What that Account can open, give or agree
+  to then rests, until it is shown to be the same person (0162 §3c).
 - Date: 2026-12-28. Fourth version. The maintainer approved its direction at 21:40 UTC, with conditions that are in §5.
 - Records the maintainer's direction of 2026-12-28 for a platform-wide privacy foundation, and the answer of 02:43 UTC on
   who may give access to people's information (§5).

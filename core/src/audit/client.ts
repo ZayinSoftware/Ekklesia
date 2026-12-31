@@ -4,7 +4,7 @@ import { isIP } from "node:net";
  * What a record may say about the client (ADR 0080 §2): its network, never its address, and a short
  * browser and platform family, never the user-agent header. These are the TypeScript twins of
  * `ekklesia_core_security_audit_client_network` and `ekklesia_core_security_audit_client_kind`
- * (`core/drizzle/0012_security_audit_capture.sql`, replaced for the kind by migration 0029), so a
+ * (`core/drizzle/0012_security_audit_capture.sql`, replaced for the kind by migration 0031), so a
  * boundary record and a table record describe the same client the same way; an integration test holds
  * them equal.
  *

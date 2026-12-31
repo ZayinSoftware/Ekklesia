@@ -276,6 +276,9 @@ export interface CreateModuleUiContextOptions {
   /** The module's navigation capability (ADR 0063), from a host whose pages are addressable — the
    * Dashboard. Omitted, the context omits the member, as it did before navigation existed. */
   readonly navigation?: ModuleUiNavigation;
+  /** The church's time zone (ADR 0142), or `null` while none is set. Omitted or `undefined` when the
+   * host couldn't read it: the context then says nothing about the installation. */
+  readonly timeZone?: string | null | undefined;
 }
 
 /**
@@ -354,6 +357,9 @@ export function createModuleUiContext(options: CreateModuleUiContextOptions): Mo
       options.descriptor,
       options.importModule,
     ),
+    ...(options.timeZone === undefined
+      ? {}
+      : { installation: Object.freeze({ timeZone: options.timeZone }) }),
     display:
       options.descriptor.displayPageUrl === undefined
         ? undefined

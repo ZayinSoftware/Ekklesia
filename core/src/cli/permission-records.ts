@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { moduleIdSchema, parsePermissionId } from "@ekklesia/contracts";
+import { isClassifiedManifest, moduleIdSchema, parsePermissionId } from "@ekklesia/contracts";
 import {
   acceptPermissionExpansions,
   describePermissionRecords,
@@ -282,7 +282,7 @@ async function composeCurrentRegistry() {
     // the evaluator decides after the change.
     declaredScopeTypes: new Set(
       modules.flatMap((module) =>
-        module.manifest.manifestVersion === 10
+        isClassifiedManifest(module.manifest)
           ? (module.manifest.scopeTypes as readonly { readonly id: string }[]).map(
               (scopeType) => scopeType.id,
             )

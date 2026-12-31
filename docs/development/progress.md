@@ -1066,13 +1066,20 @@ the change to its end, also over the seconds the API is away. Whoever could use 
 is back, and a permission that waited for a decision waits on ([Modules from the
 Dashboard](../../deploy/README.md#modules-from-the-dashboard)).
 
+**A database user for each module** ([ADR 0153](../architecture/decisions/0153-a-database-user-for-each-module.md))
+has its first part: what Core does inside a module's own transaction (giving and taking back access
+because of a relationship, and reading an Account's state in an event handler) is one database function
+each, so that connection needs no right on Core's tables for it. Forms that take the module from the
+login itself, those for acknowledging events included, are there for the next part. Modules still share
+one database role until then.
+
 ## Stage 2: accounts, access, and data protection
 
 Stage 2 (accounts, roles, administration without a permanent owner, protected content, enrollment,
 the security audit, and data protection) is decided in ADRs 0074–0081 and is **being implemented**,
 in the order of the [Stage 2 implementation plan](stage-2-implementation-plan.md).
 So far: the manifest version 10 contracts (tasks 3 and 4, published in 0.2.9), Core reading
-version 10 (task 5), the upgrade-path harness from a frozen 0.2.8 database (task 1), the
+version 10 (task 5) and version 11 (ADR 0128 §2), the upgrade-path harness from a frozen 0.2.8 database (task 1), the
 module compatibility gate (task 2), the shared snapshot-window reader (task 7), and the security
 audit's store, writer, and sealed chain with `pnpm audit:verify` (task 8), and its authentication
 records: capture triggers on Better Auth's tables, boundary records for failed sign-ins and refusals,
@@ -1135,7 +1142,7 @@ any new identifier outside the creation rule, the same on every locale, and its 
 the contract (step 273e, migration 0024, which needs a UTF-8 database).
 A session's row keeps only the client's network and browser family, never the full address or
 user-agent header, and the API deletes expired sessions and verification rows hourly (task 56a, ADR
-0081 §1, migration 0029; [docs/development/identity.md](identity.md)).
+0081 §1, migration 0031; [docs/development/identity.md](identity.md)).
 Core records a version 10 module's role templates without acting on them, and
 refuses protected levels until the owner role is retired and encryption is activated.
 The cryptographic core of platform encryption is built and dormant (ADR 0081, task 50): nothing is
