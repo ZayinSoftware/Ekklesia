@@ -5,7 +5,7 @@
   to be looked at](#for-the-maintainer). Nothing is built.
 - Date: 2026-12-30.
 - Goes with [0177](0177-a-withdrawal-outlives-the-server.md), in which a withdrawal is carried out only when a storage outside the server has it, and
-  in which nothing comes back after a loss because nothing speaks against it. After an ordinary failure nobody is asked anything.
+  in which nothing comes back after a loss because nothing speaks against it. After an ordinary failure nobody in the congregation is asked anything.
 - Carries out [0154](0154-privacy-is-a-property-of-the-platform.md) §8 and §11, and what
   [0155](0155-every-opening-is-recorded-and-people-can-see-it.md) and [0156](0156-modules-say-what-they-know-about-people.md) leave to it.
 - **Amends,** each once the part it belongs to is built:
@@ -495,7 +495,7 @@ A table can't be used while it is written anew. A million rows took one second, 
 
   | | For requests, and for people |
   | --- | --- |
-  | **1. All that was confirmed is back.** Every place that was in use can be read, on a virtual server too | Everything that was asked for, called off or taken back, and confirmed, is there. Requests go on, their days too. Nobody is asked anything. Whoever had read "not confirmed" asks again |
+  | **1. All that was confirmed is back.** Every place that was in use can be read, on a virtual server too | Everything that was asked for, called off or taken back, and confirmed, is there. Requests go on, their days too. Nobody in the congregation is asked anything. Whoever had read "not confirmed" asks again |
   | **2. In part.** For example after a fire that took one of the places | The same up to the last sign of the place that is left. **Nothing about a person opens before they have answered,** their name neither. After that, what waits is one thing: one permission, one consent, one guardian. Each has its own way to come back (0177 §5) |
   | **3. Uncertain** | The rule below |
 
@@ -858,8 +858,8 @@ what is in the answer. **Where the entry is made:** in Core, at every step. **Wh
   that person doesn't look after the church's mail as well. Otherwise it takes a second one. That is a talk, and no work at the computer but one yes.
 - Somebody whose only contact is shared, new or unsafe has to come to the church, or be recognised by two people. That is meant.
 - Until 48a is released, no church can answer a request with Ekklesia. That is why it comes before real information.
-- **After an ordinary failure a church restores its backup and goes on,** and nobody is asked anything (0177). After a fire that took a storage too,
-  work with people comes back person by person, as each one answers, mostly from home.
+- **After an ordinary failure a church restores its backup and goes on,** and nobody in the congregation is asked anything (0177). After a fire that
+  took a storage too, work with people comes back person by person, as each one answers, mostly from home.
 - **Nobody can take what they did out of the history, however long ago it was.** After its period nobody can find out any more who it was either, an
   authority included.
 - **Bringing in a list takes longer:** somebody has to look at it, and with an old one at each new name.

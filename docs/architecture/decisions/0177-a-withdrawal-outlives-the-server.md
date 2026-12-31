@@ -193,13 +193,17 @@ people opens after a restore before one place was checked.
 | --- | --- | --- | --- |
 | **When** | **Every place that was in use at the end can be read, whole,** and nothing shows that a request was waiting. Or the server was stopped as planned | One of these: a place that was in use can't be read, after a fire or a theft. Something shows that a request was waiting, and it can't be read which. The server may have run for more than 24 hours without a place, and its disk isn't there. It was a virtual one that can't notice when it is put back (§6) | A break-in. Two histories that contradict each other. No place shows until when it can be trusted |
 | **What can be missing** | Nothing that was carried out. **Only a request that was waiting,** and whoever made it has read that it isn't confirmed | What was taken back after 18:40, the last sign of life that can be read | Anything since then |
-| **What opens** | Everything, by itself. Requests and their days go on | What isn't about people. Each person when they have answered, and each single thing when whoever can give it has given it (below) | The same, and nothing is taken over from before without being given anew |
+| **What opens** | Everything about people, by itself. Requests and their days go on. Only the administrators' authority over the church rests until two keyholders have confirmed them (below) | What isn't about people. Each person when they have answered, and each single thing when whoever can give it has given it (below) | The same, and nothing is taken over from before without being given anew |
 | **How soon** | At once on the same computer, with the old disk at hand, or after a planned stop. Otherwise two keyholders authorize the change of server, and it waits until the old one's 72 hours are over (0162 §10) | After that same wait. People are asked meanwhile | The same |
 
 - **It is called what it is.** The page never says "complete". It says: "Everything that was confirmed until Saturday, 18:40 is back: 214 withdrawals.
   One was interrupted. It is carried out now, and the person was told. **If you asked for something and got no confirmation, please ask again.**" The
   last sentence stands on the sign-in page and on everybody's own page for 30 days, and whoever may open something about people sees it at their first
   sign-in. Nobody has to answer it.
+- **Administrators are confirmed once, on this level too** (0162 §10). An end of somebody's administration can be what was only waiting, and that one
+  person could then give everything to anybody. So nobody has authority over the church, such as giving new permissions, until two keyholders have
+  confirmed the administrators, once and all together. It takes a few minutes. Everybody's work goes on meanwhile. **Nobody is asked if the server was
+  stopped as planned, or if its very disk is at hand** (§6), because that shows what was waiting.
 - **Doubt can be added by anything, and taken away only by what can be read.** The mail of §4, or one person who says "the pages about people were
   closed before it stopped", makes it the second level, unless the old disk shows what was waiting. That nobody remembers anything doesn't make it the
   first.
@@ -367,10 +371,10 @@ whatever the church uses for them today isn't touched.
 | **Anna's request** | She had read "safe if this server is lost". It waits as before, and she is on no page | The same | The same. It isn't final before she has answered, however long that takes | Lost. Nothing about her can be opened |
 | **The stolen password** | Doesn't work | Doesn't work | Doesn't work. No old one opens anything about people | Opens nothing about people |
 | **The roster on Sunday** | As it was | What was mailed and printed | The same. Later each name comes back with that person's answer | Without names |
-| **What staff may do** | As it was | As it was, from Tuesday | Six people, six short talks and a list with ticks. The administrators first, by two keyholders | Nothing about people |
+| **What staff may do** | As it was. New permissions for the whole church once the administrators are confirmed | As it was, from Tuesday | Six people, six short talks and a list with ticks. The administrators first, by two keyholders | Nothing about people |
 | **Children** | As it was | Closed until Tuesday | Closed until one guardian of theirs counts again. No list from before Saturday evening counts | Closed |
 | **Signs, screens and media** | Go on | Go on | Go on | Go on |
-| **What the church has to do about it** | **Nothing** | Two keyholders, one page | Two keyholders on Saturday or Sunday. Then Ekklesia writes to everybody with a safe contact by itself. Most answer from home before Tuesday evening. The office talks to the guardians, and to whoever the recovery page names | Begin again (0162 §6a), or find a place after all |
+| **What the church has to do about it** | Two keyholders confirm the administrators, on one page. **Nothing at all** if the old disk can still be read | Two keyholders, one page for the administrators and the change of server | Two keyholders on Saturday or Sunday. Then Ekklesia writes to everybody with a safe contact by itself. Most answer from home before Tuesday evening. The office talks to the guardians, and to whoever the recovery page names | Begin again (0162 §6a), or find a place after all |
 
 **If no storage had answered since 17:10,** Anna's request would have closed everything about people at 18:38, for everybody to see. She and Ben would
 have read "not confirmed, please ask again". Then the server is lost:
@@ -456,6 +460,8 @@ With real storages, a real and a virtual server, a killed one, and invented peop
 - **Every way out,** while no place answers and again while one does: an open page, a cached copy, the service worker, a cache in front of the server,
   a public page and its picture, a screen without contact, a message that waits, a prepared export, a link, a subscribed calendar, another module's
   answer. The person is on none of them from the moment they asked.
+- **An administrator is taken off while no place answers,** and the server and its disk are lost. On the first level the backup still has them: they
+  have no authority over the church, and nobody else has, until two keyholders have confirmed the administrators without them.
 - **Second level, nothing about anybody:** for each role, on every page, list, search, export, screen and module, somebody who hasn't answered is
   nowhere, not by name, team, place on the roster or number of hits. The recovery page has their name only in the three cases of §5, and each time it is
   on their own page as an opening.
@@ -489,7 +495,8 @@ recovery, a list with its event.
 
 ## Consequences
 
-- After an ordinary failure a church restores its backup, and everything about people is back. Nobody is asked anything, on a virtual server neither.
+- After an ordinary failure a church restores its backup, and everything about people is back. **Nobody in the congregation is asked anything,** on a
+  virtual server neither. Two keyholders confirm the administrators, unless the old disk is at hand.
 - **Without a storage outside nothing can be taken back for good,** only held back. That is the price, and it is on the page.
 - A church with only one place, outside, closes its information about people during an internet failure as soon as somebody takes something back. A
   storage in the building prevents that. With both, a fire costs more questions than with the outer one alone.
