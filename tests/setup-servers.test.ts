@@ -1,3 +1,4 @@
+import { createHmac } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
@@ -5,7 +6,6 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { parse } from "yaml";
-import { moduleDatabasePassword } from "../core/src/database/module-roles.ts";
 import { repositoryRoot } from "./release-test-support.ts";
 
 /**
@@ -612,7 +612,16 @@ ${readFileSync(file, "utf8")}`,
   });
 
   it("takes modules' logins for what the database says of them, and tries each one", () => {
-    const secret = "5e".repeat(32);
+    // The secret and Signage's password of core/tests/module-roles.test.ts, so that the login which the
+    // proof tries is the one that Core made.
+    const secret = "0123456789abcdef".repeat(4);
+    const password = (id: string): string =>
+      createHmac("sha256", Buffer.from(secret, "hex"))
+        .update(`ekklesia module database login v1\0ekklesia\0${id}`)
+        .digest("hex");
+    expect(password("signage")).toBe(
+      "497b688b70567ed95b9358b4354c24ba5b6205b5cbadb60eda82f21a63b11297",
+    );
     put("etc/ekklesia/main/env/module-database.env", `EKKLESIA_MODULE_DATABASE_SECRET=${secret}\n`);
     const refusal = (database: string): string =>
       `FATAL:  permission denied for database "${database}"\nDETAIL:  No CONNECT privilege.`;
@@ -620,7 +629,7 @@ ${readFileSync(file, "utf8")}`,
       "signs in, connects to ekklesia, all of its own tables, none of the others, 0 objects, 0 memberships";
     const left =
       "signs in, connects to nothing, none of its own tables, none of the others, 0 objects, 0 memberships";
-    /** `opens`: the databases that let every module in with the password that Core derives for it. */
+    /** `opens`: the databases that let every module in with the password that it has from Core. */
     const proven = (
       state: "left" | "own" | "shared",
       [calendar, signage, platform]: readonly [string, string, string],
@@ -634,7 +643,7 @@ ${readFileSync(file, "utf8")}`,
       const tries = ["calendar", "signage"].flatMap((id) =>
         opens.map(
           (database) =>
-            `"${moduleDatabasePassword(secret, "ekklesia", id)} "*" dbname=${database} user=ekklesia_module_${id} "*) echo ekklesia_module_${id} ;;`,
+            `"${password(id)} "*" dbname=${database} user=ekklesia_module_${id} "*) echo ekklesia_module_${id} ;;`,
         ),
       );
       program(
