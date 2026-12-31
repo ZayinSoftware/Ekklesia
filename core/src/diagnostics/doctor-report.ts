@@ -26,7 +26,12 @@ const sections: readonly DoctorSection[] = Object.freeze([
     "postgresql.plan",
     "postgresql.encoding",
   ]),
-  section("Database roles", ["database.roles", "database.privileges", "database.owner-rights"]),
+  section("Database roles", [
+    "database.roles",
+    "database.modules",
+    "database.privileges",
+    "database.owner-rights",
+  ]),
   section("Identity", [
     "identity.configuration",
     "identity.client-address",

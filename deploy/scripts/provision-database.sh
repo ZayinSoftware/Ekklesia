@@ -2,8 +2,10 @@
 #
 # Provisions the reference deployment's database roles (ADR 0084): the owner role, which only the
 # `migrations` service uses, the runtime role, which `api` and `migrate` use, and the sealer role,
-# which only the `audit` worker uses (P4). Run it from the
-# deploy directory, with the same Compose files as every other command, after `postgres` is up:
+# which only the `audit` worker uses (P4). And a login of its own for each installed module, which
+# `api` and `migrate` use for that module alone (ADR 0153); the login of a module that is no longer
+# installed is closed. Run it from the deploy directory, with the same Compose files as every other
+# command, after `postgres` is up, and again after a module was added to module storage or removed:
 #
 #   bash scripts/provision-database.sh                     # uses COMPOSE_FILE from deploy/.env
 #   bash scripts/provision-database.sh -f compose.yaml     # or any Compose arguments

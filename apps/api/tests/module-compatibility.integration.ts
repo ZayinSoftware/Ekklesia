@@ -22,6 +22,7 @@ import {
   migrationPrivileges,
   modulePrefixesOf,
   provisionDatabaseRoles,
+  restrictedDatabaseFor,
 } from "./support/restricted-database.js";
 import {
   type LoadedUpgradeFixture,
@@ -152,6 +153,7 @@ async function start(url: string, modules: string): Promise<{ api: RunningApi; o
     createApiRuntimeConfig(
       {
         databaseUrl: url,
+        moduleDatabaseSecret: restrictedDatabaseFor(url).moduleDatabaseSecret,
         host: "127.0.0.1",
         identity: {
           baseUrl: origin,

@@ -36,8 +36,8 @@
   The maintainer approved an order that brings People and Roster into use first. Which release carries
   which task is in [the releases up to 0.3.0](#the-releases-up-to-030). No requirement of this plan is
   removed or weakened. The privacy work of ADRs 0154 to 0157 is part of this plan: task 53 has five
-  slices, and task 48a is new. 0156 is accepted. 0157 isn't written yet: what follows it here applies once
-  it is accepted.
+  slices, and task 48a is new.
+  [0177](../architecture/decisions/0177-a-withdrawal-outlives-the-server.md) goes with 0157.
 - **Changes reach the backup within seconds, 2026-12-30 ([ADR 0167](../architecture/decisions/0167-changes-reach-the-backup-within-seconds.md)).**
   At the maintainer's direction, four releases get a part of it, beside this plan's tasks. Its own steps and
   tests are in the [continuous backup plan](continuous-backup-plan.md). §5 gets one more requirement: what was
@@ -1941,7 +1941,9 @@ Each ships separately. Their database changes are additive, and rollback is supp
 **Added 2026-12-28, with ADR 0155:**
 
 - **43 and 47 are released together.** Entries end by whole months, a hold keeps an entry, and an entry that
-  ended can be told from one that is missing.
+  ended can be told from one that is missing. *(2026-12-31, ADR 0157:)* what happened stays, in a
+  sealed list of its month, and the names end. No church sets a period (its §12). Every entry gets one period of its own,
+  and each action says what its line keeps, in a slice of its own (**43a**) before 53c. **44** shows an entry in full or redacted by what its task may open, and not by what it did open.
 - **44** also gives a person the entries about them, handed out by the church before there is a page for it.
 - **45** also tells people when copying the history is interrupted, at the times ADR 0155 §11 sets. *Your
   account → Privacy* comes after it.
@@ -1998,17 +2000,23 @@ People module. Task 49 is done (ADR 0083). Each still ships dormant. *Updated 20
 *Added 2026-12-28 (ADR 0160).*
 
 - **Objective:** ADR 0157: a request by or for a person, tracked to its answer; export, correction and
-  erasure in every module that holds people's information, also for a module that was removed; and the
-  journal that repeats erasures after a restore, so that an old backup brings nobody back. The journal joins
-  the step that Stage 2.5b builds in 0.2.20 (§5; ADR 0167 §11). *(Clarified 2026-12-30: the privacy plan named
-  the journal with 0.2.20's work.)*
+  erasure in every module that holds people's information, also for a module that was removed; and
+  repeating erasures after a restore, from the history's own entries, so that an old backup brings nobody
+  back. That joins the step that Stage 2.5b builds in 0.2.20 (§5; ADR 0167 §11). *(Clarified 2026-12-30: the
+  privacy plan named it with 0.2.20's work.)*
+- **Slices:** 48a-1 to 48a-8, in [ADR 0157](../architecture/decisions/0157-a-person-asks-once-and-every-module-answers.md). All but the last come before
+  the first real person's information.
+  Repeating after a restore (48a-7) also needs [ADR 0177](../architecture/decisions/0177-a-withdrawal-outlives-the-server.md),
+  whose trials with real and virtual machines and slices 1, 2, 3 and 5 belong to Stage 2.5b: a withdrawal
+  is carried out only when a storage outside the server has it, and a restore shows by itself whether
+  anything that was confirmed is missing.
 - **Added 2026-12-30 (ADR 0162 §3b):** one count for the whole church of deletions that become final. Above a
   limit that grows with the church they wait, and can be brought back, until two keyholders agree or there is room
   again. A person's own request is never counted and never waits.
-- **Needs:** tasks 47, 48 and 53, and ADR 0157 accepted.
+- **Needs:** tasks 47, 48, 53 and 55.
 - **Tests:** ADR 0157's list. At least: a person made up for the test is exported, corrected and erased in
   two modules, and stays erased after an older backup is restored; a module without export or erasure isn't
-  ready for real people's information.
+  ready for real people's information. ADR 0177's Saturday evening, in every column.
 - **Ships separately:** yes.
 
 #### 49. ADR: two-phase key destruction, and the rules before activation
@@ -2060,7 +2068,7 @@ People module. Task 49 is done (ADR 0083). Each still ships dormant. *Updated 20
   | --- | --- |
   | **53a** | The declaration in the manifest: kinds of information, tasks and purposes, and what a module gives out (ADR 0156) |
   | **53b** | The work inside Core. Nothing a module can call |
-  | **53c** | References to people, and the entry for every opening, saved before anything is given out |
+  | **53c** | References to people, and the entry for every opening, saved before anything is given out. 43a comes before it (ADR 0157) |
   | **53d** | The calls for modules, and the test kit that fails a module which breaks the rules |
   | **53e** | Core's own search over encrypted fields, with each hit recorded |
 

@@ -24,7 +24,7 @@ import {
  *
  * The same shape as `authorization:bootstrap-owner` and `modules:enable`: explicit,
  * operator-invoked, never HTTP-exposed. It connects as the database's **owner** role, as
- * `migrations:apply` does, because the runtime role, which every module shares, may not change an
+ * `migrations:apply` does, because the runtime role, which the API runs as, may not change an
  * Account's status (ADR 0088 §3): `EKKLESIA_MIGRATION_DATABASE_URL` in split-role mode, `DATABASE_URL`
  * in single-role mode, and never the runtime role's credential.
  *

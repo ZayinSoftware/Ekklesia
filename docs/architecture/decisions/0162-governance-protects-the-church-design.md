@@ -2,7 +2,7 @@
 
 - Status: accepted with [ADR 0162](0162-governance-protects-the-church.md), which holds the decisions. This page shows how they are carried
   out. Not built.
-- A number like 0154 is an ADR in [this folder](README.md). 0157, 0163, 0164, 0168, 0169 and 0177 are being written, so what is said
+- A number like 0154 is an ADR in [this folder](README.md). 0163, 0164, 0168 and 0169 are being written, so what is said
   about them here follows their text once it is accepted.
 - For: tasks 25, 26, 26a, 26b, 26c, 27a and 27b
 

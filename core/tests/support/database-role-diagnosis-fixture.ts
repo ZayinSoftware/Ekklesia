@@ -4,14 +4,19 @@ import {
   CORE_TRIGGER_MANIFEST,
   type DatabaseRoleDiagnosis,
   databaseRoleNames,
+  MODULE_LOGIN_CONNECTION_LIMIT,
+  moduleLoginRoleName,
 } from "../../src/database/index.js";
 
 /**
  * A diagnosis of a correctly provisioned and reconciled database (ADR 0084, P1a), derived from Core's
  * own manifest so it stays correct as the manifest grows. Tests change one field at a time from
- * here to exercise each of Doctor's database findings.
+ * here to exercise each of Doctor's database findings. `modules` are installed, without tables yet.
  */
-export function healthyDatabaseRoleDiagnosis(database = "ekklesia"): DatabaseRoleDiagnosis {
+export function healthyDatabaseRoleDiagnosis(
+  database = "ekklesia",
+  modules: readonly string[] = [],
+): DatabaseRoleDiagnosis {
   const names = databaseRoleNames(database);
   const role = (name: string) =>
     Object.freeze({
@@ -25,7 +30,12 @@ export function healthyDatabaseRoleDiagnosis(database = "ekklesia"): DatabaseRol
       replication: false,
       superuser: false,
     });
+  const logins = modules.map((moduleId) => moduleLoginRoleName(database, moduleId));
   const grants = [
+    ...logins.flatMap((grantee) => [
+      { grantee, kind: "database", object: database, privilege: "CONNECT" },
+      { grantee, kind: "schema", object: "public", privilege: "USAGE" },
+    ]),
     { grantee: names.runtime, kind: "database", object: database, privilege: "CONNECT" },
     { grantee: names.owner, kind: "database", object: database, privilege: "CONNECT" },
     { grantee: names.sealer, kind: "database", object: database, privilege: "CONNECT" },
@@ -60,6 +70,7 @@ export function healthyDatabaseRoleDiagnosis(database = "ekklesia"): DatabaseRol
       [
         ...(entry.runtimeExecute ? [names.runtime] : []),
         ...(entry.sealerExecute ? [names.sealer] : []),
+        ...(entry.moduleExecute ? logins : []),
       ].map((grantee) => ({
         grantee,
         kind: "routine",
@@ -69,11 +80,22 @@ export function healthyDatabaseRoleDiagnosis(database = "ekklesia"): DatabaseRol
     ),
   ];
   return Object.freeze({
+    availableConnections: 97,
     database,
     defaultPrivilegeEntries: 0,
     executionPaths: Object.freeze([]),
     expected: names,
     grants: Object.freeze(grants.map((grant) => Object.freeze(grant))),
+    moduleLogins: Object.freeze(
+      modules.map((moduleId) =>
+        Object.freeze({
+          ...role(moduleLoginRoleName(database, moduleId)),
+          connectionLimit: MODULE_LOGIN_CONNECTION_LIMIT,
+          login: true,
+          moduleId,
+        }),
+      ),
+    ),
     otherObjects: Object.freeze([]),
     owner: role(names.owner),
     ownedBySession: Object.freeze([]),
@@ -88,6 +110,7 @@ export function healthyDatabaseRoleDiagnosis(database = "ekklesia"): DatabaseRol
         }),
       ),
     ),
+    retainedModules: Object.freeze([...modules]),
     routines: Object.freeze(
       Object.entries(CORE_FUNCTION_MANIFEST).map(([signature, entry]) =>
         Object.freeze({

@@ -23,7 +23,7 @@ Nothing else waits for the copy outside. If its first step fails, only §7 of th
 | Files are copied as they come | Otherwise the line for files would always say "last night" | 0.2.17 |
 | An hour of the maintainer's, with a Google Workspace | O-1 below. A drive for trying, with invented data only | Before O-2 |
 | 0136 §8's question whether the old server is off, on the restore page | O-6 asks it. It is there today | Before O-6 |
-| What 0162 §10 and ADR 0177 (not accepted yet) say about a restore | What may open about people after a fire, and who agrees | Built with Stage 2.5b, 0.2.20 today. **Until then the copy outside isn't used with real people's information,** which no installation has before 0.2.22 anyway (ADR 0160 §1). O-6 is tried again with it, and that joins the conditions in the Stage 2 plan's §5 |
+| What 0162 §10 and ADR 0177 say about a restore | What may open about people after a fire, and who agrees | Built with Stage 2.5b, 0.2.20 today. **Until then the copy outside isn't used with real people's information,** which no installation has before 0.2.22 anyway (ADR 0160 §1). O-6 is tried again with it, and that joins the conditions in the Stage 2 plan's §5 |
 
 ## 3. The pull requests
 

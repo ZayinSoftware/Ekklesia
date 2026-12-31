@@ -423,7 +423,7 @@ else:
 2. Discover installed modules exactly once (`discoverModules`).
 3. Compose the platform permission registry from that exact discovered list
    (`composePlatformPermissionRegistry`).
-4. Construct the shared PostgreSQL pool.
+4. Construct Core's PostgreSQL pool.
 5. Construct Identity, the authorization store, and the evaluator.
 6. Start the module runtime from that same discovered list (`startDiscoveredModuleRuntime`) —
    modules are never rediscovered for this step.
@@ -1139,7 +1139,7 @@ The module's side is in [Module development](../module-development/README.md#rel
   one transaction with the permission records and with their retries.
 - **For a module's own login** there are forms without a module's id (`ekklesia_core_module_grant_create`
   and `_revoke`): they take the module from the login that opened the session, never from an argument.
-  Modules still share the runtime role, so no role may execute these yet (ADR 0153 §10).
+  Modules' logins may execute these alone. The forms with an id serve single-role mode.
 - **What it checks, in order:** the scope fits a grant's record (#253); the record exists, is the
   module's, and its **approved** declaration allows relationship grants (`not-relationship-grantable`);
   nothing suspended (`permission-suspended`); the scope type is accepted and owned
@@ -1526,15 +1526,17 @@ Every response sets `Cache-Control: no-store`.
 ## Shared database composition
 
 `apps/api/src/database.ts`'s `createApiDatabase(databaseUrl, options)` is the one place `apps/api`
-touches PostgreSQL connection setup. It constructs exactly one validated, timeout-bounded
-`pg.Pool` (`createValidatedPostgresPool`, `@ekklesia/core/database`) and wraps it with three
+touches PostgreSQL connection setup. For Core it constructs exactly one validated, timeout-bounded
+`pg.Pool` (`createValidatedPostgresPool`, `@ekklesia/core/database`) and wraps it with
 independent typed Drizzle views — `createIdentityDrizzleView(pool)`,
-`createAuthorizationDrizzleView(pool)`, and `createModuleDatabaseView(pool)` (the `ModuleDatabase`
-facade module code queries through `context.services.database`; see
+`createAuthorizationDrizzleView(pool)`, and the others — rather than separate pools. Each module that
+declares a database has a small pool of its own, signed in as that module
+([ADR 0153](../architecture/decisions/0153-a-database-user-for-each-module.md) §3), behind its Module
+Database ABI executor (what module code reaches through `context.services.database`; see
 [API](api.md#module-database-access) and
-[Module development](../module-development/README.md#database-access)) — rather than three
-separate pools. `close()` on the returned handle is the only thing that ever calls `pool.end()`;
-no domain view owns or closes the pool itself. `apps/api/src/server.ts` calls `createApiDatabase`
+[Module development](../module-development/README.md#module-database-abi-v1)). `close()` on the returned
+handle closes them all and is the only thing that ever calls `pool.end()`;
+no domain view owns or closes a pool itself. `apps/api/src/server.ts` calls `createApiDatabase`
 once during `startApi()`, builds the identity runtime from `.identity`, the
 `AuthorizationStore`/`AuthorizationEvaluator` from `.authorization`, and the frozen
 `ModuleRuntimeServices` from `.module` off that same handle, and closes the handle exactly once —
@@ -1547,7 +1549,7 @@ unaffected and remain available for standalone/testable use — the CLI bootstra
 `createAuthorizationDrizzleDatabase` directly for exactly that reason, since it only ever needs
 the authorization schema and has no reason to share a pool with anything else.
 
-Both the shared pool and the per-domain factories accept the same optional `transport` policy —
+Core's pool, modules' pools, and the per-domain factories accept the same optional `transport` policy —
 Ekklesia's single PostgreSQL TLS decision, described in
 [API § Database transport (TLS)](api.md#database-transport-tls). Every executable that opens a
 connection (the API, both migration commands, the platform-owner bootstrap CLI, and `pnpm doctor`)
@@ -1556,8 +1558,8 @@ built them. Omitting it is a development/test affordance only: no `ssl` option i
 connection is plaintext, which a production configuration refuses outright.
 
 `apps/api/tests/lifecycle.test.ts` proves this composition explicitly: exactly one
-`new Pool(...)` call for a full `startApi()` lifecycle (covering identity, authorization, and
-module database usage), and exactly one `pool.end()` call regardless of how many concurrent
+`new Pool(...)` call for a full `startApi()` lifecycle without separate roles (covering identity,
+authorization, and module database usage), and exactly one `pool.end()` call regardless of how many concurrent
 `shutdown()` callers there are or whether the failure happened during startup.
 
 ## Tests
@@ -1576,7 +1578,7 @@ module database usage), and exactly one `pool.end()` call regardless of how many
   Core-plus-modules composition, deterministic ordering, exact baseline/description preservation,
   duplicate rejection, reserved `core.*` namespace rejection, unknown-permission denial once a
   module is absent from the supplied list, and input/output immutability with no I/O.
-- `core/tests/database-pool.test.ts` — shared pool validation/construction (mirrors the existing
+- `core/tests/database-pool.test.ts` — pool validation/construction (mirrors the existing
   per-domain database tests).
 - `core/tests/authorization-bootstrap.test.ts` — import safety, `PlatformOwnerBootstrapError`
   behavior.

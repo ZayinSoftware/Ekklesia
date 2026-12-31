@@ -1,7 +1,7 @@
 # 0179: A copy outside the building follows through the day, and a backup in the same machine is called that
 
-- Status: Proposed. Accepted on the maintainer's approval of the pull request that adds it. Nothing is built before
-  that. It carries out what the maintainer asked for on 2026-12-31:
+- Status: Accepted on the maintainer's approval of the pull request that adds it. Nothing of it is built. It
+  carries out what the maintainer asked for on 2026-12-31:
   - **04:42 UTC:** a copy to a cloud that goes once a night isn't enough. If the server dies, and its backup lay in
     the same machine, that whole day is gone;
   - **04:47 UTC:** plan it;
@@ -23,8 +23,8 @@
     copy outside follows it and replaces nothing;
   - the nightly backup, attended pruning on the storage (0102 §11), the one recovery kit (0135 §7), and the format of
     the changes (0167 §5);
-  - **what a storage must be to hold the history of openings and the withdrawals** (0155 §11, and ADR 0177, not
-    accepted yet). A cloud drive isn't one (§7);
+  - **what a storage must be to hold the history of openings and the withdrawals** (0155 §11, 0177 §2). A
+    cloud drive isn't one (§7);
   - Ekklesia works without the internet, and nobody needs a cloud (PRINCIPLES §17A and §17B).
 
 ## Context
@@ -60,7 +60,7 @@ From 0.2.16 every change reaches the church's backup storage within seconds (ADR
   is encrypted, so the same recovery kit opens it.
 - **It belongs to the church:** its own Google Workspace, its own access. No account, project or server of Ekklesia's
   makers is in between, so nobody could break into many churches at one place.
-- **It isn't a place of 0155 §11 or ADR 0177,** and meets no condition about audit anchors (0080 §6, 0081 §9), because
+- **It isn't a place of 0155 §11 or 0177 §2,** and meets no condition about audit anchors (0080 §6, 0081 §9), because
   its login can change what lies there (§7).
 - **The key-set backup of Stage 2.5b never goes there.** 0081 §9 keeps it apart from the data.
 
@@ -296,10 +296,11 @@ was given up. **It can't be called back either, and the page doesn't say that it
 - **How long it takes** is mostly the download: 200 GB on a line of 100 Mbit/s are four and a half hours. The page says
   so, and never calls it minutes. The database is fetched first.
 - **People's information after a fire.** This copy can't show whether somebody took something back in the last minutes.
-  So it opens nothing by itself. 0162 §10 and ADR 0177 decide what may be opened and when, and 0162 wants a place for the
-  history of openings outside the building too, if a backup is there. **A church that has only this copy outside gets its
-  data back, and its pages about people stay closed.** Setting it up says that as soon as the installation holds real
-  people's information, and the Overview and Doctor name the missing place, as 0162 §10 has it.
+  So it opens nothing by itself. 0162 §10 and 0177 §5 decide what may be opened and when, and both want a place for the
+  history of openings and the withdrawals beside every backup of people's information, so outside the building too. **A
+  church that has only this copy outside gets its data back, and its pages about people stay closed.** Setting it up says
+  that as soon as the installation holds real people's information, and the Overview and Doctor name the missing place, as
+  0162 §10 has it.
 
 ### 12. One server in charge, and each with a folder of its own
 

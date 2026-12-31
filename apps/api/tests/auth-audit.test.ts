@@ -17,7 +17,6 @@ import {
 import {
   createModuleUiPublicationRegistry,
   EMPTY_MODULE_REALTIME_REGISTRY,
-  type ModuleDatabase,
 } from "@ekklesia/core/modules";
 import { describe, expect, it, vi } from "vitest";
 import { createApiApp } from "../src/app.js";
@@ -129,7 +128,7 @@ function harness(
     moduleLifecycle: emptyModuleLifecycle(),
     moduleRealtime: EMPTY_MODULE_REALTIME_REGISTRY,
     moduleRoutes: Object.freeze([]),
-    moduleServices: Object.freeze({ database: {} as ModuleDatabase }),
+    moduleServices: Object.freeze({}),
     moduleStorage: emptyModuleStorage(),
     moduleUi: createModuleUiPublicationRegistry([]),
     runtime,

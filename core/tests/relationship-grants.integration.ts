@@ -35,7 +35,11 @@ import {
   recordInstalledScopeTypes,
   startFreshPermissionRecords,
 } from "../src/authorization/index.js";
-import { createValidatedPostgresPool } from "../src/database/index.js";
+import {
+  createValidatedPostgresPool,
+  MODULE_POOL_CONNECTIONS,
+  moduleLoginRoleName,
+} from "../src/database/index.js";
 import {
   applyModuleMigrations,
   createPostgresMigrationDatabase,
@@ -52,14 +56,14 @@ import {
   assertRestrictedRuntime,
   createRestrictedDatabase,
   dropRestrictedDatabase,
+  moduleUrlFor,
   ownerUrlFor,
   privilegesFor,
-  restrictedDatabaseFor,
 } from "./support/restricted-database.js";
 
 /**
  * Relationship grants written in a module's own Database ABI transaction (ADR 0076 §4, ADR 0096),
- * against real PostgreSQL, as the runtime role: what commits together, what rolls back together,
+ * against real PostgreSQL, on the module's own login (ADR 0153): what commits together, what rolls back together,
  * what is refused and how, what is a programming error, retries and concurrency, a record that cannot
  * be written, and the reviewed flag through the permission's lifecycle.
  */
@@ -69,6 +73,7 @@ const coreMigrationsDirectory = path.join(
   "..",
   "drizzle",
 );
+const modulePrefixes = ["people_", "other_"];
 const tracked = new Set<string>();
 let counter = 0;
 
@@ -148,7 +153,7 @@ async function installation(label: string) {
   counter += 1;
   const name = `ekk_relgrant_${process.pid}_${counter}_${label}_${randomBytes(3).toString("hex")}`;
   tracked.add(name);
-  const url = (await createRestrictedDatabase(name)).runtimeUrl;
+  const url = (await createRestrictedDatabase(name, modulePrefixes)).runtimeUrl;
   const modules = await mkdtemp(path.join(tmpdir(), "ekklesia-relationship-no-modules-"));
   try {
     await applyModuleMigrations({
@@ -161,7 +166,7 @@ async function installation(label: string) {
         },
       }),
       database: createPostgresMigrationDatabase(ownerUrlFor(url)),
-      privileges: privilegesFor(url),
+      privileges: privilegesFor(url, modulePrefixes),
     });
   } finally {
     await rm(modules, { force: true, recursive: true });
@@ -179,12 +184,12 @@ async function installation(label: string) {
       [id, `${id}@example.test`],
     );
   }
-  // The module's own table, as its migration would create it, with the runtime role's rights.
+  // The module's own table, as its migration would create it, with its login's rights.
   await owner.query(
     `CREATE TABLE people_membership (id text PRIMARY KEY, account text NOT NULL, team text NOT NULL)`,
   );
   await owner.query(
-    `GRANT SELECT, INSERT, UPDATE, DELETE ON people_membership TO "${restrictedDatabaseFor(url).roles.runtime}"`,
+    `GRANT SELECT, INSERT, UPDATE, DELETE ON people_membership TO "${moduleLoginRoleName(name, "people")}"`,
   );
   let starts = 0;
   const start = async (observed: readonly ObservedPermission[]) => {
@@ -204,10 +209,15 @@ async function installation(label: string) {
   });
 
   const executors = new Map<string, ModuleDatabaseExecutor>();
+  const pools = [pool];
   const executor = (moduleId: string) => {
     let found = executors.get(moduleId);
     if (found === undefined) {
-      found = createModuleDatabaseExecutor(pool.pool, { moduleId: moduleId as ModuleId });
+      const own = createValidatedPostgresPool(moduleUrlFor(url, moduleId), {
+        maxConnections: MODULE_POOL_CONNECTIONS,
+      });
+      pools.push(own);
+      found = createModuleDatabaseExecutor(own.pool, { moduleId: moduleId as ModuleId });
       executors.set(moduleId, found);
     }
     return found;
@@ -215,8 +225,8 @@ async function installation(label: string) {
   const installedScopeTypes = new Set(["people.team"]);
   await recordInstalledScopeTypes(db, installedScopeTypes);
   // A short bound, so the `unavailable` path takes a moment; and Core's own, for concurrency.
-  const hasty = createRelationshipGrantWriter({ lockTimeoutMs: 300 });
-  const patient = createRelationshipGrantWriter();
+  const hasty = createRelationshipGrantWriter({ access: "logins", lockTimeoutMs: 300 });
+  const patient = createRelationshipGrantWriter({ access: "logins" });
   const grantsFor = (moduleId: string, writer = hasty): ModuleRelationshipGrants =>
     createModuleRelationshipGrants({ moduleId: moduleId as ModuleId, writer });
   const evaluator = createAuthorizationEvaluator({
@@ -230,7 +240,7 @@ async function installation(label: string) {
       await runtime.end().catch(() => undefined);
       await owner.end().catch(() => undefined);
       await admin.end().catch(() => undefined);
-      await pool.close();
+      for (const each of pools) await each.close();
       await dropRestrictedDatabase(name);
       tracked.delete(name);
     },
@@ -977,7 +987,7 @@ describe.sequential("relationship grants in the module's own transaction (ADR 00
          EXECUTE FUNCTION ekklesia_test_break_relationship_record()`,
     );
     const before = await install.records();
-    let seen: unknown;
+    let left: unknown;
     let codeOf: string | undefined;
     try {
       await install.executor("people").transaction(async (tx) => {
@@ -988,12 +998,8 @@ describe.sequential("relationship grants in the module's own transaction (ADR 00
         codeOf = await programmingError(() =>
           grants.grant(tx, { account: lee, permission: READ, sourceRef: "membership:10" }),
         );
-        // Inside the module's own transaction, nothing of Core's remains.
-        seen = (
-          await tx.query({
-            text: "SELECT count(*)::int AS n FROM ekklesia_core_grant WHERE source_ref = 'people:membership:10'",
-          })
-        ).rows[0];
+        // Inside the module's own transaction, nothing of Core's remains to take back.
+        left = await grants.revoke(tx, { sourceRef: "membership:10" });
         // The module chooses: here it keeps its own work, which the guide says not to do for a
         // relationship that needs the grant.
       });
@@ -1004,7 +1010,7 @@ describe.sequential("relationship grants in the module's own transaction (ADR 00
       await install.owner.query("DROP FUNCTION ekklesia_test_break_relationship_record()");
     }
     expect(codeOf).toBe("MODULE_RELATIONSHIP_GRANT_FAILED");
-    expect(seen).toEqual({ n: 0 });
+    expect(left).toEqual({ outcome: "revoked", revoked: 0 });
     expect(await install.memberships()).toContain("10");
     expect(await install.grantsUnder("people", "membership:10")).toEqual([]);
     expect(await install.records()).toEqual(before);

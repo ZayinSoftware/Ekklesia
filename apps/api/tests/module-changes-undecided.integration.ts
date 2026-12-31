@@ -12,7 +12,7 @@ import {
   createModuleRelationshipGrants,
   createRelationshipGrantWriter,
 } from "@ekklesia/core/authorization";
-import { createValidatedPostgresPool } from "@ekklesia/core/database";
+import { createValidatedPostgresPool, moduleLoginRoleName } from "@ekklesia/core/database";
 import {
   applyModuleMigrations,
   createPostgresMigrationDatabase,
@@ -29,6 +29,7 @@ import {
   assertRestrictedRuntime,
   createRestrictedDatabase,
   dropRestrictedDatabase,
+  moduleUrlFor,
   ownerUrlFor,
   privilegesFor,
   restrictedDatabaseFor,
@@ -56,6 +57,7 @@ let scratch = "";
 let modulesDirectory = "";
 let runtimeUrl = "";
 let admin: Client;
+let owner: Client;
 let outside: Server;
 let api: ChildProcess | undefined;
 /** Object storage, `<bucket>/<key>` each, and what the outside service was asked. */
@@ -159,6 +161,7 @@ async function startTheApi(port: number): Promise<{ readonly said: () => string 
       EKKLESIA_IDENTITY_BASE_URL: `http://127.0.0.1:${port}`,
       EKKLESIA_IDENTITY_SECRET: "integration-test-secret-0123456789abcdefgh",
       EKKLESIA_IDENTITY_TRUSTED_ORIGINS: `http://127.0.0.1:${port}`,
+      EKKLESIA_MODULE_DATABASE_SECRET: restrictedDatabaseFor(runtimeUrl).moduleDatabaseSecret,
       EKKLESIA_MODULES_DIR: modulesDirectory,
       EKKLESIA_MODULE_REQUESTS_DIR: path.join(scratch, "requests"),
       NODE_ENV: "development",
@@ -266,15 +269,16 @@ beforeAll(async () => {
       [id, `${id}@example.test`],
     );
   }
-  // The modules' own tables, as their migrations would make them, with the runtime role's rights.
-  const owner = new Client({ connectionString: ownerUrlFor(runtimeUrl) });
+  // The modules' own tables, as their migrations would make them, with its login's rights.
+  owner = new Client({ connectionString: ownerUrlFor(runtimeUrl) });
   owner.on("error", () => undefined);
   await owner.connect();
   await owner.query(
     `CREATE TABLE trial_notes (body text); CREATE TABLE neighbour_log (line text);
-     GRANT SELECT, INSERT, UPDATE, DELETE ON trial_notes, neighbour_log TO "${restrictedDatabaseFor(runtimeUrl).roles.runtime}"`,
+     GRANT SELECT, INSERT, UPDATE, DELETE ON trial_notes TO "${moduleLoginRoleName(name, "trial")}";
+     GRANT SELECT, INSERT, UPDATE, DELETE ON neighbour_log TO "${moduleLoginRoleName(name, "neighbour")}"`,
   );
-  await admin.query("INSERT INTO trial_notes VALUES ('kept')");
+  await owner.query("INSERT INTO trial_notes VALUES ('kept')");
 
   // The version before, started once: it stores two files, which nothing holds on such a start; its
   // permission is known; a person accepts what it asks for; and Ada has access through it.
@@ -303,11 +307,10 @@ beforeAll(async () => {
     observed: composeObservedPermissions(await discoverModules({ ...versions, modulesDirectory })),
     permissionIds: [READ],
   });
-  await owner.end();
-  const { pool, close } = createValidatedPostgresPool(runtimeUrl);
+  const { pool, close } = createValidatedPostgresPool(moduleUrlFor(runtimeUrl, "trial"));
   const grants = createModuleRelationshipGrants({
     moduleId: "trial" as ModuleId,
-    writer: createRelationshipGrantWriter(),
+    writer: createRelationshipGrantWriter({ access: "logins" }),
   });
   await createModuleDatabaseExecutor(pool, { moduleId: "trial" as ModuleId }).transaction((tx) =>
     grants.grant(tx, { account: ada, permission: READ, sourceRef: "member:ada" }),
@@ -318,6 +321,7 @@ beforeAll(async () => {
 afterAll(async () => {
   await endTheApi("SIGKILL");
   await admin?.end().catch(() => undefined);
+  await owner?.end().catch(() => undefined);
   await new Promise((resolve) => outside.close(resolve));
   await dropRestrictedDatabase(name).catch(() => undefined);
   await rm(scratch, { force: true, recursive: true });
@@ -334,7 +338,7 @@ async function freePort(): Promise<number> {
 /** Long enough for whatever is not held to have happened. */
 const aWhile = () => new Promise((resolve) => setTimeout(resolve, 500));
 const lines = async (table: string, column: string) =>
-  (await admin.query<{ line: string }>(`SELECT ${column} AS line FROM ${table}`)).rows.map(
+  (await owner.query<{ line: string }>(`SELECT ${column} AS line FROM ${table}`)).rows.map(
     (row) => row.line,
   );
 

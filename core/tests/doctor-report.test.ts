@@ -40,6 +40,9 @@ function zeroMigrationAggregate(): ModuleMigrationAggregate {
 function noConfigurationDependencies(): DoctorDependencies {
   return {
     composePermissions: composePlatformPermissionRegistry,
+    checkModuleSignIns: async () => {
+      throw new Error("no module may sign in");
+    },
     createMigrationDatabase: () => {
       throw new Error("database must not be constructed");
     },
@@ -144,6 +147,8 @@ PostgreSQL
 
 Database roles
   ○ Database roles skipped
+    A successful PostgreSQL connection is required.
+  ○ Modules' database logins skipped
     A successful PostgreSQL connection is required.
   ○ Database privileges skipped
     A successful PostgreSQL connection is required.

@@ -84,11 +84,13 @@ import {
   moduleUiArtifactUrl,
 } from "../src/module-ui-routes.js";
 import { type NodeServerTimeouts, type RunningApi, startApi } from "../src/server.js";
+import { provisionInstalledModules } from "./support/installed-modules.js";
 import {
   adminDatabaseUrl,
   assertRestrictedRuntime,
   createRestrictedDatabase,
   dropRestrictedDatabase,
+  moduleAccessFor,
   ownerUrlFor,
   privilegesFor,
   restrictedDatabaseFor,
@@ -709,6 +711,7 @@ async function startConfiguredApi(
     {
       ...(options.clientAddress === undefined ? {} : { clientAddress: options.clientAddress }),
       databaseUrl: url,
+      moduleDatabaseSecret: restrictedDatabaseFor(url).moduleDatabaseSecret,
       host: "127.0.0.1",
       identity: {
         baseUrl: identityBaseUrl,
@@ -720,6 +723,9 @@ async function startConfiguredApi(
     },
     { environment },
   );
+  if (options.modulesDirectoryOverride !== undefined) {
+    await provisionInstalledModules(url, options.modulesDirectoryOverride);
+  }
   const running = await startApi(config, {
     ...("rateLimitOverride" in options
       ? { ...(options.rateLimitOverride ? { rateLimitOverride: options.rateLimitOverride } : {}) }
@@ -1918,6 +1924,7 @@ describe.sequential("live API — startup and migration guarantees", () => {
       const config = createApiRuntimeConfig(
         {
           databaseUrl: database.url,
+          moduleDatabaseSecret: restrictedDatabaseFor(database.url).moduleDatabaseSecret,
           host: "127.0.0.1",
           identity: {
             baseUrl: identityBaseUrl,
@@ -3078,6 +3085,7 @@ describe.sequential("live API — Doctor's permission review agrees with the rou
       coreMigrationsDirectory,
       databaseEnvironment: "development",
       databaseUrl: database.url,
+      moduleDatabaseSecret: restrictedDatabaseFor(database.url).moduleDatabaseSecret,
       identityConfiguration: {
         baseUrl: "http://127.0.0.1:3000",
         dashboardOrigin: "http://127.0.0.1:5173",
@@ -3745,8 +3753,8 @@ describe.sequential("live API — health", () => {
     await applyCoreMigrations(database.url);
     // The runtime role owns nothing, so the API does not start its sealer; a role that owns the audit
     // (single-role mode, here its owner) would.
-    const runtimeHandle = createApiDatabase(database.url);
-    const ownerHandle = createApiDatabase(ownerUrlFor(database.url));
+    const runtimeHandle = createApiDatabase(database.url, moduleAccessFor(database.url));
+    const ownerHandle = createApiDatabase(ownerUrlFor(database.url), { kind: "shared" });
     try {
       expect(await runtimeHandle.ownsSecurityAudit()).toBe(false);
       expect(await ownerHandle.ownsSecurityAudit()).toBe(true);
@@ -3781,7 +3789,7 @@ describe.sequential("live API — health", () => {
 
   it("pings through the shared pool, and PostgreSQL itself cancels a statement that outlives the ping's transaction-local timeout", async () => {
     const database = await createDisposableDatabase("health_ping");
-    const handle = createApiDatabase(database.url);
+    const handle = createApiDatabase(database.url, moduleAccessFor(database.url));
     try {
       await expect(handle.ping(READINESS_DATABASE_TIMEOUT_MS)).resolves.toBeUndefined();
     } finally {
@@ -4143,6 +4151,7 @@ describe.sequential("live API — Node header/request timeouts and client errors
     const config = createApiRuntimeConfig(
       {
         databaseUrl: database.url,
+        moduleDatabaseSecret: restrictedDatabaseFor(database.url).moduleDatabaseSecret,
         host: "127.0.0.1",
         identity: {
           baseUrl: identityBaseUrl,
