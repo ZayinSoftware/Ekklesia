@@ -251,6 +251,8 @@
   - §3 and §11: beside the nightly run, a service copies the database's changes to the backup storage within
     seconds, and **that copy alone is thinned out without an operator;**
   - §12: its key is kept in the data repository; §15: a restore can begin with it.
+- Amended by [0179](0179-a-copy-outside-the-building-follows-through-the-day.md) §11 (2026-12-31), once it is built: §15, a restore can
+  first fetch the backups from a copy outside the building.
 - Date: 2026-11-30
 - Implements:
   - the workspace ROADMAP's Stage 2.5a, and the Stage 2 implementation plan's 2.5a rows (§5);

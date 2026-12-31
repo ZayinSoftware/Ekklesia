@@ -7,6 +7,9 @@
     "Back up now" comes with 0.2.15, the database with 0.2.16, files and a confirmation for modules with
     0.2.17;
   - **02:46 UTC:** going back to an earlier moment comes with Stage 2.5b, 0.2.20 today.
+- Amended by [0179](0179-a-copy-outside-the-building-follows-through-the-day.md) (2026-12-31), once it is built: §3, where the backup storage is
+  in the same machine, "backed up" waits for a copy outside; §9 and §16, that copy and what goes there; §13, its line is
+  measured, no longer only reported.
 - Date: 2026-12-30
 - Tracking: #429 ("Back up now")
 - Amends (each keeps its text and has a cross-reference to this ADR):

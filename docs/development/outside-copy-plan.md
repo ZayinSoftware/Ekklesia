@@ -1,0 +1,130 @@
+# Plan: a copy outside the building, and a warning about a backup in the same machine
+
+Builds [ADR 0179](../architecture/decisions/0179-a-copy-outside-the-building-follows-through-the-day.md). Written 2026-12-31. Nothing of it is built yet.
+Each release is started and approved by the maintainer. This plan approves none.
+
+**The rule:** what the card calls outside up to a time can be restored up to that time when the server and the backup storage are both gone, with only the drive and the
+recovery kit. A counterexample blocks the release.
+
+## 1. What comes when
+
+| Release | What a church gets |
+| --- | --- |
+| **0.2.16** | The warning: Ekklesia says when the backup storage is in the same machine, and asks once where it can't tell (#472). It comes with the new Backups card (slice 16-9 of the [plan for ADR 0167](continuous-backup-plan.md)) |
+| **0.2.18** *(proposed)* | The copy outside, with Google Drive (#473). After 0.2.17, when files are copied as they come |
+
+Nothing else waits for the copy outside. If its first step fails, only §7 of the ADR goes back to the maintainer. The warning doesn't depend on it.
+
+## 2. What has to be there first
+
+| Needs | Why | Where |
+| --- | --- | --- |
+| The continuous copy and its card are published | The sender takes its times, ends and hashes from the copier, and the line is on that card | 0.2.16 |
+| Files are copied as they come | Otherwise the line for files would always say "last night" | 0.2.17 |
+| An hour of the maintainer's, with a Google Workspace | O-1 below. A drive for trying, with invented data only | Before O-2 |
+| ADRs 0162 and 0177 are accepted | What a restore after a fire asks about the old server, and what it may open | Before O-6 |
+
+## 3. The pull requests
+
+| # | What | Owns | Proof beside the usual |
+| --- | --- | --- | --- |
+| **W-1** (0.2.16) | **The same machine:** the look, the question in setup and on the card, the seventh state, the condition for a public address, Doctor | `deploy/ekklesia-install` (the backup destination and its report), `core/src/diagnostics/backup-state.ts`, `surfaces/shell/src/browser/system-copy.ts`, the setup page | W1 to W6. At the terminal it is one answer in the file, and left out it is *Not known*. A picture for the maintainer before it is built |
+| **O-1** | **Try Google for real, with throwaway code:** both logins, the role, a file up, its hash, a second one with the same reserved name, one that was cut off, the trash, the list, 5,000 small files, speed. The results go into the ADR | Documents only | The four properties of the ADR's §7, each shown or not |
+| **O-2** | **The four calls,** with Google behind them and a stand-in for tests that is slow, breaks off, answers twice, says a wrong hash, is full, or no longer accepts the login | `core/src/backup/outside/provider*` | G1 to G4 |
+| **O-3** | **The sender:** the order, the proof, its state. The copier's state says how far each file counts, with the hash | `core/src/backup/outside/sender*`, `core/src/backup/changes/copier-state.ts`, `deploy/compose.yaml` | T1 to T9 |
+| **O-4** | **The server's part:** the service, its orders, the login's file, the names of the key's files, what a prune removed | `deploy/ekklesia-install` | T10, K1 to K3 |
+| **O-5** | **What goes, and when,** and its place in the inventory | `core/src/backup/outside/`, `deploy/ekklesia-install` | K4 to K9 |
+| **O-6** | **The way back,** from the page and the terminal, and the weekly check that uses it | `deploy/ekklesia-install`, the setup page | B1 to B7 |
+| **O-7** | **The page:** setting up, the line on the card, ending it, the audit | `apps/api`, `surfaces/shell` | S1 to S4. Pictures on a phone and a computer, for the maintainer, before it is built |
+| **O-8** | **The whole of it,** with a real drive, a slow line and a week's run. Turns the line on | `scripts/test-outside-copy*.sh` | All |
+
+O-2 and O-3 can be built at the same time. O-4 to O-6 share a file and follow one another. O-3, O-5 and O-6 are reviewed by somebody who built none of it, with two
+questions: *how can this say "outside" and be wrong,* and *how can this remove something that is needed?*
+
+## 4. The tests
+
+*Where:* **P** every pull request, **N** every night on virtual servers, **H** by hand with a real drive. A test marked **✗** also runs once against a version that does it wrong on purpose, and
+has to fail there. Google itself is never part of P or N: a test that needs somebody else's service fails for reasons that aren't ours.
+
+**The same machine**
+
+| | What happens | What must be true | |
+| --- | --- | --- | --- |
+| W1 | The share is on this server: by its address, by a second address, by a name, over IPv6 | *In this machine,* whatever anybody answered | P ✗ (comparing only names) |
+| W2 | The share is in a container on this server | The page asks more plainly, and the answer counts | P |
+| W3 | The share is on another device, and nobody has answered | *Not known,* with the question. Never "another device" | P |
+| W4 | Somebody answered *Yes,* and then the storage is changed, or the installation is moved or restored | The question is there again | P |
+| W5 | Every state, on the card, the Overview and in Doctor | The three agree. "Backed up" alone never stands beside a storage in this machine without a copy outside | P ✗ |
+| W6 | A public address, with each of the three answers | Only *another device* counts, or a copy outside whose nightly run was fetched and restored in time | P ✗ |
+
+**The provider**
+
+| | What happens | What must be true | |
+| --- | --- | --- | --- |
+| G1 | An upload breaks off at each point, and is tried again, also after a restart | One file, whole | P ✗ (without a reserved name) |
+| G2 | The provider answers with a wrong size or hash, or none | It doesn't count, and it is sent again | P ✗ |
+| G3 | The login ended, the drive is full, too many requests, no internet for days | Waiting, with the right words. It goes on by itself where that is possible | P |
+| G4 | Two files with one name, equal and different | Equal: either counts. Different: neither | P |
+
+**Sending**
+
+| | What happens | What must be true | |
+| --- | --- | --- | --- |
+| T1 | People save without a pause. The sender is cut off at 1,000 random moments, and what is outside is restored each time | It comes back at least up to the time that was said | N ✗ (a time read after the amount) |
+| T2 | The storage loses its power while the sender reads, and the copier goes on in a new file | Only confirmed bytes are outside, and the chain can be restored | N ✗ (sending as much as the file has) |
+| T3 | A byte is damaged on the storage before it is sent | It isn't sent as good, and the page says it | P ✗ (without comparing hashes) |
+| T4 | The sender loses its state | It finds what is outside again, and sends nothing twice | P |
+| T5 | A new starting point is half outside | The older section counts, with the same time | P |
+| T6 | A nightly run is half outside | It isn't called outside | P ✗ (the snapshot first) |
+| T7 | The storage hangs, or is away | The sender can be stopped within seconds, an update isn't held up, the time stands still | P |
+| T8 | A line of 2 Mbit/s, with a livestream on it | The stream doesn't break off, and the changes still go within the hour | H |
+| T9 | A look at what the service has | Nothing readable, no key, no database, only read access to the storage | P |
+| T10 | The files that hold the stream's key aren't outside | Nothing is called outside | P ✗ |
+
+**What goes**
+
+| | What happens | What must be true | |
+| --- | --- | --- | --- |
+| K1 | Everything is deleted on the backup storage | Nothing goes outside, and the card says how much is missing at home | P ✗ (a copy that mirrors) |
+| K2 | An operator prunes, and it is cut off in the middle | Nothing goes before the prune ended and all that is left is outside | P |
+| K3 | The login is looked for in backups, logs and the kit | It is nowhere | P |
+| K4 | A week goes by (with the clock set) | Exactly what is too old goes. What stays can be restored, each section | N |
+| K5 | A new section is outside but damaged there | The older one stays | P ✗ |
+| K6 | A server that isn't in charge, or a clone, wants to remove | It removes nothing | P ✗ |
+| K7 | Somebody needs a section: a restore, a check, a hold | It stays | P |
+| K8 | Other files lie in the drive | They are never touched | P |
+| K9 | Something is erased | *Pending* until the copy outside has ended as declared, also if the trash's time isn't known | P ✗ |
+
+**The way back**
+
+| | What happens | What must be true | |
+| --- | --- | --- | --- |
+| B1 | A new server, a new storage, only the drive and the kit | Everything up to the time that the card had shown, with modules and files | N, and H once with a real drive |
+| B2 | Slices are missing in the middle, at the end, or were swapped | It ends before the first gap and says so. A nightly run is one tap away | P |
+| B3 | The download is cut off | It goes on where it was | P |
+| B4 | The old server still runs, with its storage, and still sends | Neither writes into the other's files. The page shows when it last wrote. After its login ended, nothing comes any more | N |
+| B5 | A key was destroyed before the fire | It stays destroyed, by 0167 §10's rules | P |
+| B6 | The church has no place beside the backup (ADR 0177) | The page says what stays closed before the restore begins | P |
+| B7 | The weekly check fetches a section that doesn't restore | The line says so and isn't up to date. That section is sent again | P ✗ |
+
+**What people see**
+
+| | What happens | What must be true | |
+| --- | --- | --- | --- |
+| S1 | Every state of the line, on the card, the Overview and in Doctor | The three agree, and nobody can read the database's line as the files' | P |
+| S2 | Somebody who isn't the platform's owner, or hasn't signed in again, sets it up or ends it | Refused | P |
+| S3 | It is ended | Nothing is sent any more. The page says what still lies there, and the inventory counts it | P |
+| S4 | Real people's information is in the installation, and there is no place beside this copy | Setting up says what stays closed after a fire | P |
+
+## 5. What is measured, and written down
+
+Before the release, in the pull request of O-8: how old the line is on a normal day (half of all minutes, and the worst); slices and megabytes in a week; how long the first copy of 100 GB takes; how long a
+church of 5 GB database and 100 GB files takes to come back on 100 Mbit/s; and how much memory and processor time the sender takes.
+
+## 6. What the maintainer does
+
+1. Approve or change the ADR's three open choices.
+2. Look at the pictures of W-1 before it is built.
+3. For O-1: an hour with a Google Workspace, step by step with somebody who guides it.
+4. Look at the pictures of O-7 before it is built.
+5. Before a church relies on it: bring an installation back once from the real drive (B1).

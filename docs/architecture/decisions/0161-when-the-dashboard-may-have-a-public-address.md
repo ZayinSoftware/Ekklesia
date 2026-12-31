@@ -6,6 +6,9 @@
   - it is approved as a whole;
   - once a release fixes a finding, an installation that hasn't updated keeps its public address for up to
     72 hours, with the exceptions in §4. This changes 0160 §3, where the address closes at once.
+- Amended by [0179](0179-a-copy-outside-the-building-follows-through-the-day.md) §2 (2026-12-31), once it is built: §3, a backup storage in the
+  same machine isn't off the server, and neither is one of which nobody knows it. A copy outside the building that was
+  fetched and restored is.
 - Date: 2026-12-29
 - Decides what [0160](0160-people-and-roster-come-first-on-the-way-to-0-3-0.md) §3 left to it: how Ekklesia
   checks the conditions for a public address, and what happens when one stops being true. It keeps every

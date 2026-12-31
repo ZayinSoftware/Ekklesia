@@ -10,6 +10,8 @@
 - Amended by [0167](0167-changes-reach-the-backup-within-seconds.md) (2026-12-30), once it is built: §9, a
   copy of the database's files counts as free of a destroyed key only when the key tables were written anew before it; when the
   ledger inside a restored database counts; and a legal hold keeps a backup only if it names it.
+- Amended by [0179](0179-a-copy-outside-the-building-follows-through-the-day.md) §8 (2026-12-31), once it is built: §9, a copy outside the building
+  that Ekklesia makes itself is in the backup inventory, and ends with its provider's trash.
 - Date: 2026-11-10
 - Tracking: issue #149 (Stage 2, decision A8)
 - Builds on:
