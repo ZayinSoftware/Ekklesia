@@ -847,8 +847,13 @@ Each `POST` needs a trusted `Origin`, answers `202` with the request's `id`, and
 | `503 MODULE_REQUEST_FAILED` | The request could not be recorded in the audit, or left for the server. |
 
 **What `installed` and `found` say beside the module itself:**
+- `access`, of one that can be installed: what it can do, as fixed kinds the Dashboard has words for. A
+  `service` is one outside the installation, with the `name` and the `purpose` the module states in
+  `externalConnections`. Nothing checks or enforces that statement. A module on manifest version 12 or later
+  says more about each of them, so its services are in `people` and not here.
 - `update`: the newer version, the approval it takes (`digest`, `sha256`, `repository`, `migrations`), and
-  what the new version can do, each with `isNew`. `null` when there is none.
+  what the new version can do (`access`), each with `isNew`. A service with another name or purpose than
+  before is new. `null` when there is no newer version.
 - `people`, of an update and of a module to install: what its manifest says about people (ADR 0156 §8), in
   the parts `kinds`, `passesOn`, `tasks`, `services`, `searched`, `readable`, `content` and `aboutNobody`.
   `null` when the manifest is older than version 12 and doesn't say it.

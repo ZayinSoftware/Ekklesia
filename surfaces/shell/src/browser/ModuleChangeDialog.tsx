@@ -73,31 +73,63 @@ function Note(props: {
   );
 }
 
-/** What the version someone is asked about can do. */
+type AskedAccess = ModuleUpdate["access"][number];
+type AskedService = Extract<AskedAccess, { readonly kind: "service" }>;
+
+const isService = (access: AskedAccess): access is AskedService => access.kind === "service";
+
+const isNewBadge = <Badge tone="warning">New</Badge>;
+
+/** What the version someone is asked about can do, and the services outside it says it talks to. */
 function Access(props: {
-  readonly access: ModuleUpdate["access"];
+  readonly access: readonly AskedAccess[];
   readonly iconOf: (moduleId: string) => string | undefined;
-}): ReactElement | undefined {
-  return props.access.length === 0 ? undefined : (
-    <div className="ek-shell-module-can">
-      <h3>It can</h3>
-      <ul data-testid="module-change-access">
-        {props.access.map((access) => {
-          const line = accessLine(access);
-          return (
-            <li key={line.text}>
-              {line.icon === undefined ? (
-                <ModuleIcon icon={access.kind === "module" ? props.iconOf(access.id) : undefined} />
-              ) : (
-                <ShellIcon name={line.icon} />
-              )}
-              <span>{line.text}</span>
-              {access.isNew ? <Badge tone="warning">New</Badge> : undefined}
-            </li>
-          );
-        })}
-      </ul>
-    </div>
+}): ReactElement {
+  const services = props.access.filter(isService);
+  const can = props.access.flatMap((access) => (isService(access) ? [] : [access]));
+  return (
+    <>
+      {can.length === 0 ? undefined : (
+        <div className="ek-shell-module-can">
+          <h3>It can</h3>
+          <ul data-testid="module-change-access">
+            {can.map((access) => {
+              const line = accessLine(access);
+              return (
+                <li key={line.text}>
+                  {line.icon === undefined ? (
+                    <ModuleIcon
+                      icon={access.kind === "module" ? props.iconOf(access.id) : undefined}
+                    />
+                  ) : (
+                    <ShellIcon name={line.icon} />
+                  )}
+                  <span>{line.text}</span>
+                  {access.isNew ? isNewBadge : undefined}
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      )}
+      {services.length === 0 ? undefined : (
+        <div className="ek-shell-module-can">
+          <h3>It connects to</h3>
+          <ul data-testid="module-change-services">
+            {services.map(({ id, isNew, name, purpose }) => (
+              <li key={id}>
+                <ShellIcon name="accessService" />
+                <span>
+                  {name}
+                  <small>{purpose}</small>
+                </span>
+                {isNew ? isNewBadge : undefined}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </>
   );
 }
 

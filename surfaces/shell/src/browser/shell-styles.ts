@@ -2888,7 +2888,8 @@ html:has(.ek-shell-mobile-bar) {
   margin-left: ${designToken("spacing.sm")};
 }
 
-.ek-shell-module-people small {
+/* What a service outside is for, beneath its name, and what else is said of a line. */
+.ek-shell-module-can small {
   color: ${designToken("text.secondary")};
   display: block;
   font-size: ${designToken("typography.size-sm")};

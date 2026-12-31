@@ -145,6 +145,14 @@ const installed = (
   ...more,
 });
 
+/** A service outside that a module says it talks to, as the API sends it. */
+export const SERVICE = {
+  kind: "service",
+  name: "Example Video",
+  purpose: "Shows your videos.",
+  service: "video",
+} as const;
+
 /** As the API sends it, like {@link OFFER}. */
 export const UPDATE = {
   access: [

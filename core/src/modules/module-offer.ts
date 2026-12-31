@@ -1,4 +1,6 @@
 import {
+  EXTERNAL_CONNECTION_NAME_MAX_LENGTH,
+  EXTERNAL_CONNECTION_PURPOSE_MAX_LENGTH,
   isClassifiedManifest,
   isModuleNavigationIcon,
   moduleContentDeclarationSchema,
@@ -6,6 +8,7 @@ import {
   moduleExternalRecipientDeclarationSchema,
   type ModuleManifest,
   type ModuleNavigationIcon,
+  moduleExternalConnectionDeclarationSchema,
   moduleIdSchema,
   moduleManifestNavigation,
   namespaceOwnerOf,
@@ -45,18 +48,27 @@ export interface ModuleIntroduction {
 
 /**
  * What a module can do, as fixed kinds the Dashboard has plain words for (ADR 0143 §9). They come from
- * the manifest by `moduleAccess` alone; the module writes none of the words.
+ * the manifest by `moduleAccess` alone; the module writes none of the words, but a service's.
  *
  * - `files`: it keeps files (the manifest declares storage buckets);
  * - `names`: it reads people's names (`account.displayNames`, ADR 0075);
  * - `accounts`: it is told when an account changes (`account.events`, ADR 0085);
  * - `sign-up`: it adds a step after someone signs up (`account.postRegistrationSteps`, ADR 0075 §6);
  * - `screens`: it shows its own page on a paired screen (`entrypoints.display`);
- * - `module`: it works with another module; `required` when it can't be installed without it.
+ * - `module`: it works with another module; `required` when it can't be installed without it;
+ * - `service`: it talks to a service outside (`externalConnections`). The name and the purpose are the
+ *   module's own statement, which nothing here checks or enforces. Only of a manifest of version 11: a later
+ *   one says more about each service, in `ModuleDescription.people`.
  */
 export type ModuleAccess =
   | { readonly kind: "files" | "names" | "accounts" | "sign-up" | "screens" }
-  | { readonly kind: "module"; readonly module: string; readonly required: boolean };
+  | { readonly kind: "module"; readonly module: string; readonly required: boolean }
+  | {
+      readonly kind: "service";
+      readonly service: string;
+      readonly name: string;
+      readonly purpose: string;
+    };
 
 /** One module's version, as its verified package says it is. */
 export interface ModuleDescription extends ModuleIntroduction {
@@ -217,6 +229,12 @@ export function moduleAccess(manifest: ReadonlyModuleManifest): readonly ModuleA
   for (const module of [...others].sort()) {
     access.push({ kind: "module", module, required: required.has(module) });
   }
+  // From version 12 on they are among what the module says about people, with what each of them gets.
+  if ("externalConnections" in manifest && !("content" in manifest)) {
+    for (const { id, name, purpose } of manifest.externalConnections) {
+      access.push({ kind: "service", service: id, name, purpose });
+    }
+  }
   return Object.freeze(access);
 }
 
@@ -303,6 +321,13 @@ const permission = contract(permissionIdSchema);
 const icon: Read<ModuleNavigationIcon> = (value) =>
   isModuleNavigationIcon(value) ? value : unreadable();
 
+const { shape: connection } = moduleExternalConnectionDeclarationSchema;
+const serviceId = contract(connection.id);
+const serviceName: Read<string> = (value) =>
+  contract(connection.name)(words(EXTERNAL_CONNECTION_NAME_MAX_LENGTH)(value));
+const servicePurpose: Read<string> = (value) =>
+  contract(connection.purpose)(words(EXTERNAL_CONNECTION_PURPOSE_MAX_LENGTH)(value));
+
 /** An object with exactly these keys, and any of the optional ones. */
 function record(
   value: unknown,
@@ -345,6 +370,15 @@ const readAccess: Read<ModuleAccess> = (value) => {
   if (kind === "module") {
     const given = record(value, ["kind", "module", "required"]);
     return { kind, module: moduleId(given.module), required: flag(given.required) };
+  }
+  if (kind === "service") {
+    const given = record(value, ["kind", "service", "name", "purpose"]);
+    return {
+      kind,
+      service: serviceId(given.service),
+      name: serviceName(given.name),
+      purpose: servicePurpose(given.purpose),
+    };
   }
   return {
     kind: oneOf(["files", "names", "accounts", "sign-up", "screens"])(record(value, ["kind"]).kind),

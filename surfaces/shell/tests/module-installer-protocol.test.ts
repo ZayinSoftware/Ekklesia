@@ -11,7 +11,15 @@ import {
   readModuleRequest,
   setModuleEnabled,
 } from "../src/module-installer-protocol.js";
-import { INSTALLED, OFFER, PEOPLE, REQUEST, UPDATE, VIEW } from "./support/module-installer.js";
+import {
+  INSTALLED,
+  OFFER,
+  PEOPLE,
+  REQUEST,
+  SERVICE,
+  UPDATE,
+  VIEW,
+} from "./support/module-installer.js";
 
 /**
  * What Discover and Installed read and ask (ADR 0143). That the API really answers this is proven
@@ -103,6 +111,18 @@ describe("reading", () => {
     }
   });
 
+  it("reads the services outside that a module says it talks to", () => {
+    const [offer] = parseModuleInstaller({
+      ...VIEW,
+      found: [{ ...OFFER, access: [SERVICE] }],
+    }).found;
+    expect(offer).toMatchObject({
+      access: [
+        { id: "video", kind: "service", name: "Example Video", purpose: "Shows your videos." },
+      ],
+    });
+  });
+
   it("refuses an answer that isn't exactly one", () => {
     const { owner: _owner, ...ownerless } = VIEW;
     const updated = (change: object) => ({
@@ -132,6 +152,8 @@ describe("reading", () => {
       { ...VIEW, found: [{ ...OFFER, digest: undefined }] },
       { ...VIEW, found: [{ ...OFFER, access: [{ kind: "everything" }] }] },
       { ...VIEW, found: [{ ...OFFER, access: [{ kind: "module", module: "signage" }] }] },
+      { ...VIEW, found: [{ ...OFFER, access: [{ ...SERVICE, purpose: undefined }] }] },
+      { ...VIEW, found: [{ ...OFFER, access: [{ ...SERVICE, address: "video.example.org" }] }] },
       { ...VIEW, found: [{ ...OFFER, migrations: -1 }] },
       { ...VIEW, open: { ...REQUEST, state: "paused" } },
     ];
