@@ -12,6 +12,8 @@
     Core, S5b the API, S5c Settings → Email).
   - **Amended by [0165](0165-the-sign-in-is-asked-for-again-before-critical-changes.md)
     (2026-12-29), once it is built:** changing or removing the mail server asks for the sign-in again.
+  - **Amended by [0162](0162-governance-protects-the-church.md) (2026-12-30), once it is built:** a
+    sender's name that names another church counts as a new church name, and two keyholders agree to it.
 - Date: 2026-12-04
 - Amends [0102](0102-stage-2-5a-installation-and-operational-setup.md) §10 (M1's hardening): the
   mail directory holds up to three named entries, not one (§2 below); an empty, uninitialized
