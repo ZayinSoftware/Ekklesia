@@ -301,8 +301,10 @@ builds on it.
   - whether the person who is signed in is on it;
   - a message to everybody on it, by People's handles (0150 §3). The module learns how many can be reached, and never who. A young person counts as
     somebody who can't be reached, and nothing goes to the guardian: she agreed to dates, not to other messages.
-- **A team that is deleted, or no longer used, counts as if everybody had left it,** at the same moment. Deleting also ends the agreements for it, in
-  the same transaction, and they move to no other. A new one with the same name is another team.
+- **A team that is no longer used, or is deleted, counts as if everybody had left it,** at the same moment. Deleting also ends the agreements for it,
+  in the same transaction, and they move to no other. **A deleted team is gone from past months too, for everybody:** if only Theo's name went from
+  them, that would say who is young. The page says so before somebody deletes one, and offers "no longer used" instead. A new one with the same name
+  is another team.
 - **If Roster is removed,** People keeps the teams and the agreements. Nobody is planned meanwhile, and an agreement ends as §12 says.
 - **A group whose list says something sensitive isn't a team,** such as a recovery group. That somebody is on a team is `personal`, and the roster
   shows it anyway. The other needs a sealed link (0156 §3), and the page for a new team says so.
@@ -383,7 +385,7 @@ The number opens nothing by itself. Until then everything is built and tried wit
 | --- | --- |
 | **The guardian takes it back,** through a new link or by telling the office, or the young person doesn't want to any more | At once, before any place outside the server has it (0177 §3): no roster, page or new email shows the name, past months included. Their next dates open up, and whoever plans sees an open spot. Pages behind links show nothing more at the next tap |
 | **A team or a place for the name is taken back** | The same, for that one. With a team, People also takes them off it |
-| **Somebody leaves a team, or it is deleted or no longer used** | At once their dates to come on it are open spots, everywhere (§8). Past months stay as they were. It is the same for everybody |
+| **Somebody leaves a team, or it is deleted or no longer used** | At once their dates to come on it are open spots, everywhere (§8). Past months stay as they were, but a deleted team is gone from them too (§8). It is the same for everybody |
 | **They turn 18** | What the guardian may do has ended: People looks at the date of birth each time it opens the agreement, and no job has to run on a birthday. **The settings stay as they are until the person decides.** A date never makes somebody more visible. The office's page says who has turned 18. The sealed record is deleted once the person has decided, and a year after the birthday at the latest: a guardian's yes about an adult has no purpose any more |
 | **The guardian's address changes** | Nothing about the young person goes to the new one until the office has confirmed it (§5). Until then the guardian "can't be reached" for this |
 | **Another guardian gets the dates from now on** | An email that was prepared before doesn't go to either of them. Staff send again (0150 §3) |
@@ -485,8 +487,9 @@ church, and are recognised as everybody is who asks for their own. They don't ge
 - Whoever leads another team, whoever may only see what the team is called, and whoever has only Roster's permission for it: each tries to read who is
   on it and to add somebody, directly and through Roster's page. People refuses each time.
 - **Somebody is taken off a team, and Roster hasn't asked or cleaned up since:** they can't be planned or published there, a prepared email with a
-  date of theirs to come doesn't leave, and the page behind a link shows an open spot. The same when the team is deleted, for everybody on it. A day
-  later Roster holds nothing of them but past months.
+  date of theirs to come doesn't leave, and the page behind a link shows an open spot. The same when the team is no longer used or deleted, for
+  everybody on it. A day later Roster holds nothing of them but past months, and of a deleted team nothing at all. Past months of such a team, one
+  with Theo and one with adults only, look alike.
 - A backup from before somebody was taken off a team, and one from before a team was deleted, is restored: they aren't on it, and no agreement for it
   holds.
 
