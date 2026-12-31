@@ -5475,8 +5475,8 @@ m_database() { # m_database <SQL>: as the superuser, through the container's own
     sh -c 'psql -XAtq -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "$1"' x "$1"
 }
 m_api() { docker ps --quiet --filter "label=com.docker.compose.project=ekklesia-${m}" --filter "label=com.docker.compose.service=api"; }
-m_answers() { # whether the API answers anyone
-  docker exec "$(m_api)" node -e "fetch('http://127.0.0.1:3000/api/v1/health/live').then(() => process.exit(0), () => process.exit(1))"
+m_answers() { # whether the API answers anyone; the waiting page, which stands in its place meanwhile, says 503
+  docker exec "$(m_api)" node -e "fetch('http://127.0.0.1:3000/api/v1/health/live').then((answer) => process.exit(answer.ok ? 0 : 1), () => process.exit(1))"
 }
 m_waits_unanswered() { # m_waits_unanswered <when>: every module has started, and the API answers nobody
   for _ in $(seq 1 60); do
@@ -5927,8 +5927,8 @@ stand_in_client() {
   address="$(ingress_address "$instance")"
   # The edge checks exhaust the sign-in limiter for their own address on purpose. The session check
   # signs in from a fixed address of its own, outside the range Docker hands out, as the deploy smoke's
-  # does, so its limiter bucket is its own.
-  [[ "$mode" != session ]] || own=(--ip "${address%.254}.252")
+  # does, so its limiter bucket is its own. The API itself is at .252 (ADR 0152 §10).
+  [[ "$mode" != session ]] || own=(--ip "${address%.254}.250")
   image="$(docker image ls --filter "label=org.ekklesia.install.instance=${instance}" --format '{{.Repository}}:{{.Tag}}')" ||
     fail "${instance}'s image could not be listed."
   hosts=(--add-host "${instance}.installer.test:${address}" --add-host "storage.${instance}.installer.test:${address}")
