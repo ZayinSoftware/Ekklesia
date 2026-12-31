@@ -16,7 +16,7 @@
 
   | Decision | What changes |
   | --- | --- |
-  | [0161](0161-when-the-dashboard-may-have-a-public-address.md) §1, §3, §6, §7 | A second public name, for pages without a sign-in. It has conditions of its own, stands behind the same gate with an entry of its own in the record and the permit, and has entries on the list of what answers without a sign-in (§9) |
+  | [0161](0161-when-the-dashboard-may-have-a-public-address.md) §1, §3, §6, §7 | One more public name, for pages without a sign-in. It has conditions of its own, stands behind the same gate with an entry of its own in the record and the permit, and has entries on the list of what answers without a sign-in (§9) |
   | [0156](0156-modules-say-what-they-know-about-people.md) §2, §5, §8 | A module can declare that something is reached by a link. Core gives it out without a permission of the reader's. `personal` information only, and the review shows it (§2). One use of Core's own takes in more, and no manifest can ask for it (§7a) |
   | [0155](0155-every-opening-is-recorded-and-people-can-see-it.md) §5 | A new "who": somebody with the link that was sent to a certain person (§8) |
   | [0080](0080-security-audit.md) §9 | A redacted reader sees who acted. If it was somebody with a link to a roster or to their choices, they don't see whose link it was, an adult's neither (§8) |
@@ -329,13 +329,13 @@ information. **This one use may go beyond that** *(the maintainer, 2026-12-30, 1
 - **A name such as `go.example.org`,** beside the Dashboard's or without one. It answers with these pages and nothing else: no Dashboard, no sign-in,
   no file storage. **A church can have links while its Dashboard stays private.**
 - **One name for all public pages.** Public events (0.2.17) need the same. Whichever is built first brings it, and the other uses it. The keyholders'
-  page has its own (0162).
+  page has its own (0162 §8), which opens and closes with the Dashboard's. This one doesn't.
 - **One level below the church's domain,** as 0161 §2 has it for Cloudflare.
-- **It is the second name that 0161 foresees** (its order of the work, step 5), with an entry of its own in the record and the permit. Everything that
-  0161 §5 and §6 say about the public address holds for each name by itself: the trial with its short permit, what opens it, and what closes it. So it
-  can be open while the Dashboard's address is closed, and the other way around. When one closes, the same gate ends every connection to that name
-  within two seconds, and the other one's go on. It opens again by itself when its own checks pass, unless the church closed or removed it. After a
-  restore or a move only the owner opens it.
+- **It is a name of its own, as 0161 foresees** (its order of the work, step 5), with an entry of its own in the record and the permit. Everything
+  that 0161 §5 and §6 say about the public address holds for each name by itself: the trial with its short permit, what opens it, and what closes it.
+  So it can be open while the Dashboard's address is closed, and the other way around. When one closes, the same gate ends every connection to that
+  name within two seconds, and those to the other names go on. It opens again by itself when its own checks pass, unless the church closed or removed
+  it. After a restore or a move only the owner opens it.
 
 | Condition of 0161 §3 | For this name |
 | --- | --- |
@@ -444,8 +444,9 @@ If the first fails, the design comes back to the maintainer. The secret doesn't 
 - A forwarded email shows that person's own part and nothing else. The code goes to the first mailbox.
 - **Every other path at this name is refused,** by the proxy alone and by the API alone, also with a Dashboard cookie and with a paired screen's
   credential. The Dashboard refuses a request that a page at this name makes. A connection asks for this name before it is encrypted and for the
-  Dashboard's inside it, and the other way around: refused. One of the two names is closed, by a check and by the owner, and one is tried while it is
-  closed: the other one stays as it is, with the connections it has.
+  Dashboard's inside it, and the other way around: refused. The same with the keyholders' name (0162), if there is one. One of the names is closed, by
+  a check and by the owner, and one is tried while it is closed: the others stay as they are, with the connections they have, but for the keyholders',
+  which closes with the Dashboard's.
 - A link is opened while an update runs: the waiting page comes, and then the volunteer's page, without another tap in the email. The secret is in no
   request to the waiting page.
 - No log of the server, the proxy or the tunnel holds a secret or a code. The whole database, searched for both, holds only hashes.

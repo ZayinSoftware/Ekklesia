@@ -11,7 +11,8 @@
   and the password policy as **task 24a, before task 25**. Step-up authentication moves from task 28
   to 26a. Each one's architecture is decided by its own design task and ADR, Governance &
   Recovery's by task 21a's after independent review. Nothing for either was implemented then; task
-  24a has since been completed (2026-11-30), and D7 is not started.
+  24a has since been completed (2026-11-30). D7's architecture is
+  [ADR 0162](../architecture/decisions/0162-governance-protects-the-church.md) (2026-12-30), and nothing of it is built.
 - **Planned interruption, 2026-11-29 (#303, approved).** M0–M3 are complete. Stage 2 pauses
   before task 20 for Stage 2.5a (installation and operational setup) and the new Stage 2.6
   (operational deployment, Devices, and the Production module), then resumes at M4 and completes
@@ -338,7 +339,7 @@ M3  roles + permission records (14) ─► account status (15)                  
       │                                                                          │
 M4  classification records (20) ─► admin permissions (21) ─► Settings gating (22) │
       ─► module-access authority (23) ─► protected granting rules (24)            │
-      [GOVERNANCE DESIGN AND ADR (21a), documentation only: any time, accepted before 25]
+      [GOVERNANCE DESIGN AND ADR (21a), documentation only: ADR 0162, accepted before 23]
       ─► PASSWORD POLICY (24a; ADR first; needs only 8, 9) ◄ COMPLETE, IN 2.5a    │
       ─► recovery (25) ─► last-admin safeguards (26) ─► step-up (26a, from 28)    │
       ─► protected Accounts, keyholders, approvals, secure execution (26b)        │
@@ -382,6 +383,7 @@ M9  Stage 2 exit verification (58)  ─►  Signage range for 0.3.0 (59)  ─►
 | Recovery (25) and safeguards (26) before the conversion (27a), and a passing verification before the owner path is retired (27b) | The kickoff decision on #150: the initial administrator is replaceable "provided a safe administrative recovery path remains". `main` stays deployable throughout. |
 | Protected granting rules (24) before the conversion (27a) | The carry-over must exclude protected permissions. |
 | Step-up (26a, formerly 28) before acceptance (32), emergency access (38), and governance approvals (26b) | All three require it (ADR 0078 §5, ADR 0079 §5, [D7](#d7-governance-and-recovery)). It still needs recovery (25), because a session from before a recovery never qualifies. |
+| Governance design (21a) before module-access authority (23) | ADR 0162 §3a separates having a permission from giving it, and 23 and 24 build that. |
 | Governance design (21a) before recovery (25) | Recovery is built to accommodate keyholder-assisted recovery and governance's protection of itself, which may amend ADR 0077 §6 and §7 ([D7](#d7-governance-and-recovery)). |
 | Governance (26b, 26c) before the conversion (27a) | The maintainer's intent: the governance safeguards exist before the transitional platform-owner model is retired ([D7](#d7-governance-and-recovery)). |
 | Password policy (24a) before recovery (25), governance (26b, 26c), `admin:enroll-initial` (27a), every enrollment workflow (29–34), and Stage 2.5a's installer (#303: 24a is therefore done in 2.5a) | One server-side policy applies on every path from its first version, so no new password-setting path ships with today's 8-character rule and is brought into line later ([D8](#d8-password-security-policy)). |
@@ -1444,6 +1446,11 @@ CI-harness check until the harness exists.
 
 #### 21a. Governance & Recovery: design and ADR
 
+- **Done:** [ADR 0162](../architecture/decisions/0162-governance-protects-the-church.md), with
+  [its design companion](../architecture/decisions/0162-governance-protects-the-church-design.md), approved by the
+  maintainer on 2026-12-30. It also decides the right to give a permission, which tasks 23 and 24 build, what a
+  sign-in changed by somebody else opens, which comes with 26d, and how much can be deleted without keyholders,
+  which comes with 48a. What follows is what was asked of it.
 - **Objective:** turn [D7](#d7-governance-and-recovery)'s product decision into an accepted design and
   ADR before any governance code, and before recovery (task 25) is built:
   - the threat model, and the **protected-operation matrix**;
@@ -1480,8 +1487,8 @@ CI-harness check until the harness exists.
 - **Resolves:** the open questions and conflicts in D7, with the amendments it lists. It names which
   accepted ADRs it amends or supersedes in part. Accepted ADRs are never edited to fit.
 - **Areas:** documentation only: an ADR with its design companion, as ADR 0097 has.
-- **Needs:** nothing in code. It may start any time, and must be accepted before tasks 25, 26, 26a,
-  26b, 26c, and 27a are built. Task 21's permissions are its starting point.
+- **Needs:** nothing in code. It may start any time, and must be accepted before tasks 23, 24, 25, 26,
+  26a, 26b, 26c, and 27a are built. Task 21's permissions are its starting point.
 - **Ships separately:** yes, as a documentation pull request reviewed alone. Several ADRs are
   allowed, if the design separates them cleanly.
 
@@ -1499,8 +1506,11 @@ CI-harness check until the harness exists.
 - **Objective:** ADR 0077 step 3, with module activation offering it (not preselected).
 - **Areas:** `core/src/authorization/`, `apps/api/src/module-lifecycle-routes.ts`, the shell's
   Discover activation.
-- **Database:** an additive source kind for module-access delegation.
-- **Needs:** tasks 20 and 21.
+- **Added 2026-12-30 (ADR 0162 §3a):** an administrator can give somebody else the right to give certain
+  permissions, in one ministry or everywhere. It is a row of its own, never read off what somebody holds, and
+  can't be passed on.
+- **Database:** an additive source kind for module-access delegation, and the rights to give.
+- **Needs:** tasks 20 and 21, and **21a accepted**.
 - **Tests:** ADR 0077 step 3's list.
 - **Ships separately:** yes.
 
@@ -1511,8 +1521,11 @@ CI-harness check until the harness exists.
 - **Added 2026-12-28:** giving oneself access to people's information, ordinary information included,
   follows the table in ADR 0154 §5. Core keeps its own mark that a module has held such information, which
   the module can't clear.
+- **Added 2026-12-30 (ADR 0162 §3a):** having a permission no longer includes giving it or agreeing that somebody
+  gets it. The comparison before and after a change looks at both, what somebody can open about people and what
+  they can give. Whoever got their right to give from the one who asks can't agree to it.
 - **Areas:** `core/src/authorization/` granting checks, `core/src/devices/store.ts`.
-- **Needs:** task 20.
+- **Needs:** tasks 20 and 23, and **21a accepted**.
 - **Tests:** ADR 0078 step 3's unauthorized-escalation list, and carry-over fixtures excluding protected
   and unclassified permissions.
 - **Ships separately:** yes.
@@ -1646,10 +1659,11 @@ enrollable through `admin:enroll-initial`.
   waiting-period, cancellation, notification, and fresh-session rules are built so that task 26c can
   add keyholder-assisted recovery without weakening them. ADR 0077's host recovery stays available
   for exceptional cases, including lost governance credentials. It is never an ordinary way around
-  governance. Where 21a's ADR amends ADR 0077 §6, this task follows the amendment.
+  governance. ADR 0162 §9 amends ADR 0077 §6: once keyholders are named, the host command needs the recovery
+  kit's code too, gives 24 hours of running the system, and never becomes permanent by waiting.
 - **Added 2026-12-28:** recovery gives no access to people's information, and an installation brought back
-  from a backup is never treated as new (ADR 0154 §5). The keyholders' part follows 21a's ADR, within ADR
-  0160 §4.
+  from a backup is never treated as new (ADR 0154 §5). The keyholders' part follows ADR 0162 §9 and §10,
+  within ADR 0160 §4.
 - **Needs:** tasks 15, 16, 21, 24a, and **21a accepted**.
 - **Encryption:** the recovery reason is a required **category**; a free-text note is accepted only
   once encryption is active ([D5](#d5-encryption-dependent-workflows-and-production-activation)).
@@ -1691,7 +1705,7 @@ enrollable through `admin:enroll-initial`.
 
 #### 26b. Protected Accounts, keyholders, approvals, and secure administrative execution
 
-- **Objective:** build task 21a's ADR:
+- **Objective:** build [ADR 0162](../architecture/decisions/0162-governance-protects-the-church.md). Its design companion §9 splits the work:
   - **Protected Accounts:** enforced on every administration path, direct and indirect, including
     credential changes and role modifications;
   - **keyholders:** the registry, and governance credentials (device passkeys and dedicated security
@@ -1720,7 +1734,7 @@ enrollable through `admin:enroll-initial`.
 #### 26c. Governance & Recovery: interface, transitions, keyholder recovery, and Account lifecycle
 
 - **Objective:**
-  - **Settings → Governance & Recovery,** concise by default (DESIGN.md §2.9). A protected
+  - **Settings → Keyholders** (ADR 0162 §7), concise by default (DESIGN.md §2.9). A protected
     operation shows the action, its target, the approvals required and received, its expiry or
     state, and the approval action. Security detail is on demand.
   - **Notifications** to governance participants when a protected operation is requested,
@@ -1759,6 +1773,11 @@ enrollable through `admin:enroll-initial`.
   Accounts), 24a, and 26a (step-up). The administrator's removal also needs a recovery route (ADR 0131
   §8): mail, or the reset that works without a delivery provider, and is refused without one.
 - **Database:** additive Core identity tables and columns for the second steps, by migration.
+- **Added 2026-12-30 (ADR 0162 §3c):** when somebody else changes a person's sign-in, or a new password comes by mail
+  without a second step, the person gets in, and access to people's information, the right to give, and a say in
+  agreeing rest until the person proves themselves or somebody else confirms them. It comes with the second part: the
+  administrator's removal isn't offered without it. The ways that exist before then, the terminal's reset and a new
+  password by mail, get it in 0.2.18 too. Until then no installation has real people's information.
 - **Tests:** ADR 0131 §14.
 - **Ships separately:** yes, each pull request. Tasks 29–34 (enrollment) come after its first part and the
   administrator's removal, so they offer two-step from their first version. Passkeys add to it
@@ -1990,6 +2009,9 @@ People module. Task 49 is done (ADR 0083). Each still ships dormant. *Updated 20
   journal that repeats erasures after a restore, so that an old backup brings nobody back. The journal joins
   the step that Stage 2.5b builds in 0.2.20 (§5; ADR 0167 §11). *(Clarified 2026-12-30: the privacy plan named
   the journal with 0.2.20's work.)*
+- **Added 2026-12-30 (ADR 0162 §3b):** one count for the whole church of deletions that become final. Above a
+  limit that grows with the church they wait, and can be brought back, until two keyholders agree or there is room
+  again. A person's own request is never counted and never waits.
 - **Needs:** tasks 47, 48 and 53, and ADR 0157 accepted.
 - **Tests:** ADR 0157's list. At least: a person made up for the test is exported, corrected and erased in
   two modules, and stays erased after an older backup is restored; a module without export or erasure isn't
@@ -2356,7 +2378,7 @@ update note pointing at #303 and this plan when 2.5a starts.
 | D4 Two-phase key destruction | **Approved**. Recorded by ADR 0083 (task 49). |
 | D5 Encryption-dependent workflows | **Approved**. Recorded by ADR 0083 (task 49). |
 | D6 Implementation issues | **Approved** |
-| D7 Governance & Recovery | **Product decision made** (maintainer, 2026-11-26). **Sequence accepted for planning** (review of #269). Architecture open, for task 21a's ADR and its independent review. |
+| D7 Governance & Recovery | **Product decision made** (maintainer, 2026-11-26). **Sequence accepted for planning** (review of #269). **Architecture decided:** ADR 0162 (maintainer, 2026-12-30). Not built. |
 | D8 Password security policy | **Product decision made** (maintainer, 2026-11-26). **Placement decided:** task 24a, before task 25 (review of #269). **Policy decided:** ADR 0101, accepted 2026-11-30 (#271). **Implemented:** task 24a complete, 2026-11-30 (#308, #312, #316). |
 
 ### D1. Manifest 10 and 11
@@ -2469,7 +2491,9 @@ See §9.
 **Status.**
 - **Decided:** the product decision, made by the maintainer on 2026-11-26.
 - **Accepted for planning:** the sequence below (maintainer, review of #269).
-- **Open:** the architecture, for task 21a's ADR and its independent review.
+- **Decided:** the architecture, in [ADR 0162](../architecture/decisions/0162-governance-protects-the-church.md) (maintainer, 2026-12-30).
+  Where it is narrower than the product decision below, it holds: turning an Account off is governed only for
+  administrators and protected Accounts, and everyday work never asks a keyholder.
 - **Not started:** any implementation.
 
 **The product decision.**
@@ -2530,7 +2554,7 @@ See §9.
 - **Account lifecycle in the product.** Ordinary authorized deactivation and reactivation eventually
   happen in Settings, through that boundary. Task 19c's host commands stay supported for maintenance
   and recovery.
-- **Interface.** Settings → Governance & Recovery, concise by default with detail on demand, and
+- **Interface.** Settings → Keyholders (first planned as *Governance & Recovery*), concise by default with detail on demand, and
   notifications to governance participants.
 - **Installer.** Stage 2.5 establishes governance and enrolls keyholders.
 
@@ -2557,7 +2581,8 @@ See §9.
 - **26c** needs the Accounts and Roles & Access pages (19) and mail.
 - **Cost:** the additions lengthen M4 and delay R2a, which §7 records.
 
-**Questions for 21a's ADR:**
+**Questions for 21a's ADR,** answered one by one in
+[its design companion §8](../architecture/decisions/0162-governance-protects-the-church-design.md#8-the-plans-fourteen-questions):
 1. **The threat model and the protected-operation matrix,** exactly.
 2. **What a keyholder is:** an Account (ADR 0074) with no permissions, or a separate governance
    principal. And how a keyholder who is not a regular user authenticates and is notified.
@@ -2598,7 +2623,8 @@ See §9.
 14. **Isolated development and test configurations** that cannot weaken production policy.
 
 **Accepted ADRs this may affect.** Each change would be made by a new ADR that amends or supersedes
-in part. None is edited to fit, and none is changed by this plan.
+in part. None is edited to fit, and none is changed by this plan. What was changed in the end is in
+[ADR 0162 §13](../architecture/decisions/0162-governance-protects-the-church.md#13-what-this-changes-in-earlier-decisions).
 
 | ADR | What 21a may need to change |
 | --- | --- |
