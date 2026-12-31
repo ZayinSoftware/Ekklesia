@@ -1342,10 +1342,11 @@ export const CORE_SECURITY_AUDIT_ACTIONS = Object.freeze({
     targetKind: "installation",
     subjectAccount: "none",
     permission: "none",
-    // Which of the church's name, its logo, or the sidebar's choice changed, and whether it was set
-    // or cleared. One record per changed field. The sidebar's choice is always set, never cleared.
+    // Which of the church's name, its logo, the sidebar's choice, or its time zone (ADR 0142) changed,
+    // and whether it was set or cleared. One record per changed field. The sidebar's choice is always
+    // set, never cleared.
     metadata: {
-      field: { kind: "enum", values: ["name", "logo", "sidebar"] },
+      field: { kind: "enum", values: ["name", "logo", "sidebar", "time-zone"] },
       change: { kind: "enum", values: ["set", "cleared"] },
     },
   }),

@@ -32,6 +32,7 @@ import {
   normalizedSet,
   type ObservedPermission,
   reconcilePermissionRecords,
+  recordInstalledScopeTypes,
   startFreshPermissionRecords,
 } from "../src/authorization/index.js";
 import { createValidatedPostgresPool } from "../src/database/index.js";
@@ -212,9 +213,10 @@ async function installation(label: string) {
     return found;
   };
   const installedScopeTypes = new Set(["people.team"]);
+  await recordInstalledScopeTypes(db, installedScopeTypes);
   // A short bound, so the `unavailable` path takes a moment; and Core's own, for concurrency.
-  const hasty = createRelationshipGrantWriter({ installedScopeTypes, lockTimeoutMs: 300 });
-  const patient = createRelationshipGrantWriter({ installedScopeTypes });
+  const hasty = createRelationshipGrantWriter({ lockTimeoutMs: 300 });
+  const patient = createRelationshipGrantWriter();
   const grantsFor = (moduleId: string, writer = hasty): ModuleRelationshipGrants =>
     createModuleRelationshipGrants({ moduleId: moduleId as ModuleId, writer });
   const evaluator = createAuthorizationEvaluator({

@@ -1126,6 +1126,16 @@ suites that share `core/tests/support/event-installation.ts`:
 `core/tests/account-event-registration.test.ts` run in `pnpm verify`. What it guarantees is in
 [event-delivery.md](event-delivery.md).
 
+Core's part of a module's transaction (ADR 0153 §4, migration 0030) is proven in the same run by
+`core/tests/module-transaction-functions.integration.ts`, on logins of the kind modules will have
+(`core/tests/support/module-login.ts`):
+- the functions work there with the module's own change, together or not at all, though the login can
+  read none of Core's tables;
+- they act as the module the login's marker names, and refuse every other session, a superuser's too;
+- another module's consumer is `E1N01`, and the runtime role can't execute these forms;
+- they decide as the code they replaced: the same suspended permission for 280 random cases, the same
+  record, and the same refusals.
+
 The security audit (`core/src/audit/`, Stage 2 plan task 8) is proven by
 `core/tests/security-audit.integration.ts` in the same run, against Core's real migrations, stepping
 every concurrency case on separate connections: a record rolls back with its change and a failed
@@ -2016,6 +2026,16 @@ These need Docker and build images locally; nothing is pushed or published.
   (`tests/ci-split-smoke.test.ts` holds the names and the coverage). The display-device
   run (`EKKLESIA_SMOKE_DISPLAY_DEVICE`) needs the whole lifecycle, so it refuses a single half.
 
+  **The modules that were really published** run too, unchanged (ADR 0175):
+  `EKKLESIA_SMOKE_TOPOLOGY=split EKKLESIA_SMOKE_SCENARIO=released bash scripts/smoke-deploy.sh` fetches the
+  packages in `.github/released-modules.json` from their release pages, checks their SHA-256, and installs them all
+  on one installation. A real browser stores something through each and reads it back, then opens every page the
+  module's own package declares and its display. What has to be there is never taken from Core's answer: a page Core had
+  lost would then be one nobody looks for. The modules are turned off and on, the API's container is made again, and
+  everything is looked at again; what each has in its tables must be the same, row for row. CI runs it in
+  `deploy-smoke (same-origin)`. `tests/released-modules.test.ts` shows that each kind of break fails it. If it fails,
+  Core broke a module that churches have: fix Core, and leave the list as it is.
+
   **The image is tested as one exact release.** `main` states a development version
   (`0.2.0-development`, ADR 0082), and a development build is never presented as a release, so the
   smoke gives its image an explicit version: it applies the release workflow's own version edit to a
@@ -2391,6 +2411,9 @@ git worktree add --detach /tmp/ekklesia-c144ed6 c144ed6
 EKKLESIA_EARLIER_CORE_DIST=/tmp/ekklesia-c144ed6/core/dist \
   bash scripts/test-migrations-integration.sh core/tests/earlier-release-0025.integration.ts
 ```
+
+`earlier-release-0029` (ADR 0142) needs the build of `0ad5369`, a `main` before migration 0029, in the
+same way.
 
 ### The church's name and branding (migration 0025)
 

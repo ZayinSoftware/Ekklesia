@@ -127,6 +127,7 @@ const verdict = (
   version: string,
   options: {
     records?: ModuleReleaseRecord[];
+    tested?: { repository: string; version: string }[];
     unreleased?: UnreleasedModule[];
     verify?: ModuleReleaseVerifier;
     environment?: GitHubEnvironment;
@@ -136,6 +137,7 @@ const verdict = (
   firstPartyModuleRangeVerdict(options.environment ?? environment, version, [SIGNAGE], contracts, {
     records: options.records ?? [record()],
     signers: trusted(options.signers ?? signers),
+    ...(options.tested === undefined ? {} : { tested: options.tested }),
     unreleased: options.unreleased ?? [],
     ...(options.verify === undefined ? {} : { verify: options.verify }),
   });
@@ -270,6 +272,21 @@ describe("a release against Signage's archived 0.3.0 (>=0.2.10 <0.3.0)", () => {
   it("takes no override: the gate has no parameter for one, and a refusal is final", () => {
     // modules, contracts and options are all it reads, beside the environment and the version.
     expect(firstPartyModuleRangeVerdict.length).toBe(4);
+  });
+
+  it("says, without refusing, that Core's checks ran another release of the module (ADR 0175)", async () => {
+    const said = async (tested: { repository: string; version: string }[]) => {
+      const result = await verdict("0.2.11", { tested });
+      expect(result.problems).toEqual([]);
+      return result.basis.slice(1);
+    };
+    expect(await said([{ repository: SIGNAGE, version: "0.3.0" }])).toEqual([]);
+    expect(await said([{ repository: SIGNAGE, version: "0.2.0" }])).toEqual([
+      "signage 0.3.0: not the release Core's checks ran (0.2.0). Name it in .github/released-modules.json.",
+    ]);
+    expect(await said([])).toEqual([
+      "signage 0.3.0: not the release Core's checks ran (none). Name it in .github/released-modules.json.",
+    ]);
   });
 
   it("ignores GitHub releases below the record, verified or not", async () => {

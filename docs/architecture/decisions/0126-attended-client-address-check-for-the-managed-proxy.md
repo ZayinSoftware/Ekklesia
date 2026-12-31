@@ -7,6 +7,9 @@
   - **2026-12-20, 00:11 UTC:** of the design's three options, a one-time check address beside the
     live sites (option B, recommended), not a verify-only configuration that takes the sites down
     (A), and not a check before `publish` alone (C).
+  - **Amended by [0161](0161-when-the-dashboard-may-have-a-public-address.md)
+    (2026-12-29; §4, §6), once it is built:** for a public address the server checks by itself how visitors are seen. This
+    check stays for the church's own network.
 - Date: 2026-12-20
 - **Amends [0112](0112-certificate-management-managed-proxy-and-dns-01.md) §2** (client addresses):
   how the attended second-machine check runs against this listener, where its result is kept, what

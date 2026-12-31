@@ -96,6 +96,7 @@ No real values are shown here — configure per environment and never commit the
 | `GET\|PUT\|DELETE /api/v1/installation/mail`, `POST /api/v1/installation/mail/{test,discard}` | Ekklesia | Settings → Email (ADR 0107, ADR 0102 §10): the installation's outbound email, read, saved, removed and tested without a restart. The platform owner only. The password is write-only; the test message is fixed text to the owner's own verified address, at most 3 an hour. See [Settings → Email](#settings--email-adr-0107). |
 | `GET /api/v1/installation/presentation`, `GET /api/v1/installation/logo/<digest>` | Ekklesia | The church's name, the sidebar's choice, and the current logo (ADR 0102 §9), public because sign-in shows them. The presentation is `no-cache` with a strong `ETag`; the logo is served only as an image, `immutable`, and an old digest is the ordinary `404`. See [Church identity and branding](#church-identity-and-branding-adr-0102-9). |
 | `GET /api/v1/installation/settings`, `PUT /api/v1/installation/settings/{name,sidebar,logo}`, `DELETE /api/v1/installation/settings/logo` | Ekklesia | Settings → Branding (ADR 0102 §9, ADR 0129) and, for the sidebar choice, Settings → Navigation (ADR 0134): each field read and changed against its own revision, without a restart, and each change audited. The platform owner only; a change also needs a trusted `Origin`. See [Church identity and branding](#church-identity-and-branding-adr-0102-9). |
+| `GET /api/v1/installation/time-zone`, `GET\|PUT /api/v1/installation/settings/time-zone` | Ekklesia | The church's time zone (ADR 0142): public to read, set by the platform owner alone on Settings → System, and audited. See [The church's time zone](#the-churchs-time-zone-adr-0142). |
 | `GET /api/v1/installation/system` | Ekklesia | Settings → System (ADR 0130): the build's version, the installed modules, and whether backups and certificates are fine, from the installer's report. The platform owner only. See [Settings → System](#settings--system-adr-0130). |
 | `GET\|POST\|PATCH\|PUT\|DELETE /api/v1/roles*`, `/api/v1/role-assignments*` | Ekklesia | Role and assignment administration, gated by `core.authorization.roles.manage` (roles) or `core.authorization.roles.assign` (assignments, held unscoped or at a scope, ADR 0095; either reads roles), and each change by ADR 0076 §6 (ADR 0091). A scoped assigner's listing answers `503 {"code":"SCOPE_COVERAGE_UNAVAILABLE"}` when their coverage cannot all be known from their own scopes. Nothing new is given while a permission it involves is suspended (`409 ROLE_PERMISSION_NOT_ACTIVE`, ADR 0091 §5). See [Authorization](authorization.md#role-and-assignment-http-api). |
 | `/api/v1/modules/<module-id>/*` | Installed modules | Every route an installed module registered during its `register` hook, gated by that route's own declared permission. See [Module HTTP routes](#module-http-routes). |
@@ -846,8 +847,12 @@ Each `POST` needs a trusted `Origin`, answers `202` with the request's `id`, and
 | `503 MODULE_REQUEST_FAILED` | The request could not be recorded in the audit, or left for the server. |
 
 **What `installed` and `found` say beside the module itself:**
+- `access`, of one that can be installed: what it can do, as fixed kinds the Dashboard has words for. A
+  `service` is one outside the installation, with the `name` and the `purpose` the module states in
+  `externalConnections`. Nothing checks or enforces that statement.
 - `update`: the newer version, the approval it takes (`digest`, `sha256`, `repository`, `migrations`), and
-  what the new version can do, each with `isNew`. `null` when there is none.
+  what the new version can do (`access`), each with `isNew`. A service with another name or purpose than
+  before is new. `null` when there is no newer version.
 - `accessGiven` and `accessWaits`, of an installed module: somebody besides an owner can use it now; and
   some of its access waits in Permission review.
 - `accessReturns` and `accessWaits`, of one that isn't installed: whether whoever could use it before it
@@ -1211,6 +1216,27 @@ real store, a real owner and a real member against one running API. The shell's
 `installation-protocol.test.ts`, `installation-identity.test.tsx` (every sidebar choice against every
 combination of a name and a logo, sign-in, the tab and the pairing screen) and
 `identity-settings.test.tsx` (Branding and Navigation's sidebar choice, through the real `HostApp`) cover the Dashboard's side.
+
+## The church's time zone (ADR 0142)
+
+One IANA name of a place (`America/Denver`), or `null` until the platform owner chooses it. An offset,
+`UTC`, an `Etc/…` name, and a place the server's own time zone data doesn't have are refused, and a
+stored name it can't calculate with is answered as `null`. Every answer is `no-store`.
+
+| Route | Does |
+| --- | --- |
+| `GET /api/v1/installation/time-zone` | `{timeZone}`, for anyone; it reads no session. A failed read is `503 INSTALLATION_READ_FAILED`. It has a route of its own because the presentation and a display's descriptor are read by scripts that refuse a field they don't know, and a display keeps its script for months. |
+| `GET /api/v1/installation/settings/time-zone` | `{revision, timeZone}`, for the platform owner alone, through the same gate as the other [installation settings](#church-identity-and-branding-adr-0102-9). |
+| `PUT /api/v1/installation/settings/time-zone` | `{revision, timeZone}`: sets it, or clears it with `null`, and answers with what is now stored. A name that isn't allowed is `400 INSTALLATION_TIME_ZONE_INVALID`, and a stale revision `409 INSTALLATION_CHANGED`. The revision is its own, so a change to the name or the logo never refuses this one. |
+
+A change commits with its `settings.identity.update` audit record (`field: "time-zone"`), which never
+holds the place. Modules read it through `services.installation` and the UI context's `installation`
+([module development](../module-development/README.md#the-churchs-time-zone)).
+
+`core/tests/installation-time-zone.test.ts` covers which names are allowed,
+`core/tests/installation-store.integration.ts` and `apps/api/tests/installation-http.integration.ts` the
+store and the routes on PostgreSQL, `apps/api/tests/module-database.integration.ts` a module reading it,
+and the shell's `time-zone-card.test.tsx` and `display-app.test.tsx` the page and a running display.
 
 ## Settings → System (ADR 0130)
 

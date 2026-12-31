@@ -69,7 +69,28 @@ const manifest = {
   entrypoints: { server: "./dist/server/index.js" },
 };
 
-describe("what a module can do (ADR 0143 §9)", () => {
+const VIDEO = { id: "video", name: "Example Video", purpose: "Shows your videos." };
+
+/** The same module as each manifest version states it. */
+const versions = [
+  { manifest, permission: {}, version: 10 },
+  {
+    manifest: {
+      ...manifest,
+      manifestVersion: 11,
+      compatibility: { platform: ">=0.2.15 <0.3.0", moduleSdk: ">=0.2.15 <0.3.0" },
+      dataReadableBy: [],
+      externalConnections: [],
+    },
+    permission: { access: "read", label: "Screens" },
+    version: 11,
+  },
+] as const;
+
+describe.each(versions)("what a module can do, manifest version $version (ADR 0143 §9)", ({
+  manifest,
+  permission,
+}) => {
   it("says nothing of a module that asks for nothing", () => {
     expect(moduleAccess(parseModuleManifest(manifest))).toEqual([]);
   });
@@ -115,6 +136,7 @@ describe("what a module can do (ADR 0143 §9)", () => {
             baseline: "restricted",
             description: "Show announcements on a screen.",
             protection: "internal",
+            ...permission,
           },
         ],
         storage: { buckets: [{ id: "pictures", protection: "internal" }] },
@@ -128,6 +150,45 @@ describe("what a module can do (ADR 0143 §9)", () => {
       { kind: "module", module: "people", required: true },
       { kind: "module", module: "signage", required: false },
     ]);
+  });
+});
+
+describe("the services outside a module says it talks to", () => {
+  const { manifest: later } = versions[1];
+  const mail = { id: "mail", name: "Example Mail", purpose: "Sends what you write." };
+  const access = [
+    { kind: "service", service: "video", name: VIDEO.name, purpose: VIDEO.purpose },
+    { kind: "service", service: "mail", name: mail.name, purpose: mail.purpose },
+  ];
+  const connected = describeModule(
+    parseModuleManifest({ ...later, externalConnections: [VIDEO, mail] }),
+    "any",
+  );
+
+  it("are each one it declares, in its own words and order", () => {
+    expect(connected.access).toEqual(access);
+    expect(describeModule(parseModuleManifest(manifest), "any").access).toEqual([]);
+  });
+
+  it("are in its offer, and read only as the manifest could have said them", () => {
+    const offered = (services: readonly unknown[]) =>
+      parseModuleOffer(JSON.stringify({ ...offer, module: { ...offer.module, access: services } }))
+        ?.module.access;
+    expect(offered(access)).toEqual(access);
+    const [video] = access;
+    for (const change of [
+      { service: "Video" },
+      { service: undefined },
+      { name: "" },
+      { name: " Example Video" },
+      { name: "x".repeat(41) },
+      { name: "Example\nVideo" },
+      { purpose: "x".repeat(81) },
+      { purpose: undefined },
+      { address: "https://video.example.org" },
+    ]) {
+      expect(offered([{ ...video, ...change }]), JSON.stringify(change)).toBeUndefined();
+    }
   });
 });
 

@@ -398,7 +398,7 @@ shown to refuse the same bundles.
 | **What a release is** | The release commit: `main`'s tip plus the version edit, under the tag. Its packages, manifests, and image state the exact version | The workflow, from the version it was given |
 | **What `main` states** | `<line>.0-development` in every versioned file (today `0.2.0-development`): the line it is developed in, never a release | A reviewed pull request, only when a new minor line starts (`pnpm release:set-line 0.3`) |
 | **A development build** | That development version plus its Git revision, shown as `0.2.0-development+<revision>` by `pnpm doctor` | The build: the checkout's commit, or the image's `REVISION` build argument |
-| **What a development build is checked as** | `DEVELOPMENT_COMPATIBILITY_TARGET` (today `0.2.13`): the release whose capabilities it provides | A reviewed change adding those capabilities, or one after the release that carries them; `pnpm release:set-line` with the line |
+| **What a development build is checked as** | `DEVELOPMENT_COMPATIBILITY_TARGET` (today `0.2.15`): the release whose capabilities it provides | A reviewed change adding those capabilities, or one after the release that carries them; `pnpm release:set-line` with the line |
 
 The workflow finds the latest release from the tags, the earlier-releases file and the registry, never
 from `main`'s files, and never with `git describe` (release tags are on release commits, which are not
@@ -409,9 +409,9 @@ knows its version from its own files.
 **Module compatibility in a development build.** A development version is not a release, so a
 module's `compatibility.platform` and `compatibility.moduleSdk` are checked against the development
 build's explicit **compatibility target**, `DEVELOPMENT_COMPATIBILITY_TARGET` in
-`packages/contracts/src/versions.ts` (today `0.2.13`): the release whose capabilities this source is
+`packages/contracts/src/versions.ts` (today `0.2.15`): the release whose capabilities this source is
 known to provide. A `0.2.0-development` build runs Signage (`>=0.2.10 <0.3.0`) and the template
-(`>=0.2.12 <0.3.0`), and refuses a module that needs `>=0.2.99 <0.3.0`, `>=0.2.14`, or `^0.3.0`. Raise the
+(`>=0.2.15 <0.3.0`), and refuses a module that needs `>=0.2.99 <0.3.0`, `>=0.2.16`, or `^0.3.0`. Raise the
 target in the reviewed change that adds the capabilities a later release will carry. **When a release is
 published and the target still names an earlier one, raise it to that release** in a pull request of its
 own: `main` has everything in it, and until then refuses the modules that start there (#397). It must stay
@@ -463,6 +463,14 @@ reading the module's releases anonymously (ADR 0108 §12):
 - A module whose releases cannot be listed, or that has neither a release, a record nor that statement,
   is refused the same way, never assumed compatible.
 
+The gate reads what a module says it supports. Whether it really runs is shown before that, on every pull request
+(ADR 0175): `deploy-smoke` installs the newest release of each first-party module, unchanged, from
+[`.github/released-modules.json`](../../.github/released-modules.json). When a module has another release than
+the one on that list, the gate says so in its log and goes on. Put the new release's version, package file and
+SHA-256 on the list with the next pull request. The SHA-256 is on the release page, in the file ending in `.sha256`.
+`stores` is one thing the check saves through the module and has to find again; it changes only when the module's
+own API does.
+
 **Nothing overrides a refusal** (ADR 0108 §12): there is no input, variable or flag that lets a
 release pass a module that excludes it, or one whose release cannot be read or verified. The fix is
 to publish a release of the module whose range admits the version first, then release the platform.
@@ -471,8 +479,9 @@ to publish a release of the module whose range admits the version first, then re
 that the installers of the next Ekklesia release accept it (ADR 0141). It adds the module to
 `.github/first-party-modules.txt`, to `SIGNERS` in `deploy/scripts/release-authorization.mjs` with its
 numeric repository ID (`gh api repos/<owner>/<repository> --jq .id`), to `deploy/module-catalog`, and to
-`unreleased` in `.github/first-party-module-releases.json`. Remove the `unreleased` entry in any pull
-request after the module's first release.
+`unreleased` in `.github/first-party-module-releases.json`. The next pull request after the module's first
+release moves it from `unreleased` to `.github/released-modules.json`; it is always in exactly one of them
+(`tests/released-modules.test.ts`).
 
 `pnpm doctor` names the same thing on an installation: each installed module whose range excludes
 the next minor release (`modules.compatibility`).
