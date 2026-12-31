@@ -930,6 +930,10 @@ So the range is a promise to every installation:
 
   A version 10 or 11 manifest that admits anything older is refused. Versions 8 and 9 are not refused for
   this, because modules made from earlier templates declared `^0.2.0`, but `pnpm doctor` names them.
+- **Your released version keeps working until 0.3.0**
+  ([ADR 0175](../architecture/decisions/0175-released-modules-keep-working-until-0-3-0.md)). What runs on one 0.2 release
+  runs on every later one, so you need no new version because Ekklesia got one, and `<0.3.0` is a safe end. It
+  covers what this guide describes. Ekklesia checks it on every change by running the published first-party modules.
 - **End it before the next minor release, until you have tested on it.** Before 1.0 a minor release
   may break modules, so write `>=0.2.15 <0.3.0` and widen it in a release you have tested on the next
   minor line. `pnpm doctor` names each installed module whose range excludes the next minor
