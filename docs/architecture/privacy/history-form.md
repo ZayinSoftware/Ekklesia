@@ -19,11 +19,20 @@ As today ([0080](../decisions/0080-security-audit.md) §2 and §6): one record, 
 
 - **`retentionPeriod`,** so that the entry itself says when it ends;
 - **`random`,** 122 random bits. Today's entries have the same in their `id`, which goes with them;
+- **`shownLike`,** the strictest class of all the kinds that its task *may* open or change by the manifest of that moment, whatever it did open. A kind that 0162 marks counts as `sensitive`. It says who may read the entry in full (below), and nothing about how long it is kept. It ends with the entry and isn't in its line;
 - **one period for each entry.** What is opened in one go and falls under two periods, such as a household and a pastoral note, is written as two entries.
   - They are saved together or not at all.
   - Each has the kinds, the people and their number that fall under its own period, and names only the permission, the roles and the way that these kinds
     needed. Nothing in it says that there is another, but for the number of the request that both carry until they end.
   - The same goes for a change, for a refusal, and for an answer that was lost.
+
+**Who reads an entry in full goes by its task, and not by what was opened** ([0080 §9](../decisions/0080-security-audit.md)). Otherwise the split would tell what it is meant to hide. Of a household and a pastoral note, the first entry would stand there in full, "14:05, this pastor, Anna", and beside it one that is redacted: so Anna has a note. And an entry about Bob in full, from the same page, would say that he has none. So:
+
+- every entry of a task that may open something `sensitive` is redacted for whoever reads the audit without the permission for it, whether there was something or not. Those of a task that may open something under `safeguarding` aren't shown to them at all;
+- to them the entries of one opening are **one,** with one time, also in counts and exports. Two at the same moment would say the same as above;
+- a person sees the entries about themselves as before (0155 §8).
+
+*The price:* administrators see fewer openings with names in them. Whoever needs those has the permission for it.
 
 **An entry that names nobody, and leads to none that ends,** never ends and stays whole: that Core found another version of a module when it started, a
 checkpoint, a statement. One that names nobody but has the number of a request or a pointer, such as "this answer was lost" or the result of a module's
@@ -144,9 +153,10 @@ last change. That comes with 43, before anything ends.
 
 ## What is built when
 
-- **43a,** before the first opening is recorded: the two new fields, one period for each entry, what each action's line keeps, tests. Nothing ends yet, and
+- **43a,** before the first opening is recorded: the three new fields, one period for each entry, what each action's line keeps, tests. Nothing ends yet, and
   no month is closed.
 - **53c** then adds only the actions about openings, the directories and what records them.
+- **44** then shows entries by `shownLike`.
 - **43,** after the register of holds (47): the parts of the tables, the lists, both statements, the function that ends a group, the keys in the places, the
   verifier, the confirmed time, Core's own rows, and what Core reads back.
 

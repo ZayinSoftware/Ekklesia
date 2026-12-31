@@ -7,8 +7,9 @@
 - Amended by [0152](0152-the-platform-is-updated-from-the-dashboard.md) (2026-12-28), once it is
   built, §6: the old version's audit worker makes its last checkpoint before the update's trial begins.
   From then until the update is decided, no audit worker seals, signs or writes a checkpoint.
-- Amended by [0157](0157-a-person-asks-once-and-every-module-answers.md) §12 (2026-12-31), once it is built: §2, a record says its period and has a random value; §8,
-  what happened stays for good, in a list that is sealed when its month closes, and the names end with the entry when its period is over, and no church sets a period.
+- Amended by [0157](0157-a-person-asks-once-and-every-module-answers.md) §12 (2026-12-31), once it is built: §2, a record says its period and by which
+  class it is read, and has a random value; §9, whether an entry about people is shown in full goes by what its task may open; §8, what happened stays
+  for good, in a list that is sealed when its month closes, and the names end with the entry when its period is over, and no church sets a period.
 - Cross-reference (2026-12-28): [0153](0153-a-database-user-for-each-module.md) §8 adds actions to §3, for what a
   module may ask others, how much it asked, and what the database refused it.
 - Cross-reference (2026-11-30): [0101](0101-password-security-policy.md) (**Accepted**, #271) adds

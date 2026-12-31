@@ -1921,7 +1921,7 @@ Each ships separately. Their database changes are additive, and rollback is supp
 - **43 and 47 are released together.** Entries end by whole months, a hold keeps an entry, and an entry that
   ended can be told from one that is missing. *(2026-12-31, ADR 0157:)* what happened stays, in a
   sealed list of its month, and the names end. No church sets a period (its §12). Every entry gets one period of its own,
-  and each action says what its line keeps, in a slice of its own (**43a**) before 53c.
+  and each action says what its line keeps, in a slice of its own (**43a**) before 53c. **44** shows an entry in full or redacted by what its task may open, and not by what it did open.
 - **44** also gives a person the entries about them, handed out by the church before there is a page for it.
 - **45** also tells people when copying the history is interrupted, at the times ADR 0155 §11 sets. *Your
   account → Privacy* comes after it.

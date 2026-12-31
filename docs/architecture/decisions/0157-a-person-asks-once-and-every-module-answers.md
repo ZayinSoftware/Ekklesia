@@ -20,6 +20,7 @@
   | [0155](0155-every-opening-is-recorded-and-people-can-see-it.md) §11, *After a restore* | No. 2: erasures are repeated **first**, and then the newest directories are taken over (§9) |
   | [0155](0155-every-opening-is-recorded-and-people-can-see-it.md) §10, [0080](0080-security-audit.md) §2, §6 and §8 | When its period is over, what happened stays, in a sealed list of its month, and the names end. An entry has one period. No church sets one any more ([the history](#12-the-history-entries-stay-names-end)) |
   | [0065](0065-display-setup-phone-forms-and-drawer-scroll-lock.md), [0076](0076-roles-grants-and-effective-authorization.md), [0087](0087-role-and-permission-record-storage.md) §1 | A row about a permission or a display that is over isn't kept for ever as history. It goes with the names of the entry that says the same, and who created or gave something is emptied then (§12) |
+  | [0080](0080-security-audit.md) §9 | Whether an entry about people is shown in full goes by what its task may open, and not by what it did open (§12) |
   | [0156](0156-modules-say-what-they-know-about-people.md) §2, §3 | A fourth kind of subject, columns that only name an Account, from when a period counts, which tasks are optional, and which fields are never about somebody else too (§3) |
 
 - The API's login gets `MAINTAIN` on every one of Core's tables that can be about a person, and not only on the two of
@@ -642,7 +643,9 @@ removed one, but a schedule would have.
 **A short period doesn't show through a long one.** The maintainer asked for this, and it needed two things:
 
 - **An entry has one period.** Whoever opens a household and a pastoral note in one go makes two entries, one that ends after 3 years and one after 10.
-  Neither has whom the other is about. So no name waits for the longer period of somebody else's.
+  Neither has whom the other is about. So no name waits for the longer period of somebody else's. **Reading them doesn't give the note away either.**
+  Whoever may not read about `sensitive` information sees every entry of such a page redacted, and one for each opening, whether there was a note or
+  not. Otherwise the entry about the household, in full beside a redacted one, would say who has a note (0080 §9).
 - **What stays says little enough.** The entry that still has its names was made by the same person, at the same second, for the same task and often
   about the same number of people. Whatever of these stays in the line leads from one to the other. In [an invented church](#what-was-tried) the name
   was then guessed rightly for 100 of 100 entries with the exact time, for 88 with only the month, the task and the number, and for 46 with what is
@@ -740,12 +743,12 @@ Both are accepted with the approval of the pull request that adds this decision:
 | 48a-5 | Removing with the question, switching off what a module left in the database, and answering for one that is gone | 0162, 0153 |
 | 48a-6 | Writing tables anew at night, and *erased* | 0167 |
 | 48a-7 | Repeating after a restore | Stage 2.5b with the history's copy, and 0177 |
-| 43a | One period for each entry, and what each action's line keeps (§12). Nothing ends yet | Before 53c, which then writes its entries like that |
+| 43a | One period for each entry, who may read it in full, and what each action's line keeps (§12). Nothing ends yet | Before 53c, which then writes its entries like that |
 | 43 | The months' lists and statements, the function that ends names, the keys in the places, and what verifies them | 43a, 47, 53c |
 | 48a-8 | *Your account → Privacy*: asking there | 44, 45, Accounts linked to people |
 
 **All but the last come before the first real person's information** (0154 §16). Each is a pull request or more. The rules for lists (§10) are
-People's to build, with its import. Nothing begins before the maintainer has looked at this version.
+People's to build, with its import. Nothing begins before this is accepted.
 
 ## What has to be shown
 
@@ -827,6 +830,9 @@ Through the API, PostgreSQL with its roles, and real module packages. People are
 - **An old list** with Anna, who was erased, Ben, whose erasure waits, and somebody new: the page shows all three alike, with the same sentence as for
   any other list. It gives no number. Nothing is in use before each was ticked. Ben isn't entered. A column "newsletter: yes" and one "role: planner"
   are left out. Anna, ticked by mistake, has nothing optional open.
+- **Reading the history gives no note away:** Anna has a pastoral note, Bob hasn't, and both are opened from the same page, once in one go and once by
+  asking twice. Whoever reads the audit without the permission for `sensitive` finds no difference between the two in a page, a filter, a count or an
+  export, and doesn't see whom either was about. With a page that may open something under `safeguarding` they see neither.
 - **Names end:** the day after a period, by a confirmed time, every entry of that month and rule is gone, and the month's list has a line for each. The
   chain, the checkpoints, the lists and both statements verify. No call, command, setting or permission ends one entry, one person's or one month early,
   for an administrator or for two keyholders.
