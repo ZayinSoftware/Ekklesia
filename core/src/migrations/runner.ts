@@ -73,6 +73,16 @@ export interface MigrationTransaction {
    */
   assertModuleRoles?(plan: MigrationPrivilegePlan): Promise<void>;
   /**
+   * Split-role mode: what is wrong with the role this module's migrations run as, or what it may do
+   * beyond the module's own objects, as sanitized findings. The runner asks before any of that module's
+   * SQL runs and refuses it: reconciliation would take a grant back only afterwards. Empty when it is
+   * as provisioning makes it.
+   */
+  findModuleRoleProblems?(
+    plan: MigrationPrivilegePlan,
+    moduleId: string,
+  ): Promise<readonly string[]>;
+  /**
    * Split-role mode: until `run` is done, `executeMigrationSql` runs what it is given as the owner of
    * this module's tables, who may create in schema `public` only for as long (ADR 0153 §5). What the
    * module's migrations set for the session is undone at the end.
@@ -288,7 +298,7 @@ const errorMessages: Readonly<Record<MigrationRunnerErrorCode, string>> = Object
   MIGRATION_MODULE_IDS_OVERLAP:
     "Two modules have names from which their tables' names could not be told apart; nothing was applied. A removed module counts, because its tables stay. Take one of them out of module storage.",
   MIGRATION_MODULE_ROLES_MISSING:
-    "A module does not have the database roles it needs, or its tables do not belong to them; nothing was applied. Provision the database roles again (ADR 0153: the reference deployment's scripts/provision-database.sh, or pnpm database:provision), then apply migrations.",
+    "A module does not have the database roles it needs, its tables do not belong to them, or its migrations could reach more than the module's own; nothing was applied. Provision the database roles again (ADR 0153: the reference deployment's scripts/provision-database.sh, or pnpm database:provision), then apply migrations.",
   MIGRATION_OBJECTS_NOT_ALLOWED:
     "A module migration created an object no module may create; nothing was committed (database trust boundaries P3).",
   MIGRATION_PLAN_CHANGED:
@@ -885,6 +895,7 @@ export async function applyModuleMigrations(
           if (
             transaction.assertMigrationRole === undefined ||
             transaction.assertModuleRoles === undefined ||
+            transaction.findModuleRoleProblems === undefined ||
             transaction.asModule === undefined ||
             transaction.reconcilePrivileges === undefined
           ) {
@@ -923,6 +934,22 @@ export async function applyModuleMigrations(
                 transaction.findDisallowedModuleObjects?.(modulePrefixes),
               )) ?? [],
             );
+          }
+          if (guarded && privileges !== undefined) {
+            // After Core's migrations and every module's before this one, which may have given it
+            // something, and before any SQL of its own.
+            const problems =
+              (await safetyCheck(() =>
+                transaction.findModuleRoleProblems?.(privileges, group.moduleId),
+              )) ?? [];
+            if (problems.length > 0) {
+              refuse(
+                runnerError("MIGRATION_MODULE_ROLES_MISSING", {
+                  details: problems,
+                  moduleId: group.moduleId,
+                }),
+              );
+            }
           }
           const before =
             guarded && transaction.readCoreObjectState !== undefined

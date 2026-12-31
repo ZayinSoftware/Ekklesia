@@ -1147,6 +1147,8 @@ That a module's migrations run as the owner of its tables (ADR 0153 §5) is prov
   Core's own checks, a name without the module's prefix is refused, and no setting outlasts the module's turn;
 - a run stops where a module's roles or the owner of its tables aren't right, a removed module's included,
   and provisioning repairs it without touching a row;
+- while that owner may do more than it should, through a grant, everybody's rights, a membership or an
+  attribute, none of the module's SQL runs, so another module's row stays as it was;
 - the SQL that names a removed module's role gives the same names as the code, for long names too.
 
 `core/tests/migration-runner-safety.integration.ts` runs the runner's own rules both ways, with the separate

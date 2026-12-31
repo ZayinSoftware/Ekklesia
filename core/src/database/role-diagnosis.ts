@@ -1,8 +1,10 @@
+import { type ModuleId, moduleTablePrefix } from "@ekklesia/contracts";
 import type { QueryResultRow } from "pg";
 import {
   MODULE_LOGIN_MARKER_PREFIX,
   moduleOfLoginMarker,
   moduleOfTablesMarker,
+  moduleTablesRoleName,
   MODULE_TABLES_MARKER_PREFIX,
 } from "./module-roles.js";
 import { createValidatedPostgresPool, type PostgresPoolOptions } from "./pool.js";
@@ -363,6 +365,85 @@ UNION ALL
 SELECT 'setting', 'lo_compat_privileges', 'have every large object (it is on)'
  WHERE pg_catalog.current_setting('lo_compat_privileges')::boolean
  ORDER BY 1, 2, 3`;
+};
+
+/**
+ * What the owner of a module's tables may do beyond that module's own objects: `$1` is the role and `$2`
+ * the module's table prefix. From PostgreSQL's own privilege functions as for the backup role, so a right
+ * held through PUBLIC counts like one of its own, unless it is in a schema the role can't use; what an
+ * extension brought is as open as the extension made it. And every grant to the role itself, on whatever
+ * kind of object, but for schema `public`.
+ */
+const moduleTablesReachSql = (serverVersion: number) => {
+  const beyond = (catalog: string, alias: string, schema: string, name: string) =>
+    `${userSchemaCondition(`${alias}.${schema}`)}
+     AND pg_catalog.has_schema_privilege(b.oid, ${alias}.${schema}, 'USAGE')
+     AND NOT (${alias}.${schema} = 'public'::regnamespace AND starts_with(${alias}.${name}::text, $2))
+     AND ${notExtensionMember(catalog, `${alias}.oid`)}`;
+  const relation = beyond("pg_catalog.pg_class", "c", "relnamespace", "relname");
+  const tablePrivileges = [
+    "SELECT",
+    "INSERT",
+    "UPDATE",
+    "DELETE",
+    "TRUNCATE",
+    "REFERENCES",
+    "TRIGGER",
+    ...(serverVersion >= 170_000 ? ["MAINTAIN"] : []),
+  ]
+    .map((privilege) => `'${privilege}'`)
+    .join(", ");
+  return `
+WITH b AS (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = $1),
+     d AS (SELECT oid FROM pg_catalog.pg_database WHERE datname = pg_catalog.current_database())
+SELECT r.kind, r.object, string_agg(r.privilege, ', ' ORDER BY r.privilege) AS privilege FROM (
+  SELECT 'table' AS kind, c.oid::regclass::text AS object, p.privilege
+    FROM pg_catalog.pg_class AS c, b, unnest(ARRAY[${tablePrivileges}]) AS p(privilege)
+   WHERE c.relkind IN ('r', 'p', 'v', 'm', 'f') AND ${relation}
+     AND pg_catalog.has_table_privilege(b.oid, c.oid, p.privilege)
+  UNION ALL
+  SELECT 'columns of table', c.oid::regclass::text, p.privilege
+    FROM pg_catalog.pg_class AS c, b,
+         unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'REFERENCES']) AS p(privilege)
+   WHERE c.relkind IN ('r', 'p', 'v', 'm', 'f') AND ${relation}
+     AND NOT pg_catalog.has_table_privilege(b.oid, c.oid, p.privilege)
+     AND pg_catalog.has_any_column_privilege(b.oid, c.oid, p.privilege)
+  UNION ALL
+  SELECT 'sequence', c.oid::regclass::text, p.privilege
+    FROM pg_catalog.pg_class AS c, b, unnest(ARRAY['SELECT', 'USAGE', 'UPDATE']) AS p(privilege)
+   WHERE c.relkind = 'S' AND ${relation}
+     AND pg_catalog.has_sequence_privilege(b.oid, c.oid, p.privilege)
+  UNION ALL
+  SELECT 'schema', n.nspname::text, 'CREATE'
+    FROM pg_catalog.pg_namespace AS n, b
+   WHERE ${userSchemaCondition("n.oid")} AND pg_catalog.has_schema_privilege(b.oid, n.oid, 'CREATE')
+  UNION ALL
+  SELECT 'database', pg_catalog.current_database()::text, p.privilege
+    FROM b, unnest(ARRAY['CREATE', 'TEMPORARY']) AS p(privilege)
+   WHERE pg_catalog.has_database_privilege(b.oid, pg_catalog.current_database(), p.privilege)
+  UNION ALL
+  -- One that runs as its caller gives a module nothing it hasn't already.
+  SELECT 'routine', p.oid::regprocedure::text, 'EXECUTE (SECURITY DEFINER)'
+    FROM pg_catalog.pg_proc AS p, b
+   WHERE p.prosecdef AND ${beyond("pg_catalog.pg_proc", "p", "pronamespace", "proname")}
+     AND pg_catalog.has_function_privilege(b.oid, p.oid, 'EXECUTE')
+  UNION ALL
+  SELECT 'large object', m.oid::text, p.privilege
+    FROM pg_catalog.pg_largeobject_metadata AS m, b, unnest(ARRAY['SELECT', 'UPDATE']) AS p(privilege)
+   WHERE m.lomowner <> b.oid
+     AND (pg_catalog.current_setting('lo_compat_privileges')::boolean
+          OR CASE p.privilege WHEN 'SELECT' THEN ${largeObjectPrivilege(serverVersion, "SELECT")}
+                              ELSE ${largeObjectPrivilege(serverVersion, "UPDATE")} END)
+  UNION ALL
+  SELECT 'grant', pg_catalog.pg_describe_object(s.classid, s.objid, s.objsubid), ''
+    FROM pg_catalog.pg_shdepend AS s, b, d
+   WHERE s.refclassid = 'pg_catalog.pg_authid'::regclass AND s.refobjid = b.oid AND s.deptype = 'a'
+     AND (s.dbid = d.oid
+          OR (s.dbid = 0 AND (s.classid <> 'pg_catalog.pg_database'::regclass OR s.objid = d.oid)))
+     AND NOT (s.classid = 'pg_catalog.pg_namespace'::regclass AND s.objid = 'public'::regnamespace)
+) AS r
+ GROUP BY r.kind, r.object
+ ORDER BY r.kind = 'grant', 1, 2`;
 };
 
 const schemasSql = `
@@ -775,6 +856,31 @@ export async function readDatabaseRoleDiagnosisOn(
     })),
   });
   return diagnosis;
+}
+
+/**
+ * What the owner of a module's tables may do beyond that module's own objects, one entry for each object:
+ * nothing, once provisioning or a migration run has reconciled the grants. The migration runner asks
+ * before it runs any SQL of the module's (ADR 0153 §5), on its own connection. An attribute or a
+ * membership isn't in it: the diagnosis has those.
+ */
+export async function readModuleTablesReachOn(
+  client: DatabaseRoleDiagnosisQueryable,
+  databaseName: string,
+  moduleId: string,
+): Promise<readonly EffectivePrivilege[]> {
+  const version = await client.query(
+    "SELECT pg_catalog.current_setting('server_version_num')::integer AS version",
+  );
+  const { rows } = await client.query(moduleTablesReachSql(Number(version.rows[0]?.version)), [
+    moduleTablesRoleName(databaseName, moduleId),
+    moduleTablePrefix(moduleId as ModuleId),
+  ]);
+  return rowsOf(rows, (row) => ({
+    kind: String(row.kind),
+    object: String(row.object),
+    privilege: String(row.privilege),
+  }));
 }
 
 /**

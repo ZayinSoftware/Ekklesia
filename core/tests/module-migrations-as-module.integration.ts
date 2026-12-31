@@ -496,6 +496,111 @@ describe("a run whose modules' roles are not right", () => {
   });
 });
 
+describe("a module's role that may do more than it should", () => {
+  const OTHERS = "UPDATE calendar_records SET id = 99;";
+  const refusedFor = (moduleId: string, found: RegExp) => ({
+    ...ROLES_MISSING,
+    details: expect.arrayContaining([expect.stringMatching(found)]),
+    moduleId,
+  });
+  const calendarRows = (database: RestrictedDatabase) =>
+    rows(database.adminUrl, "SELECT id FROM calendar_records");
+
+  it("runs none of the module's SQL, whatever was given to it or to everybody, so no row of another's changes", async () => {
+    const database = await installation(["calendar", "signage"]);
+    const before = { calendar: [first("calendar")], signage: [first("signage")] };
+    await migrate(database, before);
+    await withClient(database.adminUrl, (client) =>
+      client.query("INSERT INTO calendar_records VALUES (7)"),
+    );
+    const applied = await recorded(database);
+    const role = sqlIdentifier(moduleTablesRoleName(database.name, "signage"));
+    const calendar = sqlIdentifier(moduleTablesRoleName(database.name, "calendar"));
+    const acknowledge = "ekklesia_core_event_acknowledge(integer,bigint,text,bigint,boolean)";
+    for (const [change, found] of [
+      [`GRANT UPDATE ON calendar_records TO ${role}`, /may UPDATE on table calendar_records\.$/u],
+      [
+        `GRANT UPDATE (id) ON calendar_records TO ${role}`,
+        /may UPDATE on columns of table calendar_records\.$/u,
+      ],
+      ["GRANT ALL ON calendar_records TO PUBLIC", /may .*UPDATE on table calendar_records\.$/u],
+      [
+        `GRANT SELECT ON ekklesia_core_user TO ${role}`,
+        /may SELECT on table ekklesia_core_user\.$/u,
+      ],
+      [`GRANT EXECUTE ON FUNCTION ${acknowledge} TO ${role}`, /may EXECUTE .* on routine /u],
+      [`GRANT CREATE ON DATABASE ${sqlIdentifier(database.name)} TO ${role}`, /on database /u],
+      [`GRANT pg_write_all_data TO ${role} WITH INHERIT TRUE`, /pg_write_all_data/u],
+      [`GRANT ${calendar} TO ${role} WITH INHERIT TRUE`, /_tables_calendar/u],
+      [`ALTER ROLE ${role} SUPERUSER`, /superuser/iu],
+      [`ALTER ROLE ${role} BYPASSRLS`, /BYPASSRLS/u],
+    ] as const) {
+      await withClient(database.adminUrl, (client) => client.query(change));
+      await expect(
+        migrate(database, { ...before, signage: [...before.signage, OTHERS] }),
+        change,
+      ).rejects.toMatchObject(refusedFor("signage", found));
+      expect(await calendarRows(database), change).toEqual([{ id: 7 }]);
+      expect(await recorded(database), change).toEqual(applied);
+
+      // As provisioning leaves the role, the same migration can't reach the row either.
+      await provisionForModules(database.runtimeUrl, prefixes(["calendar", "signage"]));
+      await expect(
+        migrate(database, { ...before, signage: [...before.signage, OTHERS] }),
+        change,
+      ).rejects.toMatchObject({ code: "MIGRATION_EXECUTION_FAILED" });
+    }
+    const next = [...before.signage, "ALTER TABLE signage_records ADD COLUMN x int;"];
+    await migrate(database, { ...before, signage: next });
+    expect(await recorded(database)).toEqual(["calendar:1", "signage:2"]);
+    expect(await calendarRows(database)).toEqual([{ id: 7 }]);
+    expect(statuses(await doctor(database, ["calendar", "signage"]))).toEqual(PASS);
+  }, 180_000);
+
+  it("is refused what an earlier module's migration gave everybody in the same run", async () => {
+    const database = await installation(["calendar", "signage"]);
+    await expect(
+      migrate(database, {
+        calendar: [`${first("calendar")}GRANT ALL ON calendar_records TO PUBLIC;`],
+        signage: [`${first("signage")}INSERT INTO calendar_records VALUES (99);`],
+      }),
+    ).rejects.toMatchObject(refusedFor("signage", /INSERT.* on table calendar_records\.$/u));
+    expect(await rows(database.adminUrl, "SELECT to_regclass('calendar_records') AS t")).toEqual([
+      { t: null },
+    ]);
+  });
+
+  it("isn't one for what an extension opened to everybody, or a schema of the church's own it can't use", async () => {
+    const database = await installation(["signage"]);
+    await withClient(database.adminUrl, (client) =>
+      client.query(`CREATE EXTENSION pg_stat_statements;
+                    CREATE SCHEMA reports;
+                    CREATE TABLE reports.monthly (id integer);
+                    GRANT SELECT ON reports.monthly TO PUBLIC;`),
+    );
+    await migrate(database, { signage: [first("signage")] });
+    expect(await recorded(database)).toEqual(["signage:1"]);
+  });
+
+  it("is named where only a person can take it back: a grant outside this installation's objects", async () => {
+    const database = await installation(["signage"]);
+    const role = sqlIdentifier(moduleTablesRoleName(database.name, "signage"));
+    for (const [on, found] of [
+      ["SET ON PARAMETER session_replication_role", /parameter session_replication_role/u],
+      ["EXECUTE ON FUNCTION pg_catalog.pg_read_file(text)", /function .*pg_read_file\(text\)/u],
+    ] as const) {
+      await withClient(database.adminUrl, (client) => client.query(`GRANT ${on} TO ${role}`));
+      await provisionForModules(database.runtimeUrl, ["signage_"]);
+      await expect(migrate(database, { signage: [first("signage")] })).rejects.toMatchObject(
+        refusedFor("signage", found),
+      );
+      await withClient(database.adminUrl, (client) => client.query(`REVOKE ${on} FROM ${role}`));
+    }
+    await migrate(database, { signage: [first("signage")] });
+    expect(statuses(await doctor(database, ["signage"]))).toEqual(PASS);
+  });
+});
+
 describe("the owner of a module's tables", () => {
   it("can't sign in, has no attribute and no right of its own, and only Core's owner role may act as it", async () => {
     const database = await installation(["signage"]);

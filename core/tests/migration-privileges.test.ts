@@ -55,7 +55,7 @@ function aggregate(pending: number, beside: readonly string[] = []): ModuleMigra
   });
 }
 
-type Failure = "module-roles" | "reconcile" | "role";
+type Failure = "module-roles" | "reach" | "reconcile" | "role";
 
 function database(
   options: {
@@ -113,6 +113,14 @@ function database(
                     });
                   }
                 },
+                findModuleRoleProblems: async (_received, moduleId) => {
+                  events.push(`reach:${moduleId}`);
+                  return options.failure === "reach"
+                    ? [
+                        `The owner of module ${moduleId}'s tables may UPDATE on table other_records.`,
+                      ]
+                    : [];
+                },
                 asModule: async (_received, moduleId, run) => {
                   events.push(`as:${moduleId}`);
                   await run();
@@ -168,6 +176,7 @@ describe("split-role migration apply (ADR 0084)", () => {
       "role:ekklesia_owner",
       "module-roles:ekklesia",
       "history:ensure",
+      "reach:signage",
       "as:signage",
       "sql",
       "history:insert",
@@ -231,6 +240,31 @@ describe("split-role migration apply (ADR 0084)", () => {
       ).toBe("MIGRATION_MODULE_ROLES_MISSING");
       expect(events).toEqual(["begin", "role:ekklesia_owner", "module-roles:ekklesia", "rollback"]);
     }
+  });
+
+  it("runs none of a module's SQL while its role may do more than it should, and says what (ADR 0153 §5)", async () => {
+    const { db, events } = database({ failure: "reach" });
+    const applying = applyModuleMigrations({
+      aggregate: aggregate(2),
+      database: db,
+      privileges: plan,
+    });
+    await expect(applying).rejects.toMatchObject({
+      code: "MIGRATION_MODULE_ROLES_MISSING",
+      details: ["The owner of module signage's tables may UPDATE on table other_records."],
+      message: expect.stringMatching(
+        /Provision the database roles again .* Module: signage\. Found: The owner of module signage's tables may UPDATE/u,
+      ),
+      moduleId: "signage",
+    });
+    expect(events).toEqual([
+      "begin",
+      "role:ekklesia_owner",
+      "module-roles:ekklesia",
+      "history:ensure",
+      "reach:signage",
+      "rollback",
+    ]);
   });
 
   it("runs a module's migrations as the only role there is in single-role mode", async () => {

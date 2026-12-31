@@ -122,8 +122,10 @@ from `.env.example` into `.env`, run `pnpm database:provision`, then `pnpm migra
   low for the installed modules.
 - **`migrations:apply` refuses** with `MIGRATION_MODULE_ROLES_MISSING`, or the API stops at start because
   a module can't sign in: the installed modules changed since the last provisioning, or a module's tables
-  belong to somebody else, as after a restore. Run `pnpm database:provision`. Nothing falls back to the
-  runtime role, or to Core's owner role.
+  belong to somebody else, as after a restore. It also refuses to run a module's migrations while the owner
+  of its tables may do anything beyond them, and names what. Run `pnpm database:provision`. A right on
+  something that isn't Ekklesia's, such as a server parameter, is for whoever gave it to take back. Nothing
+  falls back to the runtime role, or to Core's owner role.
 - **Two modules' tables can't be told apart** (`MODULE_ID_OVERLAP`, `MIGRATION_MODULE_IDS_OVERLAP`,
   `database.modules`, or provisioning's own message): one module's id continues another's after a hyphen.
   Take the one you added last out of `modules/`. Nothing was changed.
@@ -194,7 +196,9 @@ from `.env.example` into `.env`, run `pnpm database:provision`, then `pnpm migra
   drop what is the module's. PostgreSQL refuses them every other module's tables and all of Core's, its
   functions included (`MIGRATION_EXECUTION_FAILED`): reading them, changing them, or a foreign key to one. Each migration's text
   runs inside a function of its own, which that role owns and the runner drops afterwards, so `SET ROLE` and
-  `RESET ROLE` are refused too. Settings a migration makes end with that module's migrations. Core's own
+  `RESET ROLE` are refused too. Before any of it runs, the runner checks that the role is as provisioning
+  makes it and has no right on anything but the module's own (`MIGRATION_MODULE_ROLES_MISSING`). Settings a
+  migration makes end with that module's migrations. Core's own
   migrations run as the owner role.
 - **Two things differ in single-role mode,** where one role does everything: PostgreSQL refuses none of
   that, and the runner's own rules below are what is left. So try a migration with the separate roles

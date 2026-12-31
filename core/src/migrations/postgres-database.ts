@@ -19,13 +19,20 @@ import {
   EXTENSION_MEMBER_CONDITION,
   normalizeModulePrefixes,
 } from "../database/privileges.js";
-import { readDatabaseRoleDiagnosisOn } from "../database/role-diagnosis.js";
+import {
+  readDatabaseRoleDiagnosisOn,
+  readModuleTablesReachOn,
+} from "../database/role-diagnosis.js";
 import { sqlIdentifier } from "../database/roles.js";
 import {
   type DatabaseTransportPolicy,
   databaseTlsConnectionOptions,
 } from "../database/transport.js";
-import { ownerRightsFindings, privilegeDifferences } from "../diagnostics/database-role-checks.js";
+import {
+  moduleMigrationRoleProblems,
+  ownerRightsFindings,
+  privilegeDifferences,
+} from "../diagnostics/database-role-checks.js";
 import type {
   AppliedMigrationRecord,
   MigrationAuditInput,
@@ -731,6 +738,8 @@ class PostgresMigrationDatabaseSession implements MigrationDatabaseSession {
       insertAppliedMigration: async (migration) => this.#insertAppliedMigration(migration),
       assertMigrationRole: async (plan) => this.#assertMigrationRole(plan),
       assertModuleRoles: async (plan) => this.#assertModuleRoles(plan),
+      findModuleRoleProblems: async (plan, moduleId) =>
+        this.#findModuleRoleProblems(plan, moduleId),
       asModule: async (plan, moduleId, run) => this.#asModule(plan, moduleId, run),
       reconcilePrivileges: async (plan) => this.#reconcilePrivileges(plan),
       recordAppliedMigrations: async (input) => this.#recordAppliedMigrations(input),
@@ -1099,6 +1108,31 @@ class PostgresMigrationDatabaseSession implements MigrationDatabaseSession {
       throw databaseError(
         "POSTGRES_MIGRATION_MODULE_ROLES_MISSING",
         "A module does not have the database roles it needs, or its tables do not belong to them. Provision the database roles again (ADR 0153), then apply migrations; nothing was changed.",
+      );
+    }
+  }
+
+  /**
+   * Whether the owner of a module's tables is as provisioning makes it, and reaches nothing but that
+   * module's own objects (ADR 0153 §1, §5), read as Doctor reads it: each problem as one sanitized line.
+   */
+  async #findModuleRoleProblems(
+    plan: MigrationPrivilegePlan,
+    moduleId: string,
+  ): Promise<readonly string[]> {
+    this.#assertTransactionActive("POSTGRES_MIGRATION_GUARD_FAILED");
+    try {
+      return await this.#guardRead(async () =>
+        moduleMigrationRoleProblems(
+          await readDatabaseRoleDiagnosisOn(this.#client),
+          moduleId,
+          await readModuleTablesReachOn(this.#client, plan.databaseName, moduleId),
+        ),
+      );
+    } catch {
+      throw databaseError(
+        "POSTGRES_MIGRATION_GUARD_FAILED",
+        "What a module's migrations may reach could not be read.",
       );
     }
   }

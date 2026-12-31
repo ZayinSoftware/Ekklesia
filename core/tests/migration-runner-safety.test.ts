@@ -139,6 +139,7 @@ class ScriptedDatabase implements MigrationDatabase {
           assertModuleRoles: async () => {
             events.push("module-roles");
           },
+          findModuleRoleProblems: async () => [],
           asModule: async (_plan, moduleId, run) => {
             events.push(`as:${moduleId}`);
             await run();

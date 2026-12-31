@@ -163,8 +163,9 @@ same state. It never alters the superuser and never runs a migration.
 login of each module in module storage, and closes the login of one that is no longer there: it can't
 sign in, and has no password. It also gives every module's tables to a role of that module's, which can't
 sign in and which its migrations run as. Only provisioning does any of this. `apply-migrations.js` refuses
-and changes nothing (`MIGRATION_MODULE_ROLES_MISSING`) while the roles and module storage don't agree, or
-a module's tables belong to somebody else, and the API does not start a module that has no login of its own. With the installer, none of this is yours to
+and changes nothing (`MIGRATION_MODULE_ROLES_MISSING`) while the roles and module storage don't agree,
+a module's tables belong to somebody else, or the role its migrations run as may do more than it should,
+and the API does not start a module that has no login of its own. With the installer, none of this is yours to
 do.
 
 **The backup role** is provisioned when `backup.env` exists, which the provision service reads only

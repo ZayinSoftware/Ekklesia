@@ -17,7 +17,7 @@ import {
   MODULE_TABLE_PRIVILEGES,
   normalizeModulePrefixes,
 } from "../database/privileges.js";
-import type { DatabaseRoleDiagnosis } from "../database/role-diagnosis.js";
+import type { DatabaseRoleDiagnosis, EffectivePrivilege } from "../database/role-diagnosis.js";
 
 /**
  * `pnpm doctor`'s database role checks (ADR 0084, phase P1a; ADR 0153):
@@ -423,6 +423,30 @@ function tablesRoleProblems(diagnosis: DatabaseRoleDiagnosis, moduleId: string):
     );
   }
   return problems;
+}
+
+/**
+ * Why a module's migrations may not run yet: what is wrong with the role they run as, or, when nothing
+ * is, what that role may do beyond the module's own objects (`readModuleTablesReachOn`). Reconciliation
+ * would take a grant back only after they ran, and nothing would show what they had done with it.
+ */
+export function moduleMigrationRoleProblems(
+  diagnosis: DatabaseRoleDiagnosis,
+  moduleId: string,
+  reach: readonly EffectivePrivilege[],
+): readonly string[] {
+  const problems = tablesRoleProblems(diagnosis, moduleId);
+  if (problems.length > 0) {
+    return Object.freeze(problems);
+  }
+  const who = `The owner of module ${moduleId}'s tables`;
+  return Object.freeze(
+    reach.map((entry) =>
+      entry.kind === "grant"
+        ? `${who} was given a right on ${entry.object}.`
+        : `${who} may ${entry.privilege} on ${entry.kind} ${entry.object}.`,
+    ),
+  );
 }
 
 function modulesCheck(
