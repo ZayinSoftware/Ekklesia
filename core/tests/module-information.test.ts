@@ -127,13 +127,11 @@ const updated = (change: (draft: Draft) => void) => {
 };
 
 describe("what an update can't do quietly (ADR 0156 §8)", () => {
-  it("says nothing when nothing is new, nor what the module keeps for less long or shows less of", () => {
+  it("says nothing when nothing is new, nor that it keeps something for less long", () => {
     expect(updated(() => undefined)).toEqual({ changes: [], noticeChanges: false });
     expect(
       updated(({ data }) => {
         data.recordClasses[0].retention = { defaultDays: 30, minimumDays: 0, maximumDays: 60 };
-        data.passesOn = [];
-        data.recordClasses[0].tables[0].columns = [];
       }),
     ).toEqual({ changes: [], noticeChanges: false });
   });
@@ -177,7 +175,8 @@ describe("what an update can't do quietly (ADR 0156 §8)", () => {
           storedIn: [{ table: "teams_member", column: "person", tokenColumn: "person_token" }],
         });
       },
-      ["kinds team class"],
+      // Its link and its columns may not stand readable any more.
+      ["kinds team class", "readable teams_member.team_id ended"],
     ],
     [
       "another permission for reading",
@@ -221,10 +220,46 @@ describe("what an update can't do quietly (ADR 0156 §8)", () => {
       },
       ["kinds team period"],
     ],
+    // Another module isn't a recipient: none of these three changes the privacy notice.
     [
       "another module's kind",
       ({ data }) => data.passesOn.push("people:email"),
       ["passesOn people:email new"],
+    ],
+    [
+      "another module's kind that it no longer shows",
+      ({ data }) => {
+        data.passesOn = [];
+      },
+      ["passesOn people:name ended"],
+    ],
+    [
+      "one of another module's kinds in place of another",
+      ({ data }) => {
+        data.passesOn = ["people:email"];
+      },
+      ["passesOn people:email new", "passesOn people:name ended"],
+    ],
+    [
+      "another module's kind that is now sent to a service in place of another",
+      ({ data, externalConnections }) => {
+        data.passesOn = ["people:email"];
+        externalConnections[0].receives.push("people:email");
+        data.tasks[1].kinds.push("people:email");
+      },
+      [
+        "passesOn people:email new",
+        "passesOn people:name ended",
+        "tasks send-newsletter kinds",
+        "services example-mail receives",
+      ],
+      NOTICE,
+    ],
+    [
+      "a task that gives a kind to another module",
+      ({ data }) =>
+        data.tasks.push({ id: "tell", name: "Tell", kinds: ["team"], effect: "module" }),
+      ["tasks tell new"],
     ],
     [
       "a new task",
@@ -265,7 +300,7 @@ describe("what an update can't do quietly (ADR 0156 §8)", () => {
         externalConnections[0].receives = [];
         data.tasks.pop();
       },
-      ["services example-mail receives"],
+      ["tasks send-newsletter ended", "services example-mail receives"],
       NOTICE,
     ],
     [
@@ -282,7 +317,7 @@ describe("what an update can't do quietly (ADR 0156 §8)", () => {
         externalConnections.pop();
         data.tasks.pop();
       },
-      ["services example-mail ended"],
+      ["tasks send-newsletter ended", "services example-mail ended"],
       NOTICE,
     ],
     [
@@ -291,9 +326,17 @@ describe("what an update can't do quietly (ADR 0156 §8)", () => {
         draft.data = { passesOn: ["people:name"], tasks: [] };
         draft.externalConnections[0].receives = [];
       },
-      ["kinds team ended", "services example-mail receives"],
+      [
+        "kinds team ended",
+        "tasks see-team ended",
+        "tasks send-newsletter ended",
+        "services example-mail receives",
+        "readable teams_member.team_id ended",
+        "aboutNobody teams_team ended",
+      ],
       NOTICE,
     ],
+    ["content that is gone", ({ content }) => content.pop(), ["content posts ended"]],
     [
       "a service that the module now needs",
       ({ externalConnections }) => {
@@ -362,6 +405,27 @@ describe("what an update can't do quietly (ADR 0156 §8)", () => {
     ],
   ])("shows %s", (_what, change, changes, noticeChanges = false) => {
     expect(updated(change)).toEqual({ changes, noticeChanges });
+  });
+});
+
+describe("what an update drops", () => {
+  it("is shown for every part that it can say something in, by its id and name", () => {
+    const silent = statement((draft) => {
+      draft.content = [];
+      draft.data = undefined;
+      draft.externalConnections = [];
+    });
+    const before = statement((draft) => {
+      draft.data.fields[0].search = true;
+    });
+    const { ended } = reviewModulePeople(silent, before);
+    expect(new Set(ended.map(({ part }) => part))).toEqual(new Set(MODULE_PEOPLE_PARTS));
+    expect(ended).toContainEqual({
+      changes: ["ended"],
+      id: "member.note",
+      name: "Note",
+      part: "searched",
+    });
   });
 });
 

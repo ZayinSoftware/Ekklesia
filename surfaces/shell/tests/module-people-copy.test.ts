@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { PEOPLE_COPY, type PeopleCopy, peopleCopy } from "../src/browser/module-people-copy.js";
-import type { ModulePeople } from "../src/module-installer-protocol.js";
+import type { ModulePeople, PeoplePart } from "../src/module-installer-protocol.js";
 import { PEOPLE } from "./support/module-installer.js";
 
 /** How the window words what a module says about people (ADR 0156 §8). */
@@ -206,23 +206,32 @@ describe("before an update", () => {
   });
 
   it("shows what is gone beside what it knows and connects to, also when nothing is left", () => {
+    const gone = (part: PeoplePart, name: string, module: string | null = null) => ({
+      changes: ["ended"],
+      id: name,
+      module,
+      name,
+      part,
+    });
     const ended = [
-      { changes: ["ended"], id: "phone", name: "Phone number", part: "kinds" as const },
-      { changes: ["ended"], id: "texts", name: "Example Texts", part: "services" as const },
+      gone("kinds", "Phone number"),
+      gone("passesOn", "Email", "People"),
+      gone("services", "Example Texts"),
     ];
-    const gone = [
+    const shown = [
       "It knows about people: [No longer] Phone number",
       "It connects to: [No longer] Example Texts",
+      "It also shows, from other modules: [No longer] Email (People)",
     ];
     const copy = peopleCopy({ ...updated(), ended, noticeChanges: true }, true);
     expect(copy.summary).toBeUndefined();
-    expect(lines(copy.sections)).toEqual(gone);
+    expect(lines(copy.sections)).toEqual(shown);
     expect(lines(copy.more)).toHaveLength(12);
     expect(copy.notice).toContain("before you update");
 
     const nothing = { ...updated(), ended, kinds: [], services: [] };
     expect(peopleCopy(nothing, true).summary).toBe(PEOPLE_COPY.none);
-    expect(lines(peopleCopy(nothing, true).sections)).toEqual(gone);
+    expect(lines(peopleCopy(nothing, true).sections)).toEqual(shown);
   });
 
   it("marks nothing as new when the version before didn't say anything, but tells who sees it", () => {

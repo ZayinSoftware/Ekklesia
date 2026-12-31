@@ -4,6 +4,7 @@ import type {
   KnownTask,
   ModulePeople,
   NamedKind,
+  PeoplePart,
 } from "../module-installer-protocol.js";
 
 /**
@@ -177,52 +178,67 @@ type Part = PeopleSection & {
   /** Read before an install without unfolding anything. */ readonly first?: true;
 };
 
+/** Every part, with what is no longer in it below what is. */
 function partsOf(people: ModulePeople, updates: boolean): readonly Part[] {
-  const noLonger = (of: "kinds" | "services") =>
-    people.ended.filter(({ part }) => part === of).map((gone) => line(gone, gone.name));
+  const part = (
+    of: PeoplePart,
+    heading: string,
+    said: readonly PeopleLine[],
+    more: Pick<Part, "first"> = {},
+  ): Part => ({
+    ...more,
+    heading,
+    lines: [
+      ...said,
+      ...people.ended.filter((gone) => gone.part === of).map((gone) => line(gone, kindName(gone))),
+    ],
+  });
+  const first = { first: true } as const;
   return [
-    {
-      first: true,
-      heading: "It knows about people",
-      lines: [...people.kinds.map((kind) => kindLine(kind, updates)), ...noLonger("kinds")],
-    },
-    {
-      first: true,
-      heading: "It connects to",
-      lines: [...people.services.map(serviceLine), ...noLonger("services")],
-    },
-    {
-      first: true,
-      heading: "People can appear in",
-      lines: people.content.map((place) =>
+    part(
+      "kinds",
+      "It knows about people",
+      people.kinds.map((kind) => kindLine(kind, updates)),
+      first,
+    ),
+    part("services", "It connects to", people.services.map(serviceLine), first),
+    part(
+      "content",
+      "People can appear in",
+      people.content.map((place) =>
         line(
           place,
           place.name,
           place.changes.includes("where") ? `Now: ${place.where}` : place.where,
         ),
       ),
-    },
-    { heading: "What it does with it", lines: people.tasks.map(taskLine) },
-    {
-      heading: "It also shows, from other modules",
-      lines: people.passesOn.map((kind) => line(kind, kindName(kind))),
-    },
-    {
-      heading: "Used to find people",
-      lines: people.searched.map((field) =>
+      first,
+    ),
+    part("tasks", "What it does with it", people.tasks.map(taskLine)),
+    part(
+      "passesOn",
+      "It also shows, from other modules",
+      people.passesOn.map((kind) => line(kind, kindName(kind))),
+    ),
+    part(
+      "searched",
+      "Used to find people",
+      people.searched.map((field) =>
         line(field, field.name, `A match shows: ${list(field.kinds.map(kindName))}`),
       ),
-    },
-    {
-      heading: "Stored without encryption",
-      lines: people.readable.map((part) =>
-        line(part, part.name, part.asks ? "Only if you allow it." : undefined),
+    ),
+    part(
+      "readable",
+      "Stored without encryption",
+      people.readable.map((stored) =>
+        line(stored, stored.name, stored.asks ? "Only if you allow it." : undefined),
       ),
-    },
-    {
-      heading: "Tables that it says are about nobody",
-      lines: people.aboutNobody.map((table) => line(table, table.name)),
-    },
+    ),
+    part(
+      "aboutNobody",
+      "Tables that it says are about nobody",
+      people.aboutNobody.map((table) => line(table, table.name)),
+    ),
   ];
 }
 

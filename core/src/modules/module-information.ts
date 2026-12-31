@@ -50,7 +50,7 @@ export const INFORMATION_CHANGES = Object.freeze([
   "terms",
   /** Content: people can now appear somewhere else. */
   "where",
-  /** Kinds and services: the version before had it, and this one doesn't. */
+  /** Anything: the version before said it, and this one doesn't. */
   "ended",
 ] as const);
 export type InformationChange = (typeof INFORMATION_CHANGES)[number];
@@ -111,15 +111,31 @@ export interface ModulePeopleReview {
   readonly content: readonly (ReviewedPart & { readonly where: string })[];
   /** Its tables that it says are about nobody. */
   readonly aboutNobody: readonly ReviewedPart[];
-  /** Kinds and services that the installed version had and this one no longer names. The church's privacy
-   * notice does, so whoever agrees reads that they are gone. */
-  readonly ended: readonly (ReviewedPart & { readonly part: "kinds" | "services" })[];
+  /** What the installed version says in any of these parts, and this one no longer does. */
+  readonly ended: readonly (ReviewedPart & { readonly part: ModulePeoplePart })[];
   /** Whether it says that any of its records can be about children. */
   readonly children: boolean;
-  /** Why the church has it, or who gets what, isn't as it was, more or less: its privacy notice has to say
-   * so, and people should learn of it first. */
+  /**
+   * Why the church has it, or who gets what, isn't as it was, more or less: its privacy notice has to say so,
+   * and people should learn of it first. **A recipient is somebody outside,** so a service. Another module
+   * isn't one, whether it gives (`passesOn`) or gets (a task's effect): it is the same church on the same
+   * server, and each kind's owner says why the church has it. What a module keeps of another's is a kind of its
+   * own, and what it sends on is in `receives`. Both count here.
+   */
   readonly noticeChanges: boolean;
 }
+
+export const MODULE_PEOPLE_PARTS = Object.freeze([
+  "kinds",
+  "passesOn",
+  "tasks",
+  "services",
+  "searched",
+  "readable",
+  "content",
+  "aboutNobody",
+] as const);
+export type ModulePeoplePart = (typeof MODULE_PEOPLE_PARTS)[number];
 
 const NOTHING: ModulePeopleStatement = Object.freeze({
   content: [],
@@ -208,16 +224,33 @@ const partsOf = <Item extends { readonly id: string; readonly name: string }>(
   return now.map(({ id, name }) => ({ changes: known.has(id) ? [] : ["new"], id, name }));
 };
 
-const endedOf = <Part extends "kinds" | "services">(
-  part: Part,
-  now: readonly { readonly id: string }[],
-  before: readonly { readonly id: string; readonly name: string }[],
-) => {
-  const still = byId(now);
-  return before
-    .filter(({ id }) => !still.has(id))
-    .map(({ id, name }) => ({ changes: ["ended"] as const, id, name, part }));
-};
+/** Everything that a version says, by its id and name. */
+const saidBy = ({
+  content,
+  data,
+  externalConnections,
+}: ModulePeopleStatement): Readonly<
+  Record<ModulePeoplePart, readonly { readonly id: string; readonly name: string }[]>
+> => ({
+  aboutNobody: named(data.aboutNobody),
+  content,
+  kinds: data.kinds,
+  passesOn: named(data.passesOn),
+  readable: readableOf(data),
+  searched: searchedOf(data),
+  services: externalConnections,
+  tasks: data.tasks,
+});
+
+function endedOf(next: ModulePeopleStatement, installed: ModulePeopleStatement) {
+  const [now, before] = [saidBy(next), saidBy(installed)];
+  return MODULE_PEOPLE_PARTS.flatMap((part) => {
+    const still = byId(now[part]);
+    return before[part]
+      .filter(({ id }) => !still.has(id))
+      .map(({ id, name }) => ({ changes: ["ended"] as const, id, name, part }));
+  });
+}
 
 /**
  * Reviews what a version says about people. `installed` is what the version that is there says: `undefined` when
@@ -281,10 +314,7 @@ export function reviewModulePeople(
       receives,
     };
   });
-  const ended = [
-    ...endedOf("kinds", next.data.kinds, installed.data.kinds),
-    ...endedOf("services", next.externalConnections, installed.externalConnections),
-  ];
+  const ended = endedOf(next, installed);
   const says = (changes: readonly InformationChange[], ...what: readonly InformationChange[]) =>
     what.some((change) => changes.includes(change));
   /** Whether a service gets something about people, or got something from the version before. */
@@ -308,7 +338,7 @@ export function reviewModulePeople(
         ({ changes, id, receives }) =>
           isRecipient(id, receives) && says(changes, "new", "receives", "terms"),
       ) ||
-      ended.some(({ id, part }) => part === "kinds" || isRecipient(id)),
+      ended.some(({ id, part }) => part === "kinds" || (part === "services" && isRecipient(id))),
     passesOn: partsOf(named(next.data.passesOn), named(installed.data.passesOn)),
     readable: readableOf(next.data).map(({ asks, id, kind, name }) => ({
       asks,
@@ -336,17 +366,6 @@ export function reviewModulePeople(
     })),
   };
 }
-
-export const MODULE_PEOPLE_PARTS = Object.freeze([
-  "kinds",
-  "passesOn",
-  "tasks",
-  "services",
-  "searched",
-  "readable",
-  "content",
-  "aboutNobody",
-] as const);
 
 /** Everything new or gone in a review, as the record of whoever agreed holds it: what it is, its id, and how
  * it changed. */

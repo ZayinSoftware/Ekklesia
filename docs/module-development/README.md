@@ -857,10 +857,10 @@ write names and purposes for somebody who has never seen your code:
 
 The tasks, what is searched, what stands readable and the tables about nobody are behind "More about people".
 
-**An update can't change any of it quietly.** What is new or changed comes first and is marked, and whoever agrees is
-recorded with it. If you let another permission read a kind, the Dashboard says how many people have that permission. A new
+**An update can't change any of it quietly.** What is new, changed or gone comes first and is marked, and whoever agrees
+is recorded with it. If you let another permission read a kind, the Dashboard says how many people have that permission. A new
 kind, another purpose, a service that gets something else or is another one, and a kind or such a service that is gone also
-ask the church to change its privacy notice first.
+ask the church to change its privacy notice first. Another module isn't a recipient, so `passesOn` alone doesn't.
 
 `content`, `data` and `externalConnections` together are at most 64 KiB as JSON.
 

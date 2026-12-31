@@ -55,8 +55,8 @@ export interface ModulePeopleView {
   readonly readable: ModulePeopleReview["readable"];
   readonly content: ModulePeopleReview["content"];
   readonly aboutNobody: ModulePeopleReview["aboutNobody"];
-  /** What the version that is there has, and this one doesn't: kinds, and services it connects to. */
-  readonly ended: ModulePeopleReview["ended"];
+  /** What the version that is there says in any of these parts, and this one doesn't. */
+  readonly ended: readonly (ModulePeopleReview["ended"][number] & NamedKindView)[];
   readonly children: boolean;
   readonly noticeChanges: boolean;
 }
@@ -97,7 +97,10 @@ export function modulePeopleView(
     children: review.children,
     compared: before !== undefined,
     content: review.content,
-    ended: review.ended,
+    ended: review.ended.map((gone) => ({
+      ...gone,
+      ...(gone.part === "passesOn" ? kind(gone.id) : { module: null, name: gone.name }),
+    })),
     kinds: review.kinds.map(({ copyOf, permission, ...rest }) => ({
       ...rest,
       copyOf: copyOf === undefined ? null : kind(copyOf),

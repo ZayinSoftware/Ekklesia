@@ -75,6 +75,18 @@ export interface KnownService extends Said {
   readonly optional: boolean;
 }
 
+const PEOPLE_PARTS = Object.freeze([
+  "aboutNobody",
+  "content",
+  "kinds",
+  "passesOn",
+  "readable",
+  "searched",
+  "services",
+  "tasks",
+] as const);
+export type PeoplePart = (typeof PEOPLE_PARTS)[number];
+
 /** What a module says that it knows about people, and what it does with it (ADR 0156 §8). */
 export interface ModulePeople {
   /** Whether the version that is here says all this too, so that `changes` tell what an update does. */
@@ -90,8 +102,8 @@ export interface ModulePeople {
   readonly readable: readonly (Said & { readonly asks: boolean })[];
   readonly content: readonly (Said & { readonly where: string })[];
   readonly aboutNobody: readonly Said[];
-  /** What the version that is here has, and this one doesn't. */
-  readonly ended: readonly (Said & { readonly part: "kinds" | "services" })[];
+  /** What the version that is here says in any of these parts, and this one doesn't. */
+  readonly ended: readonly (Said & Pick<NamedKind, "module"> & { readonly part: PeoplePart })[];
   /** Whether it says that some of it can be about children. */
   readonly children: boolean;
   /** Whether the church's privacy notice has to say something new first. */
@@ -325,7 +337,10 @@ function parsePeople(value: unknown): ModulePeople {
       given.content,
     ),
     ended: list(
-      said(["part"], ({ part }) => ({ part: oneOf(["kinds", "services"] as const, part) })),
+      said(["module", "part"], ({ module, part }) => ({
+        module: orNull(text, module),
+        part: oneOf(PEOPLE_PARTS, part),
+      })),
       given.ended,
     ),
     kinds: list(
