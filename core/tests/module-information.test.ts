@@ -127,7 +127,7 @@ const updated = (change: (draft: Draft) => void) => {
 };
 
 describe("what an update can't do quietly (ADR 0156 §8)", () => {
-  it("says nothing is new when nothing is, and not what became less", () => {
+  it("says nothing when nothing is new, nor what the module keeps for less long or shows less of", () => {
     expect(updated(() => undefined)).toEqual({ changes: [], noticeChanges: false });
     expect(
       updated(({ data }) => {
@@ -260,6 +260,41 @@ describe("what an update can't do quietly (ADR 0156 §8)", () => {
       NOTICE,
     ],
     [
+      "a service that receives less",
+      ({ data, externalConnections }) => {
+        externalConnections[0].receives = [];
+        data.tasks.pop();
+      },
+      ["services example-mail receives"],
+      NOTICE,
+    ],
+    [
+      "a service under another name",
+      ({ externalConnections }) => {
+        externalConnections[0].name = "Other Mail";
+      },
+      ["services example-mail terms"],
+      NOTICE,
+    ],
+    [
+      "a service that it no longer connects to",
+      ({ data, externalConnections }) => {
+        externalConnections.pop();
+        data.tasks.pop();
+      },
+      ["services example-mail ended"],
+      NOTICE,
+    ],
+    [
+      "a kind that it no longer keeps",
+      (draft) => {
+        draft.data = { passesOn: ["people:name"], tasks: [] };
+        draft.externalConnections[0].receives = [];
+      },
+      ["kinds team ended", "services example-mail receives"],
+      NOTICE,
+    ],
+    [
       "a service that the module now needs",
       ({ externalConnections }) => {
         externalConnections[0].optional = false;
@@ -314,12 +349,49 @@ describe("what an update can't do quietly (ADR 0156 §8)", () => {
       ["content photos new"],
     ],
     [
+      "the same content in another place",
+      ({ content }) => {
+        content[0].where = "Teams → Public page";
+      },
+      ["content posts where"],
+    ],
+    [
       "a table that it says is about nobody",
       ({ data }) => data.aboutNobody.push("teams_log"),
       ["aboutNobody teams_log new"],
     ],
   ])("shows %s", (_what, change, changes, noticeChanges = false) => {
     expect(updated(change)).toEqual({ changes, noticeChanges });
+  });
+});
+
+describe("a service that never got anything about people", () => {
+  const maps = (more: object = {}) => ({
+    id: "maps",
+    name: "Maps",
+    purpose: "Shows where",
+    receives: [],
+    ...more,
+  });
+  const review = (after: readonly object[]) =>
+    reviewModulePeople(
+      statement((draft) => {
+        draft.externalConnections.push(...after);
+      }),
+      statement((draft) => {
+        draft.externalConnections.push(maps());
+      }),
+    );
+
+  it("is shown when it changes or goes, and asks nothing of the privacy notice", () => {
+    const changed = review([maps({ purpose: "Shows the way" })]);
+    expect(agreedChanges(changed)).toEqual([{ change: "terms", id: "maps", part: "services" }]);
+    const gone = review([]);
+    expect(gone.ended).toEqual([
+      { changes: ["ended"], id: "maps", name: "Maps", part: "services" },
+    ]);
+    expect(agreedChanges(gone)).toEqual([{ change: "ended", id: "maps", part: "services" }]);
+    expect([changed.noticeChanges, gone.noticeChanges]).toEqual([false, false]);
   });
 });
 

@@ -10,6 +10,7 @@
 #   refused                the image's verifier refuses it
 #   leaves-out             it no longer accounts for something that the version it updates does
 #   ekklesia.module.json   its manifest, of which the installed one's is what an update is compared with
+#   copies-too-low         it stores another module's kind of information as less protected than that one does
 #   clashes                the platform's checks refuse it beside the other modules
 #   does-not-start         the API ends again and again with it
 #   makes-doctor-fail      Doctor fails `module.tables` with it
@@ -252,6 +253,10 @@ host_pending() {
 host_plan() {
   local module needed version migration
   for module in "$1"/*/; do
+    [[ ! -f "$module/copies-too-low" ]] || {
+      echo "[MODULE_KIND_INCOMPATIBLE] $(basename -- "$module") (data.kinds.0.copyOf): A copy never has a lower class."
+      return 1
+    }
     [[ -f "$module/requires" ]] || continue
     while read -r needed version; do
       [[ -d "$1/$needed" ]] || {

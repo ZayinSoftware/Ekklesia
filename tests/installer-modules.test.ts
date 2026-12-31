@@ -265,6 +265,14 @@ describe("what a look offers", () => {
     expect(await host.found()).toEqual(["countdown 0.1.0 ready"]);
   });
 
+  it("doesn't offer one whose copy of another module's information is less protected than that", async () => {
+    const host = await ModuleHost.create([CALENDAR], ["calendar", "countdown"]);
+    await host.release({ id: "countdown", flags: ["copies-too-low"], requires: ["calendar"] });
+    await host.ask("look");
+    await host.serve();
+    expect(await host.found()).toEqual(["countdown 0.1.0 needs-module"]);
+  });
+
   it("offers nothing whose release, package or name isn't its own", async () => {
     const host = await ModuleHost.create([], ["calendar", "countdown", "people"]);
     await host.release({ ...CALENDAR, release: ["unauthorized"] });

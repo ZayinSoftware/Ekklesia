@@ -28359,7 +28359,7 @@ plan_module_set() {
   output="$(in_module_set migrations)" || status=$?
   printf '%s\n' "$output" >"$state_directory/logs/module-plan.log"
   if ((status != 0)); then
-    module_blocked="$(sed -n -E 's/^\[MODULE_(DEPENDENCY|CAPABILITY)_(MISSING|INCOMPATIBLE)\] ([a-z0-9-]+)[ :].*/\3/p' <<<"$output" | sed -n 1p)"
+    module_blocked="$(sed -n -E 's/^\[MODULE_(DEPENDENCY|CAPABILITY|KIND)_(MISSING|INCOMPATIBLE)\] ([a-z0-9-]+)[ :].*/\3/p' <<<"$output" | sed -n 1p)"
     [[ -n "$module_blocked" ]] || {
       tail -n 5 -- "$state_directory/logs/module-plan.log" >&2
       return 1

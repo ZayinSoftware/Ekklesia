@@ -211,7 +211,7 @@ export async function fixtureModule(options: FixtureModuleOptions = {}): Promise
                   columns: Object.fromEntries(
                     Object.entries(columns).map(([column, type]) => [
                       column,
-                      { name: column, type, primaryKey: column === "id" },
+                      { name: column, type, primaryKey: column === "id", notNull: true },
                     ]),
                   ),
                 },

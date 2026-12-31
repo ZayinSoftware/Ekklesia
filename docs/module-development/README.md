@@ -789,7 +789,7 @@ ranges at `0.2.17`, and add `content`. If your module keeps a record about a per
 - **`"search": true`** lets Core's own search open a field in memory. It is for `personal` information under a person's
   key, in one column, and a task has to name everything a hit says: the field's kind and those of `about`.
 - **`passesOn`** lists kinds of other modules that your answers can hold, as `people:name`. A copy that you store is a kind
-  of your own, with `copyOf`.
+  of your own, with `copyOf`, and never has a lower class than the original.
 - **`encryptionExceptions`** asks for a field to be stored readable. An administrator decides.
 - **`upgradeSteps`** are the steps that open and seal stored values again after an update.
 
@@ -833,11 +833,20 @@ your newest migration, from its drizzle snapshot and without a database. A churc
 | `MODULE_DATA_TABLE_UNACCOUNTED` | A table is neither on the map nor in `aboutNobody` |
 | `MODULE_DATA_TABLE_MISSING`, `MODULE_DATA_COLUMN_MISSING` | The manifest names one that no migration makes |
 | `MODULE_DATA_COLUMN_NOT_TEXT` | A field's column, or its token's, isn't `text` |
-| `MODULE_DATA_RECORD_ID_NOT_UNIQUE` | `recordIdColumn` is neither the primary key nor unique by itself |
+| `MODULE_DATA_RECORD_ID_NOT_UNIQUE` | `recordIdColumn` is neither the primary key nor both unique by itself and `NOT NULL` |
 | `MODULE_DATA_MAP_LEAVES_OUT` | An update drops a table or a column from the map that is still in the database, also when it now says that the table is about nobody. Keep it on the map, or remove it with a migration |
 
 The last one needs the version before. Give the packager the manifest of your last release, and you learn it before a church
 does: `--previous-manifest last-release/ekklesia.module.json`.
+
+**Kinds of other modules are compared with what those modules declare,** wherever the two are together: before a church is
+offered your version or theirs, and at each start. Your package's own checks can't do it, because the other module isn't
+there. An optional module that a church doesn't have is compared once it wants to install it.
+
+| Refused with | When |
+| --- | --- |
+| `MODULE_KIND_MISSING` | The other module has no such kind. If an earlier version of it doesn't, ask for a later one in `dependencies.modules` |
+| `MODULE_KIND_INCOMPATIBLE` | A copy has a lower class than its original |
 
 **What a church reads before it installs your module.** The Dashboard shows what you say here in your own words, so
 write names and purposes for somebody who has never seen your code:
@@ -850,7 +859,8 @@ The tasks, what is searched, what stands readable and the tables about nobody ar
 
 **An update can't change any of it quietly.** What is new or changed comes first and is marked, and whoever agrees is
 recorded with it. If you let another permission read a kind, the Dashboard says how many people have that permission. A new
-kind, another purpose, or a service that gets more also asks the church to change its privacy notice first.
+kind, another purpose, a service that gets something else or is another one, and a kind or such a service that is gone also
+ask the church to change its privacy notice first.
 
 `content`, `data` and `externalConnections` together are at most 64 KiB as JSON.
 

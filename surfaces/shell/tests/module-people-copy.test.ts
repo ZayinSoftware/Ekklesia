@@ -195,6 +195,36 @@ describe("before an update", () => {
     expect(copy.word).toBe(PEOPLE_COPY.wordAndChildren);
   });
 
+  it("shows content in another place", () => {
+    const copy = peopleCopy(
+      updated("content", { changes: ["where"], where: "Teams → News" }),
+      true,
+    );
+    expect(lines(copy.sections)).toEqual([
+      "People can appear in: [Changed] Posts | Now: Teams → News",
+    ]);
+  });
+
+  it("shows what is gone beside what it knows and connects to, also when nothing is left", () => {
+    const ended = [
+      { changes: ["ended"], id: "phone", name: "Phone number", part: "kinds" as const },
+      { changes: ["ended"], id: "texts", name: "Example Texts", part: "services" as const },
+    ];
+    const gone = [
+      "It knows about people: [No longer] Phone number",
+      "It connects to: [No longer] Example Texts",
+    ];
+    const copy = peopleCopy({ ...updated(), ended, noticeChanges: true }, true);
+    expect(copy.summary).toBeUndefined();
+    expect(lines(copy.sections)).toEqual(gone);
+    expect(lines(copy.more)).toHaveLength(12);
+    expect(copy.notice).toContain("before you update");
+
+    const nothing = { ...updated(), ended, kinds: [], services: [] };
+    expect(peopleCopy(nothing, true).summary).toBe(PEOPLE_COPY.none);
+    expect(lines(peopleCopy(nothing, true).sections)).toEqual(gone);
+  });
+
   it("marks nothing as new when the version before didn't say anything, but tells who sees it", () => {
     const readBy = { everyone: false, people: 4 };
     const kinds = people.kinds.map((kind) => ({ ...kind, readBy }));

@@ -55,6 +55,8 @@ export interface ModulePeopleView {
   readonly readable: ModulePeopleReview["readable"];
   readonly content: ModulePeopleReview["content"];
   readonly aboutNobody: ModulePeopleReview["aboutNobody"];
+  /** What the version that is there has, and this one doesn't: kinds, and services it connects to. */
+  readonly ended: ModulePeopleReview["ended"];
   readonly children: boolean;
   readonly noticeChanges: boolean;
 }
@@ -95,6 +97,7 @@ export function modulePeopleView(
     children: review.children,
     compared: before !== undefined,
     content: review.content,
+    ended: review.ended,
     kinds: review.kinds.map(({ copyOf, permission, ...rest }) => ({
       ...rest,
       copyOf: copyOf === undefined ? null : kind(copyOf),

@@ -90,6 +90,8 @@ export interface ModulePeople {
   readonly readable: readonly (Said & { readonly asks: boolean })[];
   readonly content: readonly (Said & { readonly where: string })[];
   readonly aboutNobody: readonly Said[];
+  /** What the version that is here has, and this one doesn't. */
+  readonly ended: readonly (Said & { readonly part: "kinds" | "services" })[];
   /** Whether it says that some of it can be about children. */
   readonly children: boolean;
   /** Whether the church's privacy notice has to say something new first. */
@@ -305,6 +307,7 @@ function parsePeople(value: unknown): ModulePeople {
     "children",
     "compared",
     "content",
+    "ended",
     "kinds",
     "noticeChanges",
     "passesOn",
@@ -320,6 +323,10 @@ function parsePeople(value: unknown): ModulePeople {
     content: list(
       said(["where"], ({ where }) => ({ where: text(where) })),
       given.content,
+    ),
+    ended: list(
+      said(["part"], ({ part }) => ({ part: oneOf(["kinds", "services"] as const, part) })),
+      given.ended,
     ),
     kinds: list(
       said(["copyOf", "dataClass", "days", "optional", "purpose", "readBy"], (kind) => ({

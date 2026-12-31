@@ -1231,6 +1231,8 @@ export const CORE_SECURITY_AUDIT_ACTIONS = Object.freeze({
           "kinds",
           "receives",
           "terms",
+          "where",
+          "ended",
         ],
       },
     },

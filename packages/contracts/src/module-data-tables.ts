@@ -26,8 +26,8 @@ export interface ModuleDataTableIssue {
 export interface MigratedTable {
   /** Each column with its PostgreSQL type. */
   readonly columns: ReadonlyMap<string, string>;
-  /** Columns that are unique by themselves. */
-  readonly unique: ReadonlySet<string>;
+  /** Columns that name one row each: unique by themselves, and never empty. */
+  readonly identifying: ReadonlySet<string>;
 }
 export type MigratedTables = ReadonlyMap<string, MigratedTable>;
 
@@ -38,7 +38,12 @@ const snapshotTablesSchema = z.object({
       name: z.string(),
       columns: z.record(
         z.string(),
-        z.object({ name: z.string(), type: z.string(), primaryKey: z.boolean() }),
+        z.object({
+          name: z.string(),
+          type: z.string(),
+          primaryKey: z.boolean(),
+          notNull: z.boolean(),
+        }),
       ),
       indexes: z
         .record(
@@ -65,9 +70,7 @@ export function readMigratedTables(snapshot: unknown): MigratedTables | undefine
   return new Map(
     Object.values(parsed.data.tables).map((table) => {
       const columns = Object.values(table.columns);
-      const unique = new Set(
-        columns.filter(({ primaryKey }) => primaryKey).map(({ name }) => name),
-      );
+      const unique = new Set<string>();
       for (const constraint of Object.values(table.uniqueConstraints)) {
         if (constraint.columns.length === 1) unique.add(constraint.columns[0] as string);
       }
@@ -76,9 +79,16 @@ export function readMigratedTables(snapshot: unknown): MigratedTables | undefine
         const whole = index.isUnique && index.where === undefined && index.columns.length === 1;
         if (whole && only?.isExpression === false) unique.add(only.expression);
       }
+      // PostgreSQL lets a unique column be empty in any number of rows, and those would have no name.
+      const identifying = columns
+        .filter(({ name, notNull, primaryKey }) => primaryKey || (notNull && unique.has(name)))
+        .map(({ name }) => name);
       return [
         table.name,
-        { columns: new Map(columns.map(({ name, type }) => [name, type])), unique },
+        {
+          columns: new Map(columns.map(({ name, type }) => [name, type])),
+          identifying: new Set(identifying),
+        },
       ];
     }),
   );
@@ -198,10 +208,10 @@ function checkTables(
   for (const { recordIdColumn, table } of data.recordClasses.flatMap(({ tables }) => tables)) {
     const there = migrated.get(table);
     if (recordIdColumn === undefined || !there?.columns.has(recordIdColumn)) continue;
-    if (there.unique.has(recordIdColumn)) continue;
+    if (there.identifying.has(recordIdColumn)) continue;
     issues.push({
       code: "MODULE_DATA_RECORD_ID_NOT_UNIQUE",
-      message: `${table}.${recordIdColumn} names one record, so it needs to be the primary key or unique.`,
+      message: `${table}.${recordIdColumn} names one record, so it needs to be the primary key, or unique by itself and NOT NULL.`,
       table,
     });
   }

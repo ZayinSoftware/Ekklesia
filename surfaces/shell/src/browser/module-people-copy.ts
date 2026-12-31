@@ -16,7 +16,7 @@ export interface PeopleLine {
   readonly id: string;
   readonly title: string;
   readonly notes: readonly string[];
-  readonly badge?: "New" | "Changed";
+  readonly badge?: "New" | "Changed" | "No longer";
 }
 
 export interface PeopleSection {
@@ -77,7 +77,15 @@ function line(
 ): PeopleLine {
   const { changes, id } = said;
   return {
-    ...(changes.length === 0 ? {} : { badge: changes.includes("new") ? "New" : "Changed" }),
+    ...(changes.length === 0
+      ? {}
+      : {
+          badge: changes.includes("new")
+            ? "New"
+            : changes.includes("ended")
+              ? "No longer"
+              : "Changed",
+        }),
     id,
     notes: notes.filter((note): note is string => note !== undefined && note !== ""),
     title,
@@ -170,17 +178,29 @@ type Part = PeopleSection & {
 };
 
 function partsOf(people: ModulePeople, updates: boolean): readonly Part[] {
+  const noLonger = (of: "kinds" | "services") =>
+    people.ended.filter(({ part }) => part === of).map((gone) => line(gone, gone.name));
   return [
     {
       first: true,
       heading: "It knows about people",
-      lines: people.kinds.map((kind) => kindLine(kind, updates)),
+      lines: [...people.kinds.map((kind) => kindLine(kind, updates)), ...noLonger("kinds")],
     },
-    { first: true, heading: "It connects to", lines: people.services.map(serviceLine) },
+    {
+      first: true,
+      heading: "It connects to",
+      lines: [...people.services.map(serviceLine), ...noLonger("services")],
+    },
     {
       first: true,
       heading: "People can appear in",
-      lines: people.content.map((place) => line(place, place.name, place.where)),
+      lines: people.content.map((place) =>
+        line(
+          place,
+          place.name,
+          place.changes.includes("where") ? `Now: ${place.where}` : place.where,
+        ),
+      ),
     },
     { heading: "What it does with it", lines: people.tasks.map(taskLine) },
     {

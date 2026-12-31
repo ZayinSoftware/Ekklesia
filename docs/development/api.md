@@ -852,12 +852,13 @@ Each `POST` needs a trusted `Origin`, answers `202` with the request's `id`, and
 - `people`, of an update and of a module to install: what its manifest says about people (ADR 0156 §8), in
   the parts `kinds`, `passesOn`, `tasks`, `services`, `searched`, `readable`, `content` and `aboutNobody`.
   `null` when the manifest is older than version 12 and doesn't say it.
+  - `ended` lists the kinds and the services (`part`) that the installed version has and this one doesn't.
   - Each thing has `changes`: what is new beside the installed version. `compared` is `false` when that
     version doesn't say it either, or there is none; then everything is `new`.
   - `readBy`, of a kind in an update: who has its permission now, besides the owners. `null` when nobody can,
     because the permission comes with the update.
-  - `noticeChanges`: a kind or a purpose is new, or a service gets something new. The church's privacy notice
-    has to say so first.
+  - `noticeChanges`: a kind or a purpose is new, a kind is gone, or who gets what isn't as it was, more or
+    less. The church's privacy notice has to say so first.
   - Whoever agrees is recorded with each of these changes, as `module.change.people`
     ([security audit](security-audit.md)).
 - `accessGiven` and `accessWaits`, of an installed module: somebody besides an owner can use it now; and

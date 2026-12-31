@@ -636,6 +636,7 @@ describe("what a module says about people (ADR 0156 §8)", () => {
       children: false,
       compared: false,
       content: [],
+      ended: [],
       kinds: [
         {
           changes: ["new"],
@@ -717,6 +718,26 @@ describe("what a module says about people (ADR 0156 §8)", () => {
     );
     expect((await post("/modules/teams/update", { digest: DIGEST })).status).toBe(202);
     expect(agreed()).toEqual(["kinds team permission"]);
+  });
+
+  it("shows and records another place for content, and a service that it no longer connects to", async () => {
+    const posts = { id: "posts", name: "Posts", notFor: "Anything about health" };
+    const maps = { id: "maps", name: "Maps", purpose: "Shows where", receives: [] };
+    await finds(teams({ content: [{ ...posts, where: "Teams → Public page" }] }), "0.4.0");
+    const here = teams({
+      content: [{ ...posts, where: "Teams → Posts" }],
+      externalConnections: [maps],
+    });
+    const { dashboard, post } = harness({ modules: [here] });
+    const people = (await readModuleInstaller(dashboard)).installed[0]?.update?.people;
+    expect(people).toMatchObject({
+      content: [{ changes: ["where"], id: "posts", where: "Teams → Public page" }],
+      ended: [{ changes: ["ended"], id: "maps", name: "Maps", part: "services" }],
+      // It never got anything about people.
+      noticeChanges: false,
+    });
+    expect((await post("/modules/teams/update", { digest: DIGEST })).status).toBe(202);
+    expect(agreed()).toEqual(["services maps ended", "content posts where"]);
   });
 
   it("says that nobody has a permission that comes with the update", async () => {

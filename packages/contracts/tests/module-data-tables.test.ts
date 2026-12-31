@@ -105,7 +105,7 @@ const found = (issues: readonly { code: string; table: string }[]) =>
   issues.map(({ code, table }) => `${code} ${table}`);
 
 describe("the tables a module's migrations make", () => {
-  it("are read with their columns' types and what is unique", () => {
+  it("are read with their columns' types and what names one row each", () => {
     const newest = migrated((draft) => {
       const person = draft.tables["public.people_person"];
       const index = (columns: string[], more: object = {}) => ({
@@ -131,7 +131,11 @@ describe("the tables a module's migrations make", () => {
     const tables = readMigratedTables(newest) ?? new Map();
     expect([...tables.keys()]).toEqual(["people_person", "people_address", "people_setting"]);
     expect(tables.get("people_address")?.columns.get("person_id")).toBe("uuid");
-    expect([...(tables.get("people_person")?.unique ?? [])]).toEqual(["id", "phone", "language"]);
+    expect([...(tables.get("people_person")?.identifying ?? [])]).toEqual([
+      "id",
+      "language",
+      "phone",
+    ]);
   });
 
   it.each([
@@ -245,6 +249,32 @@ describe("a module with kinds accounts for every table it has (ADR 0156 §3)", (
         ),
       ),
     ).toEqual(["MODULE_DATA_RECORD_ID_NOT_UNIQUE people_address"]);
+  });
+
+  it.each([
+    ["a constraint", { uniqueConstraints: { one: { columns: ["id"] } } }],
+    [
+      "an index",
+      {
+        indexes: {
+          one: { columns: [{ expression: "id", isExpression: false }], isUnique: true },
+        },
+      },
+    ],
+  ])("refuses an id that is unique by %s and can be empty, in any number of rows", (_how, unique) => {
+    const checked = (notNull: boolean) =>
+      found(
+        checkTables(
+          mapped(),
+          migrated((draft) => {
+            const address = draft.tables["public.people_address"];
+            Object.assign(address, unique);
+            Object.assign(address.columns.id, { notNull, primaryKey: false });
+          }),
+        ),
+      );
+    expect(checked(false)).toEqual(["MODULE_DATA_RECORD_ID_NOT_UNIQUE people_address"]);
+    expect(checked(true)).toEqual([]);
   });
 });
 

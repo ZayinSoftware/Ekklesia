@@ -44,9 +44,14 @@ export const INFORMATION_CHANGES = Object.freeze([
   /** Tasks: another effect, and more kinds in one, as a search hit can say more too. */
   "effect",
   "kinds",
-  /** Services: receives more, does something else with it, and the module no longer works without it. */
+  /** Services: receives something else, more or less; is called something else, or does something else with
+   * it; and `required`, the module no longer works without it. */
   "receives",
   "terms",
+  /** Content: people can now appear somewhere else. */
+  "where",
+  /** Kinds and services: the version before had it, and this one doesn't. */
+  "ended",
 ] as const);
 export type InformationChange = (typeof INFORMATION_CHANGES)[number];
 
@@ -106,10 +111,13 @@ export interface ModulePeopleReview {
   readonly content: readonly (ReviewedPart & { readonly where: string })[];
   /** Its tables that it says are about nobody. */
   readonly aboutNobody: readonly ReviewedPart[];
+  /** Kinds and services that the installed version had and this one no longer names. The church's privacy
+   * notice does, so whoever agrees reads that they are gone. */
+  readonly ended: readonly (ReviewedPart & { readonly part: "kinds" | "services" })[];
   /** Whether it says that any of its records can be about children. */
   readonly children: boolean;
-  /** Why the church has it, or who gets it, isn't as it was: its privacy notice has to say so, and people
-   * should learn of it first. */
+  /** Why the church has it, or who gets what, isn't as it was, more or less: its privacy notice has to say
+   * so, and people should learn of it first. */
   readonly noticeChanges: boolean;
 }
 
@@ -146,6 +154,9 @@ const adds = (now: readonly string[], before: readonly string[]): boolean =>
 
 const longer = (now: number | null, before: number | null): boolean =>
   before !== null && (now === null || now > before);
+
+const differs = (now: readonly string[], before: readonly string[]): boolean =>
+  adds(now, before) || adds(before, now);
 
 const same = (left: unknown, right: unknown): boolean =>
   JSON.stringify(left) === JSON.stringify(right);
@@ -197,6 +208,17 @@ const partsOf = <Item extends { readonly id: string; readonly name: string }>(
   return now.map(({ id, name }) => ({ changes: known.has(id) ? [] : ["new"], id, name }));
 };
 
+const endedOf = <Part extends "kinds" | "services">(
+  part: Part,
+  now: readonly { readonly id: string }[],
+  before: readonly { readonly id: string; readonly name: string }[],
+) => {
+  const still = byId(now);
+  return before
+    .filter(({ id }) => !still.has(id))
+    .map(({ id, name }) => ({ changes: ["ended"] as const, id, name, part }));
+};
+
 /**
  * Reviews what a version says about people. `installed` is what the version that is there says: `undefined` when
  * there is none, or when it doesn't say anything yet, and then everything is new.
@@ -236,10 +258,16 @@ export function reviewModulePeople(
   });
   const services = next.externalConnections.map((service): ReviewedService => {
     const { alsoLearns, countries, id, keeps, name, optional, purpose, receives } = service;
-    const terms = (of: typeof service) => [of.purpose, of.alsoLearns, of.countries, of.keeps];
+    const terms = (of: typeof service) => [
+      of.name,
+      of.purpose,
+      of.alsoLearns,
+      of.countries,
+      of.keeps,
+    ];
     return {
       changes: changesOf(servicesBefore.get(id), {
-        receives: (before) => adds(receives, before.receives),
+        receives: (before) => differs(receives, before.receives),
         required: (before) => before.optional && !optional,
         terms: (before) => !same(terms(service), terms(before)),
       }),
@@ -253,24 +281,34 @@ export function reviewModulePeople(
       receives,
     };
   });
+  const ended = [
+    ...endedOf("kinds", next.data.kinds, installed.data.kinds),
+    ...endedOf("services", next.externalConnections, installed.externalConnections),
+  ];
   const says = (changes: readonly InformationChange[], ...what: readonly InformationChange[]) =>
     what.some((change) => changes.includes(change));
+  /** Whether a service gets something about people, or got something from the version before. */
+  const isRecipient = (id: string, receives: readonly string[] = []) =>
+    receives.length > 0 || (servicesBefore.get(id)?.receives.length ?? 0) > 0;
 
   return {
     aboutNobody: partsOf(named(next.data.aboutNobody), named(installed.data.aboutNobody)),
     content: next.content.map(({ id, name, where }) => ({
-      changes: changesOf(contentBefore.get(id), {}),
+      changes: changesOf(contentBefore.get(id), { where: (before) => before.where !== where }),
       id,
       name,
       where,
     })),
     children: next.data.recordClasses.some(({ children }) => children),
+    ended,
     kinds,
     noticeChanges:
       kinds.some(({ changes }) => says(changes, "new", "purpose")) ||
-      services.some(({ changes, receives }) =>
-        receives.length === 0 ? false : says(changes, "new", "receives", "terms"),
-      ),
+      services.some(
+        ({ changes, id, receives }) =>
+          isRecipient(id, receives) && says(changes, "new", "receives", "terms"),
+      ) ||
+      ended.some(({ id, part }) => part === "kinds" || isRecipient(id)),
     passesOn: partsOf(named(next.data.passesOn), named(installed.data.passesOn)),
     readable: readableOf(next.data).map(({ asks, id, kind, name }) => ({
       asks,
@@ -310,11 +348,15 @@ export const MODULE_PEOPLE_PARTS = Object.freeze([
   "aboutNobody",
 ] as const);
 
-/** Everything new in a review, as the record of whoever agreed holds it: what it is, its id, and how it changed. */
+/** Everything new or gone in a review, as the record of whoever agreed holds it: what it is, its id, and how
+ * it changed. */
 export function agreedChanges(
   review: ModulePeopleReview,
 ): readonly { readonly part: string; readonly id: string; readonly change: InformationChange }[] {
-  return MODULE_PEOPLE_PARTS.flatMap((part) =>
-    review[part].flatMap(({ changes, id }) => changes.map((change) => ({ change, id, part }))),
-  );
+  return MODULE_PEOPLE_PARTS.flatMap((part) => [
+    ...review[part].flatMap(({ changes, id }) => changes.map((change) => ({ change, id, part }))),
+    ...review.ended
+      .filter((gone) => gone.part === part)
+      .map(({ id }) => ({ change: "ended" as const, id, part })),
+  ]);
 }

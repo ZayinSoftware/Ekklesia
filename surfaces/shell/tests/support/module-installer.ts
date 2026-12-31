@@ -16,6 +16,7 @@ export const PEOPLE = {
   children: false,
   compared: false,
   content: [{ changes: ["new"], id: "posts", name: "Posts", where: "Teams → Posts" }],
+  ended: [],
   kinds: [
     {
       changes: ["new"],

@@ -72,6 +72,8 @@ describe("reading", () => {
     const [mail] = PEOPLE.services;
     const unknown = { ...PEOPLE, services: [{ ...mail, countries: "unknown" }] };
     expect(read(unknown)).toMatchObject({ people: { services: [{ countries: null }] } });
+    const gone = { changes: ["ended"], id: "phone", name: "Phone number", part: "kinds" };
+    expect(read({ ...PEOPLE, ended: [gone] })).toMatchObject({ people: { ended: [gone] } });
 
     const { children: _children, ...silent } = PEOPLE;
     for (const people of [
@@ -80,6 +82,8 @@ describe("reading", () => {
       silent,
       { ...PEOPLE, more: [] },
       { ...PEOPLE, noticeChanges: "yes" },
+      { ...PEOPLE, ended: undefined },
+      { ...PEOPLE, ended: [{ ...gone, part: "tasks" }] },
       { ...PEOPLE, kinds: [{ ...kind, dataClass: "harmless" }] },
       { ...PEOPLE, kinds: [{ ...kind, days: -1 }] },
       { ...PEOPLE, kinds: [{ ...kind, permission: "teams.view" }] },

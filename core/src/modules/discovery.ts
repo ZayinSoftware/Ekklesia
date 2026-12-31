@@ -20,6 +20,7 @@ import {
   type ProtectionEnvironment,
   protectedLevelRefusal,
 } from "../authorization/protection.js";
+import { type ForeignKindIssueCode, foreignKindIssues } from "./foreign-kinds.js";
 import { claimsCoreDatabaseNamespace, isReservedModuleId } from "./reserved-ids.js";
 
 export const MODULE_MANIFEST_FILENAME = "ekklesia.module.json";
@@ -41,6 +42,7 @@ function isCompiledEntrypoint(entrypointName: string): boolean {
 }
 
 export type ModuleDiscoveryIssueCode =
+  | ForeignKindIssueCode
   | "DISCOVERY_CONFIGURATION_INVALID"
   | "MODULE_CAPABILITY_INCOMPATIBLE"
   | "MODULE_CAPABILITY_MISSING"
@@ -969,6 +971,8 @@ export async function discoverModules(
   }
 
   for (const candidate of modulesById.values()) {
+    /** The modules it works with that are here, in a version that suits it. */
+    const works = new Map<string, ModuleManifest>();
     for (const dependencyKind of ["required", "optional"] as const) {
       for (const [dependencyId, versionRange] of Object.entries(
         candidate.manifest.dependencies.modules[dependencyKind],
@@ -986,7 +990,9 @@ export async function discoverModules(
           }
           continue;
         }
-        if (!isVersionCompatible(dependency.manifest.version, versionRange)) {
+        if (isVersionCompatible(dependency.manifest.version, versionRange)) {
+          works.set(dependencyId, dependency.manifest);
+        } else {
           issues.push({
             code: "MODULE_DEPENDENCY_INCOMPATIBLE",
             message: `${dependencyId} ${dependency.manifest.version} does not satisfy ${versionRange}.`,
@@ -997,6 +1003,13 @@ export async function discoverModules(
         }
         addGraphEdge(dependencyId, candidate.manifest.id, dependents, indegrees);
       }
+    }
+    for (const found of foreignKindIssues(candidate.manifest, (id) => works.get(id))) {
+      issues.push({
+        ...found,
+        moduleDirectory: candidate.directoryName,
+        moduleId: candidate.manifest.id,
+      });
     }
 
     for (const dependencyKind of ["required", "optional"] as const) {
