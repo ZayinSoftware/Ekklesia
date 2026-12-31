@@ -15,13 +15,17 @@ ask() {
 }
 is_well() { ask "$1" well; }
 is_closed() { ask "$1" closed; }
+is_resting() { ask "$1" resting; }
 
 # no_secrets <server> [where one belongs ...]: none of what was typed, shown or made is in a log, a report, a
-# file or a program's arguments there, except where setup-lab-server.sh says that it belongs.
+# file or a program's arguments there, except where setup-lab-server.sh says that it belongs. A backup that the
+# server makes by itself, as right after an install or a restore, ends first: until then its own copy of the
+# settings is there, and one that stays afterwards is found.
 no_secrets() {
   local known
   known="$(lab_known)" || lab_fail "it can't be said what $1 must not keep."
   lab_run "$1" 'umask 077; cat >/run/lab-known' <<<"$known" || lab_fail "$1 can't be asked."
+  lab_wait 30 "the backup that $1 makes by itself ends" is_resting "$1"
   ask "$1" secrets "${@:2}" || lab_fail "what $1 keeps: ${lab_said:-no answer}"
   pass "no password, kit, code or key in what $1 keeps of it: $(sed -n '$!p' <<<"$lab_said" | tail -n 1)"
 }
