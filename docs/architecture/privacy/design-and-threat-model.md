@@ -244,14 +244,13 @@ opened ─► recognised ─► every module answers ─► looked over ─► h
 - **After a restore, erasures are repeated from the history itself.** No list of erased people exists anywhere, and no hashes of them. A list that is brought in
   is looked at before anything in it is used.
 
-**When a server is lost** ([ADR 0177](../decisions/0177-a-withdrawal-outlives-the-server.md), proposed). What somebody takes back holds at
-once on every way out, leaves the server within seconds, and the person is told where it is kept. If no storage takes it, everything about people closes. A
+**When a server is lost** ([ADR 0177](../decisions/0177-a-withdrawal-outlives-the-server.md), proposed). What somebody takes back is held back at once on every way out. It is carried out only when a storage outside the server has it, and the person is told where it is kept. If no storage takes it, everything about people closes. A
 restore works out by itself how much can be shown, and **nothing comes back because nothing speaks against it:**
 
 | | |
 | --- | --- |
-| **Proven complete.** The ordinary failure: the disk breaks or the computer, not both. A counter in the server's security chip or on a USB stick, or the old disk, shows that nothing came after the last sign | Everything goes on by itself. Nobody is asked anything |
-| **In part.** A fire, a theft, or no such proof | What somebody could have taken back since the last sign waits, one thing at a time, until whoever may give it gives it again. The rest goes on |
+| **All that was confirmed is back.** The ordinary failure: the disk, the computer or a virtual server's host breaks, and every storage that was in use can be read | Everything goes on by itself. Nobody is asked anything. Only a request that was never confirmed can be missing |
+| **In part.** A fire or a theft that took one of the storages | Nothing about a person opens before they have answered. Ekklesia asks by itself, and staff see how far it is without opening anybody's record. A guardian counts only after their answer and the office's yes, and no old printed list counts |
 | **Uncertain.** A break-in, or the last sign is long ago. The last resort | What is affected stays closed until each person has answered |
 
 | Event | What happens to people's information |
@@ -531,7 +530,7 @@ people in tests are **invented**; and what no test can show is written down as s
 | What names and times give away is known | An invented church with a recovery group, a small one too. Try to name its members with the dump alone: by equal values nobody, with times and numbers so many. The number is written down, not hidden |
 | A harmless field gives no sensitive link away | A phone number in the recovery group's records: refused as `personal`, never searched, and closed to whoever may not see the group |
 | What waits isn't lost by a restore | With entries waiting: restore, undo an update, set up again. They are saved first, or the gap is recorded |
-| A restore brings nothing back that was taken back | After the backup: end somebody's access, withdraw a readable field, replace a keyholder, erase a person. Restore, with the copy and without it. All of it stays ended, or waits for a new yes. Kill the server at each step in between, and with each recorder out (0177) |
+| A restore brings nothing back that was taken back | After the backup: end somebody's access, withdraw a readable field, replace a keyholder, erase a person. Restore, with the copy and without it. All of it stays ended, or waits for a new yes. Cut the power at each step in between, with each storage out, and put a virtual server back to a snapshot (0177) |
 | A removed module can't fool Core | Leave a trigger, a rule, a row policy, a check and a comparison of its own in its tables. Remove it, then erase and count (0157 §7) |
 | Recording here goes on, or nothing opens | Break the local entry an hour after copying failed and an hour after the limit, also with emergency access and on a station that can't write its journal |
 | The way for somebody's safety stays narrow | An hour after the limit: one card with the permission, without it, two at once, a list, an export. Each one is on the list for review |

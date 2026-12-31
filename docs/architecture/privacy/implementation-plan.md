@@ -83,7 +83,7 @@ and 53 is built in five slices. The others get a part of this.
 | **48a** *(new)* Requests, export and erasure across modules | ADR 0157, also for a removed module. With 0177's second and third level after a restore | 2.1, 2.4 |
 | **57** Settings → Data | Requests, holds, outside connections | 3.3 |
 | **58** Stage 2 exit | Somebody has tried to break it | 2.9 |
-| **Stage 2.5b** | The history's copy off the server, the confirmed time, what a restore does with both, the step that repeats what was taken back (ADR 0167 §11), activation's conditions 7 and 8. Withdrawals leave the server at once, and a restore shows whether anything is missing (ADR 0177, proposed: first its trials with real machines, then its slices). Repeating erasures (0157 §9) joins that step with 48a | 2.3, gate B |
+| **Stage 2.5b** | The history's copy off the server, the confirmed time, what a restore does with both, the step that repeats what was taken back (ADR 0167 §11), activation's conditions 7 and 8. A withdrawal is carried out only when a storage outside has it, and a restore shows whether anything is missing (ADR 0177, proposed: first its trials with real and virtual machines, then its slices). Repeating erasures (0157 §9) joins that step with 48a | 2.3, gate B |
 
 **People and Roster are built with invented people** as soon as 53a to 53d are released, and 53e for the search in People. No
 gate below gets easier because of that.
@@ -94,7 +94,7 @@ gate below gets easier because of that.
   under them;
 - so the first copy comes after the root key, the recovery kit and the first data backup, and **before** activation;
 - each place for the copy is set up, tried and watched on its own. One is required, one in the building and one outside are recommended. Proposed in ADR 0177:
-  wherever a backup is kept, a place is kept beside it. A counter in the server, in its security chip or on a USB stick, never counts as one;
+  wherever a backup is kept, a place is kept beside it. Nothing in the server itself counts as one, and a virtual server needs nothing passed through to it;
 - the restore drill brings back a backup, reads the newer entries from the copy, repeats the erasures they name, takes over the newest directories, in
   this order (0157 §9), and only then lets anything be opened;
 - after a restore, every group gets second keys, and a data backup follows at once (0155 §11).

@@ -37,11 +37,10 @@ update, ends together with what it belongs to. Otherwise it would keep the time 
 One function of Core's makes it from the entry, always the same way:
 
 - the **month**, and no day or time;
-- **for an opening, a change or a refusal of information about people,** no more than: `source`, `moduleId`, `category`, `action`, `actionVersion`,
+- **for an opening, a change or a refusal of information about people,** no more than: `source`, `category`, `action`, `actionVersion`,
   `outcome`, `reasonCode`, `retentionClass`, `retentionPeriod`, the `kinds`, what it was for in general (shown, exported, sent), and whether it was about **one
-  person, up to ten, or more.** Not which task or step it was, by which permission or way, and not the exact number. Few people have a task, and the longer
-  entry of the same moment has the same one;
-- **for everything else,** the same, and also `authority`, `permissionId` and `protectionLevel`;
+  person, up to ten, or more.** Not in which module, which task or step it was, by which permission or way, and not the exact number. Few people have a task or a module, the longer entry of the same moment has the same one, and the entries about permissions say who that was. If the action's own name has the module in it, the line has Core's word for it: opened, changed, refused;
+- **for everything else,** the same, and also `moduleId`, `authority`, `permissionId` and `protectionLevel`;
 - **who, as a kind only:** `actor.kind`, so an Account, a device, a module, the system or an operator. `actor.id` only for a module, the system or
   the database, which is a program's name;
 - **what it was done to, as a kind only:** `target.kind`. `target.id` only for a role, a permission, a module, its configuration, the installation and the
@@ -149,4 +148,4 @@ last change. That comes with 43, before anything ends.
 
 A [small program](../decisions/0157-a-person-asks-once-and-every-module-answers.md#what-was-tried) with an invented church went through all of it: a group with
 holds on some of its entries, one hold released and then the other, the server killed after each of 90 steps and then going on or being restored from an
-older backup, and nine ways of cheating. ADR 0157 has the results.
+older backup, and nine ways of cheating. ADR 0157 has the results. Two more programs guess names from what is kept, one entry beside another and everything together. Both stay in the repository's tests with 43a, and every later change of a line or of a period has to pass them.
