@@ -36,9 +36,7 @@ requests.
 | **The public page stays optional** for other churches when the app is there. Roster doesn't wait for the app | 14:06 | 0174 §10 |
 | **The page may stay on the website while openings have stopped,** if its own entry is safe away from the server: the one exception to 0155 §11 | 14:41 | 0174 §5 |
 | **The email with a guardian's questions names the young person's first name and the team,** before the code, as in the approved picture | 14:41 | 0169 §5 |
-
-**Proposed, and not confirmed yet:** teams, and who is on them, belong to People, so that other modules can use them (0169 §8). Roster keeps
-positions, turns and months, and its pages stay as approved. Steps 5, 6, 9 and 16 are written for that.
+| **Teams, and who is on them, belong to People,** so that other modules can use them. Roster keeps positions, turns and months, and its pages stay as approved | 2026-12-31, 20:14 | 0169 §8 |
 
 ## 2. What is tried first
 
