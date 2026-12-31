@@ -366,6 +366,39 @@ image_version() { docker image inspect --format '{{index .Config.Labels "org.ope
 [[ ! -e "$state_directory/upgrade" ]] || fail "the plan began an upgrade."
 pass "the plan, with release ${older}'s installer, restarts the builder a reload of systemd left without its swap limit, verifies release ${newer}, builds its image beside the running one as ${image_tag}-upgrade, shows its one migration, and is ready"
 
+if [[ "${QUICK:-}" == 1 ]]; then
+journal() { sed -n "s/^$1=//p" "$state_directory/upgrade"; }
+# next_command: the one command status names to go on with the upgrade under way.
+next_command() {
+  run_installer status 0 "$installed_with" status --answers "$saved"
+  expect_output "status" "Upgrade:       UNDER WAY, from release ${older} to release ${newer}"
+  next="$(sed -n 's/^Upgrade: .*To go on: sudo //p' <<<"$output")"
+  [[ -n "$next" ]] || fail "status names no command to go on with the upgrade."
+}
+# rollback_command: the one command status names to roll the upgrade under way back.
+rollback_command() {
+  run_installer status 0 "$installed_with" status --answers "$saved"
+  rollback="$(sed -n 's/^Roll back: *sudo //p' <<<"$output")"
+  [[ "$rollback" == "${installed_with} rollback --instance ${instance} --answers ${saved}" ]] ||
+    fail "status names ${rollback:-no command} to roll the upgrade back, not release ${older}'s installer."
+}
+index_present() { # index_present: release 0.9.31's migration's index is in the database
+  local postgres
+  postgres="$(docker ps --quiet --filter "label=com.docker.compose.project=ekklesia-${instance}" \
+    --filter label=com.docker.compose.service=postgres --filter status=running)"
+  [[ -n "$postgres" ]] || fail "PostgreSQL is not running."
+  [[ "$(docker exec "$postgres" sh -c 'exec psql --no-psqlrc -Atq --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" -c "$1"' sql \
+    "SELECT count(*) FROM pg_indexes WHERE indexname = 'ekklesia_core_verification_upgrade_proof_idx'")" == 1 ]]
+}
+container_running() { # container_running <service>: the instance's service has a running container
+  [[ -n "$(docker ps --quiet --filter "label=com.docker.compose.project=ekklesia-${instance}" \
+    --filter "label=com.docker.compose.service=$1" --filter status=running)" ]]
+}
+
+run_installer upgraded 0 "$installed_with" upgrade --instance "$instance" --answers "$saved" --confirm "$instance"
+installed_with="$(sed -n 's/^installer=//p' "$etc_directory/installed-with")"
+pass "QUICK: release ${newer} is installed"
+else
 # --- 4. The upgrade, interrupted at each stage -------------------------------------------------------
 
 journal() { sed -n "s/^$1=//p" "$state_directory/upgrade"; }
@@ -595,6 +628,7 @@ run_installer plan-again 0 "$installed_with" upgrade --plan --instance "$instanc
 expect_output "a plan after it" "Release ${newer}, the one installed, is the newest release in https://github.com/ZayinSoftware/Ekklesia"
 pass "release ${newer} runs with its migration applied and its writers started; the journal, the answers copy, the quiesced file, release ${older}'s checkout and both extra images are gone; status shows no upgrade, and a plan finds nothing newer (${runs} installer runs)"
 
+fi
 # --- 6. Updates that undo themselves, and the Dashboard's (ADR 0152) ----------------------------------
 
 step "Release 0.9.32, which says that an update to it can be undone: tried at the terminal, and killed"
@@ -775,21 +809,39 @@ installed_with="$(sed -n 's/^installer=//p' "$etc_directory/installed-with")"
   fail "the installation's installer is ${installed_with}, not release ${trial}'s."
 pass "asked too soon after it was undone, refused; an hour later the host gets it ready, plans it for tomorrow, cancels it, and makes it at once: release ${trial} runs with its migration and both its services, and the owner is still signed in"
 
+diag() { # everything that says which API runs, and from which files
+  echo "--- $1 $(date -u +%T)"
+  local v id
+  docker compose version; docker version --format '{{.Server.Version}}'
+  for v in "$state_directory"/releases/*; do echo "kept ${v##*/}: $(git -c safe.directory="$v" -C "$v" log -2 --format='%h %s' | tr '\n' '|')"; grep -A3 '^  api:' "$v/deploy/compose.yaml"; done
+  echo "the test's release 0.9.33:"; git -c safe.directory="$release_src" -C "$release_src" log -3 --format='%h %s' v0.9.33 | cat
+  git -c safe.directory="$release_src" -C "$release_src" show v0.9.33:deploy/compose.yaml | grep -A3 '^  api:'
+  docker ps --all --no-trunc --filter "label=com.docker.compose.project=ekklesia-${instance}" --format '{{.Names}} | {{.Image}} | {{.Command}} | {{.Status}}'
+  id="$(docker ps --all --quiet --filter "label=com.docker.compose.project=ekklesia-${instance}" --filter label=com.docker.compose.service=api | head -1)"
+  [[ -z "$id" ]] || docker inspect --format '{{.Created}} {{.State.StartedAt}} restarts={{.RestartCount}} cmd={{json .Config.Cmd}} image={{.Image}} files={{index .Config.Labels "com.docker.compose.project.config_files"}} hash={{index .Config.Labels "com.docker.compose.config-hash"}}' "$id"
+  docker image ls --no-trunc --filter "label=org.ekklesia.install.instance=${instance}" --format '{{.Repository}}:{{.Tag}} {{.ID}}'
+}
 step "Release 0.9.33, whose API ends as it starts: undone by itself, and killed while it is"
 broken=0.9.33
 publish_release "$broken"
 owner_does look '' "@(working|done) null"
 update_waits 600 ".state == \"ready\" and .version == \"${broken}\"" "getting release ${broken} ready"
+diag "before the update" || true
 # Whichever of systemd's services gets to that point is killed there: the database's volume is empty then.
 systemctl set-environment EKKLESIA_INSTALL_FAULT=update-undo:emptied
 owner_does plan "{\"digest\":\"$(update_state .offer.digest)\",\"at\":null,\"notice\":false}" "done null"
 update_unit="${update_timer%.timer}.service"
-for ((i = 0; i < 300; i++)); do
+was=""
+for ((i = 0; i < 600; i++)); do
+  now="$(journal step 2>/dev/null) | $(docker ps --all --no-trunc --filter "label=com.docker.compose.project=ekklesia-${instance}" --filter label=com.docker.compose.service=api --format '{{.ID}} {{.Command}}' | cut -c1-12,65-160)"
+  [[ "$now" == "$was" ]] || { echo "$(date -u +%T) $now"; was="$now"; }
   [[ "$(journal step 2>/dev/null)" != undoing || "$(systemctl show --property=ActiveState --value "$update_unit")" == activating ]] || break
-  sleep 2
+  sleep 0.5
 done
 systemctl unset-environment EKKLESIA_INSTALL_FAULT
-((i < 300)) && journalctl -u "$update_unit" --no-pager -o cat | grep -qF "fault injected at update-undo:emptied" || {
+diag 'after the update' || true
+journalctl -u "ekklesia-${instance}-*" --since -6min --no-pager -o short-iso | cut -c1-260 || true
+((i < 600)) && journalctl -u "$update_unit" --no-pager -o cat | grep -qF "fault injected at update-undo:emptied" || {
   journalctl -u "$update_unit" --no-pager -o short-iso | tail -n 60 >&2
   fail "the update to release ${broken} was not killed while it was being undone."
 }
