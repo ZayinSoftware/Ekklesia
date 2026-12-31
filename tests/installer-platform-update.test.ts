@@ -845,6 +845,53 @@ command_maintenance_update_planned; kill "$(cat "$WORK/holder")" 2>/dev/null || 
     expect((await host.calls()).slice(-4)).toContain(`BEGAN ${TO}, the lock is held`);
   });
 
+  it("waits for a look that gets the release ready once more, and only then begins", async () => {
+    const host = await PlatformHost.create();
+    const approved = await host.ready();
+    await host.modules.write("ends", "installed");
+    // The look is at work on the image that the update takes, and ends while the update waits.
+    await rm(host.modules.path("image"));
+    await host.modules.write(
+      "while-built",
+      `[[ -e "$WORK/looking" ]] || {\n: >"$WORK/looking"\nuntil [[ -e "$WORK/waited" ]]; do command sleep 0.05; done\necho looked >>"$WORK/calls"\n}\n`,
+    );
+    const look = host.prepare();
+    await expect.poll(() => host.modules.read("looking"), { timeout: 30_000 }).toBeDefined();
+    await host.plan("platform-now", approved, "at-once");
+    await host.modules.write(
+      "sleeps",
+      `: >"$WORK/waited"; until grep -q "is ready: offer" "$WORK/look"; do command sleep 0.05; done\n`,
+    );
+    const update = host.planned().finally(() => host.modules.write("waited", ""));
+    await host.modules.write("look", await look);
+    await update;
+    expect((await host.calls()).filter((call) => /^(?:looked|BEGAN)/u.test(call))).toEqual([
+      "looked",
+      `BEGAN ${TO}, the lock is held`,
+    ]);
+    // Nothing that the look found is said of the release that is installed by now.
+    expect(await host.state()).toMatchObject({
+      installed: TO,
+      state: "current",
+      version: null,
+      blockedBy: [],
+      last: { result: "installed" },
+    });
+  });
+
+  it("isn't disturbed by a look that was begun just before it was approved", async () => {
+    const [host] = await planned();
+    const before = await host.calls();
+    const { code, output } = await host.run(
+      "bash the-installed-one upgrade --prepare --instance main",
+    );
+    expect(code, output).toBe(0);
+    expect(output).toContain("nothing is looked for");
+    expect((await host.calls()).slice(before.length)).toEqual([
+      expect.stringMatching(/^runs upgrade --prepare /u),
+    ]);
+  });
+
   it("doesn't begin once its two hours are over", async () => {
     const [host] = await planned();
     await host.modules.write("sleeps", 'echo 10900 >"$WORK/skew"\n');
