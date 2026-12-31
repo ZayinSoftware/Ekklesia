@@ -327,16 +327,18 @@ It has to be another computer. A backup server that is a virtual machine on the 
 | What happens | What shows it | What Ekklesia does |
 | --- | --- | --- |
 | It is restarted, paused, or moved to another host while it runs | The host's clock shows a pause. Otherwise nothing changes | Goes on. A paused time counts for the 72 hours |
-| **It is put back to a snapshot,** with its memory or without | Its next sign of life is refused, because that number was given long ago. The number of the machine is another one. The host's clock is ahead of its own | Nothing about people opens on it any more. It can go on only as a restore, with the kit (0162 §10), and that does again what was taken back since. Everything confirmed is in the places, so nobody is asked |
-| **It is copied, and both run.** Or the host's own backup of it is started beside it | The same | The copy closes. Whichever gives the next sign first goes on |
+| **It is put back to a snapshot,** with its memory or without | Its next sign of life is refused, because that number was given long ago. The number of the machine is another one. The host's clock is ahead of its own | Nothing about people opens on it any more. It can go on only as a restore, with the kit (0162 §10), and **every rule of §5 holds for it.** Everything confirmed is in the places and is done again. But what waited when it was put back is gone with the later state, and it can't be told from a copy whose original still runs. So the end isn't shown: two keyholders authorize it and confirm the administrators, the 72 hours run out, and nothing that can't be undone becomes final before it was answered. If a place can't be read, it is the second level. **Nobody is asked only if it was stopped as planned before it was put back** |
+| **It is copied, and both run.** Or the host's own backup of it is started beside it | The same | The copy closes, and the original goes on. Where the host gives no number, the one whose next sign is refused closes. What it still held back it writes into its note in that place (0162 §10), and the other one does it too, because it can only take away |
 | **Its virtual chip is put back** along with it | Nothing depends on a chip | — |
-| **No place answers, and it is put back** | The number of the machine, or the host's clock | Everything about people closes until a place has answered |
+| **No place answers, and it is put back** | The number of the machine, or the host's clock | Everything about people closes until a place has answered. Then it is a restore, as above |
 
 - **The number of the machine** is something the host gives each virtual machine and changes when it is put back, copied or restored, and not when it
   is moved ([VM generation ID](https://uapi-group.org/specifications/specs/vmgenid/)). Proxmox gives [every new
   one](https://pve.proxmox.com/wiki/Manual:_qm.conf) such a number. Ekklesia looks at it, and at the host's clock, before it gives a sign of life,
   before it carries out a withdrawal, and for each opening, where 0155 §11 looks at its limit. So a machine that was put back shows nobody what was
   taken back since. A container can't see either, so the part of Ekklesia that is installed on the computer itself reads them.
+- **So stop it before you put it back.** The guide and the page of the restore say it: after a planned stop everything opens by itself, and without
+  one it takes two keyholders and up to three days.
 - **Where a host gives neither,** setup says so, and how to switch it on. Until then a loss without a planned stop is the second level there, and
   nothing about people is opened while no place answers. It isn't an error, and it isn't hidden.
 - **A real computer** can't be put back with its memory. An image that somebody writes back to its disk by hand is noticed at its first sign of life.
@@ -491,6 +493,12 @@ With real storages, a real and a virtual server, a killed one, and invented peop
   the host's own backup beside the original, and with its virtual chip put back. Each time with a storage in reach and without. What was taken back
   since is on no page once the machine has looked, and it looks before it carries out anything. A host that gives neither number nor clock is named by
   setup, and a loss there is the second level.
+- **A virtual server is put back to a snapshot, and every place can be read.** Once after a planned stop: everything opens, and nobody is asked. Once
+  while it ran and nothing waited, and once while no place answered and the end of an administrator, the calling off of an erasure, and a legal hold
+  were only held back. The places look the same after both, so both get the same: nothing about people before two keyholders and the 72 hours, no
+  authority over the church before the two have confirmed the administrators, no erasure final, no key destroyed and no period ended before each was
+  answered, a year later neither. What was confirmed is there, and the page says what can be missing. And once with a place that can't be read: the
+  second level.
 - **The old disk:** the requests that were waiting are found. An older image, a copy and half a mirror change no verdict. None of them, and no number
   from a chip or a stick, ever makes a second level a first.
 - **Every way out,** while no place answers and again while one does: an open page, a cached copy, the service worker, a cache in front of the server,
