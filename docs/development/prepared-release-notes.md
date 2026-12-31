@@ -335,8 +335,7 @@ development guide.
 Each module now signs in to the database as itself, and can read and change only its own tables. Before,
 every module could reach every table the API can, Core's included. A mistake in one module, or an SQL
 injection, no longer reaches another module's information. A module's updates to its tables run with the
-same limits. This isn't a sandbox: modules still run inside
-the API, so install only modules you trust.
+same limits. This isn't a sandbox: modules still run inside the API, so install only modules you trust.
 
 **For operators:**
 
