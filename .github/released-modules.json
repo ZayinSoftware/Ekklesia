@@ -60,6 +60,38 @@
           }
         }
       }
+    },
+    {
+      "repository": "ZayinSoftware/Announcements",
+      "module": "announcements",
+      "version": "0.1.0",
+      "package": "announcements-0.1.0-linux-x64-glibc.tar.gz",
+      "sha256": "5fca015d9df3b1da8190c4623d774b5dd88f754fd9b016c8b2eef383dbcfab54",
+      "stores": {
+        "path": "/items",
+        "body": {
+          "id": "3f0a7c52-9d1e-4b86-8c47-5a2e6b90d314",
+          "content": {
+            "layout": "beside",
+            "link": "",
+            "message": "Stored by a check",
+            "pictureId": null,
+            "showFrom": null,
+            "showUntil": null,
+            "title": "Kept until 0.3.0"
+          }
+        },
+        "readFrom": "/items/3f0a7c52-9d1e-4b86-8c47-5a2e6b90d314",
+        "finds": {
+          "layout": "beside",
+          "link": "",
+          "message": "Stored by a check",
+          "pictureId": null,
+          "showFrom": null,
+          "showUntil": null,
+          "title": "Kept until 0.3.0"
+        }
+      }
     }
   ]
 }

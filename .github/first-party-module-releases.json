@@ -15,7 +15,6 @@
     }
   ],
   "unreleased": [
-    { "repository": "ZayinSoftware/Announcements", "module": "announcements" },
     { "repository": "ZayinSoftware/People", "module": "people" },
     { "repository": "ZayinSoftware/Roster", "module": "roster" }
   ]

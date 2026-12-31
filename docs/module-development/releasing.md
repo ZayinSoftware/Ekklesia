@@ -106,7 +106,8 @@ A newer tool is one reviewed pull request that moves the pin and copies both fil
 A **dry run** checks the request, makes the release commit in the runner only, runs the whole gate,
 builds the package and its corresponding source, installs that package into Ekklesia, and keeps the
 result as the run's own artifact. It pushes no commit, branch, or tag, and creates no release or asset.
-It may be run on any branch; an actual release runs only on `main`.
+It doesn't read the release App's key, so a missing or damaged key shows only in **Record**, after the
+approval and before anything is made. It may be run on any branch; an actual release runs only on `main`.
 
 ## What the workflow does
 
@@ -377,6 +378,7 @@ reads what exists and finishes the release. The run's log says where it stopped.
 | **Finalize**: "The title or notes of v<version>'s draft release on GitHub were changed after the approval" | an authorized draft and its kept copy; nothing published | Copy the new text if you want it. On the draft, put back the title and notes the run's summary shows, or clear them, then re-run this run's failed jobs. Once it is published, edit its notes there |
 | Any later job: "The title and notes in release-state.json are not the ones `prepare` showed" | nothing new | Run the workflow again; do not re-run only the later job with an artifact from another run |
 | **Record**, minting the App's token: no private key | nothing | The `release-app` environment has no `MODULE_RELEASE_APP_PRIVATE_KEY` ([Settings the release needs](#settings-the-release-needs)): add it, then re-run the failed jobs |
+| **Record**, minting the App's token: `Invalid keyData` or `DECODER routines::unsupported` | nothing | The key is stored but damaged: one dash missing from its first line is enough. Set `MODULE_RELEASE_APP_PRIVATE_KEY` again to the whole file GitHub gave you, its first and last lines included, then re-run the failed jobs |
 | **Record**: "Ruleset ... restricts creating ..." | nothing | Make the release App a bypass actor of that ruleset ([Settings the release needs](#settings-the-release-needs)), run again |
 | **Record**: "main has moved" | nothing | Run again: a new run releases `main`'s current tip |
 | **Record** or **Finalize**: "has other bytes than the artifact" | a draft release with a stray file | Delete the named file from the **draft** on GitHub, run again |
@@ -467,7 +469,8 @@ The first release workflow asked before `record`, `authorize` and `finalize`, an
 3. Delete the secret and the variable from `release`, and the App's old private key.
 
 A dry run then says whether both environments are right. If step 1 was missed, a release stops before
-anything is built.
+anything is built. A dry run doesn't read the new key: a damaged one stops the next release in **Record**
+([When a release fails](#when-a-release-fails)).
 
 ### Verifying the rulesets
 

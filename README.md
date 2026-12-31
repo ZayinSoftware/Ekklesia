@@ -40,7 +40,7 @@ Each module is its own repository, with its own versions.
 | Module | What it is for | State |
 | --- | --- | --- |
 | [Signage](https://github.com/ZayinSoftware/Signage) | What is on each screen, and when | An early version is out |
-| [Announcements](https://github.com/ZayinSoftware/Announcements) | Writing, scheduling and publishing announcements | Being built |
+| [Announcements](https://github.com/ZayinSoftware/Announcements) | Writing, scheduling and publishing announcements | An early version is out |
 | [Calendar](https://github.com/ZayinSoftware/Calendar) | One-time and repeating events, public or internal | An early version is out |
 | [People](https://github.com/ZayinSoftware/People) | A church's people and households, and how to reach them | Being built |
 | [Roster](https://github.com/ZayinSoftware/Roster) | Who serves, where, and when | Being built |
