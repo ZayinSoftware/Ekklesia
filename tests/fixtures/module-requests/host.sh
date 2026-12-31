@@ -24,7 +24,7 @@
 # start beside the modules there were then, and what people entered. Its permissions are in
 # $WORK/permissions, `<permission> active` or `<permission> waiting` each.
 
-lock_file="$WORK/lock"
+lock_file="$etc_root/.$instance.lock"
 composition_kind=release
 # The service's own copy of the installed revision's `deploy` directory.
 checkout="$WORK/runner"
