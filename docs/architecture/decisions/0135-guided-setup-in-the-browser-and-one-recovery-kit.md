@@ -22,6 +22,8 @@
   - **Amended by [0167](0167-changes-reach-the-backup-within-seconds.md) (2026-12-30), once it is
     built:** the Dashboard also says up to when changes are backed up, and has *Back up now* (§9), and a restore
     offers the newest point first (§10). The one recovery kit doesn't change.
+- §7 and §8 amended by [0162](0162-governance-protects-the-church.md) (2026-12-30), once it is built: a new recovery kit takes the old kit's code, or
+  two keyholders. An owner's password alone no longer makes one.
 - Date: 2026-12-25
 - **Amends:**
   - [0102](0102-stage-2-5a-installation-and-operational-setup.md) **§3** (a terminal or an answers
