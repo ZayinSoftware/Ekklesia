@@ -169,6 +169,24 @@
       "destructive": {
         "mode": "none"
       }
+    },
+    {
+      "tag": "0028_encryption_keys",
+      "destructive": {
+        "mode": "none"
+      }
+    },
+    {
+      "tag": "0029_installation_time_zone",
+      "destructive": {
+        "mode": "none"
+      }
+    },
+    {
+      "tag": "0030_module_transaction_functions",
+      "destructive": {
+        "mode": "none"
+      }
     }
   ]
 }

@@ -19,10 +19,17 @@ export interface NamedModule {
   readonly name: string;
 }
 
-/** What a module can do. `module`: it works with another one. */
+/** What a module can do. `module`: it works with another one. `service`: it talks to a service outside,
+ * by the name and for the purpose the module states. */
 export type ModuleAccess =
   | { readonly kind: "files" | "names" | "accounts" | "sign-up" | "screens" }
-  | ({ readonly kind: "module"; readonly required: boolean } & NamedModule);
+  | ({ readonly kind: "module"; readonly required: boolean } & NamedModule)
+  | {
+      readonly kind: "service";
+      readonly id: string;
+      readonly name: string;
+      readonly purpose: string;
+    };
 
 interface IntroducedModule extends NamedModule {
   readonly version: string;
@@ -196,7 +203,17 @@ function parseNamed(value: unknown): NamedModule {
 }
 
 function parseAccess(value: unknown): ModuleAccess {
-  if ((value as { kind?: unknown } | null)?.kind === "module") {
+  const { kind: given } = (value ?? {}) as { readonly kind?: unknown };
+  if (given === "service") {
+    const { name, purpose, service } = exact(value, ["kind", "name", "purpose", "service"]);
+    return Object.freeze({
+      id: text(service),
+      kind: "service",
+      name: text(name),
+      purpose: text(purpose),
+    });
+  }
+  if (given === "module") {
     const { module, name, required } = exact(value, ["kind", "module", "name", "required"]);
     return Object.freeze({
       id: text(module),

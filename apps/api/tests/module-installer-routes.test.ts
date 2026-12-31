@@ -218,9 +218,11 @@ function harness(
     readonly holders?: PermissionReview["moduleHolders"];
     readonly returning?: PermissionReview["returningHolders"];
     readonly store?: ReturnType<typeof createInMemoryModuleLifecycleStore>;
+    readonly modules?: readonly DiscoveredModule[];
   } = {},
 ) {
-  const registry = composePlatformPermissionRegistry(MODULES);
+  const { modules = MODULES } = change;
+  const registry = composePlatformPermissionRegistry(modules);
   const app = new Hono();
   app.route(
     "/",
@@ -255,7 +257,7 @@ function harness(
         returningHolders: change.returning ?? (async () => new Map()),
       },
       runtime,
-      snapshot: moduleLifecycleSnapshotFor(MODULES),
+      snapshot: moduleLifecycleSnapshotFor(modules),
       storage: { providerConfigured: false },
       store: change.store ?? createInMemoryModuleLifecycleStore(),
       trustedOrigins: new Set([ORIGIN]),
@@ -402,6 +404,46 @@ describe("what there is", () => {
       restartRequired: true,
       state: "running",
     });
+  });
+
+  it("says which services outside a module talks to, and which of them an update adds or changes", async () => {
+    const video = { name: "Example Video", purpose: "Shows your videos." };
+    const mail = { name: "Example Mail", purpose: "Sends what you write." };
+    const service = (id: string, words: object) => ({ kind: "service", service: id, ...words });
+    const countdown = discovered("countdown", "Countdown", {
+      compatibility: { moduleSdk: "^0.2.15", platform: "^0.2.15" },
+      dataReadableBy: [],
+      externalConnections: [
+        { id: "video", ...video },
+        { id: "mail", ...mail },
+      ],
+      manifestVersion: 11,
+      permissions: [],
+    });
+    const changed = { ...mail, purpose: "Sends what you write, to everyone." };
+    const modules = [
+      ready("announcements", "Announcements", null, [service("mail", mail)]),
+      ready("countdown", "Countdown", "0.4.0", [
+        service("video", video),
+        service("mail", changed),
+        service("maps", { name: "Example Maps", purpose: "Shows where you meet." }),
+      ]),
+    ];
+    await writeFile(
+      path.join(directory, "told", "modules.json"),
+      JSON.stringify({ ...FINDINGS, modules }),
+    );
+    const { body } = await harness({ modules: [countdown] }).get();
+    expect(body.found[0].access).toEqual([service("mail", mail)]);
+    expect(
+      body.installed[0].update.access.map(
+        ({ isNew, purpose }: { isNew: boolean; purpose: string }) => [purpose, isNew],
+      ),
+    ).toEqual([
+      ["Shows your videos.", false],
+      ["Sends what you write, to everyone.", true],
+      ["Shows where you meet.", true],
+    ]);
   });
 
   it("offers an update only for the version that is installed", async () => {

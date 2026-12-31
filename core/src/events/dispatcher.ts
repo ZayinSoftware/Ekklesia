@@ -6,6 +6,7 @@ import {
   type ModuleDatabaseExecutor,
 } from "@ekklesia/contracts";
 import type { Client, Pool } from "pg";
+import type { ModuleAccessKind } from "../database/module-roles.js";
 import {
   createFencedModuleDatabaseExecutor,
   ModuleDeliveryDeadlineError,
@@ -23,6 +24,7 @@ import {
   eventDeliveryErrorFrom,
   type HandlerFailureCode,
   isEventDeliveryError,
+  moduleTransactionDelivery,
 } from "./delivery.js";
 import { isSnapshotReaderError } from "./errors.js";
 import { EVENT_CONSUMER_CURSOR, EVENT_LOG_SOURCE } from "./log.js";
@@ -80,6 +82,8 @@ export interface EventDispatcherOptions {
   readonly subscriptions: readonly AccountEventSubscription[];
   /** Each module's own Database ABI v1 executor: its handlers' transactions run on it. */
   readonly executorFor: (moduleId: string) => ModuleDatabaseExecutor;
+  /** How those executors reach the database (`moduleDatabaseAccess`). */
+  readonly moduleAccess: ModuleAccessKind;
   /** The dispatcher's clock, for retry scheduling only. Tests inject one. */
   readonly clock?: () => Date;
   /** How often a pass runs while there is nothing to do. Default 1 s. */
@@ -299,6 +303,7 @@ export function startEventDispatcher(options: EventDispatcherOptions): EventDisp
     claim: undefined,
   }));
   const reconcilerLookup = createAccountStatusLookup(pool);
+  const inModuleTransaction = moduleTransactionDelivery(options.moduleAccess);
 
   let verified = false;
   let stopped = false;
@@ -580,7 +585,7 @@ export function startEventDispatcher(options: EventDispatcherOptions): EventDisp
       endTurn(eventDeliveryErrorFrom(error));
     }
     const failure = await runReconciler(entry, Object.freeze({ kind: "all" }), (session, lock) =>
-      eventDelivery.reconcileFence(session, id, generation, attempt, null, lock),
+      inModuleTransaction.reconcileFence(session, id, generation, attempt, null, lock),
     );
     if (failure !== undefined) {
       const code = failure;
@@ -631,7 +636,12 @@ export function startEventDispatcher(options: EventDispatcherOptions): EventDisp
           handler(
             event,
             transaction,
-            Object.freeze({ accounts: createAccountStatusLookup(session) }),
+            Object.freeze({
+              accounts: createAccountStatusLookup(session, {
+                access: options.moduleAccess,
+                moduleId: entry.subscription.moduleId,
+              }),
+            }),
           ),
         complete: async (session) => {
           try {
@@ -718,17 +728,18 @@ export function startEventDispatcher(options: EventDispatcherOptions): EventDisp
     stored: StoredEvent,
   ): Promise<boolean> {
     const id = entry.id as number;
-    const acknowledge = (session: SnapshotSession) =>
-      eventDelivery.replayAcknowledge(session, id, generation, stored.stream, stored.version);
+    const position = [id, generation, stored.stream, stored.version] as const;
     if (!consumes(entry, stored)) {
-      await core(acknowledge).catch(endTurn);
+      await core((session) => eventDelivery.replayAcknowledge(session, ...position)).catch(endTurn);
       return true;
     }
     const event = eventOf(stored);
     const outcome =
       event === undefined
         ? ({ committed: false, code: "payload-invalid" } as const)
-        : await deliver(entry, event, acknowledge).catch(endTurn);
+        : await deliver(entry, event, (session) =>
+            inModuleTransaction.replayAcknowledge(session, ...position),
+          ).catch(endTurn);
     if (outcome.committed) {
       return true;
     }
@@ -770,7 +781,7 @@ export function startEventDispatcher(options: EventDispatcherOptions): EventDisp
             AccountEventSubscription["reconciler"]
           >[0],
           (session, lock) =>
-            eventDelivery.reconcileFence(session, id, generation, attempt, stream, lock),
+            inModuleTransaction.reconcileFence(session, id, generation, attempt, stream, lock),
         );
     if (failure !== undefined) {
       const code = failure;
@@ -867,24 +878,20 @@ export function startEventDispatcher(options: EventDispatcherOptions): EventDisp
       tally.deferred += 1;
       return;
     }
-    const acknowledge = (handledByModule: boolean) => (session: SnapshotSession) =>
-      eventDelivery.acknowledge(
-        session,
-        id,
-        generation,
-        stored.stream,
-        stored.version,
-        handledByModule,
-      );
+    const position = [id, generation, stored.stream, stored.version] as const;
     if (!consumes(entry, stored)) {
-      await core(acknowledge(false)).catch(endTurn);
+      await core((session) => eventDelivery.acknowledge(session, ...position, false)).catch(
+        endTurn,
+      );
       return;
     }
     const event = eventOf(stored);
     const outcome =
       event === undefined
         ? ({ committed: false, code: "payload-invalid" } as const)
-        : await deliver(entry, event, acknowledge(true)).catch(endTurn);
+        : await deliver(entry, event, (session) =>
+            inModuleTransaction.acknowledge(session, ...position),
+          ).catch(endTurn);
     if (outcome.committed) {
       tally.delivered += 1;
       return;

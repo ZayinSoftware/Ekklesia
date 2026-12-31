@@ -80,7 +80,22 @@ describe("createValidatedPostgresPool", () => {
     );
   });
 
+  it("bounds the pool only when asked to (ADR 0153 §3)", () => {
+    poolConstructor.mockImplementation(function fakePool() {
+      return { end: async () => undefined, on: vi.fn() };
+    });
+    poolConstructor.mockClear();
+
+    createValidatedPostgresPool("postgresql://example.test/ekklesia", { maxConnections: 5 });
+    createValidatedPostgresPool("postgresql://example.test/ekklesia");
+
+    expect(poolConstructor.mock.calls[0]?.[0]).toMatchObject({ max: 5 });
+    expect(poolConstructor.mock.calls[1]?.[0]).not.toHaveProperty("max");
+  });
+
   it.each([
+    ["maxConnections", 0],
+    ["maxConnections", 2.5],
     ["operationTimeoutMs", 0],
     ["operationTimeoutMs", -1],
     ["operationTimeoutMs", Number.NaN],

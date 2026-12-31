@@ -3,6 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { moduleTablePrefix } from "@ekklesia/contracts";
 import {
   applyModuleMigrations,
   createPostgresMigrationDatabase,
@@ -19,28 +20,24 @@ import {
   assertRestrictedRuntime,
   createRestrictedDatabase,
   dropRestrictedDatabase,
+  moduleAccessFor,
   modulePrefixesOf,
   ownerUrlFor,
   privilegesFor,
+  restrictedDatabaseFor,
 } from "./support/restricted-database.js";
 
 /**
  * Proves `ModuleRuntimeServices.database` against real PostgreSQL: an installed test module
  * (`core/tests/fixtures/module-database-integration/db-facade/`) whose lifecycle hooks and
- * permissioned HTTP handlers perform real typed Drizzle operations — insert, select, update,
- * transaction, execute — against its own migrated table, exclusively through the facade the
- * platform hands it. Follows the exact harness conventions `apps/api/tests/api-http.integration.ts`
+ * permissioned HTTP handlers read and write its own migrated table, one statement at a time and in
+ * transactions, exclusively through the Module Database ABI v1 executor the platform hands it. Follows the exact harness conventions `apps/api/tests/api-http.integration.ts`
  * and `core/tests/postgres-migration.integration.ts` already establish (self-contained per-file
  * helpers, one disposable PostgreSQL database per scenario, `describe.sequential` blocks sharing a
  * running API across related assertions) rather than introducing a second integration-test
  * framework or Docker orchestration path.
  *
- * The fixture module is committed under `core/tests/fixtures/...`, not `apps/api/tests/fixtures/`,
- * for one concrete reason: its schema imports `drizzle-orm/pg-core` and `@ekklesia/contracts`,
- * neither of which `@ekklesia/api` declares as a direct dependency (pnpm's strict linker will not
- * resolve them from anywhere under `apps/api/`), while `@ekklesia/core` already depends on both
- * directly, so any file physically located under `core/`'s directory tree resolves them correctly
- * regardless of which package's test actually points discovery at it. It is never registered as a
+ * The fixture module is committed under `core/tests/fixtures/...`. It is never registered as a
  * pnpm workspace package (it matches none of `pnpm-workspace.yaml`'s glob patterns), never sits in
  * the repository's live `modules/` directory, and is only ever discovered when this file explicitly
  * passes its directory as `modulesDirectoryOverride` — normal production startup, Doctor, and
@@ -61,6 +58,8 @@ const fixtureModulesDirectory = path.join(
 );
 
 const RECORDS_TABLE = "db_facade_records";
+/** The fixture module's, whose login every database here is provisioned with (ADR 0153). */
+const FIXTURE_PREFIX = moduleTablePrefix("db-facade");
 const RECORDER_GLOBAL_KEY = "ekklesia.integration.db-facade.recorder";
 // Must match `STARTUP_RECORD_ID` in the fixture's `server/index.js` exactly.
 const STARTUP_RECORD_ID = "11111111-1111-1111-1111-111111111111";
@@ -181,7 +180,7 @@ async function connectionsLeftAfterShutdown(databaseName: string): Promise<numbe
 async function createDisposableDatabase(label: string): Promise<{ name: string; url: string }> {
   const name = makeDatabaseName(label);
   trackedDatabases.add(name);
-  const database = await createRestrictedDatabase(name);
+  const database = await createRestrictedDatabase(name, [FIXTURE_PREFIX]);
   return { name, url: database.runtimeUrl };
 }
 
@@ -230,11 +229,14 @@ async function applyCoreMigrations(url: string): Promise<void> {
       "core:0025_installation_identity_branding",
       "core:0026_security_audit_mail_applied",
       "core:0027_password_reset_stored_hashed",
+      "core:0028_encryption_keys",
+      "core:0029_installation_time_zone",
+      "core:0030_module_transaction_functions",
     ]);
     await applyModuleMigrations({
       aggregate,
       database: createPostgresMigrationDatabase(ownerUrlFor(url)),
-      privileges: privilegesFor(url),
+      privileges: privilegesFor(url, [FIXTURE_PREFIX]),
     });
     await assertRestrictedRuntime(url);
   } finally {
@@ -286,6 +288,9 @@ async function applyMigrationsWithModule(url: string): Promise<void> {
     "core:0025_installation_identity_branding",
     "core:0026_security_audit_mail_applied",
     "core:0027_password_reset_stored_hashed",
+    "core:0028_encryption_keys",
+    "core:0029_installation_time_zone",
+    "core:0030_module_transaction_functions",
     "db-facade:0000_initial",
   ]);
   expect(aggregate.migrations[0]?.checksum).toBe(
@@ -314,6 +319,7 @@ async function startMigratedApi(
   const config = createApiRuntimeConfig(
     {
       databaseUrl: url,
+      moduleDatabaseSecret: restrictedDatabaseFor(url).moduleDatabaseSecret,
       host: "127.0.0.1",
       identity: {
         baseUrl: identityBaseUrl,
@@ -413,7 +419,8 @@ function readRecorder(): RecordedEvent[] {
 }
 
 async function tableExists(url: string): Promise<boolean> {
-  const admin = await openAdministrativeClient(url);
+  // `information_schema` names only the tables a role may use, and this one is the module's.
+  const admin = await openAdministrativeClient(ownerUrlFor(url));
   try {
     const rows = await safeQuery<{ exists: boolean }>(
       admin,
@@ -430,7 +437,8 @@ async function fetchRecordRow(
   url: string,
   id: string,
 ): Promise<{ id: string; value: string } | undefined> {
-  const admin = await openAdministrativeClient(url);
+  // The module's table, which Core's runtime role can't read.
+  const admin = await openAdministrativeClient(ownerUrlFor(url));
   try {
     const rows = await safeQuery<{ id: string; value: string }>(
       admin,
@@ -469,7 +477,7 @@ afterAll(async () => {
 }, 120_000);
 
 describe.sequential("live API — module database explicit migration ownership", () => {
-  it("creates no table merely by applying core migrations or constructing the pool and facade — only an explicit module migration does", async () => {
+  it("creates no table merely by applying core migrations or constructing the pool and executors — only an explicit module migration does", async () => {
     const database = await createDisposableDatabase("mig_absent");
     try {
       expect(await tableExists(database.url)).toBe(false);
@@ -477,8 +485,7 @@ describe.sequential("live API — module database explicit migration ownership",
       await applyCoreMigrations(database.url);
       expect(await tableExists(database.url)).toBe(false);
 
-      const handle = createApiDatabase(database.url);
-      expect(handle.module).toBeDefined();
+      const handle = createApiDatabase(database.url, moduleAccessFor(database.url));
       const alpha = handle.moduleExecutor("alpha");
       const beta = handle.moduleExecutor("beta");
       expect(alpha).not.toBe(beta);
@@ -553,7 +560,7 @@ describe.sequential("live API — module database access through ModuleRuntimeSe
   let origin: string;
   let ownerCookie: string;
 
-  it("starts a freshly migrated API; register receives no services; start writes the startup record through the real facade", async () => {
+  it("starts a freshly migrated API; register receives no services; start writes the startup record through its executor", async () => {
     database = await createDisposableDatabase("db_facade");
     await applyMigrationsWithModule(database.url);
     resetRecorder();
@@ -606,6 +613,30 @@ describe.sequential("live API — module database access through ModuleRuntimeSe
     ]);
     expect(readHandlerEvent?.services).toBeDefined();
     expect(readHandlerEvent?.services?.database).toBe(startEvent?.services?.database);
+  });
+
+  it("gives the module the church's time zone as it is now, with no restart and nothing kept (ADR 0142)", async () => {
+    const asked = async () => {
+      const response = await fetch(`${origin}/api/v1/modules/db-facade/church-time-zone`);
+      return { body: await response.json(), status: response.status };
+    };
+    const store = async (timeZone: string | null) => {
+      const client = await openAdministrativeClient(database.url);
+      try {
+        await safeQuery(client, "UPDATE ekklesia_core_installation_identity SET time_zone = $1", [
+          timeZone,
+        ]);
+      } finally {
+        await safeEnd(client);
+      }
+    };
+    expect(await asked()).toEqual({ body: { timeZone: null }, status: 200 });
+    await store("America/Denver");
+    expect(await asked()).toEqual({ body: { timeZone: "America/Denver" }, status: 200 });
+    // A name this server can't calculate with is never handed on.
+    await store("Mars/Phobos");
+    expect(await asked()).toEqual({ body: { timeZone: null }, status: 200 });
+    await store(null);
   });
 
   it("requires a trusted Origin for the module's mutating route, performs a real insert, and a later read observes it", async () => {

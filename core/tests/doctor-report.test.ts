@@ -40,6 +40,9 @@ function zeroMigrationAggregate(): ModuleMigrationAggregate {
 function noConfigurationDependencies(): DoctorDependencies {
   return {
     composePermissions: composePlatformPermissionRegistry,
+    checkModuleSignIns: async () => {
+      throw new Error("no module may sign in");
+    },
     createMigrationDatabase: () => {
       throw new Error("database must not be constructed");
     },
@@ -66,6 +69,9 @@ function noConfigurationDependencies(): DoctorDependencies {
     },
     readDatabaseRoles: async () => {
       throw new Error("the database's roles must not be read");
+    },
+    readEncryption: async () => {
+      throw new Error("encryption must not be read");
     },
     readSecurityAudit: async () => {
       throw new Error("the security audit must not be read");
@@ -143,6 +149,8 @@ PostgreSQL
 Database roles
   ○ Database roles skipped
     A successful PostgreSQL connection is required.
+  ○ Modules' database logins skipped
+    A successful PostgreSQL connection is required.
   ○ Database privileges skipped
     A successful PostgreSQL connection is required.
   ○ Owner-rights objects skipped
@@ -182,9 +190,15 @@ Managed proxy
     No installation report is configured (EKKLESIA_INSTALLATION_REPORT_FILE).
 
 Security
-  ✓ Encryption not activated
-    Encryption is activated in a later release. Until then this installation stores no encrypted data, and workflows that need it are unavailable.
+  ○ Encryption not checked
+    A successful PostgreSQL connection is required.
     Protected levels (sensitive, safeguarding) cannot be used while the platform owner role exists. Modules that declare one are refused.
+  ○ Root key not checked
+    A successful PostgreSQL connection is required.
+  ○ Encryption keys not checked
+    A successful PostgreSQL connection is required.
+  ○ Recovery kit not checked
+    A successful PostgreSQL connection is required.
   ○ Storage encryption not recorded
     No installation report is configured (EKKLESIA_INSTALLATION_REPORT_FILE). The installer writes one when it inspects the host; a manual deployment has none.
     Doctor does not examine the host's storage itself.

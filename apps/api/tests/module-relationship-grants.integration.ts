@@ -20,8 +20,9 @@ import {
   createModuleRelationshipGrants,
   createRelationshipGrantWriter,
   reconcilePermissionRecords,
+  recordInstalledScopeTypes,
 } from "@ekklesia/core/authorization";
-import { createValidatedPostgresPool } from "@ekklesia/core/database";
+import { createValidatedPostgresPool, type PostgresPoolHandle } from "@ekklesia/core/database";
 import {
   applyModuleMigrations,
   createPostgresMigrationDatabase,
@@ -46,6 +47,7 @@ import {
   assertRestrictedRuntime,
   createRestrictedDatabase,
   dropRestrictedDatabase,
+  moduleUrlFor,
   ownerUrlFor,
   privilegesFor,
 } from "./support/restricted-database.js";
@@ -61,7 +63,7 @@ import {
 const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const coreMigrationsDirectory = path.join(repositoryRoot, "core", "drizzle");
 const templateModule = path.join(repositoryRoot, "templates", "module");
-const versions = { moduleSdkVersion: "0.2.12", platformVersion: "0.2.12" } as const;
+const versions = { moduleSdkVersion: "0.2.15", platformVersion: "0.2.15" } as const;
 const ORIGIN = "http://dashboard.test";
 const NOTE = "6b1f6c8e-5a51-4d55-9f43-2f8f4b6f0b01";
 
@@ -74,6 +76,7 @@ let scratch: string;
 let runtimeUrl: string;
 let runtime: StartedModuleRuntime;
 let closePool: () => Promise<void>;
+let own: PostgresPoolHandle;
 let admin: Client;
 let app: Hono;
 let observed: ReturnType<typeof composeObservedPermissions>;
@@ -125,7 +128,8 @@ beforeAll(async () => {
       [id, `${id}@example.test`],
     );
   }
-  await admin.query(
+  own = createValidatedPostgresPool(moduleUrlFor(runtimeUrl, "example"));
+  await own.pool.query(
     "INSERT INTO example_board_notes (id, board_id, body) VALUES ($1, 'alpha', 'Alpha one')",
     [NOTE],
   );
@@ -137,14 +141,15 @@ beforeAll(async () => {
   });
 
   const installedScopeTypes = new Set(["example.board"]);
+  await recordInstalledScopeTypes(db, installedScopeTypes);
   const services: ModuleRuntimeServicesLookup = new Map([
     [
       "example",
       Object.freeze({
-        database: createModuleDatabaseExecutor(pool, { moduleId: "example" }),
+        database: createModuleDatabaseExecutor(own.pool, { moduleId: "example" }),
         relationshipGrants: createModuleRelationshipGrants({
           moduleId: "example" as ModuleId,
-          writer: createRelationshipGrantWriter({ installedScopeTypes, lockTimeoutMs: 300 }),
+          writer: createRelationshipGrantWriter({ access: "logins", lockTimeoutMs: 300 }),
         }),
       }),
     ],
@@ -176,6 +181,7 @@ beforeAll(async () => {
 afterAll(async () => {
   await runtime?.stop().catch(() => undefined);
   await admin?.end().catch(() => undefined);
+  await own?.close().catch(() => undefined);
   await closePool?.().catch(() => undefined);
   await dropRestrictedDatabase(name).catch(() => undefined);
   await rm(scratch, { force: true, recursive: true });
@@ -192,7 +198,7 @@ async function as(user: EkklesiaUserId, method: string, local: string) {
 
 const members = async () =>
   (
-    await admin.query<{ id: string; board_id: string; account_id: string }>(
+    await own.pool.query<{ id: string; board_id: string; account_id: string }>(
       "SELECT id, board_id, account_id FROM example_board_members ORDER BY board_id, account_id",
     )
   ).rows;

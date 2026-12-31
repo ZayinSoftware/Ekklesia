@@ -8,7 +8,7 @@ The reader it is built on is task 7's ([snapshot-reader.md](snapshot-reader.md))
 
 ## What a module gets
 
-A module receives these only if its manifest (version 10) declares `account.events` and uses
+A module receives these only if its manifest (version 10 or later) declares `account.events` and uses
 `database: { abi: 1 }`:
 
 | Where | What |
@@ -20,7 +20,9 @@ A module receives these only if its manifest (version 10) declares `account.even
 
 The status lookup answers `active`, `deactivated`, or `absent` for at most 100 identifiers per call,
 with one answer for each, in order (`deactivated` from task 15: an Account with a row in
-`ekklesia_core_account_status`, ADR 0088 §2). It is not a directory: it never lists Accounts.
+`ekklesia_core_account_status`, ADR 0088 §2). It is not a directory: it never lists Accounts. In a
+handler's transaction the answer comes from a database function (below), because that connection is the
+module's.
 
 **Nothing a module receives carries a consumer, a generation, a claim, a cursor, or a snapshot**
 (ADR 0085 §1). The reader and the delivery transitions are Core-internal and unexported.
@@ -293,21 +295,37 @@ The functions, by role:
 ADR 0085 §4.2's list does not name `register_consumer`. It creates the row the other transitions
 change, starting `reconciling`.
 
-**Consumer identity is not enforced (ADR 0085 §4.4, the shared-role limit).** The functions check
-valid transitions, not who calls them:
-- any SQL running as the shared runtime role can call them and name any consumer: a module's executor
-  used outside ADR 0050's rules, or an injection in a module's SQL (T2);
+**These functions don't check who calls them (ADR 0085 §4.4, the shared-role limit).** They check valid
+transitions only. A module's own SQL can't call them: its login may execute only the forms below (ADR
+0153). What still can is anything holding the runtime role's credential, a module's code in the API's
+process included:
+- SQL running as the runtime role can call them and name any consumer;
 - such SQL can claim an unheld consumer;
 - **it can acknowledge another consumer's events one call at a time, without its handler.** That is
   an unaudited skip in effect;
 - it cannot write a row directly, rewind a cursor, choose a snapshot, move more than one event per
   call, or forge an event.
 
-**So an acknowledgement is not evidence that a handler ran,** and nothing here says that cursor
-ownership is enforced between modules. Track M1 (per-module database roles) removes this for T2, and
-#206 tracks it until then. Against malicious in-process module code (T3) nothing here protects, and
-only track M2 changes that. These limits are tested, not assumed away
-(`event-delivery-transitions.integration.ts`).
+**So an acknowledgement is not evidence that a handler ran.** Against a mistake or an injection in a
+module's SQL (T2), each module's login enforces whose cursor it is. Against malicious in-process module
+code (T3) nothing here protects, and only a process for each module (track M2) changes that. These limits
+are tested, not assumed away (`event-delivery-transitions.integration.ts`,
+`module-transaction-functions.integration.ts`).
+
+### For a module's own login (migration 0030, ADR 0153 §4)
+
+The steps that commit with the module's own work each have a form that takes the module from the login
+that opened the session, never from an argument, and answers `E1N01` for another module's consumer:
+- `ekklesia_core_module_event_acknowledge` and `ekklesia_core_module_event_replay_acknowledge`;
+- `ekklesia_core_module_event_reconcile_fence`;
+- `ekklesia_core_module_account_status`, the status lookup, only for a module that has a consumer.
+
+They change nothing themselves: migration 0014's functions behind them still decide. Modules' logins may
+execute them, and no other role may. The dispatcher uses them on the module's own connection, and
+migration 0014's own functions for everything it does on Core's.
+
+In single-role mode there are no logins of modules, so it uses migration 0014's functions there, and
+`ekklesia_core_module_account_status_as`, which takes the module's id.
 
 ## Operator commands
 

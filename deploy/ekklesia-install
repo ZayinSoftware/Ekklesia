@@ -133,7 +133,7 @@ readonly DEFAULT_LIMITS=(
   "migrations 1.0 512M"
   "provision 0.5 256M"
 )
-readonly ENV_FILES=(ekklesia audit backup migrations postgres object-storage)
+readonly ENV_FILES=(ekklesia audit backup migrations module-database postgres object-storage)
 # The credentials gen-secrets.sh generates that a running installation keeps: `file key name`, where
 # name is what gen-secrets.sh prints the value under (the storage keys are one pair, in two files).
 # act_secrets writes them, verify_secrets requires them, and rotate replaces them all together.
@@ -146,6 +146,7 @@ readonly GENERATED_CREDENTIALS=(
   "audit EKKLESIA_SEALER_DATABASE_URL EKKLESIA_SEALER_DATABASE_URL"
   "backup EKKLESIA_BACKUP_DATABASE_URL EKKLESIA_BACKUP_DATABASE_URL"
   "migrations EKKLESIA_MIGRATION_DATABASE_URL EKKLESIA_MIGRATION_DATABASE_URL"
+  "module-database EKKLESIA_MODULE_DATABASE_SECRET EKKLESIA_MODULE_DATABASE_SECRET"
   "object-storage AWS_ACCESS_KEY_ID S3_ACCESS_KEY"
   "object-storage AWS_SECRET_ACCESS_KEY S3_SECRET_KEY"
 )
@@ -12662,7 +12663,8 @@ expected_settings() {
 # Generated once, as one set, by gen-secrets.sh: written into a staging directory and committed with
 # one rename before any service reads them. Never generated again here: a pair (the storage keys in
 # two files, a role's password and its provisioned verifier) would no longer match. Only `rotate`
-# replaces them, every pair together, with the services that hold them stopped.
+# replaces them, every pair together, with the services that hold them stopped. One file is the
+# exception, which nothing but provisioning depends on: module-database.env (ensure_module_database_secret).
 # The set's digest, from the staging directory or the committed one: every file's name and content.
 env_set_digest() {
   (cd -- "$1" && for file in "${ENV_FILES[@]}"; do printf '%s\n' "$file"; cat -- "${file}.env"; done) | digest_of
@@ -12683,9 +12685,32 @@ credentials_were_committed() {
   [[ -f "$(committed_marker)" || -n "$(step_recorded_inputs secrets)" ]] || volume_exists "${project}_postgres-data"
 }
 
+# ensure_module_database_secret: the secret in module-database.env, made when the committed set has none:
+# an installation from before each module had a database login of its own (ADR 0153 §6), or one that lost
+# it. A new one loses nothing: the passwords derived from it are kept nowhere but in the database, as
+# verifiers, and provisioning, which this run then does again, replaces every one of them.
+module_database_secret_file() { printf '%s/env/module-database.env' "$etc_directory"; }
+module_database_secret_missing() {
+  [[ -z "$(env_get "$(module_database_secret_file)" EKKLESIA_MODULE_DATABASE_SECRET 2>/dev/null)" ]]
+}
+ensure_module_database_secret() {
+  local file secrets content
+  module_database_secret_missing || return 0
+  file="$(module_database_secret_file)"
+  secrets="$(without_lock sh "$scripts_directory/gen-secrets.sh")" || die "gen-secrets.sh failed."
+  content="$(env_set EKKLESIA_MODULE_DATABASE_SECRET "$(generated_secret "$secrets" EKKLESIA_MODULE_DATABASE_SECRET)" \
+    <"$checkout/deploy/env/module-database.env.example")"
+  secrets=""
+  rm -f -- "$(step_marker provision)"
+  sync -- "$(dirname -- "$(step_marker provision)")"
+  printf '%s\n' "$content" | write_file "$file" 600 root:root
+  say "    The secret for modules' database logins is made, in module-database.env."
+}
+
 act_secrets() {
   local env_directory="$etc_directory/env" staging="$etc_directory/env.new" secrets file key value committed
   if [[ -d "$env_directory" ]]; then
+    ensure_module_database_secret
     [[ -f "$(committed_marker)" ]] ||
       printf 'staging=%s\n' "$(env_set_digest "$env_directory")" | write_file "$(committed_marker)" 600 root:root
     return 0
@@ -12740,6 +12765,10 @@ act_secrets() {
 # matching, and the settings the answers give. POSTGRES_PASSWORD may be gone once its removal began.
 verify_secrets() {
   local env="$etc_directory/env" file key value
+  if [[ -d "$env" ]] && module_database_secret_missing; then
+    note "module-database.env is missing, or holds no secret. It is made again, and the modules' database logins with it."
+    return 1
+  fi
   [[ "$(stat -c '%U %a' -- "$env" 2>/dev/null)" == "root 700" ]] || {
     note "the env directory ${env} is missing or not root-only. A credential that is lost is not generated again: restore the directory, or discard this instance and install again."
     return 1
@@ -13012,10 +13041,9 @@ inputs_provision() {
   { file_digest "$scripts_directory/provision-database.sh"; image_label org.opencontainers.image.revision; } | digest_of
 }
 
-act_provision() {
-  without_lock bash "$scripts_directory/provision-database.sh" "${compose_args[@]}" ||
-    die "the database roles could not be provisioned."
-}
+provision_database() { without_lock bash "$scripts_directory/provision-database.sh" "${compose_args[@]}"; }
+
+act_provision() { provision_database || die "the database roles could not be provisioned."; }
 
 # The backup role is mandatory here (ADR 0102 §6): Compose treats backup.env as optional, for
 # installations made before it, so its role is checked on its own.
@@ -16776,6 +16804,7 @@ move_cancelled() {
   say "Instance ${instance} comes back on this server: every step is checked, and what the move stopped starts again."
   fault_point move returning
   load_saved_answers
+  installed_release_consent
   resolve_install_answers
   if module_change_open; then
     module_attempt move_finish_modules
@@ -23883,7 +23912,7 @@ restore_now() {
     compose) run_step "$step" "Compose files, settings, resource limits and labels, and the restore's isolation" ;;
     data-services) run_step "$step" "starting postgres and object storage, empty" ;;
     cluster-isolation) run_step "$step" "connections limited to the installation's database (isolate-cluster.sh)" ;;
-    provision) run_step "$step" "the owner, runtime, sealer and backup roles, before the dump (provision-database.sh)" ;;
+    provision) run_step "$step" "the owner, runtime, sealer and backup roles, and each module's own, before the dump (provision-database.sh)" ;;
     restore-database) run_step "$step" "run ${restore_chosen[run]}'s database, as the owner role; then the roles again" ;;
     restore-objects) run_step "$step" "run ${restore_chosen[run]}'s objects, into the new object storage" ;;
     migrations) run_step "$step" "the migration plan against the restored database, which must be empty" act_restore_migrations ;;
@@ -24184,6 +24213,7 @@ in_place_answers() {
   fi
   upgrade_answers_file="$in_place_answers_file"
   load_saved_answers
+  installed_release_consent
   resolve_install_answers
 }
 
@@ -24454,6 +24484,9 @@ act_in_place_modules() {
   install -d -m 755 -o root -g root -- "$storage"
   cp -a -- "$(restore_staged modules)/." "$storage/"
   act_restore_modules
+  # The roles were provisioned while no module was there: once more, for each module's login, and what its
+  # tables need.
+  act_provision
 }
 
 verify_in_place_modules() { [[ -z "$(modules_record_problem)" && -z "$(module_storage_problem)" ]]; }
@@ -24518,10 +24551,10 @@ in_place_now() {
     in-place-set-aside) run_step "$step" "every service stopped; the database, the objects, module storage and the audit worker's state kept aside" ;;
     data-services) run_step "$step" "starting postgres, and object storage, empty" ;;
     cluster-isolation) run_step "$step" "connections limited to the installation's database (isolate-cluster.sh)" ;;
-    provision) run_step "$step" "the owner, runtime, sealer and backup roles, before the dump (provision-database.sh)" ;;
+    provision) run_step "$step" "the owner, runtime, sealer and backup roles, and each module's own, before the dump (provision-database.sh)" ;;
     restore-database) run_step "$step" "run ${restore_chosen[run]}'s database, as the owner role; then the roles again" ;;
     restore-objects) run_step "$step" "run ${restore_chosen[run]}'s objects, into object storage" ;;
-    in-place-modules) run_step "$step" "run ${restore_chosen[run]}'s module storage, checked by the image's own verifier" ;;
+    in-place-modules) run_step "$step" "run ${restore_chosen[run]}'s module storage, checked by the image's own verifier; then the roles again" ;;
     migrations) run_step "$step" "the migration plan against the restored database, which must be empty" act_restore_migrations ;;
     superuser-password) run_step "$step" "the superuser's network password, removed (remove-superuser-password.sh)" ;;
     restore-anchors) run_step "$step" "every copy in the anchors repository, read with R′, and this host's own checkpoint file" ;;
@@ -24661,6 +24694,10 @@ in_place_put_back() {
   compose_args=("${every[@]}")
   without_compose_file "$overlay"
   restore_isolating=0
+  # The restore provisioned the roles without a module, or with the run's: the install run does it again, with
+  # those that are back.
+  rm -f -- "$(step_marker provision)"
+  sync -- "$(dirname -- "$(step_marker provision)")"
   install_run
   ((!owner_pending && !backup_recovery_pending)) ||
     die "the install run that ends putting it back left a step that needs a terminal pending: run it again at a terminal: $(in_place_next_command --put-back)."
@@ -25260,7 +25297,7 @@ install_step() {
   compose) run_step "$step" "Compose files, settings, resource limits and labels" ;;
   data-services) run_step "$step" "starting postgres and object storage" ;;
   cluster-isolation) run_step "$step" "connections limited to the installation's database (isolate-cluster.sh)" ;;
-  provision) run_step "$step" "the owner, runtime, sealer and backup roles (provision-database.sh)" ;;
+  provision) run_step "$step" "the owner, runtime, sealer and backup roles, and each module's own (provision-database.sh)" ;;
   migrations) run_step "$step" "planning, confirming and applying migrations" ;;
   superuser-password) run_step "$step" "removing the superuser's network password (remove-superuser-password.sh)" ;;
   services) run_step "$step" "starting every service" ;;
@@ -25873,8 +25910,9 @@ command_fence() {
 # or a host that was investigated. It replaces, together:
 #   - the identity secret (EKKLESIA_IDENTITY_SECRET): every session cookie signed with the old one is
 #     refused (S12-1 proved it), so everyone signs in again;
-#   - the four database roles' passwords (runtime, sealer, backup, owner), provisioned again as new
-#     verifiers; PostgreSQL starts again, which ends every session the old ones opened;
+#   - the four database roles' passwords (runtime, sealer, backup, owner), and the secret that every
+#     module's own database password is derived from, provisioned again as new verifiers; PostgreSQL
+#     starts again, which ends every session the old ones opened;
 #   - object storage's keys, and the backup's own storage identity (Read and List), which object
 #     storage reads as it starts again;
 #   - with backups, the backup service's two unattended REST passwords (data and anchors), its server
@@ -26850,6 +26888,13 @@ load_saved_answers() {
   done
   upgrade_answers_words="the ones instance ${instance} was last installed with (${file})"
   [[ -z "$upgrade_answers_file" ]] || upgrade_answers_words+=", with those in ${upgrade_answers_file} in their place"
+}
+
+# installed_release_consent: the consent to a prerelease, for a command that brings back the very release
+# that is installed: it was given when that was installed, and what is saved leaves it out, as it holds for
+# one run (ONE_RUN_ANSWERS). Any other release than the recorded one is refused as ever (refuse_unintended_upgrade).
+installed_release_consent() {
+  [[ "$(recorded_composition installed-as-prerelease)" != true ]] || answers[PRERELEASE]=yes
 }
 
 # upgrade_release_answers: where releases come from, as recorded (an answer may only repeat it); the CA
@@ -30176,20 +30221,22 @@ upgrade_check_blocked=()
 #   2. the journal, `<STATE_ROOT>/<instance>/module-change.journal`. While it is there, nothing else
 #      starts or changes the instance (refuse_changing_modules);
 #   3. the API stopped; every module's tables copied (scripts/module-tables.sh); the package put in module
-#      storage, or taken out of it; the approved migrations applied, in one transaction, and no others;
+#      storage, or taken out of it; its database login made, or closed (provision-database.sh, ADR 0153
+#      §6); the approved migrations applied, in one transaction, and no others;
 #   4. the API started behind a closed door (`module-requests/told/closed`): it starts every module, says
 #      so (`asked/started`), and answers nobody (core/src/modules/module-door.ts). Doctor is asked too;
 #   5. the change decided: the journal says so, on the disk, the copy goes, and only then is the door
 #      opened;
 #   6. the modules record made to say what is installed, and the journal gone.
 # Whatever fails before the change is decided undoes it: module storage as it was, every module's tables as
-# they were, for any of them may write as it starts, and the API started again. What a module changes
-# elsewhere waits for the door (core/src/modules/module-hold.ts), so there is nothing of it to undo. Once
-# it is decided it is only ever finished, for from then on people may be using it: nothing may put
-# anything back over what they do. Undoing has such a point of its own, before the API starts
-# with what was put back. Killed anywhere, the next run does the one or the other (module_change_resume);
-# until then an API that was stopped stays stopped, and one that was started waits behind the door, a
-# restart of the host included. A removed module's tables stay, as ADR 0048 has it.
+# they were, for any of them may write as it starts, their database logins too, and the API started again.
+# What a module changes elsewhere waits for the door (core/src/modules/module-hold.ts), so there is
+# nothing of it to undo. Once it is decided it is only ever finished, for from then on people may be
+# using it: nothing may put anything back over what they do. Undoing has such a point of its own, before
+# the API starts with what was put back. Killed anywhere, the next run does the one or the other
+# (module_change_resume); until then an API that was stopped stays stopped, and one that was started
+# waits behind the door, a restart of the host included. A removed module's tables stay, as ADR 0048
+# has it.
 #
 # **An update** can't be gone back from once it is decided, since the copy goes with the decision (ADR 0143
 # §7).
@@ -31402,9 +31449,19 @@ module_put_in_place() {
   [[ -z "$2" ]] || mv -T -- "$2" "$storage/$1"
 }
 
+# module_provision: a database login of its own for each module in module storage, and every other
+# module's closed (ADR 0153 §6). Before module_migrate, which makes no login, and applies nothing while
+# one is missing.
+module_provision() {
+  provision_database >"$state_directory/logs/module-provision.log" 2>&1 || {
+    tail -n 5 -- "$state_directory/logs/module-provision.log" >&2
+    die "the modules' database logins could not be brought in line with module storage."
+  }
+}
+
 # module_migrate: the approved migrations, in one transaction. Whatever else is pending, or no longer is,
-# nothing is applied. With none, it still gives the runtime role what the module's tables need, or takes
-# it back.
+# nothing is applied. With none, it still gives the module's login what its tables need, or takes it
+# back.
 module_migrate() {
   local migration approved=()
   [[ "$(writer_state api)" == stopped ]] || die "the API is running again, so no migration is applied."
@@ -31437,6 +31494,8 @@ module_go_on() {
     if [[ "$module_verb" != restart ]]; then
       module_place
       fault_point module-change changed
+      module_provision
+      fault_point module-change provisioned
       module_migrate
       fault_point module-change migrated
     fi
@@ -31564,12 +31623,15 @@ module_put_back() {
   esac
   sync -- "$storage"
   module_put_tables_back
-  # The runtime role's rights as they were, too.
-  [[ "$module_verb" == restart ]] || module_migrate_undone
+  # The modules' logins and their rights as they were, too.
+  if [[ "$module_verb" != restart ]]; then
+    module_provision
+    module_migrate_undone
+  fi
   module_change_set step undone
 }
 
-# module_migrate_undone: nothing is applied; only the runtime role's rights follow what is installed.
+# module_migrate_undone: nothing is applied; only the database's rights follow what is installed.
 module_migrate_undone() {
   compose run --rm --no-deps -T migrations node core/dist/cli/apply-migrations.js --only-approved \
     >"$state_directory/logs/module-migrations.log" 2>&1 || {

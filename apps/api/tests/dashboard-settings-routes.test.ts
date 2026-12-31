@@ -24,11 +24,10 @@ import {
   createModuleUiPublicationRegistry,
   type DiscoveredModule,
   EMPTY_MODULE_REALTIME_REGISTRY,
-  type LegacyModuleRuntimeServices,
-  type ModuleDatabase,
   type ModuleFindings,
   type ModuleLifecycleConfiguration,
   type ModuleRequests,
+  type ModuleServicesWithoutDatabase,
 } from "@ekklesia/core/modules";
 import { describe, expect, it, vi } from "vitest";
 import type { AccountDirectoryAuthority } from "../src/account-directory-gate.js";
@@ -241,9 +240,7 @@ function build(options: Options = {}) {
         }),
     moduleRealtime: EMPTY_MODULE_REALTIME_REGISTRY,
     moduleRoutes: Object.freeze([]),
-    moduleServices: Object.freeze({
-      database: Object.freeze({}) as unknown as ModuleDatabase,
-    }) as LegacyModuleRuntimeServices,
+    moduleServices: Object.freeze({}) as ModuleServicesWithoutDatabase,
     moduleStorage: emptyModuleStorage(),
     moduleUi: createModuleUiPublicationRegistry([]),
     runtime,

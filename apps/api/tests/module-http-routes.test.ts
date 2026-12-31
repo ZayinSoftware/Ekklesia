@@ -1,6 +1,8 @@
 import {
   ANONYMOUS_PRINCIPAL,
   createAuthenticatedPrincipal,
+  type ModuleDatabaseAbiRuntimeServices,
+  type ModuleDatabaseExecutor,
   type ModuleRouteHandler,
   type ModuleRouteHandlerContext,
   moduleRoutesOverlap,
@@ -23,10 +25,9 @@ import {
 } from "@ekklesia/core/authorization";
 import type { EkklesiaIdentityRuntime } from "@ekklesia/core/identity";
 import {
+  type AnyModuleRuntimeServices,
   createModuleUiPublicationRegistry,
   EMPTY_MODULE_REALTIME_REGISTRY,
-  type LegacyModuleRuntimeServices,
-  type ModuleDatabase,
   type ModuleRuntimeServicesLookup,
 } from "@ekklesia/core/modules";
 import { describe, expect, it, vi } from "vitest";
@@ -85,32 +86,21 @@ function moduleRoute(
   return Object.freeze({ bodyMode: "buffered", maxBodyBytes: 1024, scope: null, ...fields });
 }
 
-/** A small typed fake `LegacyModuleRuntimeServices` — these tests exercise route mounting,
+/** Small typed fake services with a database — these tests exercise route mounting,
  * authorization, and response sanitization, never real database behavior, so no PostgreSQL is
- * required. Each `database` method stays a distinct spy so a test can assert none of them were
+ * required. Each method of its executor stays a distinct spy so a test can assert none of them were
  * ever called (denied, trusted-origin-rejected, and `OPTIONS` requests never reach a handler). */
-function fakeModuleServices(): LegacyModuleRuntimeServices {
-  const database = Object.freeze({
-    delete: vi.fn(),
-    execute: vi.fn(),
-    insert: vi.fn(),
-    select: vi.fn(),
-    selectDistinct: vi.fn(),
-    selectDistinctOn: vi.fn(),
+function fakeModuleServices(): ModuleDatabaseAbiRuntimeServices {
+  const database: ModuleDatabaseExecutor = Object.freeze({
+    abiVersion: 1,
+    query: vi.fn(),
     transaction: vi.fn(),
-    update: vi.fn(),
-  }) as unknown as ModuleDatabase;
+  });
   return Object.freeze({ database });
 }
 
-function expectDatabaseFakeUntouched(services: LegacyModuleRuntimeServices): void {
-  expect(vi.mocked(services.database.select)).not.toHaveBeenCalled();
-  expect(vi.mocked(services.database.selectDistinct)).not.toHaveBeenCalled();
-  expect(vi.mocked(services.database.selectDistinctOn)).not.toHaveBeenCalled();
-  expect(vi.mocked(services.database.insert)).not.toHaveBeenCalled();
-  expect(vi.mocked(services.database.update)).not.toHaveBeenCalled();
-  expect(vi.mocked(services.database.delete)).not.toHaveBeenCalled();
-  expect(vi.mocked(services.database.execute)).not.toHaveBeenCalled();
+function expectDatabaseFakeUntouched(services: ModuleDatabaseAbiRuntimeServices): void {
+  expect(vi.mocked(services.database.query)).not.toHaveBeenCalled();
   expect(vi.mocked(services.database.transaction)).not.toHaveBeenCalled();
 }
 
@@ -119,7 +109,7 @@ function buildModuleApp(options: {
   readonly registry: PermissionRegistry;
   readonly routes: readonly RegisteredModuleHttpRoute[];
   readonly runtime?: EkklesiaIdentityRuntime;
-  readonly services?: LegacyModuleRuntimeServices | ModuleRuntimeServicesLookup;
+  readonly services?: AnyModuleRuntimeServices | ModuleRuntimeServicesLookup;
   readonly trustedOrigins?: readonly string[];
   readonly displayNames?: {
     readonly declaredBy: ReadonlySet<string>;
@@ -571,7 +561,7 @@ describe("module route authorization", () => {
     expect(response.status).toBe(403);
     expect(await response.json()).toEqual({ code: "AUTHORIZATION_DENIED" });
     expect(handler).not.toHaveBeenCalled();
-    expectDatabaseFakeUntouched(services as LegacyModuleRuntimeServices);
+    expectDatabaseFakeUntouched(services as ModuleDatabaseAbiRuntimeServices);
   });
 
   it("does not invoke the handler when principal resolution fails", async () => {
@@ -700,7 +690,7 @@ describe("module route trusted-origin enforcement", () => {
     }
     expect(handler).not.toHaveBeenCalled();
     expect(evaluator.authorize).not.toHaveBeenCalled();
-    expectDatabaseFakeUntouched(services as LegacyModuleRuntimeServices);
+    expectDatabaseFakeUntouched(services as ModuleDatabaseAbiRuntimeServices);
   });
 
   it("allows a trusted-origin state-changing request through to the handler", async () => {
@@ -829,7 +819,7 @@ describe("module route CORS", () => {
 
     expect(handler).not.toHaveBeenCalled();
     expect(evaluator.authorize).not.toHaveBeenCalled();
-    expectDatabaseFakeUntouched(services as LegacyModuleRuntimeServices);
+    expectDatabaseFakeUntouched(services as ModuleDatabaseAbiRuntimeServices);
   });
 
   it("never reflects an untrusted origin for a module route", async () => {

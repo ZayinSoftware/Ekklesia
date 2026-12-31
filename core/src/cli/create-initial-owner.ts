@@ -12,6 +12,7 @@ import {
   createIdentityDrizzleDatabase,
   IdentityConfigError,
   resolveConfiguredIdentityOrigins,
+  switchOffIdentityTelemetry,
 } from "../identity/index.js";
 import { passwordInstallationDomains } from "../identity/password-enforcement.js";
 import type {
@@ -146,6 +147,7 @@ function readPassword(
 }
 
 async function main(): Promise<void> {
+  switchOffIdentityTelemetry(process.env);
   const { email, name } = parseArgs(process.argv.slice(2));
 
   // Read only when this command actually executes — never merely by importing this module.

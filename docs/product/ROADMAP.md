@@ -788,14 +788,16 @@ Security-sensitive platform actions must be audit logged, including authenticati
 
 *Product decision, 2026-11-26.* The church owns its information and infrastructure, not its pastor, administrator, IT operator, or whoever installed Ekklesia. Single-operator administration is supported; unilateral control over protected governance operations is not.
 
+*Approved, 2026-12-30* ([ADR 0162](../architecture/decisions/0162-governance-protects-the-church.md)): governance protects the church, and permissions let people serve it. Two keyholders agree to what changes who the church is, who controls it, or what protects it, and to destroying beyond a limit that grows with the church. Everyday work, people's contact details, rosters and ordinary permissions included, needs a permission and never a keyholder.
+
 - **Protected Accounts**, such as senior pastors, executive leadership, and board members. Protection is independent of roles and permissions and grants no authority or content access. No ordinary administrator can alone deactivate, delete, strip the protected authority of, or remove the protection of one, directly or indirectly. Protection is not immunity: retirement, resignation, dismissal, and succession remain possible, and a person may relinquish their own authority within safeguards.
 - **Two-person authorization:** 2-of-N independently designated keyholders (at least two; three or more recommended), two distinct people per protected operation, keyholder authority separate from administration. The protection system protects itself.
 - **Governance credentials:** device passkeys and FIDO2/WebAuthn security keys, mixed, manufacturer-independent, with no required purchase or external service. Approvals are fresh, bound to the exact operation, time-limited, replay-proof, independently audited, and verified again at execution.
 - **Administrative recovery** by two keyholders, never reaching protected content or keys; the host-level recovery of ADR 0077 remains for exceptional cases, never as an ordinary bypass.
 - **Secure administrative execution:** an isolated privileged boundary; the shared runtime gains no unrestricted authority over Account status, governance, recovery, or approvals. Ordinary authorized deactivation and reactivation eventually happen in Settings through it.
-- **Settings → Governance & Recovery**, concise by default, with notifications to governance participants.
+- **Settings → Keyholders**, concise by default, shows whether the church could put a loss right today (*Ready*, *Needs attention*, *Not ready*), with notifications to keyholders.
 
-These safeguards are in place before the transitional platform-owner model is retired. The sequence in the Stage 2 implementation plan (D7: the design and ADR in task 21a before administrative recovery, then tasks 26a–26c, and governance readiness in the cutover, 27a and 27b) is accepted for planning (2026-11-26). Its architecture is decided by task 21a's ADR, after independent review.
+These safeguards are in place before the transitional platform-owner model is retired. The sequence in the Stage 2 implementation plan (D7: the design and ADR in task 21a before administrative recovery, then tasks 26a–26c, and governance readiness in the cutover, 27a and 27b) is accepted for planning (2026-11-26). Its architecture is ADR 0162.
 
 ### Password security policy
 
@@ -813,11 +815,12 @@ These safeguards are in place before the transitional platform-owner model is re
 
 ### Two-step sign-in
 
-*Product decision, 2026-12-20 (#309; Core ADR 0131, proposed).* Any Account can turn on two-step sign-in, with an authenticator-app code or a passkey, and one-time recovery codes for a lost device. It never uses email or text-message codes, so it works whether or not a church installs an email or text provider module (#301, #307).
+*Product decision, 2026-12-20 (#309; Core ADR 0131, accepted 2026-12-29).* Any Account can turn on two-step sign-in, with an authenticator-app code or a passkey, and one-time recovery codes for a lost device. It never uses email or text-message codes, so it works whether or not a church installs an email or text provider module (#301, #307).
 
 - While an Account has two-step on, its password needs only 8 characters instead of 15. Every other password check still applies.
 - A password shorter than 15 characters never protects an Account on its own: turning two-step off with one needs a new, longer password.
 - No sign-in method, such as a later Google or Apple sign-in, skips the second step.
+- *Added 2026-12-29 ([ADR 0161](../architecture/decisions/0161-when-the-dashboard-may-have-a-public-address.md), [ADR 0165](../architecture/decisions/0165-the-sign-in-is-asked-for-again-before-critical-changes.md)):* authenticator-app and recovery codes come first, in 0.2.16. The platform owner needs them before the Dashboard can have a public address. Before a module or the platform is installed or updated, and before other changes to who gets in, the person signed in is asked again: for the app's six digits, or for the password without two-step sign-in.
 - Passkeys need the installation's domain name, so an address-only trial offers app codes only.
 
 It is built in Stage 2, Track A, after 0.2.11 (task 26d of the Stage 2 implementation plan), before invitations and registration, and before People stores member data.
@@ -986,6 +989,7 @@ Stage 2 builds encryption, the security audit, and deletion, but leaves turning 
 - **[2.5b]** An encrypted copy of the audit's **entries**, not only their anchors, in at least one place off this server that it can add to and not delete from. One in the building and one outside it are recommended, and a cloud is never required. After 72 hours in which no place has every entry, protected information isn't opened. And a restore drill that brought back entries the backup didn't have. *Added 2026-12-28 at the maintainer's direction; designed in ADR 0155 §11.*
 - **[2.5b]** A key-set backup kept apart from data backups, including the destroyed-key ledger.
 - **[both]** Backup tooling with an inventory of every backup, a supported restore procedure, and restore drills. 2.5a: operational backups and a verified restore; 2.5b: the inventory, drills, and protected-data restore.
+- **[both]** Every change of the whole database reaches the backup storage within seconds, and files right after they are uploaded. "Backed up" is said only when that is proven. Ekklesia keeps working while the storage is away, and says what isn't backed up. *Added 2026-12-30 at the maintainer's direction; designed in ADR 0167.* 0.2.15 to 0.2.17: *Back up now*, the database, files. 2.5b: going back to an earlier moment, and what was taken back is taken back again after every restore.
 - **[both]** Separate database roles for the API, migrations, and the audit. 2.5a: the installer provisions them; 2.5b: activation records them.
 - **[both]** A check that host storage is encrypted, reported honestly when it cannot be confirmed. 2.5a: reported; 2.5b: recorded for activation.
 

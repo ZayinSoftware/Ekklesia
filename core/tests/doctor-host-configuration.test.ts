@@ -9,6 +9,7 @@ import {
   diagnoseEkklesia,
   formatDoctorReport,
 } from "../src/diagnostics/index.js";
+import { type EncryptionDiagnosis, NO_ENCRYPTION_SETUP } from "../src/encryption/index.js";
 import type { EventLogDiagnosis } from "../src/events/log.js";
 import {
   type DiscoveredModule,
@@ -145,6 +146,14 @@ const healthyEventLog: EventLogDiagnosis = Object.freeze({
   }),
 });
 
+const NOTHING_ENCRYPTED: EncryptionDiagnosis = Object.freeze({
+  damagedDomains: Object.freeze([]),
+  dataKeys: 0,
+  domainKeys: 0,
+  root: Object.freeze({ state: "none" as const }),
+  setup: NO_ENCRYPTION_SETUP,
+});
+
 const healthySecurityAudit: SecurityAuditDiagnosis = HEALTHY_SECURITY_AUDIT_DIAGNOSIS;
 
 function dependencies(overrides: Partial<DoctorDependencies> = {}): DoctorDependencies {
@@ -154,6 +163,7 @@ function dependencies(overrides: Partial<DoctorDependencies> = {}): DoctorDepend
         modules.flatMap((discovered) => [...discovered.manifest.permissions]),
       ),
     ),
+    checkModuleSignIns: vi.fn(async () => Object.freeze([])),
     createMigrationDatabase: vi.fn(() => {
       throw new Error("not used");
     }),
@@ -171,6 +181,8 @@ function dependencies(overrides: Partial<DoctorDependencies> = {}): DoctorDepend
     readModuleLifecycle: vi.fn(async () => Object.freeze({ modules: Object.freeze([]) })),
     readSecurityAudit: vi.fn(async () => healthySecurityAudit),
     readEventLog: vi.fn(async () => healthyEventLog),
+    // No root key and no activation, as on every production installation (plan task 50).
+    readEncryption: vi.fn(async () => NOTHING_ENCRYPTED),
     // Nothing waits for review (task 19d), as on a fresh installation.
     readPermissionReview: vi.fn(async () => Object.freeze([])),
     readAccountIdentifiers: vi.fn(async () =>
