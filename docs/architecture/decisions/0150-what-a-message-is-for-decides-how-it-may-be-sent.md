@@ -27,8 +27,9 @@
   answers Core's question for the address at the moment of sending, says which messages go to the same one,
   and gives a reference for a personal link (§3). People's own ADR records its part.
 - Related: [0155](0155-every-opening-is-recorded-and-people-can-see-it.md) (openings are recorded, and when
-  they stop), and two that are not written yet: ADR 0169 (young people who serve) and ADR 0171 (personal
-  links); [0078](0078-protected-content-and-emergency-access.md) §6 and DESIGN §18.4 (safeguarding),
+  they stop), [0169](0169-young-people-serve-by-name.md) (young people who serve),
+  [0171](0171-links-in-emails-without-an-account.md) (personal links);
+  [0078](0078-protected-content-and-emergency-access.md) §6 and DESIGN §18.4 (safeguarding),
   [#300](https://github.com/ZayinSoftware/Ekklesia/issues/300) (roles with Read and Write).
 
 ## Context
@@ -326,10 +327,11 @@ well, so what is approved already contains them. In a joined email that choice i
   module anyway, such as a team's schedule. The module that supplies a value decides that by its own
   permissions, for the staff member who prepares the message and for the recipient.
 - **Never a `sensitive` or `safeguarding` value** (0078). The message says that there is something to
-  read, and leads to it.
-- **Nothing about a child** until the safeguarding design that DESIGN §18.4 asks for exists. ADR 0169 will propose
-  one exception: the name, ministry, duty, and time of a young person who serves. Until it is accepted there is
-  none.
+  read, and leads to it. One email is an exception, from People alone and in fixed words: the one that asks a
+  guardian the questions of [0169](0169-young-people-serve-by-name.md) §5 (its §9, and 0171 §7a).
+- **Nothing about a child** until the safeguarding design that DESIGN §18.4 asks for exists. 0169 §9 makes one
+  exception, once it is built: the name, ministry, duty, and time of a young person who serves, for the audience
+  that the church's setting allows, and for their guardian the young person's own dates and those questions.
 - An email can be forwarded. That is why a personal link can be replaced and ended.
 
 ## What is approved, and what is not decided
