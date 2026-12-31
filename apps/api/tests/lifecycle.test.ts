@@ -551,6 +551,28 @@ describe("Ekklesia API shutdown lifecycle", () => {
     await shutdown;
   });
 
+  it("looks in the audit for an update that never reached the server, only where there is one to ask (ADR 0152)", async () => {
+    const requests = await mkdtemp(path.join(tmpdir(), "ekklesia-module-requests-"));
+    temporaryDirectories.push(requests);
+    await Promise.all(["asked", "told"].map((part) => mkdir(path.join(requests, part))));
+    const query = emptyQuery();
+    poolConstructor.mockImplementation(function fakePool() {
+      return { end: vi.fn().mockResolvedValue(undefined), on: vi.fn(), query };
+    });
+    betterAuthMock.mockReturnValue({ api: { getSession: vi.fn() }, handler: vi.fn() });
+    mockSuccessfulServe();
+    const looked = () =>
+      query.mock.calls.filter((call: unknown[]) =>
+        JSON.stringify(call).includes("platform.update.request"),
+      );
+
+    await (await startApi(validConfig())).shutdown();
+    expect(looked()).toEqual([]);
+    const running = await startApi(validConfig(), { moduleRequestsDirectory: requests });
+    await vi.waitFor(() => expect(looked()).toHaveLength(1));
+    await running.shutdown();
+  });
+
   it("keeps shutdown idempotent for calls made after the first has already resolved", async () => {
     const poolEnd = vi.fn().mockResolvedValue(undefined);
     poolConstructor.mockImplementation(function fakePool() {

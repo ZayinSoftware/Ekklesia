@@ -166,6 +166,23 @@ its own manifest; while the release is a draft it replaces the earlier run's onl
 exactly the same release (version, commits, classification, files, packages and images), and is
 refused otherwise.
 
+#### What a release states about being updated to
+
+[`deploy/dashboard-update.json`](../../deploy/dashboard-update.json) states what an update *to* this
+version needs ([ADR 0152 §14](../architecture/decisions/0152-the-platform-is-updated-from-the-dashboard.md)).
+`prepare` seals it into the release manifest as `update`, and an installed release believes only the
+verified manifest. `parseUpdateFacts` in `deploy/scripts/release-authorization.mjs` is its one definition.
+
+| Field | States |
+| --- | --- |
+| `from` | The versions whose Dashboard may update to this one. Only a version from which this release's own CI made the update **and** undid it, on real installations. With none, only the terminal installs it |
+| `attended` | What an update to it does that can't be taken back, or that needs a person at the server: one plain sentence each, which the owner reads. With any, only the terminal's attended upgrade installs it |
+| `previousImagesOpen` | `postgres` or `object-storage`, when that image changed and CI showed, with the undone update, that the previous image opens what the new one wrote. An installed release whose image differs from this one's needs it here |
+
+A release that states nothing, or in a way the installed release doesn't know, is installed with the
+terminal's attended upgrade, whose undoing is the attended rollback. Add a version to `from` in the pull
+request whose CI proves it, never ahead of it.
+
 ### The release authorization
 
 A release is authentic only when its workflow's `authorize` job signed its **release authorization**

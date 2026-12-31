@@ -5504,6 +5504,10 @@ none_told='"step":null,"reason":null,"blockedBy":null'
 api="$(docker ps --quiet --filter "label=com.docker.compose.project=ekklesia-${m}" --filter "label=com.docker.compose.service=api")"
 docker exec "$api" sh -c ': >"$EKKLESIA_MODULE_REQUESTS_DIR/asked/not-a-request" && ! touch "$EKKLESIA_MODULE_REQUESTS_DIR/told/x"' 2>/dev/null ||
   fail "the API cannot ask, or can write what it is told."
+# The audit worker is told of the closed door and nothing else (ADR 0152 §6).
+docker exec "$(docker ps --quiet --filter "label=com.docker.compose.project=ekklesia-${m}" --filter "label=com.docker.compose.service=audit")" \
+  sh -c 'cd "$EKKLESIA_MODULE_REQUESTS_DIR" && test "$(ls)" = told && ls told >/dev/null && ! touch told/x' 2>/dev/null ||
+  fail "the audit worker cannot read what it is told, can write it, or sees what the API asks."
 before="$(hrun cat "$m_record")"
 m_ask look
 m_module_run look 0
