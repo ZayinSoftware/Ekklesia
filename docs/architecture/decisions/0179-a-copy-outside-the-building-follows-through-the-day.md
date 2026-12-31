@@ -14,7 +14,7 @@
   | [0102](0102-stage-2-5a-installation-and-operational-setup.md) §15 | A restore can first fetch what it needs from the copy outside (§11) |
   | [0103](0103-backup-responsibility-boundary.md) §1 and §3 | Ekklesia can keep a copy outside itself. Of that one it *verifies* what §6 names. How long the provider keeps things stays *operator-confirmed* |
   | [0135](0135-guided-setup-in-the-browser-and-one-recovery-kit.md) §7, §9 and §10 | A new kit also names the copy outside. Setup asks one question about the storage, there is a seventh state, and the restore page offers the copy outside (§2, §11) |
-  | [0161](0161-when-the-dashboard-may-have-a-public-address.md) §3, *could be brought back from outside the server* | A storage in the same machine doesn't count, and one of which nobody knows it doesn't either. A copy outside counts once its nightly run was fetched and restored (§2, §10) |
+  | [0161](0161-when-the-dashboard-may-have-a-public-address.md) §3, *could be brought back from outside the server* | A storage in the same machine doesn't count, and one of which nobody knows it doesn't either. A copy outside counts only with a whole nightly run that was fetched and proven, its files included (§2, §10) |
   | [0167](0167-changes-reach-the-backup-within-seconds.md) §3, §9, §13 and §16 | What "backed up" means when the storage is in the same machine (§3); a second place that is thinned out without an operator (§8); the line about the copy outside is measured (§13) |
   | [0081](0081-encryption-keys-deletion-and-retention.md) §9 | The copy outside is in the backup inventory, with its own end (§8) |
 - Leaves unchanged:
@@ -44,6 +44,7 @@ From 0.2.16 every change reaches the church's backup storage within seconds (ADR
 | **Backup storage** | The church's own storage that Ekklesia backs up to (0102 §11, 0103) |
 | **Copy outside** | The copy that this ADR adds, at a provider the church chose. The first one is Google Drive |
 | **Sender** | The one service that makes it |
+| **Generation** | A folder outside that belongs to exactly one server and one backup storage (§12) |
 | **Slice** | A piece of a change file, from one byte to another, stored outside as a file of its own |
 | Section, starting point, stream, claim | As in ADR 0167 |
 
@@ -87,8 +88,9 @@ Ekklesia knows one of three things about a backup storage:
   backup is gone as well." It has one action, *Change storage*, and later *Copy outside the building*. While it isn't
   known, "Backed up" stays, with the question beside it.
 - **For a public address** (0161 §3) only *another device* is a backup off the server, or a copy outside that meets that
-  row itself: its nightly run at most seven days old, and one fetched and restored within 15 days (§10). *Not known*
-  counts as no, as everywhere in 0161.
+  row itself: a **whole** nightly run outside that is at most seven days old, and one that was fetched whole and proven
+  within 15 days, **with the church's files** (§10). A healthy database isn't enough. *Not known* counts as no, and what is
+  known to be missing or damaged closes the address at once, as everywhere in 0161.
 - **The backup before an update** (0152 §5) stays as it is. It is there for an update that goes wrong, not for a broken
   disk.
 - ADR 0155's and 0177's places use the same look and the same question.
@@ -135,8 +137,10 @@ Everywhere else nothing changes: "backed up" is about the backup storage alone, 
   before it sends it, without a key. (The one file with another name, `config`, is compared with the copy the server's
   tool has read. Locks aren't sent.) Content goes first, then the index, then the snapshots.
 - **A repeated try makes no second file.** The name's place outside is reserved before the upload, so the provider refuses
-  a second one. If two files with one name are found all the same, the content decides: the same is the same, and
-  if they differ, neither counts and it is sent again.
+  a second one. If two files with one name are found all the same and are equal, either counts. If they differ, somebody
+  else writes there: §12.
+- **The sender never changes a file that is there.** It adds, and it moves to the trash. Each slice also names the one
+  before it by its hash.
 
 ### 6. When something is outside
 
@@ -151,21 +155,37 @@ Everywhere else nothing changes: "backed up" is about the backup storage alone, 
 
 - **The nightly runs and the church's files have their own answer.** A nightly run is outside when every file that the
   repository had after the run is. A healthy line for the database says nothing about files, as in 0167 §14.
-- **If in doubt, the older time stays.**
-- **What can't be seen:** whether the provider really has what it confirmed. Fetching it (§10) shows it afterwards.
 - **While the backup storage is away,** nothing new is confirmed, so nothing new goes outside. The time stands still and
   the page says so.
+
+**Not knowing and knowing better are two things:**
+
+- **It can't be checked just now,** because the internet, Google or the storage is away. Nothing speaks against what was
+  shown. The time stays as it is, and the page says since when nobody could look.
+- **Something that counted is missing or damaged.** The nightly list, a fetch or a restore has shown it (§10). **Then the
+  time is taken back at once,** before anything is repaired. It goes back to the newest point that is whole without the
+  damaged part, by the list of that same look: the end just before it, or an older section. Is there none, the line says
+  that nothing outside can be restored.
+  - Everything that rested on it goes back too, in the same moment: §3's "backed up", the state of §2, and the
+    condition of a public address. A module that asks about its mark again gets *only in this machine*. The Overview says
+    from when to when changes are not outside.
+  - If the backup storage still has the same bytes, they are sent again, and fetched once before they count.
+  - **If it no longer has them,** nothing can fill the gap. The copier takes a new starting point, the time goes on from
+    there once §6 holds for it, and the page keeps saying what is missing. The database itself has lost nothing.
+- **What can't be seen:** whether the provider really has what it confirmed. Only fetching shows it.
 
 ### 7. The login, and what somebody could do with it
 
 For Google Drive the copy lies in **a shared drive of the church's Workspace that is used for nothing else.** Whatever
-the login is, it has these four properties, or it isn't used:
+the login is, it has these five properties, or it isn't used:
 
 1. it belongs to the church, and the church can end it at Google at any time, without Ekklesia;
 2. it reaches this one drive and nothing else of the church's: no mail, no other files;
 3. it can add files, and move them to the trash, but **can't delete anything for good.** At Google that is the role
    *Content manager*. Google empties the trash after 30 days. Setup refuses a login that is the drive's *Manager*;
-4. it works without a person, and never asks one to sign in again just because time has passed.
+4. it works without a person, and never asks one to sign in again just because time has passed;
+5. each server has its own, which can be ended alone, and **the end can be seen at the provider** by whoever comes after
+   (§12).
 
 - **Two ways can have them, and both are tried with a real Workspace before anything is built** (the plan's first step):
   - **a Google account that is only for this,** and an entry the church makes once in Google's console. The person then
@@ -173,7 +193,7 @@ the login is, it has these four properties, or it isn't used:
     see files that Ekklesia made itself. Not known yet: whether it may put them into a shared drive;
   - **a service account.** Google refuses keys for one by default in organizations made since May 2024, and counts it as
     a stranger to the church's Workspace.
-  If neither has all four, this section goes back to the maintainer. A shared app of Ekklesia's makers isn't a third way.
+  If neither has all five, this section goes back to the maintainer. A shared app of Ekklesia's makers isn't a third way.
 - **Setting it up and ending it** is for the platform's owner, asks for the sign-in again (0165), and is recorded in the
   audit. Once [0162](0162-governance-protects-the-church.md) is built, setting it up is adding a backup place. Ending it
   takes two keyholders where the backup storage is in the same machine, because then it is the end of the last backup
@@ -193,12 +213,15 @@ the login is, it has these four properties, or it isn't used:
 | --- | --- |
 | A section | It is older than seven days, and a newer one is outside and complete, with everything after it. The same rule as 0167 §9, judged by what is *outside* |
 | Files of the nightly runs | An operator's prune finished on this installation, its tool wrote down what it removed, and everything the repository has since then is outside |
-| Streams of older claims, and a stream that was closed | A section of the newer stream is outside, complete, and seven days old |
-| The folder of a backup storage that the church has left (0135 §7 starts new repositories at the new one, and so a new folder outside) | Its owner says so on the card, once the new folder is complete. Until then the card names it, as 0135 §7 lists old backups |
+| A stream that was closed | A section of the newer stream is outside, complete, and seven days old |
+| An earlier generation, after a move, a restore or a change of the storage | A person asks for it on the card, and §12 allows it. Never by itself |
 | **Anything else that is missing on the backup storage** | **Never by itself.** It stays, and the card says that it is missing there |
 
-- **Only the server in charge removes** (§12), by exact names, only what the sender put there, and looks again afterwards.
-  Each removal is recorded, as 0167 §13 has it.
+- **Only the server in charge removes, only in its own generation** (§12), by exact names, and only what its sender put
+  there. It looks right before each file whether the newer section is still whole, and again afterwards. Each removal is
+  recorded, as 0167 §13 has it.
+- **A removal that was held up does no harm.** What a newer whole section has made unnecessary stays unnecessary. Only
+  damage found meanwhile changes that, and then it lies in the trash for 30 days.
 - **A section that somebody needs stays** outside as well: a restore, a check, or a legal hold that names it (0167 §9).
 - **How long something deleted can still be there:** about eight days, then 30 in the trash, then up to 25 in which a
   Workspace administrator can bring it back. **About two months** for the database; for the nightly runs, that long after
@@ -221,26 +244,34 @@ the login is, it has these four properties, or it isn't used:
 
 ### 10. It checks itself
 
-- **Each night** the sender asks for the list of what lies outside, and compares names, sizes and hashes with what
-  should be there. What is missing or different is sent again, and said.
-- **Each week,** and after the first complete section: the newest section and the newest nightly run of the database are
-  **fetched from outside** and restored into a temporary database, with the checks and the clearing away of 0167 §15. The
-  sender fetches, and the server's own tool, which has the key, restores. The card shows when. If it fails, the line says
-  so and isn't up to date until one has worked, and that section is sent again.
-- **Files** are fetched by samples in the same run, and compared with their names. A church's files are too large to
-  fetch each week.
+| When | What | What it shows |
+| --- | --- | --- |
+| **Each night** | The list of what lies outside is compared with what should be there: names, sizes, hashes | That nothing is missing, as far as the provider says it |
+| **Each week,** and after the first complete section | The newest section, and the database of the newest nightly run, are **fetched** and restored into a temporary database, with the checks and the clearing away of 0167 §15. Some of the church's files are fetched and compared with their names | That **the database** can be brought back. For files it is a sample, and is called one |
+| **Within every 15 days,** where a public address rests on this copy (§2) | **One nightly run, whole:** its database is restored, its record is read, and **every file of the repository that this run needs** is fetched and compared with its name | That **the whole run** can be brought back |
+
+- **The sender fetches,** and the server's own tool, which has the keys, restores, and names what a run needs from the
+  repository's own index. The card shows each with its time.
+- **The whole run is spread over the nights:** for 200 GB that is 4 Mbit/s, eight hours a night. Where the line is too slow
+  for it, this copy isn't enough for a public address, and the page says so. A backup storage in another device is.
+- **What one of them finds wrong counts at once** (§6), whatever another has shown before. A weekly check that finds the
+  database healthy says nothing for a run whose files are missing.
 
 ### 11. Getting everything back
 
 - **On the restore page: "My backup storage is gone too."** The person names the new backup storage, signs in to Google,
   and types the kit's code. The kit record outside says which installation it is. The page always offers this. A kit made
   after the copy was set up also names it, and an older one keeps working.
-- **Everything is fetched onto the new storage first,** in the layout it always has, slices joined to files. Then the
+- **The old server's login is ended first** (§12), so that nothing changes outside while it is fetched. If its end can't
+  be seen, the restore still goes on: it takes the list once at the beginning and checks everything it fetches against
+  it. What has gone meanwhile it looks for in the trash, and otherwise it takes the section before.
+- **Everything is fetched onto the new storage,** in the layout it always has, slices joined to files. Then the
   restore is the one that exists (0102 §15, 0135 §10, 0167 §11), with every check, every ended session and every rule in
   it. There is no second way of restoring.
 - **What was damaged or left out outside is found while reading,** by the format and by the repository's names. What can't
   be found is that the newest slices are missing. The page says up to when the copy goes and that something may have come
   after it, and compares it with the nightly runs, the anchors and the claims.
+- **The fetching changes nothing outside.** What is restored goes on in a generation of its own (§12).
 - **How long it takes** is mostly the download: 200 GB on a line of 100 Mbit/s are four and a half hours. The page says
   so, and never calls it minutes. The database is fetched first.
 - **People's information after a fire.** This copy can't show whether somebody took something back in the last minutes.
@@ -249,17 +280,34 @@ the login is, it has these four properties, or it isn't used:
   data back, and its pages about people stay closed.** Setting it up says that as soon as the installation holds real
   people's information, and the Overview and Doctor name the missing place, as 0162 §10 has it.
 
-### 12. One server in charge
+### 12. One server in charge, and each with a folder of its own
 
 - **A cloud drive can't decide who is in charge.** Two files there can have the same name, so nobody can be first (0136 §1
   depends on that). The claims on the backup storage decide, as today.
-- **Is that storage gone,** its claims are fetched with everything else, and the restore takes the next number. Whether the
-  old server is really off can't be shown by a drive. A person confirms it as 0136 §8 has it, and what is about people
-  waits for two keyholders and the old server's 72 hours (0162 §10). The page helps: "The old server last wrote here at 14:07."
-- **The restore's last step ends the old login at Google.** After that the old server can send nothing.
-- **Two servers never write into each other's files:** each claim has its own stream (0167 §5), and a repository's files
-  are named after their content. A sender that finds a newer claim outside stops, says so, and sends the owner an
-  email. It stops nothing else: what lies outside could be somebody else's, so it is a sign, not a proof.
+- **Is that storage gone,** its claims are fetched with everything else, and the restore takes the next number. **That
+  number isn't unique:** two restores from the same copy, on two new storages, both take it. And whether the old server is
+  off can't be shown by a drive. A person confirms it as 0136 §8 has it, and what is about people waits for two
+  keyholders and the old server's 72 hours (0162 §10). The page helps: "The old server last wrote here at 14:07."
+
+**So nothing outside depends on a claim's number.** Everything lies in **generations:**
+
+- **A generation is a folder with a random number of 128 bits.** The server's own tool draws it when the copy is set up,
+  and draws a new one **for every other server and every other backup storage:** after a move, a takeover, a restore, and
+  a change of the storage. Its first file says which installation, server and claim it belongs to, and from which
+  generation it came. The number is in no backup, so no restored server has the old one.
+- **A sender adds and removes in its own generation only.** An old sender, or an old removal, that wakes up after weeks
+  works in the old folder, by the old folder's rules, and reaches nothing of the new one.
+- **A new generation gets everything again.** That takes nights for a church with many files. Until it is whole, the
+  earlier one stays untouched, and the card shows both.
+- **An earlier generation is only removed when all of this is true:** a person asks for it; the new one has a whole nightly
+  run that was fetched and proven, and a section that was restored; and **the old server's login has ended, which the new
+  one has seen at the provider.** Nobody's word stands in for that. Where it can't be seen, Ekklesia removes nothing
+  there, and the page says how a person does it at Google. Until it is gone, the inventory counts it, and an erasure stays pending.
+- **One case is left: a server that was copied together with its storage,** as whole virtual machines, so that both have the
+  same number. Before each slice and each removal the sender looks whether the newest thing in the folder is its own
+  last one. If not, **it stops, removes nothing, and says that something else writes there.** Somebody starts a new
+  generation for the right one. If both were faster than their looks, nothing is lost either: no file was changed, each
+  slice names the one before it, and so both lines can be read, and a restore shows both with their times.
 
 ### 13. What people see
 
@@ -271,11 +319,14 @@ On the Backups card (0167 §13), in the line that is there already:
 | Being set up | "Google Drive, being set up", with how much of it is there |
 | Up to date | "Google Drive, up to 2:25 PM". Files beside it, if some wait: "Files: 212 waiting" |
 | Behind | "Google Drive, up to 9:10 AM", and why: no internet, the backup storage is away, the drive is full, Google no longer accepts the login |
+| Something outside is missing or damaged | "Google Drive, up to Tuesday 11:40 PM. **What came after that isn't safe there.** Being sent again" |
+| Something else writes there | "Another copy of this server is writing to Google Drive. Nothing is sent until you choose" |
 | Something is missing on the backup storage | "14 files are missing on your backup storage. They are still at Google" |
 
-- **On the Overview** only when somebody has to do something: at once if the login ended, the drive is full, or files are
-  missing; otherwise after a day. **After an hour if the storage is in the same machine,** because then it is the only
-  copy that survives. It counts as up to date (§2) until then.
+- **On the Overview** only when somebody has to do something: at once if the login ended, the drive is full, something is
+  missing or damaged on either side, or something else writes there; otherwise after a day. **After an hour if the
+  storage is in the same machine,** because then it is the only copy that survives. It counts as up to date (§2) until
+  then.
 - **"Backed up" never comes from this line** except in §3's case.
 
 ### 14. Another provider
@@ -306,6 +357,7 @@ that can't delete for good.
 - One more service, with a way to the internet, and code for one company's interface that can change. If it breaks,
   the line gets old and says so, and no other backup notices.
 - What was deleted stays recoverable for longer, for somebody who has both the drive and the kit.
+- After a move or a restore a church's files are sent once more, and the drive holds them twice for a while.
 - The church has to set something up once in Google's console. That is the hardest part for a person, and the reason why
   the plan begins with trying it.
 
@@ -328,13 +380,14 @@ off, and four starting points were made. Then the database was killed. All of it
 | The same, if the time is read *after* the amount instead of before | 7 of 83 claimed more than was there |
 
 **Not tried:** anything at Google. All about it here is from its documentation (below), and the plan's first step tries
-it. Nor a storage that loses its power while the sender reads, for which §5 sends only confirmed bytes.
+it. Nor a storage that loses its power while the sender reads, for which §5 sends only confirmed bytes. Nor two servers
+with one folder (§12).
 
 ## For the maintainer
 
 | | Recommended | The other way |
 | --- | --- | --- |
-| **When** | The warning (§2) with 0.2.16, where the new card is. The copy outside with 0.2.18, after files are copied as they come | The copy outside later. The warning alone already closes the worst case |
+| **When** | The warning (§2) with 0.2.16, where the new card is. The copy outside not before 0.2.18, after files are copied as they come, and only once what the plan's §2 names is there | The copy outside later. The warning alone already closes the worst case |
 | **How long deleted things stay at Google** (§7, §8) | About two months, because the login can't delete for good | A login that can: about eight days, and a thief, or one mistake in our code, could delete everything at once |
 | **A storage in the same machine** (§2) | Say it plainly, everywhere, and refuse nothing | Refuse it. Then nobody can try Ekklesia out with a backup on one computer |
 
