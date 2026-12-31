@@ -29,6 +29,7 @@ import {
   safeParseModulePackageMetadata,
   safeParseModulePackageRuntimePackage,
 } from "@ekklesia/contracts/module-package";
+import type { ProtectionEnvironment } from "../authorization/protection.js";
 import { discoverModules, MODULE_MANIFEST_FILENAME, ModuleDiscoveryError } from "./discovery.js";
 import {
   currentModulePackageHost,
@@ -189,6 +190,8 @@ export interface VerifyModulePackageOptions {
    */
   readonly executionScratchDirectory?: string;
   readonly loadTimeoutMs?: number;
+  /** Which rules apply, as in `discoverModules`. Omitted, it is production. */
+  readonly environment?: ProtectionEnvironment;
 }
 
 export interface ModulePackageVerificationResult {
@@ -699,12 +702,19 @@ async function readModulePackage(
 
 type CandidateDiscoveryOptions = Pick<
   Parameters<typeof discoverModules>[0],
+  | "environment"
   | "moduleSdkVersion"
   | "modulesDirectory"
   | "modulesDirectoryRequired"
   | "platformVersion"
   | "requirementsAnsweredLater"
 >;
+
+interface CandidateRules {
+  readonly environment?: ProtectionEnvironment | undefined;
+  /** The version it would replace. */
+  readonly replaces?: ModuleManifest | undefined;
+}
 
 /** Writes the candidate, alone, to an inventory of its own under `scratch` (never module storage),
  * and runs the same static validation the platform runs, but for the modules and capabilities it
@@ -714,7 +724,7 @@ async function validateCandidate(
   scratch: string,
   read: ReadModulePackage,
   platform: ModulePackagePlatform,
-  replaces?: ModuleManifest,
+  { environment = "production", replaces }: CandidateRules,
 ): Promise<{
   readonly discovered: Awaited<ReturnType<typeof discoverModules>>[number];
   readonly discoveryOptions: CandidateDiscoveryOptions;
@@ -724,6 +734,7 @@ async function validateCandidate(
   await writeTree(path.join(modulesDirectory, read.metadata.module.id), read.archive);
 
   const discoveryOptions = {
+    environment,
     moduleSdkVersion: platform.moduleSdkVersion,
     modulesDirectory,
     modulesDirectoryRequired: true,
@@ -775,6 +786,7 @@ export async function verifyModulePackage(
       scratch,
       read,
       options.platform,
+      { environment: options.environment },
     );
     const entrypoints = {
       server: discovered.entrypoints.server,
@@ -889,7 +901,7 @@ export async function inspectModulePackage(
 
   const scratch = await createExecutionScratch(options.executionScratchDirectory ?? tmpdir());
   try {
-    await validateCandidate(scratch, read, options.platform, options.replaces);
+    await validateCandidate(scratch, read, options.platform, options);
     if (options.extractTo !== undefined) {
       await extractPackage(options.extractTo, archive);
     }

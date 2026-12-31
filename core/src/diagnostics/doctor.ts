@@ -1118,6 +1118,9 @@ function moduleDiscoveryFailureDetail(error: unknown): string {
   if (error.issues.some((issue) => issue.code === "MODULE_PROTECTION_LEVEL_UNAVAILABLE")) {
     return "An installed module declares a protected level (sensitive or safeguarding), which this platform cannot use yet. Run pnpm modules:validate to see which.";
   }
+  if (error.issues.some((issue) => issue.code === "MODULE_INFORMATION_UNAVAILABLE")) {
+    return "An installed module keeps or shows information about people, which this platform can't protect for a module yet. Run pnpm modules:validate to see which.";
+  }
   return "The installed module inventory is invalid.";
 }
 

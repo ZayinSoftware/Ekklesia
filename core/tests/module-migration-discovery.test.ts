@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { formatMigrationValidationReport } from "../src/cli/migration-report.js";
 import {
   discoverModuleMigrations,
+  discoverModules,
   ModuleDiscoveryError,
   ModuleMigrationDiscoveryError,
   type ModuleMigrationDiscoveryIssueCode,
@@ -65,6 +66,72 @@ function sha256(contents: string | Uint8Array): string {
   return createHash("sha256").update(contents).digest("hex");
 }
 
+describe("a module that knows something about people, before anything protects that", () => {
+  const discover = async (manifest: Record<string, unknown>, environment?: "production") => {
+    const modulesDirectory = await createModulesDirectory();
+    await createMigrationModule(modulesDirectory, "people", {
+      manifest,
+      migrations: [{ sql: "SELECT 1;", tag: "0000_a", tables: {} }],
+      schemaSource: "export default {};",
+    });
+    try {
+      await discoverModules({
+        ...discoveryOptions(modulesDirectory),
+        ...(environment === undefined ? {} : { environment }),
+        moduleSdkVersion: "0.2.17",
+        platformVersion: "0.2.17",
+      });
+      return [];
+    } catch (error) {
+      if (!(error instanceof ModuleDiscoveryError)) throw error;
+      expect(JSON.stringify(error.issues)).not.toContain(modulesDirectory);
+      return error.issues;
+    }
+  };
+  const about = manifestAboutPeople("people");
+  /** Has nothing of its own, and passes on what another module keeps. */
+  const passingOn = {
+    ...about,
+    data: { passesOn: ["directory:name"] },
+    database: undefined,
+    dependencies: { modules: { optional: { directory: "^1.0.0" } } },
+    entrypoints: { server: "./dist/server/index.js" },
+  };
+
+  it.each([
+    ["keeps it", about],
+    ["passes on another module's", passingOn],
+  ])("is refused in production, and wherever nothing else is said, when it %s", async (_label, manifest) => {
+    for (const environment of ["production", undefined] as const) {
+      expect(await discover(manifest, environment)).toEqual([
+        {
+          code: "MODULE_INFORMATION_UNAVAILABLE",
+          message:
+            "people 0.1.0 says that it keeps or shows information about people. This platform can't protect that for a module yet. Install a release of this module that does not declare it.",
+          moduleDirectory: "people",
+          moduleId: "people",
+          path: "data",
+        },
+      ]);
+    }
+  });
+
+  it("is accepted when it only says where people can appear in what users write", async () => {
+    const content = [
+      {
+        id: "notes",
+        name: "Notes",
+        notFor: "Anything private about a person",
+        where: "Under Notes",
+      },
+    ];
+    expect(await discover({ ...about, content, data: undefined }, "production")).toEqual([]);
+    expect(await discover({ ...about, content, data: { aboutNobody: ["people_team"] } })).toEqual(
+      [],
+    );
+  });
+});
+
 describe("the tables of a module that knows something about people (ADR 0156 §3)", () => {
   const person = { id: "uuid", phone: "text" };
   const discover = async (
@@ -81,6 +148,7 @@ describe("the tables of a module that knows something about people (ADR 0156 §3
       await discoverModuleMigrations(
         {
           ...discoveryOptions(modulesDirectory),
+          environment: "development",
           moduleSdkVersion: "0.2.17",
           platformVersion: "0.2.17",
         },

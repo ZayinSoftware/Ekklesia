@@ -379,6 +379,7 @@ describe("inspecting a module package without running it (ADR 0143 §4)", () => 
       manifest: () => manifestAboutPeople("example"),
       metadata: (made) => ({ ...made, incorporates: { "@ekklesia/module-sdk": "0.2.17" } }),
     });
+    const environment = "development";
     const refused = async (...given: Parameters<typeof inspected>) => {
       const error = await inspected(...given).catch((caught: unknown) => caught);
       expect(error).toBeInstanceOf(ModulePackageVerificationError);
@@ -387,9 +388,13 @@ describe("inspecting a module package without running it (ADR 0143 §4)", () => 
     const person = { id: "uuid", phone: "text" };
     const whole = tables({ example_person: person });
     const replaces = parseModuleManifest(manifestAboutPeople("example"));
-    expect((await inspected(whole, { platform: version, replaces })).inspection.suits).toBe(true);
+    const offered = await inspected(whole, { environment, platform: version, replaces });
+    expect(offered.inspection.suits).toBe(true);
+    // Nothing protects what it keeps yet, so nobody can install it.
+    expect(await refused(whole, { platform: version })).toEqual(["MODULE_INFORMATION_UNAVAILABLE"]);
     expect(
       await refused(tables({ example_forgotten: { id: "uuid" }, example_person: person }), {
+        environment,
         platform: version,
       }),
     ).toEqual(["MODULE_DATA_TABLE_UNACCOUNTED"]);

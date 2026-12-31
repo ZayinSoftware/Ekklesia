@@ -709,6 +709,8 @@ Use `[]` when they can't.
 
 To move from version 11: take the `@ekklesia/*` packages of 0.2.17 or newer, change `11` to `12`, start both
 ranges at `0.2.17`, and add `content`. If your module keeps a record about a person, it needs `data` too.
+**A module whose `data` names a kind can't be installed yet** (`MODULE_INFORMATION_UNAVAILABLE`): nothing encrypts
+such information or records who opens it yet.
 
 #### `data`: a module that keeps records about people
 
