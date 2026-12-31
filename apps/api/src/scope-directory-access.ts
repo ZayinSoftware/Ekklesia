@@ -128,7 +128,7 @@ export interface CreateScopeDirectoryAccessOptions {
   readonly timeoutMs?: number;
 }
 
-/** The running modules' scope-directory facts, from their manifests (version 10). */
+/** The running modules' scope-directory facts, from their manifests (version 10 and later). */
 export function scopeDirectoryModules(
   modules: readonly {
     readonly manifest: {
@@ -155,7 +155,7 @@ export function scopeDirectoryModules(
         ]),
         id: manifest.id,
         scopeTypes: Object.freeze(
-          manifest.manifestVersion === 10 ? (manifest.scopeTypes ?? []).map((type) => type.id) : [],
+          manifest.manifestVersion >= 10 ? (manifest.scopeTypes ?? []).map((type) => type.id) : [],
         ),
       });
     }),

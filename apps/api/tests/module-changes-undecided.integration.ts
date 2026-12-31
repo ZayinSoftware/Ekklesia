@@ -307,7 +307,7 @@ beforeAll(async () => {
   const { pool, close } = createValidatedPostgresPool(runtimeUrl);
   const grants = createModuleRelationshipGrants({
     moduleId: "trial" as ModuleId,
-    writer: createRelationshipGrantWriter({ installedScopeTypes: new Set() }),
+    writer: createRelationshipGrantWriter(),
   });
   await createModuleDatabaseExecutor(pool, { moduleId: "trial" as ModuleId }).transaction((tx) =>
     grants.grant(tx, { account: ada, permission: READ, sourceRef: "member:ada" }),

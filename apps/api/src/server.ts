@@ -4,6 +4,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import {
   EMPTY_MODULE_SECRET_SOURCE,
+  isClassifiedManifest,
   type ModuleSecretSource,
   moduleIdSchema,
 } from "@ekklesia/contracts";
@@ -709,6 +710,8 @@ export async function startApi(
     input: {
       actor: { kind: "system" },
       audit: { correlationId: startupCorrelationId },
+      // The database checks a module's relationship grants itself (ADR 0153 §4).
+      installedScopeTypes,
       observed: composeObservedPermissions(inventory.modules),
     },
     log: (line: string) => console.error(line),
@@ -730,7 +733,7 @@ export async function startApi(
 
   // Relationship grants (ADR 0096): one writer, bound per module, for modules on the Database ABI,
   // whose transactions Core's work joins. A legacy module has no ABI transaction and gets none.
-  const relationshipGrantWriter = createRelationshipGrantWriter({ installedScopeTypes });
+  const relationshipGrantWriter = createRelationshipGrantWriter();
   // The church's name, branding and time zone (ADR 0102 §9, ADR 0142), read and changed at run time:
   // one store, for the platform's own routes and for the time zone every module can read.
   const installationStore = createInstallationStore(databaseHandle.installation);
@@ -925,7 +928,7 @@ export async function startApi(
           eligibility.eligibleModules
             .filter(
               (module) =>
-                module.manifest.manifestVersion === 10 && module.manifest.account.displayNames,
+                isClassifiedManifest(module.manifest) && module.manifest.account.displayNames,
             )
             .map((module) => module.manifest.id),
         ),
