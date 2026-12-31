@@ -281,7 +281,9 @@ fields: each permission's `label` and `access`, its row and box when someone edi
 versions that can go on with its data. The module's platform range starts at this release. Modules on
 versions 8 to 10 load as before. The module development guide has the steps, under "Manifest version 11".
 
-**For operators:** nothing changes yet. The pages that use these fields come in later releases.
+**For platform owners:** before a module is installed or updated, the window names the outside services the
+module says it connects to, and what each is for. The pages that use the other fields come in later
+releases.
 
 No migration, and no API or permission changes.
 

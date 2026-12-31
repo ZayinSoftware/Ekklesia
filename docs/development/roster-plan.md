@@ -50,7 +50,7 @@ is built around it.
 | **T5** | An empty test page in a box on the pilot church's real website and in its app. **Needs the maintainer** | Step 17 |
 | **T6** | The same page's sandbox in older phones and in the browsers of apps | Step 17 |
 | **T7** | A PDF made without a browser on the server, with names in many scripts | Step 18 |
-| **T8** | Two public names on one way in, on each of 0161's three ways: does the gate tell them apart, and does closing one leave the other's connections alone? | Step 12 |
+| **T8** | Several public names on one way in, on each of 0161's three ways: the Dashboard's, the keyholders' (0162) and the one for links. Does the gate tell them apart, and does closing one leave the others' connections alone, but for the keyholders', which closes with the Dashboard's? | Step 12 |
 
 ## 3. The steps
 
@@ -114,9 +114,9 @@ Each line waits for the ones above it:
 
 ## 4. Before anything is built
 
-1. ADRs 0169 to 0172 (pull request #452) and 0174 (#454) are accepted by the maintainer. They wait until 0162 (#448) and then 0157 and 0177 (#457)
-   have merged, because 0169 §12, 0171 §4 and 0174 §6 say what a restore means here. 0148 and 0150 are on `main` as proposed, and steps 7, 10 and 12
-   begin only when they are accepted.
+1. ADRs 0169 to 0172 (pull request #452) and 0174 (#454) are accepted by the maintainer. They wait until 0157 and 0177 (#457) have merged, because
+   0169 §12, 0171 §4 and 0174 §6 say what a restore means here. 0148 and 0150 are on `main` as proposed, and steps 7, 10 and 12 begin only when they
+   are accepted.
 2. The repositories for People and Roster exist, made from the module template, with the same rules as the others. **Done.**
 3. The tracking issue for this plan exists, with the steps of §3 as its list (Stage 2 plan, §9). Each step is then a pull request of its own, or a
    few.

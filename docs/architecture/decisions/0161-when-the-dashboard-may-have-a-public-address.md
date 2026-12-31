@@ -6,6 +6,8 @@
   - it is approved as a whole;
   - once a release fixes a finding, an installation that hasn't updated keeps its public address for up to
     72 hours, with the exceptions in §4. This changes 0160 §3, where the address closes at once.
+- §1, §6 and §7 amended by [0162](0162-governance-protects-the-church.md) (2026-12-30), once it is built: a second public name, for the
+  keyholders' page alone. It follows the Dashboard's entry in the list of names, and has entrances, a list of routes and limits of its own.
 - Date: 2026-12-29
 - Decides what [0160](0160-people-and-roster-come-first-on-the-way-to-0-3-0.md) §3 left to it: how Ekklesia
   checks the conditions for a public address, and what happens when one stops being true. It keeps every
@@ -39,7 +41,7 @@
     [0045](0045-split-dashboard-and-api-origins.md) (one address each for the API and for files: an
     installation with a public address has two, §1).
 - §1, §3, §6 and §7 amended by [0171](0171-links-in-emails-without-an-account.md) (2026-12-30), once it is built:
-  a second public name, for the pages behind links in emails and nothing else. It has an entry of its own in the
+  one more public name, for the pages behind links in emails and nothing else. It has an entry of its own in the
   record and the permit, needs neither two-step sign-in nor a single Account, and its pages say what their link is
   about.
 - §7 amended by [0174](0174-a-published-roster-can-have-a-public-page.md) (2026-12-30), once it is built: one more

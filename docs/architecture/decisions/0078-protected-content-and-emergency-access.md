@@ -1,6 +1,9 @@
 # 0078: Protected content: classification, access requests, and emergency access
 
 - Status: Accepted
+- Amended by [0162](0162-governance-protects-the-church.md) (2026-12-30), once it is built: §1 and §11, contact details of adults are `personal`, and
+  their history stays as long as before. §3, only somebody with the right to give a permission agrees that somebody gets it. §5, a key
+  with user verification is a way of asking again. §10, two keyholders agree to a lower level.
 - Amended by [0154](0154-privacy-is-a-property-of-the-platform.md) (2026-12-28), once it is built: §5, §5a and
   §6: somebody independent always agrees before `sensitive` or `safeguarding` information is opened, also in a
   church with one administrator.
