@@ -2037,8 +2037,12 @@ describe("backups and takeovers of a managed tunnel (ADR 0123; Joey's C2-1)", ()
     expect(result.output).not.toContain("nothing is published");
     // The connector is stopped, never started, and publish is skipped, as for any closed tunnel.
     const code = await installer();
-    const services = code.slice(code.indexOf("act_tunnel_services() {"));
-    expect(services.slice(0, services.indexOf("\n}\n"))).toMatch(
+    const body = (name: string) => {
+      const from = code.slice(code.indexOf(`\n${name}() {`));
+      return from.slice(0, from.indexOf("\n}\n"));
+    };
+    expect(body("act_tunnel_services")).toMatch(/\n {2}act_connector$/u);
+    expect(body("act_connector")).toMatch(
       /if \[\[ -n "\$tunnel_closed" \]\]; then\n\s+stop_connector/u,
     );
     expect(code).toContain(

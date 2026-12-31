@@ -43,8 +43,12 @@ decided that the new version stays, nothing is ever put back over what people en
 - The next run of the installer adds two more pairs of systemd units, `ekklesia-<instance>-<id>-prepare` and
   `-update`. Once a day the server gets the newest release ready, at low priority: it verifies it, builds its
   image beside the running one, and asks what `upgrade --plan` asks. It never installs one by itself.
-- Doctor has a check more, `platform.update`: it warns of an update that couldn't be undone yet, and of a copy of
-  the database that was left behind.
+- Doctor has a check more, `platform.update`: it warns of an update that couldn't be undone yet, of a copy of
+  the database that was left behind, and of a proxy that is still the one from before an update.
+- While the server updates, or changes a module, whoever opens the Dashboard sees a page that says so, with the
+  church's name and logo, instead of an error of the proxy. It opens the Dashboard by itself when that is back.
+- The installation's own proxy (`PROXY=caddy`, `other` or `tunnel`) is tried before it is replaced, and the one before
+  is put back if the new one doesn't answer as it did.
 
 **For module authors:** an update of the platform is a trial for every module's `start()`, as a change of modules
 is, and there is no way out to the internet while it is tried
