@@ -164,8 +164,8 @@ One line is run on the computer. **HTTPS alone never replaces the verification o
      they are there. The node confirms that it knows.
   4. Only then does the new hardware count. Until then it prepares what it can, and gets no command, no shared
      equipment and no copy. If the backup storage or the node can't be reached, the page says which one it waits
-     for. Nobody can skip this. A church that has no backup storage yet has nothing outside from which an older
-     state could come back, so there only the node is asked.
+     for. Nobody can skip this. A church without a backup storage has no evidence outside. There only the node is
+     asked, and the page says what that means after the server was put back (below).
 - **If it can't be reached, revoking doesn't switch it off.** It goes on with what it was doing. The node refuses it
   from the moment it knows, so it gets no new command and nothing that goes through the node. What is plugged into
   it still works. While the node itself can't be reached, the page says that the old computer may still be in use,
@@ -173,8 +173,9 @@ One line is run on the computer. **HTTPS alone never replaces the verification o
 - **When it comes back,** it learns that it was replaced, stops, and deletes its settings and keys.
 - A computer that was removed can come back for 12 months. After that its settings and copies go together.
 
-**After Core was restored,** an older state could bring an ended enrollment back. So ended enrollments are on the
-list of what 0167 §11 repeats, and:
+**After Core was restored,** an older state could bring an ended enrollment back. That can be a restore of
+Ekklesia's own, or a snapshot of the server's virtual machine or disk that somebody put back outside Ekklesia. The
+rules are the same for both. Ended enrollments are on the list of what 0167 §11 repeats, and:
 
 - **What shows the current number** is only evidence from outside the server that is whole up to its newest end:
   0167's copy, or 0177's places. The ends in it are repeated before any computer gets an answer.
@@ -184,10 +185,11 @@ list of what 0167 §11 repeats, and:
   the server, and then there is none to ask.
 - **Where the current number can't be shown, nobody has it.** This holds for every computer that such an end could
   concern, so for all of them if the newest part of the evidence is missing. Core and the node refuse their keys for
-  commands, settings, files, copies and shared equipment. What runs on them goes on. Each one counts again when a
-  person with the permission confirms it with the code on its own screen (§3). It keeps its identity and gets a new
-  key and the next number. A replaced computer that is switched on somewhere shows a code too, and nobody confirms
-  it.
+  commands, settings, files, copies and shared equipment. What runs on them goes on. **A church without a backup
+  storage is always in this case after its server was put back.** What shows that a snapshot was put back is decided
+  in 0177 §6, and a node with a higher number shows it too. Each one counts again when a person with the permission
+  confirms it with the code on its own screen (§3). It keeps its identity and gets a new key and the next number. A
+  replaced computer that is switched on somewhere shows a code too, and nobody confirms it.
 - **What can be missing all the same** is an end that Core had begun and never saw confirmed outside before the
   server was lost. Whoever asked for it was told so. After the restore the page says from when on one can be
   missing.
@@ -515,9 +517,10 @@ A phase isn't complete without tests that prove its part, on real computers wher
   reached: the old key is refused at once, and the new hardware waits.
 - **Restoring Core after a replacement (§5):** from a backup before it, with whole evidence; with the newest part of
   the evidence missing or damaged; with the node replaced as well, away, put back to an earlier state, or knowing a
-  higher number; and with the server lost between an end and its confirmation outside. The old computer gets nothing
-  in any of them, and without whole evidence no computer does until it was confirmed at its screen. A node's 14 days
-  are tried beside each, and prove no number.
+  higher number; with the server lost between an end and its confirmation outside; and with a snapshot of the
+  server's virtual machine put back, with a backup storage and without one. The old computer gets nothing in any of
+  them, and without whole evidence no computer does until it was confirmed at its screen. A node's 14 days are tried
+  beside each, and prove no number.
 - **Copies (§7):** a passkey's answer for another app, copy, computer, hardware or operation, a second use and a
   late one are refused; a changed API gets nothing that it can open; no key of the key process is in any backup,
   copy, export or report; everything but the kit and the storage is lost, for each app on the list.
