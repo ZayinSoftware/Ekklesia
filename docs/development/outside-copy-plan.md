@@ -11,7 +11,7 @@ recovery kit. A counterexample blocks the release.
 | Release | What a church gets |
 | --- | --- |
 | **0.2.16** | The warning: Ekklesia says when the backup storage is in the same machine, and asks once where it can't tell (#472). It comes with the new Backups card (slice 16-9 of the [plan for ADR 0167](continuous-backup-plan.md)) |
-| **0.2.18 at the earliest** *(proposed)* | The copy outside, with Google Drive (#473). After 0.2.17, when files are copied as they come. It moves to a later release if anything in §2 isn't there by then |
+| **0.2.18 at the earliest** | The copy outside, with Google Drive (#473). After 0.2.17, when files are copied as they come. It moves to a later release if anything in §2 isn't there by then |
 
 Nothing else waits for the copy outside. If its first step fails, only §7 of the ADR goes back to the maintainer. The warning doesn't depend on it.
 
@@ -148,7 +148,7 @@ church of 5 GB database and 100 GB files takes to come back on 100 Mbit/s; and h
 
 ## 6. What the maintainer does
 
-1. Approve or change the ADR's three open choices.
+1. Approve the pull request with the ADR. Its three choices were made on 2026-12-31.
 2. Look at the pictures of W-1 before it is built.
 3. For O-1: an hour with a Google Workspace, step by step with somebody who guides it.
 4. Look at the pictures of O-7 before it is built.

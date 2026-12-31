@@ -4,7 +4,8 @@
   that. It carries out what the maintainer asked for on 2026-12-31:
   - **04:42 UTC:** a copy to a cloud that goes once a night isn't enough. If the server dies, and its backup lay in
     the same machine, that whole day is gone;
-  - **04:47 UTC:** plan it.
+  - **04:47 UTC:** plan it;
+  - **13:02 UTC:** go on with both parts, and the three choices at the end as recommended.
 - Date: 2026-12-31
 - Tracking: #473 (the copy outside), #472 (the warning)
 - Amends (each keeps its text and has a cross-reference to this ADR), once it is built:
@@ -430,9 +431,11 @@ off, and four starting points were made. Then the database was killed. All of it
 it. Nor a storage that loses its power while the sender reads, for which §5 sends only confirmed bytes. Nor two
 servers with one folder, except as a model.
 
-## For the maintainer
+## What the maintainer chose
 
-| | Recommended | The other way |
+All three as recommended, on 2026-12-31, 13:02 UTC ("Yes, both parts").
+
+| | Chosen | Not chosen |
 | --- | --- | --- |
 | **When** | The warning (§2) with 0.2.16, where the new card is. The copy outside not before 0.2.18, after files are copied as they come, and only once what the plan's §2 names is there | The copy outside later. The warning alone already closes the worst case |
 | **How long deleted things stay at Google** (§7, §8) | About two months, because the login can't delete for good | A login that can: about eight days, and a thief, or one mistake in our code, could delete everything at once |
