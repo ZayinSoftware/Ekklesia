@@ -593,6 +593,8 @@ export interface UpdatesSection {
   /** A copy that an update made of the database or the configuration is still here, and no update that it
    * belongs to (ADR 0152 §7). */
   readonly copyLeft: boolean;
+  /** After an update the new version's own proxy didn't answer, so the one before it runs (ADR 0152 §4). */
+  readonly oldProxy: boolean;
   /** An update could not be undone by itself. */
   readonly stuck: boolean;
 }
@@ -1100,11 +1102,17 @@ function reportedUpdate(value: unknown): ReportedUpdate {
 }
 
 function updatesSection(value: unknown): UpdatesSection {
-  const { copyLeft, history, stuck } = exactObject(value, ["history", "copyLeft", "stuck"]);
+  const { copyLeft, history, oldProxy, stuck } = exactObject(value, [
+    "history",
+    "copyLeft",
+    "oldProxy",
+    "stuck",
+  ]);
   if (
     !Array.isArray(history) ||
     history.length > REPORTED_UPDATES_MAX ||
     typeof copyLeft !== "boolean" ||
+    typeof oldProxy !== "boolean" ||
     typeof stuck !== "boolean"
   ) {
     invalid("updates");
@@ -1112,6 +1120,7 @@ function updatesSection(value: unknown): UpdatesSection {
   return Object.freeze({
     history: Object.freeze((history as unknown[]).map(reportedUpdate)),
     copyLeft,
+    oldProxy,
     stuck,
   });
 }

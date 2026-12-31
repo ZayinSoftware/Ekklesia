@@ -8,6 +8,17 @@ import {
 } from "@ekklesia/core/installation";
 import { type Context, Hono } from "hono";
 import { etagMatches } from "./conditional-request.js";
+import {
+  INSTALLATION_LOGO_CONTENT_SECURITY_POLICY,
+  INSTALLATION_LOGO_PATH_PREFIX,
+  INSTALLATION_PRESENTATION_PATH,
+} from "./installation-paths.js";
+
+export {
+  INSTALLATION_LOGO_CONTENT_SECURITY_POLICY,
+  INSTALLATION_LOGO_PATH_PREFIX,
+  INSTALLATION_PRESENTATION_PATH,
+};
 
 /**
  * The church's name and branding as every screen shows them (ADR 0102 §9, ADR 0046): three public
@@ -34,9 +45,7 @@ import { etagMatches } from "./conditional-request.js";
  * sanitized `503` that is never cached.
  */
 
-export const INSTALLATION_PRESENTATION_PATH = "/api/v1/installation/presentation";
 export const INSTALLATION_TIME_ZONE_PATH = "/api/v1/installation/time-zone";
-export const INSTALLATION_LOGO_PATH_PREFIX = "/api/v1/installation/logo/";
 
 /** The logo's own address: root-relative, resolved by the shell against the API's origin, like a
  * module UI's server-produced URL. */
@@ -55,10 +64,6 @@ export interface InstallationPresentationResponse {
 export interface InstallationTimeZoneResponse {
   readonly timeZone: string | null;
 }
-
-/** ADR 0102 §9's delivery policy for the logo: nothing in it may load or run. */
-export const INSTALLATION_LOGO_CONTENT_SECURITY_POLICY =
-  "default-src 'none'; style-src 'unsafe-inline'; sandbox";
 
 /** A logo's URL names its bytes, so they never change at that URL. */
 export const INSTALLATION_LOGO_CACHE_CONTROL = "public, max-age=31536000, immutable";

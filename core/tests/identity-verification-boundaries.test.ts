@@ -204,8 +204,9 @@ describe("the browser shell reaches none of it", () => {
     // the life of one form and nowhere else. The shell's uses of browser storage are pinned
     // exactly: the desktop sidebar's expanded/collapsed mode (ADR 0058) and the pre-paint copy of
     // the person's appearance (ADR 0062), and which navigation groups this browser keeps folded shut
-    // (ADR 0067). `localStorage` is named only by the entry point, once, to hand to those three, and by the pre-paint script, once, to read its one key. Each write is its
-    // own fixed key and a validated value.
+    // (ADR 0067). `localStorage` is named only by the entry point, once, to hand to those three, and by the two that
+    // paint before it, once each, to read their one key: the pre-paint script, and the page people see while the
+    // server is away (ADR 0152 §7). Each write is its own fixed key and a validated value.
     const files = await readTypeScriptFiles(path.join("surfaces", "shell", "src"));
     const writes: string[] = [];
     const removals: string[] = [];
@@ -231,7 +232,10 @@ describe("the browser shell reaches none of it", () => {
         expect(code).toContain("createLocalSidebarPreference(browserStorage)");
         expect(code).toContain("createLocalAppearanceCache(browserStorage)");
         expect(code).toContain("createLocalNavigationExpansion(browserStorage)");
-      } else if (file.path.endsWith(path.join("browser", "appearance-boot.ts"))) {
+      } else if (
+        file.path.endsWith(path.join("browser", "appearance-boot.ts")) ||
+        file.path.endsWith(path.join("waiting", "client.ts"))
+      ) {
         expect(code.match(/localStorage/gu), file.path).toHaveLength(1);
         expect(code).toContain("window.localStorage.getItem(APPEARANCE_CACHE_KEY)");
       } else {

@@ -853,6 +853,13 @@ Installing, updating and removing modules from the Dashboard
   timer). That last one holds what the installer writes to the documents in
   `core/tests/fixtures/platform-update/`, which `core/tests/platform-update.test.ts` and
   `apps/api/tests/platform-update-routes.test.ts` read. `core/tests/kept-session.integration.ts` covers who stays signed in.
+- The page that answers meanwhile (ADR 0152 §9): `surfaces/shell/tests/waiting-page.test.ts` and
+  `waiting-client.test.ts` (its words, and when it opens the Dashboard), `apps/api/tests/waiting-server.test.ts` (what
+  each request is answered with), and `tests/installer-waiting-page.test.ts` (who has the API's name and address at
+  every step, that there is never nobody and never both, and that nothing of it stays). The installer and the page are
+  tested with the same states, `surfaces/shell/tests/fixtures/waiting-states.jsonl`.
+- `tests/installer-update-proxy.test.ts` covers the installation's own proxy in an update: how the new one is tried
+  beside the old one, and that the old one comes back, with its files, when the new one doesn't answer as it did.
 - `apps/api/tests/permission-records-startup.integration.ts` proves that a start that fails suspends
   nobody's access. `core/tests/permission-review.integration.ts` and
   `core/tests/permission-recovery.integration.ts` cover what comes back with a module and what waits.
@@ -885,7 +892,9 @@ proven here:
 - `surfaces/shell/tests/display-app.test.tsx` covers a running module display:
   - moved to another module, or refused while still paired, it goes to `/display/setup`;
   - an unpaired screen still shows a code;
-  - a person previewing the page is never moved.
+  - a person previewing the page is never moved;
+  - while the server doesn't answer it says that it is connecting, asks again at least every ten seconds, and
+    doesn't blink meanwhile.
 - `surfaces/shell/tests/display-setup-app.test.tsx` covers the setup page:
   - it pairs with no module and waits, named;
   - it opens the module it is set to show;
@@ -920,6 +929,10 @@ proven here:
   - the setup steps on the API origin;
   - the page locked behind the open drawer and released after;
   - the pairing field at 16px or more on a phone.
+- The display-device step `server-away` (`scripts/lib/deploy-smoke-display.mjs`) stops the API under a display that
+  plays: with Signage it must go on changing its pictures, without a black or an error frame. A second screen that is
+  switched on meanwhile says that it is connecting, and plays by itself afterwards. Signage's repository runs the steps
+  it lists in its `ci/display-scenarios` against a pinned platform.
 - iOS Safari's own zoom and pull-to-refresh are not reproducible in Chromium, so a change here also
   needs a look on a real iPhone.
 

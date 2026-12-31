@@ -92,6 +92,10 @@ async function main(): Promise<void> {
   }
 }
 
+// The installer reads these lines, and of the release that it updates to, not of its own: which module is behind
+// one of them decides what an update goes without (deploy/ekklesia-install, `modules_refused`; ADR 0176). Only
+// MODULE_PLATFORM_INCOMPATIBLE and MODULE_SDK_INCOMPATIBLE say that a module doesn't fit a release. So a release
+// that stops reading a version of the manifest says one of them of a module that has it.
 main().catch((error: unknown) => {
   if (error instanceof ModuleDiscoveryError) {
     console.error(error.message);

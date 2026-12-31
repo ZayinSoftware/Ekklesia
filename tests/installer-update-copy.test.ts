@@ -121,6 +121,7 @@ describe("what an update copies (ADR 0152 §7)", () => {
     "module-change",
     "module-change.journal",
     "modules",
+    "modules-left",
     "modules.replaced-",
     "move",
     "release-verification",
