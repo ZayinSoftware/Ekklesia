@@ -495,7 +495,7 @@ security fixes from the maintainer's private register.
 | **0.2.22** | 45, 48, 48a, 55, 57, first part of 56b | — | **The earliest use by staff with real people's information** |
 | **0.2.23** | 31–33, 41, 42, first part of 35 | Fixes from the independent security test | **The release to plan with.** Volunteers sign in |
 | **0.2.24** | 34, rest of 35, 36 | — | Members sign up |
-| **0.2.25** | 54, rest of 56b | Uploads over 32 MiB (ADR 0139); the Fleet Agent and Site Node, if ready | Photos and attachments |
+| **0.2.25** | 54, rest of 56b | Uploads over 32 MiB (ADR 0139); the first phase of Devices with the Site Node (ADR 0178), if ready | Photos and attachments |
 | **0.3.0** | 58, 59 | An independent security review of the whole platform. Nothing new | — |
 
 - **A release opens nothing by itself** (ADR 0160 §2). Before real people's information goes in, §5's
@@ -2099,7 +2099,8 @@ People module. Task 49 is done (ADR 0083). Each still ships dormant. *Updated 20
 - **Objective:** ADR 0081 slice 10, in two pull requests:
   - **56a**, which needs no encryption and may be pulled forward to any milestone: reduce session
     client data to network and client kind through Better Auth's session-creation hook, and sweep
-    expired sessions and verification rows daily.
+    expired sessions and verification rows daily. **Built** (migration
+    `core:0031_session_client_reduced`; [identity.md](identity.md#what-a-session-keeps-and-for-how-long-adr-0081-1)).
   - **56b**: the register of Core's plaintext personal fields in Settings → Data and `pnpm doctor`, and
     the test that every plaintext personal column in Core's schema is in it. Invitation and
     registration addresses are already sealed by tasks 31 and 34.

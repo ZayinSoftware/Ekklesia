@@ -341,6 +341,38 @@ enforced against that module's own declared permission, and a disabled module's 
 registered and grantable precisely so that an enable/disable cycle changes nothing about who holds
 what.
 
+### Updating the platform from the Dashboard names an offer, and nothing else
+
+A platform owner can have the server update Ekklesia itself
+([ADR 0152](../architecture/decisions/0152-the-platform-is-updated-from-the-dashboard.md),
+[how it works](../../deploy/README.md#updating-from-the-dashboard)). The API has no root, no Docker socket and
+nothing of the installer that it could write to. It leaves an empty file whose name is the whole request, in
+the directory modules are asked for in, and the server's installer acts on it, as root, only when the name is
+one of four fixed shapes.
+
+**This gives whoever controls the API, or an owner's session, more than before.** Until this existed, only root
+on the server could change the platform. Now they can also:
+
+- move the installation to a **newer, genuine** release that the installer has verified and got ready, at a
+  moment of their choosing;
+- plan or cancel an update, and with it some minutes in which nobody is answered;
+- cause such an absence once for each time a release is got ready: one that is undone is withdrawn, and is got
+  ready again at the soonest an hour later.
+
+**They can't** name a version, a file, a command or an option; choose code of their own, an older release or one
+that nobody published; skip a check, the backup or the approval of the migrations, which the offer's digest
+covers; or read or change the journal, the copy, the backups or the recovery kit. A release that the release
+process was tricked into publishing is outside this: its approvals are the protection there
+([ADR 0108](../architecture/decisions/0108-github-native-releases-and-npm-staged-publishing.md)), and nothing updates
+without an owner's approval.
+
+**A copy of the whole database is on the server while an update can still be undone,** with every role and
+password, in a Docker volume that only root reaches. It goes before anybody is answered again
+([Database trust boundaries, §10.5](../architecture/database-trust-boundaries.md#105-the-copy-an-update-goes-back-to)).
+
+The owner isn't asked for the password again: it wouldn't stop someone who controls the API, since the API is
+what checks it.
+
 ### Ekklesia does not store module secrets, and does not pretend to
 
 A module declares a `secret` configuration key; the **deployment** supplies its value, and Ekklesia

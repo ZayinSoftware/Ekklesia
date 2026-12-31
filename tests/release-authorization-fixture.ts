@@ -79,6 +79,11 @@ export function release(
     releaseManifest: 1,
     repository: REPOSITORY,
     tag: `v${VERSION}`,
+    update: {
+      attended: ["A sentence."],
+      from: ["0.2.9", "0.2.10"],
+      previousImagesOpen: ["postgres"],
+    },
     version: VERSION,
     workflowRun: RUN.id,
   };

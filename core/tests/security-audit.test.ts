@@ -75,7 +75,12 @@ const migrations = async () =>
   (await readFile(path.join(coreRoot, "drizzle", "0023_relationship_grants.sql"), "utf8")) +
   // Migration 0027 creates the reset-row capture trigger again, recognizing both stored forms
   // (ADR 0121).
-  (await readFile(path.join(coreRoot, "drizzle", "0027_password_reset_stored_hashed.sql"), "utf8"));
+  (await readFile(
+    path.join(coreRoot, "drizzle", "0027_password_reset_stored_hashed.sql"),
+    "utf8",
+  )) +
+  // Migration 0031 replaces 0012's client-kind function: a kind describes itself (ADR 0081 §1).
+  (await readFile(path.join(coreRoot, "drizzle", "0031_session_client_reduced.sql"), "utf8"));
 /**
  * Triggers a later migration dropped and did not create again: created once, and expected no more.
  * One dropped and then created again is expected, as its newest definition.
@@ -505,6 +510,16 @@ describe("Core's action schemas", () => {
       ],
       "permission.registered": ["moduleId:identifier"],
       "permission.returned": ["moduleId:identifier"],
+      // ADR 0152 §2: what an owner asked of the platform's own version, and what became of it.
+      "platform.update.look": [],
+      "platform.update.request": [
+        "planId:identifier",
+        "change:enum",
+        "version:identifier",
+        "offerSha256:identifier",
+        "at:identifier",
+      ],
+      "platform.update.result": ["planId:identifier", "version:identifier"],
       "platform_owner.grant": [],
       "platform_owner.revoke": [],
       // ADR 0087 §6: never a role's name or description, which are free text.

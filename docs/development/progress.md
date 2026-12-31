@@ -1065,6 +1065,16 @@ the change to its end, also over the seconds the API is away. Whoever could use 
 is back, and a permission that waited for a decision waits on ([Modules from the
 Dashboard](../../deploy/README.md#modules-from-the-dashboard)).
 
+**The platform's own update** ([ADR
+0152](../architecture/decisions/0152-the-platform-is-updated-from-the-dashboard.md)) has its server part.
+`ekklesia-install upgrade` tries a release that says it can be undone, before it stays: after the off-host
+restore point it copies the whole database on the host, runs the new release behind the closed door, and undoes
+everything by itself unless the new release is well. A power cut at any point ends with exactly the old or exactly
+the new version. Once a day the server gets the newest such release ready as an offer, and a platform owner's
+request makes it, now or at a planned moment, through the API's `/api/v1/platform-update`
+([Updating from the Dashboard](../../deploy/README.md#updating-from-the-dashboard)). **Not built yet:** the page
+that waits while the API is away, and Settings → System's own part of it.
+
 **A database user for each module** ([ADR 0153](../architecture/decisions/0153-a-database-user-for-each-module.md))
 is built for what modules do while they run. Each installed module signs in to PostgreSQL as itself, over
 a small pool of its own, and PostgreSQL refuses it every table but its own. What Core does inside a module's
@@ -1144,6 +1154,9 @@ the database's released capture checks refuse, confusable groups, and those outs
 rule (step 273d; [docs/development/identity.md](identity.md)). The database refuses
 any new identifier outside the creation rule, the same on every locale, and its capture checks follow
 the contract (step 273e, migration 0024, which needs a UTF-8 database).
+A session's row keeps only the client's network and browser family, never the full address or
+user-agent header, and the API deletes expired sessions and verification rows hourly (task 56a, ADR
+0081 §1, migration 0031; [docs/development/identity.md](identity.md)).
 Core records a version 10 module's role templates without acting on them, and
 refuses protected levels until the owner role is retired and encryption is activated.
 The cryptographic core of platform encryption is built and dormant (ADR 0081, task 50): nothing is

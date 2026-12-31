@@ -174,7 +174,9 @@ export class Installation {
         ? ""
         : `new_kit_code() { echo made >>"$WORK/kits-made"; printf '%s' ${JSON.stringify(options.kit)}; }`,
       ...Object.entries(answers).map(([key, value]) => `answers[${key}]=${JSON.stringify(value)}`),
+      // GitHub's runner runs these tests as nobody special, who can't give a file to root.
       "chown() { :; }",
+      'install() { local a=(); while (($#)); do case "$1" in -o | -g) shift 2 ;; *) a+=("$1"); shift ;; esac; done; command install "${a[@]}"; }',
       'ensure_directory() { mkdir -p -- "$3"; }',
       'require_root() { :; }; take_lock() { lock_file="$WORK/lock"; }; owned_directory() { :; }',
       'require_local_docker() { printf "%s\\n" "$*" >>"$WORK/locality"; }',

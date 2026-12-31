@@ -142,6 +142,8 @@ Everywhere else nothing changes: "backed up" is about the backup storage alone, 
   second file under it.
 - **The sender never changes a file that is there.** It adds, and it moves to the trash. **What it adds counts only once
   the folder's book names it** (§12), with its size and hash.
+- **The copies of apps from the church's computers** (0178 §7) aren't sent. They come in a later release, and whoever builds
+  them decides whether they go outside too. Until then the page doesn't say that they do.
 
 ### 6. When something is outside
 

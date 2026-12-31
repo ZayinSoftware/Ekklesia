@@ -27,6 +27,31 @@ This entry stays, shortened, until each check below is recorded on #50.
   installer refuses one that doesn't.
 - **Recovering after a break-in** has only been tested automatically.
 
+## An update of the platform undoes itself (ADR 0152)
+
+**For operators:** `ekklesia-install upgrade` now tries a new release before it stays, when that release says
+that it can be undone. It makes the backup it always made, then copies the database on the server, starts the
+new release while nobody is answered, and checks it. If anything goes wrong, or the power fails, the server
+puts the old version back by itself, with everything that was saved, and asks for no recovery code. Once it has
+decided that the new version stays, nothing is ever put back over what people entered
+([An update that undoes itself](../../deploy/README.md#an-update-that-undoes-itself)).
+
+- It needs free space of twice the database's size and 1 GiB for as long as it runs. `upgrade --plan` says so
+  when there is too little.
+- **This release itself is still installed the old way,** by the installer of the release before. The first
+  update that undoes itself is the one after it.
+- The next run of the installer adds two more pairs of systemd units, `ekklesia-<instance>-<id>-prepare` and
+  `-update`. Once a day the server gets the newest release ready, at low priority: it verifies it, builds its
+  image beside the running one, and asks what `upgrade --plan` asks. It never installs one by itself.
+- Doctor has a check more, `platform.update`: it warns of an update that couldn't be undone yet, and of a copy of
+  the database that was left behind.
+
+**For module authors:** an update of the platform is a trial for every module's `start()`, as a change of modules
+is, and there is no way out to the internet while it is tried
+([`start()` may be a trial](../module-development/README.md#start-may-be-a-trial)).
+
+No migration.
+
 ## The sign-in library's telemetry can't be switched on
 
 **For operators:** Better Auth, the library behind sign-in, can report how it is set up to an address
@@ -36,6 +61,30 @@ two commands that create the first owner and reset an owner's password, ignore e
 `BETTER_AUTH_TELEMETRY…` variable. A test keeps it so when the library is upgraded. Nothing to do.
 
 No migration, and no API, permission, or module contract changes.
+
+## Sign-ins keep less about the device, and expired ones are deleted (ADR 0081 §1)
+
+**For operators. Migration `core:0031_session_client_reduced` is applied by `pnpm migrations:apply`**,
+as every migration is. A signed-in session was stored with the full network address and the browser's
+full description. It now keeps only the network the address belongs to (`203.0.113.0/24` instead of
+`203.0.113.77`) and a short name such as "Firefox on Linux", which is what the security audit already
+recorded. The migration shortens the sessions already stored in the same way; the full values can't be
+brought back, and nothing used them. Nobody is signed out.
+
+Expired sessions, and expired password-reset links, were refused but could stay in the database for
+good. They are now deleted when the server starts and every hour after that.
+
+Backups made before the upgrade still hold the full values until they are deleted. The migration replaces
+one of the security audit's functions, `ekklesia_core_security_audit_client_kind`, so Doctor names it
+between the new image and the migration. There is nothing else to do.
+
+**Going back** to the earlier release means restoring the backup made before the upgrade, which the
+installer's `rollback` does. Running the earlier release against the upgraded database is not supported: it
+signs people in, but its audit worker stops sealing, and it stores the full values again. Once this
+release starts again, it seals what waited and shortens those sign-ins too
+([Rolling back](../../deploy/README.md#rolling-back)).
+
+No API, permission, or module contract changes.
 
 ## Upgrading from 0.2.13, not from 0.2.12
 
