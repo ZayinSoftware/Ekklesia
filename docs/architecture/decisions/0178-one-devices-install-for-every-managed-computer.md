@@ -34,7 +34,8 @@
     [0128](0128-roles-as-a-read-write-permission-matrix.md) §3 (one more row, for restarting).
 - Applies [0108](0108-github-native-releases-and-npm-staged-publishing.md) §18 and
   [0115](0115-release-job-credentials-promotion-record-and-verifier-pin.md) to one more repository, and changes
-  nothing in them.
+  nothing in them. Adds two things to the list of what [0167](0167-changes-reach-the-backup-within-seconds.md) §11
+  repeats after a restore: ended enrollments of computers (§5) and *the kit every time* (§7).
 - Leaves unchanged: [0043](0043-display-offline-code-fallback.md) (displays never act on a cached permission),
   [0049](0049-module-package-v1.md) and [0053](0053-standalone-module-development-packages.md) (how modules are
   packed and own their data), what Ekklesia Lite is (0036), and the maintainer's answers on Core #48.
@@ -46,8 +47,9 @@
   [0152](0152-the-platform-is-updated-from-the-dashboard.md) (the installer's side does the work),
   [0139](0139-large-uploads-in-pieces.md) (files),
   [0141](0141-new-first-party-modules-are-trusted-before-their-first-release.md) (how a repository of ours comes to
-  be trusted), [0167](0167-changes-reach-the-backup-within-seconds.md). Two decisions that are not on `main` yet:
-  0162 (governance) and 0163 (who may bring in code). ROADMAP §5.6 and §7A, DESIGN §11.7a and §12.5.
+  be trusted), [0167](0167-changes-reach-the-backup-within-seconds.md). Three decisions that are not on `main` yet:
+  0162 (governance), 0163 (who may bring in code) and 0177 (what outlives the server). ROADMAP §5.6 and §7A, DESIGN
+  §11.7a and §12.5.
 
 ## Context
 
@@ -151,22 +153,48 @@ One line is run on the computer. **HTTPS alone never replaces the verification o
   room, programs, settings, presets and history belong to that. **Each piece of hardware is an enrollment under
   it,** with its own key, a start and an end. An enrollment that ended never comes back.
 - **Every enrollment has a rising number.** Core, the site node and the equipment behind the node accept the highest
-  only. **That holds after Core was restored too:** an ended enrollment is one of the things that are taken back
-  again before anybody signs in (0167 §11), and a node that has seen a higher number than Core has says so and keeps
-  to its own.
+  only.
 - **A restore shows first** which point the settings and each app come back to and whether that copy was checked,
   and lets the person choose an earlier one. It asks only about what differs in the hardware: displays, sound, USB,
   graphics, memory, disk, processor. A program that can't run there says so before anything starts. At the end the
   page names what was not restored.
-- **The order:** Core ends the old enrollment. The node confirms that it knows. Then the new computer gets equipment
-  that others share. If the old computer can be reached, it stops its programs, lets go of its equipment and
-  confirms first.
+- **The order:**
+  1. If the old computer can be reached, it stops its programs, lets go of its equipment and confirms.
+  2. **Core ends the old enrollment, and refuses its key from that moment,** whatever else can be reached.
+  3. **The end is written outside the server and read back:** in 0167's copy, and in the places of ADR 0177 once
+     they are there. The node confirms that it knows.
+  4. Only then does the new hardware count. Until then it prepares what it can, and gets no command, no shared
+     equipment and no copy. If the backup storage or the node can't be reached, the page says which one it waits
+     for. Nobody can skip this. A church that has no backup storage yet has nothing outside from which an older
+     state could come back, so there only the node is asked.
 - **If it can't be reached, revoking doesn't switch it off.** It goes on with what it was doing. The node refuses it
   from the moment it knows, so it gets no new command and nothing that goes through the node. What is plugged into
   it still works. While the node itself can't be reached, the page says that the old computer may still be in use,
   and the new one waits.
 - **When it comes back,** it learns that it was replaced, stops, and deletes its settings and keys.
 - A computer that was removed can come back for 12 months. After that its settings and copies go together.
+
+**After Core was restored,** an older state could bring an ended enrollment back. So ended enrollments are on the
+list of what 0167 §11 repeats, and:
+
+- **What shows the current number** is only evidence from outside the server that is whole up to its newest end:
+  0167's copy, or 0177's places. The ends in it are repeated before any computer gets an answer.
+- **A node can only show that a number is too low.** If it has seen a higher one than Core, the higher one counts,
+  and the page says so. That a node knows of no end proves nothing: it may have been away, replaced or put back
+  itself. A new node takes its list from Core and never from an older node. The node beside Ekklesia is lost with
+  the server, and then there is none to ask.
+- **Where the current number can't be shown, nobody has it.** This holds for every computer that such an end could
+  concern, so for all of them if the newest part of the evidence is missing. Core and the node refuse their keys for
+  commands, settings, files, copies and shared equipment. What runs on them goes on. Each one counts again when a
+  person with the permission confirms it with the code on its own screen (§3). It keeps its identity and gets a new
+  key and the next number. A replaced computer that is switched on somewhere shows a code too, and nobody confirms
+  it.
+- **What can be missing all the same** is an end that Core had begun and never saw confirmed outside before the
+  server was lost. Whoever asked for it was told so. After the restore the page says from when on one can be
+  missing.
+- **0138 §9 is a separate thing and stays as it is:** while Ekklesia can't be reached, a node goes on with controls
+  that were approved, for up to 14 days. That is never evidence for a number, and starts no enrollment. Once the
+  restored Core answers, its answer counts, also when it is no.
 
 ### 6. Equipment that the old computer still reaches
 
@@ -216,13 +244,33 @@ kit's code (0135 §7, with a label of its own). The second lies beside the repos
   copy that was named.
 - **Only a passkey counts here.** An app code proves who somebody is, and not what they agreed to. Where there is no
   passkey, as on an installation without a public host name (0131 §6), a restore needs the kit.
-- **The recovery kit every time** is a choice of the church. The server's locks are deleted, and each computer
-  starts a new repository without one. The kit's code is typed on a page that is published like the setup page (0135
-  §4) and doesn't come from the server. It opens the one password there and locks it for the new hardware. Turning
-  this on needs a passkey. Turning it off needs the kit.
+- **The recovery kit every time** is a choice of the church. The server gives up its locks, as below, and each
+  computer starts a new repository that never had one. The kit's code is typed on a page that is published like the
+  setup page (0135 §4) and doesn't come from the server. It opens the one password there and locks it for the new
+  hardware. Turning this on needs a passkey. Turning it off needs the kit's code **and** a person with the
+  permission who says so with a fresh passkey. Once a church has keyholders, 0162 decides whether that is enough.
 - **If the server and the node are both lost,** the kit and the backup storage bring everything back, the same two
-  things that bring back Ekklesia. The new server then gets its own lock. A kit made before this exists has its code
-  typed once. If the kit is lost too, nobody can open these copies.
+  things that bring back Ekklesia. **The new server gets locks of its own only where the church has the ordinary
+  way** (below). A kit made before this exists has its code typed once. If the kit is lost too, nobody can open
+  these copies.
+- **A restore never weakens the choice.**
+  - *The kit every time* is a protection the church made stricter, so it is on the list that 0167 §11 repeats after
+    a restore, also one of an earlier backup. The key process keeps the choice beside its key as well, and follows
+    the stricter of the two.
+  - Where neither shows which way the church had chosen, it counts as *the kit every time*. The server makes no
+    lock, and the church turns it off as above if it wants to.
+  - The kit's code that was typed to bring back the server is no answer to that question. The page never makes locks
+    along the way.
+- **How a server gives up its locks.** The key process has a key of its own, and all its locks are made for that one
+  key. **The key is on that server alone:** never in a backup, in 0167's copy, in an export or in a report, and
+  Doctor checks that. So the locks that lie in older backups open nothing on another server. With *the kit every
+  time* the key is destroyed, and no new one is made until the church changes back.
+- **What that guarantees, and what it doesn't.** No copy made afterwards could ever be opened with something the
+  server had. **For copies from before, Ekklesia can only promise that it kept nothing that opens them.** Somebody
+  who has an image of the server's disk from that time, a virtual machine's snapshot for example, and can read the
+  backup storage, can open those older copies. Ekklesia can't see or delete such an image, and the page says so when
+  a church makes the choice. The older copies end by the rule above, after four weeks, or after up to 12 months for
+  a computer that was removed.
 - **A new kit** replaces the old one's locks. Who may make one is decided where kits are (0135 §8, and 0162). Where
   the church needs the kit every time and has lost it, each running computer starts a new repository for the new
   kit, and the older copies stay closed.
@@ -462,11 +510,21 @@ A phase isn't complete without tests that prove its part, on real computers wher
 - **Adding (§3):** a wrong code, a sixth try, a code used twice, a node that Core didn't name, a node that changes
   messages, and a computer on a network of its own.
 - **Replacing (§5, §6),** on real computers: the old one is off, still runs, comes back later, or comes back while
-  the node is away. Equipment waits until one of the three was recorded. Core goes back to a backup from before the
-  replacement, and the old computer still gets nothing.
+  the node is away. Equipment waits until one of the three was recorded. The backup storage or the node can't be
+  reached: the old key is refused at once, and the new hardware waits.
+- **Restoring Core after a replacement (§5):** from a backup before it, with whole evidence; with the newest part of
+  the evidence missing or damaged; with the node replaced as well, away, put back to an earlier state, or knowing a
+  higher number; and with the server lost between an end and its confirmation outside. The old computer gets nothing
+  in any of them, and without whole evidence no computer does until it was confirmed at its screen. A node's 14 days
+  are tried beside each, and prove no number.
 - **Copies (§7):** a passkey's answer for another app, copy, computer, hardware or operation, a second use and a
-  late one are refused; a changed API gets nothing that it can open; the kit every time leaves no lock on the
-  server; everything but the kit and the storage is lost, for each app on the list.
+  late one are refused; a changed API gets nothing that it can open; no key of the key process is in any backup,
+  copy, export or report; everything but the kit and the storage is lost, for each app on the list.
+- **The church's choice through a restore (§7),** before phase 4 is released, for both ways: the server is lost;
+  Core goes back on the same server, and on another one; to a backup from before the choice, and from after it; and
+  the choice can't be shown. With *the kit every time* there is no lock and no key on the server after any of them,
+  an old backup's locks open nothing, and only the kit's code together with a person's yes changes back. With the
+  ordinary way the new server's locks work.
 - **Updates (§8):** an agent that doesn't start, a program that isn't ready, a kernel that doesn't start on real
   hardware, and a failure that stops the other computers. In maintenance each message that is never held back comes.
 - **Containers (§13):** nothing happens without the permission on the computer; a moved tag; a failed stop, copy and
@@ -517,6 +575,8 @@ and replacing a computer, Classroom's move, and everything in §10.
 - Core gets a separate key process, the backup service gets an entrance for the building's computers, and the kit's
   code gets one more use. Each needs a security review.
 - A church that loses its kit and its server loses these copies, as it loses Ekklesia's.
+- A computer can't be replaced while the backup storage or the site node is away. After a restore without whole
+  evidence, somebody has to go to each computer once.
 - ROADMAP §5.6, §7A and §19, and DESIGN §11.7a and §12.5, change with this record.
 
 ## Alternatives considered
