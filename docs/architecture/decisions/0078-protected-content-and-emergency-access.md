@@ -10,6 +10,9 @@
 - Amended by [0155](0155-every-opening-is-recorded-and-people-can-see-it.md) (2026-12-28), once it is built:
   §9: every opening of protected information is recorded before it happens, and depends on that. §7a: live
   channels carry change notices only, at every protected level.
+- Amended by [0169](0169-young-people-serve-by-name.md) (2026-12-30), once it is built: §1 and §11: the name,
+  team, duty and time of a young person who serves are `personal`, like an adult's. What says that they are young
+  stays `sensitive`.
 - Date: 2026-11-10
 - Builds on:
   - [0074](0074-account-and-person-boundary.md)
