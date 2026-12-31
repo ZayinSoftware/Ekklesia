@@ -1,3 +1,4 @@
+import { MODULE_LOGIN_MARKER_PREFIX } from "../database/module-roles.js";
 import {
   CORE_FUNCTION_MANIFEST,
   type CoreFunctionManifestEntry,
@@ -35,8 +36,9 @@ import type { SecurityAuditQueryable } from "./writer.js";
  * by the audit table's owner, be `SECURITY DEFINER` exactly when the release's privilege manifest says
  * (`CORE_FUNCTION_MANIFEST`), and, if it is a definer, grant `EXECUTE` to no `PUBLIC` and to no role
  * but its owner and exactly the roles the manifest names for it (ADR 0084 P4): this installation's
- * runtime role, its sealer role, both, or neither. A role is recognised by the marker provisioning
- * records on it, naming the purpose and this database, which the role itself cannot change. So the
+ * runtime role, its sealer role, its modules' logins (ADR 0153 §4), or none. A role is recognised by
+ * the marker provisioning records on it, naming the purpose and this database, which the role itself
+ * cannot change. So the
  * runtime role granted a sealer-only function, the sealer role granted a runtime-only one, a role
  * without the marker, and another installation's role are each `function-execute-unexpected`. A
  * definer callable by anyone runs with the owner's privileges for them; a changed owner changes whose
@@ -844,7 +846,7 @@ export const EXPECTED_SECURITY_AUDIT_FUNCTIONS: readonly ExpectedSecurityAuditFu
         ],
         [
           "ekklesia_core_security_audit_client_kind(text)",
-          "37dd28ec0a5f746378a1b691be254a9c13390352771ac4ef9793fd49b97d221b",
+          "d45d7cb2c487e84f3a4163004922c9719d1ea35348a420dbf456b9932a7c39fe",
           "i",
         ],
         [
@@ -1194,14 +1196,17 @@ export async function checkSecurityAuditIntegrity(
                SELECT 1 FROM aclexplode(p.proacl) AS g
                 WHERE g.grantee = 0 AND g.privilege_type = 'EXECUTE'))) AS public_execute,
             -- Every role but the owner and PUBLIC that may execute it, named by the purpose its
-            -- provisioning marker records for this database (ADR 0084 D2): 'runtime', 'sealer', or
-            -- 'other' for any role without this installation's marker, another installation's
+            -- provisioning marker records for this database (ADR 0084 D2, ADR 0153 §1): 'runtime',
+            -- 'sealer', 'module', or 'other' for any role without this installation's marker, another installation's
             -- included. A role cannot change its own marker (COMMENT ON ROLE needs CREATEROLE).
             (SELECT coalesce(array_agg(DISTINCT CASE
                       WHEN pg_catalog.shobj_description(g.grantee, 'pg_authid')
                            = $3::text || 'purpose=runtime; database=' || current_database() THEN 'runtime'
                       WHEN pg_catalog.shobj_description(g.grantee, 'pg_authid')
                            = $3::text || 'purpose=sealer; database=' || current_database() THEN 'sealer'
+                      WHEN starts_with(pg_catalog.shobj_description(g.grantee, 'pg_authid'), $4::text)
+                           AND split_part(pg_catalog.shobj_description(g.grantee, 'pg_authid'), '; database=', 2)
+                               = current_database() THEN 'module'
                       ELSE 'other' END), '{}'::text[])
                FROM aclexplode(coalesce(p.proacl, '{}'::aclitem[])) AS g
               WHERE p.oid IS NOT NULL AND g.grantee NOT IN (0, p.proowner)
@@ -1214,6 +1219,7 @@ export async function checkSecurityAuditIntegrity(
       expectations.functions.map((expected) => expected.signature),
       auditSchema,
       DATABASE_ROLE_MARKER_PREFIX,
+      MODULE_LOGIN_MARKER_PREFIX,
     ],
   );
   const functionOids = new Map<string, string>();
@@ -1254,7 +1260,7 @@ export async function checkSecurityAuditIntegrity(
       if (
         executors.some(
           (purpose) =>
-            !(purpose === "runtime" || purpose === "sealer") ||
+            !(purpose === "runtime" || purpose === "sealer" || purpose === "module") ||
             manifest === undefined ||
             !manifestAllowsExecute(manifest, purpose),
         )

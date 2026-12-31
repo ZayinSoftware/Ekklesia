@@ -30,13 +30,15 @@ A module's `dist/server` entrypoint is imported into, and runs arbitrary JavaScr
 - monkey-patch Core's own exports, Node built-ins, `globalThis`, or another module's objects;
 - keep running work after its lifecycle hooks return.
 
-It also **shares the API's single PostgreSQL role and connection pool**. `ModuleDatabase.execute`
-accepts arbitrary SQL, so a module has exactly the database authority the API has — every table in
-the database, including `ekklesia_core_user`, `ekklesia_core_grant`,
-`ekklesia_core_platform_owner`, `ekklesia_core_platform_owner_bootstrap`,
-the security audit's tables (`ekklesia_core_security_audit` and beside it), and every other module's
-tables. A module can therefore insert a security audit record directly, with any source, and it is
-sealed as genuine ([security-audit.md](security-audit.md), ADR 0080 §11).
+It can also **reach the whole database**. Its own executor can't: it signs in as the module's own
+PostgreSQL login ([ADR 0153](../architecture/decisions/0153-a-database-user-for-each-module.md)), which
+reaches that module's tables and Core's functions for modules, and nothing else. So a mistake in a
+module's SQL, or an SQL injection in it, stays in that module's tables. But the same process holds
+`DATABASE_URL` and the secret every module's password is made from. Code written to do harm reads them, or
+patches the executor, and then has the API's authority: every Core table, including `ekklesia_core_user`,
+`ekklesia_core_grant`, and `ekklesia_core_platform_owner`, and every other module's tables. It can append
+a security audit record too, with any source, and it is sealed as genuine
+([security-audit.md](security-audit.md), ADR 0080 §11).
 
 ## What the module-facing mechanisms actually are
 
@@ -53,30 +55,28 @@ cooperative. None of them constrains a module that is not:
 | Scoped realtime channels, publishers, and subscriptions | Correct module-local state wiring, permission enforcement, and finite fanout — not process isolation |
 | Display declaration, permission, and exact publication record | Correct role selection and normal authorization for an eligible/running module — not browser isolation |
 | `Object.freeze` on contexts and services | Prevents accidental mutation; a module can still reach the underlying objects |
-| The `ModuleDatabase` facade | A typed, ergonomic surface — not a privilege reduction, since `execute` is arbitrary SQL |
+| The Module Database ABI v1 executor | A stable contract. `query` takes arbitrary SQL |
+| A database login for each module (ADR 0153) | Contains a module's mistakes and SQL injections to its own tables. Not a boundary against module code, which shares the process that holds every login's secret |
 | Capability registry | Explicit inter-module wiring, not access control |
 | Bounded stop/rollback deadlines (ADR 0020) | The platform stops *waiting*; module code is not cancelled or terminated |
 
-**There is no process, container, VM, seccomp/syscall, filesystem, network, PostgreSQL role,
-schema-permission, table-ACL, row-level-security, tenant, or resource sandbox between a module and
-Core.** A module is not isolated from Core, from other modules, or from the host.
+**There is no process, container, VM, seccomp/syscall, filesystem, network, tenant, or resource sandbox
+between a module and Core.** The PostgreSQL logins above are no exception: they bound what a module's own
+connection may do, not what its code may do. A module is not isolated from Core, from other modules, or from the host.
 
 **The account event log does not change this either** ([event-log.md](event-log.md),
 [ADR 0085](../architecture/decisions/0085-account-event-trust-boundaries.md)).
-- **What a module cannot do.** Through supported interfaces or through SQL as the shared runtime role,
-  it cannot forge, change, or remove an event, or truncate the log. Only Core's definer trigger on
-  the Account table appends.
-- **What a module can do.** Through that same shared role, a module's SQL can make a **real** Account
-  change, which is then recorded truthfully.
+- **What a module's own SQL cannot do.** It cannot read the log or change an Account, and it cannot forge,
+  change, or remove an event. Only Core's definer trigger on the Account table appends. It can
+  acknowledge an event only for its own consumer, one at a time: the function takes the module from the
+  login, never from an argument (ADR 0153 §4).
+- **What a module's code still can do.** With the API's own credential, which is in the same process, it
+  can make a **real** Account change, which is then recorded truthfully, read the log, and name another
+  module's consumer in Core's transitions ([event-delivery.md](event-delivery.md), ADR 0085 §4.4). It still
+  cannot forge an event, write a cursor directly, rewind one, or move one more than one event per call.
 - **So an event is not evidence of authorization.** It proves a change committed, not that Core
-  authorized it.
-- **The log is readable by every module.** That is why it holds identifiers and change facts only.
-- **Delivery state is changed only through Core's transitions, which do not authenticate the caller**
-  ([event-delivery.md](event-delivery.md), ADR 0085 §4.4). No module can write a cursor or a deferred
-  row directly, rewind a cursor, or move one more than one event per call. But SQL running as the
-  shared role can name another module's consumer and acknowledge its events without running its
-  handler, an unaudited skip in effect. An acknowledgement is therefore not evidence that a handler
-  ran. Per-module database roles (track M1) remove this; #206 tracks it.
+  authorized it. An acknowledgement is not evidence that a handler ran.
+- **The log holds identifiers and change facts only,** because every module's code can reach it.
 
 **Protected content does not change this.** The protection levels of
 [ADR 0078](../architecture/decisions/0078-protected-content-and-emergency-access.md) (`sensitive`,
@@ -624,7 +624,9 @@ imply otherwise:
 - module signing, provenance attestation, or verified publishers;
 - a marketplace, registry, or review process for third-party modules;
 - sandboxed or hot-installed modules;
-- per-module database roles, schemas, or credentials;
+- a database boundary around a module: its own login (ADR 0153) limits mistakes and SQL injection, and no
+  document may present it as isolation or a sandbox;
+- a PostgreSQL schema per module;
 - tenant isolation;
 - runtime resource limits (CPU, memory, file descriptors, connections) per module;
 - a tamper-proof or immutable audit log, or one whose completeness is always provable. The security
@@ -666,7 +668,8 @@ configuration change. At minimum it would require:
 
 - process or container isolation per module, with the API as a supervisor;
 - capability-based RPC across that boundary instead of in-process object passing;
-- a separate PostgreSQL role and schema per module, with no shared superuser-equivalent pool;
+- each module's PostgreSQL login (ADR 0153) known to that module's process alone, with no other
+  credential in reach;
 - restricted filesystem and network access per module;
 - CPU/memory/connection limits and enforced timeouts that can actually terminate work;
 - signed, verifiable module provenance and a defined review/revocation process.

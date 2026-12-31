@@ -2,9 +2,9 @@ import type { Dirent } from "node:fs";
 import { readdir, readFile, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import {
-  isProtectedLevel,
   describeCompatibilityVersion,
   isClassifiedManifest,
+  isProtectedLevel,
   isVersionCompatible,
   type ModuleCapabilityDeclaration,
   type ModuleManifest,
@@ -20,6 +20,7 @@ import {
   type ProtectionEnvironment,
   protectedLevelRefusal,
 } from "../authorization/protection.js";
+import { overlappingModules } from "../database/module-roles.js";
 import { claimsCoreDatabaseNamespace, isReservedModuleId } from "./reserved-ids.js";
 
 export const MODULE_MANIFEST_FILENAME = "ekklesia.module.json";
@@ -44,6 +45,7 @@ export type ModuleDiscoveryIssueCode =
   | "DISCOVERY_CONFIGURATION_INVALID"
   | "MODULE_CAPABILITY_INCOMPATIBLE"
   | "MODULE_CAPABILITY_MISSING"
+  | "MODULE_DATABASE_UNDECLARED"
   | "MODULE_DEPENDENCY_CYCLE"
   | "MODULE_DEPENDENCY_INCOMPATIBLE"
   | "MODULE_DEPENDENCY_MISSING"
@@ -51,6 +53,7 @@ export type ModuleDiscoveryIssueCode =
   | "MODULE_ENTRYPOINT_INVALID"
   | "MODULE_ENTRYPOINT_MISSING"
   | "MODULE_ID_DUPLICATE"
+  | "MODULE_ID_OVERLAP"
   | "MODULE_ID_RESERVED"
   | "MODULE_MANIFEST_INVALID"
   | "MODULE_MANIFEST_MISSING"
@@ -561,6 +564,17 @@ async function resolveEntrypoints(
 }
 
 /**
+ * Whether a module brings tables or migrations without declaring the database contract they need. Such a
+ * module once got a shared connection, which can't be held to its own tables (ADR 0153 §7).
+ */
+export function hasUndeclaredDatabase(manifest: ModuleManifest): boolean {
+  return (
+    manifest.database === undefined &&
+    (manifest.entrypoints.schema !== undefined || manifest.entrypoints.migrations !== undefined)
+  );
+}
+
+/**
  * Refuses every protected level (`sensitive`, `safeguarding`) a manifest of version 10 or later
  * declares while this platform cannot protect it (ADR 0078 implementation step 1, Stage 2 plan
  * decision D5): on a permission, a storage bucket, or an audit action. Each is named with its path,
@@ -723,6 +737,16 @@ async function scanModuleDirectory(
       moduleDirectory: directoryName,
       moduleId: manifest.id,
       path: "id",
+    });
+  }
+
+  if (hasUndeclaredDatabase(manifest)) {
+    issues.push({
+      code: "MODULE_DATABASE_UNDECLARED",
+      message: `Module ${manifest.id} has database tables but does not declare "database": { "abi": 1 }. Update it to a version that does.`,
+      moduleDirectory: directoryName,
+      moduleId: manifest.id,
+      path: "database",
     });
   }
 
@@ -939,6 +963,17 @@ export async function discoverModules(
       )
       .map((candidate) => [candidate.manifest.id, candidate] as const),
   );
+
+  for (const { shorter, longer } of overlappingModules([...modulesById.keys()], [])) {
+    // Whose a table is must be plain from its name (ADR 0153): `signage_extra_rows` could be either's.
+    issues.push({
+      code: "MODULE_ID_OVERLAP",
+      message: `Module ID ${longer} begins with ${shorter}, which is installed too, so their tables' names could not be told apart. Install only one of them.`,
+      moduleDirectory: modulesById.get(longer)?.directoryName ?? longer,
+      moduleId: longer,
+      path: "id",
+    });
+  }
 
   const capabilityProviders = new Map<string, CapabilityProvider>();
   for (const candidate of modulesById.values()) {

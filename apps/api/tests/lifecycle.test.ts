@@ -520,6 +520,16 @@ describe("Ekklesia API shutdown lifecycle", () => {
     mockSuccessfulServe();
 
     const running = await startApi(validConfig());
+    // Stored sign-ins are first cleaned up as the API starts, and then hourly (ADR 0081 §1).
+    // That pass ends here, so every query counted below is readiness's own.
+    await vi.waitFor(() =>
+      expect(query).toHaveBeenCalledWith(
+        expect.objectContaining({
+          text: expect.stringContaining("UPDATE ekklesia_core_session"),
+        }),
+        expect.anything(),
+      ),
+    );
     query.mockClear();
 
     const ready = await running.app.request(HEALTH_READY_PATH);
@@ -1398,10 +1408,11 @@ describe("Ekklesia API module runtime startup and shutdown", () => {
     }
   });
 
-  it("gives a module's HTTP handler the exact same database facade object its own start hook received", async () => {
+  it("gives a module's HTTP handler the exact same database executor its own start hook received", async () => {
     const modulesDirectory = await createTemporaryModulesDirectory();
     const refs = createReferenceRecorder();
     await createFixtureModule(modulesDirectory, "db-identity", {
+      database: { abi: 1 },
       permissions: [{ baseline: "public", description: "Ping.", id: "db-identity.ping.read" }],
     });
     await writeFile(
@@ -1409,6 +1420,7 @@ describe("Ekklesia API module runtime startup and shutdown", () => {
       `export default {
         id: "db-identity",
         version: "0.1.0",
+        database: { abi: 1 },
         register({ http }) {
           http.route({
             method: "GET",
@@ -1574,15 +1586,16 @@ describe("Ekklesia API module runtime startup and shutdown", () => {
     expect(recorder.events).toEqual(["server:close", "ordered:stop", "pool:end"]);
   });
 
-  it("gives a module's stop hook the exact same database facade object its start hook received, while the pool is still open", async () => {
+  it("gives a module's stop hook the exact same database executor its start hook received, while the pool is still open", async () => {
     const modulesDirectory = await createTemporaryModulesDirectory();
     const refs = createReferenceRecorder();
-    await createFixtureModule(modulesDirectory, "db-stop-identity");
+    await createFixtureModule(modulesDirectory, "db-stop-identity", { database: { abi: 1 } });
     await writeFile(
       path.join(modulesDirectory, "db-stop-identity", "dist/server/index.js"),
       `export default {
         id: "db-stop-identity",
         version: "0.1.0",
+        database: { abi: 1 },
         start(context) { ${refs.expression}.push(context.services.database); },
         stop(context) { ${refs.expression}.push(context.services.database); }
       };`,

@@ -18,8 +18,7 @@ import { IdentityRuntimeError } from "@ekklesia/core/identity";
 import {
   createModuleUiPublicationRegistry,
   EMPTY_MODULE_REALTIME_REGISTRY,
-  type LegacyModuleRuntimeServices,
-  type ModuleDatabase,
+  type ModuleServicesWithoutDatabase,
   type ModuleUiPublicationRegistry,
   StagedModuleRealtimeRegistry,
 } from "@ekklesia/core/modules";
@@ -56,20 +55,10 @@ function fakeRuntime(overrides: Partial<EkklesiaIdentityRuntime> = {}): Ekklesia
   };
 }
 
-/** A small typed fake `LegacyModuleRuntimeServices` — these tests exercise `createApiApp`'s own wiring,
+/** The services of modules without a database — these tests exercise `createApiApp`'s own wiring,
  * never real database behavior, so no PostgreSQL is required. */
-function fakeModuleServices(): LegacyModuleRuntimeServices {
-  const database = Object.freeze({
-    delete: vi.fn(),
-    execute: vi.fn(),
-    insert: vi.fn(),
-    select: vi.fn(),
-    selectDistinct: vi.fn(),
-    selectDistinctOn: vi.fn(),
-    transaction: vi.fn(),
-    update: vi.fn(),
-  }) as unknown as ModuleDatabase;
-  return Object.freeze({ database });
+function fakeModuleServices(): ModuleServicesWithoutDatabase {
+  return Object.freeze({});
 }
 
 /** No module publishes UI in these wiring tests, so the publication route is mounted with an

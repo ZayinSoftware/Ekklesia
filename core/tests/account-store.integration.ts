@@ -160,6 +160,7 @@ async function applyCoreMigrations(database: RestrictedDatabase): Promise<void> 
       "core:0028_encryption_keys",
       "core:0029_installation_time_zone",
       "core:0030_module_transaction_functions",
+      "core:0031_session_client_reduced",
     ]);
     await applyModuleMigrations({
       aggregate,

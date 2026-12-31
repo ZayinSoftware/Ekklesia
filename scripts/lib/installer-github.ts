@@ -693,16 +693,20 @@ async function addServices(parent: string): Promise<string> {
   return git(releaseCheckout, "rev-parse", "HEAD");
 }
 
-/** Upgrade cases only: a child of a commit whose API ends as it starts. */
+/**
+ * Upgrade cases only: a child of a commit whose API ends as it starts. Not by its command: with backups, the
+ * installer's own overlay states that one, and an API with a command of the release's would run after all.
+ */
 async function breakTheApi(parent: string): Promise<string> {
   await git(releaseCheckout, "checkout", "-q", parent);
   const file = path.join(releaseCheckout, "deploy", "compose.yaml");
   const text = await readFile(file, "utf8");
-  const api = "  api:\n    <<: *ekklesia-app\n";
-  if (text.split(api).length !== 2) throw new Error("compose.yaml: the API is not found once");
+  const environment = /^ {2}api:\n(?: {4}.*\n)*? {4}environment:\n/gmu;
+  if (text.match(environment)?.length !== 1)
+    throw new Error("compose.yaml: the API's environment is not found once");
   await writeFile(
     file,
-    text.replace(api, `${api}    command: ["node", "-e", "process.exit(1)"]\n`),
+    text.replace(environment, (api) => `${api}      NODE_OPTIONS: --import=/nowhere.mjs\n`),
   );
   await git(releaseCheckout, "commit", "-q", "-a", "-m", "An API that ends as it starts");
   return git(releaseCheckout, "rev-parse", "HEAD");

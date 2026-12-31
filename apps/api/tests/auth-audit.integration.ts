@@ -29,11 +29,13 @@ import { SMTPServer } from "smtp-server";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { createApiRuntimeConfig } from "../src/config.js";
 import { type RunningApi, startApi } from "../src/server.js";
+import { installedPrefixes } from "./support/installed-modules.js";
 import {
   adminDatabaseUrl,
   adminUrlFor,
   assertRestrictedRuntime,
   dropRestrictedDatabase,
+  moduleUrlFor,
   ownerUrlFor,
   privilegesFor,
   provisionDatabaseRoles,
@@ -106,8 +108,8 @@ async function freshInstallation(label: string, modulesDirectory?: string): Prom
   const name =
     `ekk_authaudit_${label}_${databaseCounter}_${randomBytes(4).toString("hex")}`.toLowerCase();
   await query(baseDatabaseUrl(), `create database "${name}"`);
-  // Installed modules' tables are granted to the runtime role by their prefixes (ADR 0084).
-  const prefixes = modulesDirectory === undefined ? [] : ["example_"];
+  // Each installed module gets a login, and its tables, by its prefix (ADR 0153).
+  const prefixes = modulesDirectory === undefined ? [] : await installedPrefixes(modulesDirectory);
   await provisionDatabaseRoles(name, prefixes);
   trackedDatabases.add(name);
   const url = databaseUrl(name);
@@ -234,6 +236,7 @@ async function installation(
   const config = createApiRuntimeConfig(
     {
       databaseUrl: url,
+      moduleDatabaseSecret: restrictedDatabaseFor(url).moduleDatabaseSecret,
       host: "127.0.0.1",
       identity: {
         baseUrl: origin,
@@ -412,11 +415,22 @@ describe("sign-in", () => {
     expect(response.status).toBe(200);
     expect(cookie).toBeDefined();
 
-    const [session] = await query<{ id: string; token: string }>(
+    const [session] = await query<{
+      id: string;
+      token: string;
+      ip_address: string | null;
+      user_agent: string | null;
+    }>(
       install.url,
-      "select id, token from ekklesia_core_session where user_id = $1",
+      "select id, token, ip_address, user_agent from ekklesia_core_session where user_id = $1",
       [id],
     );
+    // The row keeps only the network and the browser family (ADR 0081 §1), and the record, which its
+    // trigger makes from the row, still names the same two.
+    expect(session).toMatchObject({
+      ip_address: "127.0.0.0/24",
+      user_agent: "Firefox on Linux",
+    });
     expect(await stored(install, "auth.signin")).toEqual([
       expect.objectContaining({
         actor_id: id,
@@ -1454,7 +1468,7 @@ describe("role administration and ADR 0076 §6 over HTTP (task 17a, ADR 0091)", 
       ["6b1f6c8e-5a51-4d55-9f43-2f8f4b6f0a02", "beta", "Beta one"],
     ] as const) {
       await query(
-        install.url,
+        moduleUrlFor(install.url, "example"),
         "INSERT INTO example_board_notes (id, board_id, body) VALUES ($1, $2, $3)",
         [id, board, body],
       );
@@ -1507,7 +1521,7 @@ describe("role administration and ADR 0076 §6 over HTTP (task 17a, ADR 0091)", 
       ["adults", "Adults", null],
     ] as const) {
       await query(
-        install.url,
+        moduleUrlFor(install.url, "example"),
         "INSERT INTO example_boards (id, name, parent_id) VALUES ($1, $2, $3)",
         [id, boardName, parent],
       );
@@ -1848,7 +1862,7 @@ describe("role administration and ADR 0076 §6 over HTTP (task 17a, ADR 0091)", 
       ["adults", "Adults", null],
     ] as const) {
       await query(
-        install.url,
+        moduleUrlFor(install.url, "example"),
         "INSERT INTO example_boards (id, name, parent_id) VALUES ($1, $2, $3)",
         [id, boardName, parent],
       );

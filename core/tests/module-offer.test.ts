@@ -23,7 +23,6 @@ import {
 } from "./support/module-package-fixture.js";
 
 const platform = {
-  databaseRuntime: { "drizzle-orm": "0.45.2" },
   moduleSdkVersion: "0.2.0",
   platformVersion: "0.2.0",
 } as const;

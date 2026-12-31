@@ -338,7 +338,7 @@ describe("what a look offers", () => {
 const steps = async (host: ModuleHost): Promise<string[]> =>
   (await host.calls()).flatMap(
     (call) =>
-      /^compose (stop|up)|^compose run .*(doctor|apply)|^tables (keep|put-back)/u
+      /^compose (stop|up)|^compose run .*(doctor|apply)|^tables (keep|put-back)|^(provision)$/u
         .exec(call)
         ?.slice(1)
         .filter((step) => step !== undefined) ?? [],
@@ -365,9 +365,17 @@ describe("installing what was offered", () => {
     expect(await host.read("state/installation.json")).toContain(
       `{ "name": "modules", "state": "done", "inputs": "${inputs}" },\n`,
     );
-    // The API is stopped before the modules' tables are copied and the package is in place, and Doctor
-    // asked before and after.
-    expect(await steps(host)).toEqual(["doctor", "stop", "keep", "apply", "up", "doctor"]);
+    // The API is stopped before the modules' tables are copied and the package is in place, its login is
+    // made before its migrations, and Doctor asked before and after.
+    expect(await steps(host)).toEqual([
+      "doctor",
+      "stop",
+      "keep",
+      "provision",
+      "apply",
+      "up",
+      "doctor",
+    ]);
     // Nothing is offered that is installed already.
     expect(await host.found()).toEqual([]);
   });
@@ -652,6 +660,7 @@ describe("a change that fails, or is cut off", () => {
     ["stopped", "undone", "silent"],
     ["kept", "undone", "silent"],
     ["changed", "undone", "silent"],
+    ["provisioned", "undone", "silent"],
     ["migrated", "undone", "silent"],
     ["started", "finished", "silent"],
     ["checked", "finished", "silent"],
@@ -779,6 +788,57 @@ describe("a change that fails, or is cut off", () => {
     expect(await steps(host)).not.toContain("put-back");
     expect(await host.installed()).toEqual(["calendar", "signage"]);
     expect(await host.stored()).toEqual(stored);
+  });
+
+  it("puts everything back when the module's database login can't be made", async () => {
+    const host = await ModuleHost.create([SIGNAGE]);
+    await host.release(CALENDAR);
+    await host.ask("look");
+    await host.serve();
+    const [applied, stored] = [await host.read("applied"), await host.stored()];
+    const request = await host.ask("install", "calendar", await host.offer("calendar"));
+    const { code, output } = await host.run(`
+      fault_point() {
+        case "$2" in
+        changed) : >"$WORK/provision-fails" ;;
+        undoing) rm -- "$WORK/provision-fails" ;;
+        esac
+      }
+      command_maintenance_modules`);
+    expect(code, output).toBe(0);
+    expect(output).toContain("the modules' database logins could not be brought in line");
+    expect(await host.told(request)).toMatchObject(failed("FAILED"));
+    await host.settled();
+    expect(await host.read("applied")).toBe(applied);
+    expect(await host.stored()).toEqual(stored);
+  });
+
+  // The logins come back after the tables, whose rights name them, and before the API signs in with them.
+  it.each<[string, readonly FakeModule[], string]>([
+    ["an install", [SIGNAGE], "install"],
+    ["a removal", [SIGNAGE, CALENDAR], "remove"],
+  ])("brings the logins back when %s is undone, or tries again", async (_label, modules, verb) => {
+    const host = await ModuleHost.create(modules);
+    await host.release(CALENDAR);
+    await host.ask("look");
+    await host.serve();
+    const before = await host.read("logins");
+    const offer = verb === "install" ? await host.offer("calendar") : undefined;
+    const request = await host.ask(verb, "calendar", offer);
+    await host.serve("migrated");
+    expect(await host.read("logins")).not.toBe(before);
+    await host.write("provision-fails", "");
+    const stuck = await host.run("command_maintenance_modules");
+    expect(stuck.code, stuck.output).toBe(1);
+    expect(await host.read(JOURNAL)).toContain("step=undoing\n");
+    expect(await host.read("api")).toBe("stopped\n");
+    await rm(host.path("provision-fails"));
+    await host.write("calls", "");
+    await host.serve();
+    expect(await steps(host)).toEqual(["stop", "put-back", "provision", "apply", "up"]);
+    expect(await host.told(request)).toMatchObject(failed("FAILED"));
+    expect(await host.read("logins")).toBe(before);
+    await host.settled();
   });
 
   it("keeps the journal and the copy while the tables can't be put back, and tries again", async () => {

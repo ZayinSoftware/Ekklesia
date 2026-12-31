@@ -339,15 +339,15 @@ The archive holds one directory named with your module id:
 - **Deterministic.** The same packager version and the same built inputs produce the same archive,
   byte for byte, wherever the checkout is.
 
-**Database ABI v1 is the current path.** A module that declares `"database": { "abi": 1 }` keeps
-Drizzle and its exact version inside its own bundle as an implementation detail. Its package omits
+**A module with tables declares `"database": { "abi": 1 }`.** It keeps Drizzle and its exact version inside its own bundle as an implementation detail. Its package omits
 `transitional.databaseRuntime`; Core validates the module's plain schema metadata and never compares
 the bundled Drizzle version with its own. The canonical template demonstrates this path with
 `@ekklesia/module-database/drizzle`.
 
-A manifest-v8 module that omits `database` remains on the temporary legacy facade. Only that legacy
-package records bundled Drizzle under `transitional.databaseRuntime`, and the verifier continues to
-require exact agreement with Core. The legacy facade has not been removed.
+A module that brings tables or migrations and omits `database` is refused by name, when its package is
+verified (`MODULE_PACKAGE_DATABASE_UNDECLARED`) and when it is discovered (`MODULE_DATABASE_UNDECLARED`),
+which stops the API from starting. Such a module once shared Core's own connection
+([ADR 0153](../architecture/decisions/0153-a-database-user-for-each-module.md) §7).
 
 #### Verifying a package
 
@@ -629,8 +629,15 @@ platform's own Settings sections (`access` and `accounts` reserved by
 and `setup`, the platform's own display page.
 The same refusal covers `ekklesia`, `ekklesia-core`, and any id beginning `ekklesia-core-`: a module's
 table prefix comes from its id, and those would overlap the platform's own tables (`ekklesia_core_…`).
-An id such as `ekklesia-calendar` is fine. Your
-module id is a **stable URL identifier**: if your module declares `configuration`, its settings live at
+An id such as `ekklesia-calendar` is fine.
+
+**Don't continue another module's id after a hyphen.** `songs` and `songs-import` can't be used in one
+installation: a table `songs_import_rows` could be either's, so Core couldn't say whose login may read it
+([ADR 0153](../architecture/decisions/0153-a-database-user-for-each-module.md)). Core refuses the second
+one before it changes anything (`MODULE_ID_OVERLAP`). A module that was removed counts as well, because
+its tables stay (`MIGRATION_MODULE_IDS_OVERLAP`). `songster` or `import-songs` beside `songs` is fine.
+
+Your module id is a **stable URL identifier**: if your module declares `configuration`, its settings live at
 `/settings/<module-id>` — `/settings/calendar` for this one — as a first-class Settings destination,
 visible to whoever holds `core.modules.configuration.manage`
 ([ADR 0061](../architecture/decisions/0061-settings-hierarchy-and-module-settings-routes.md)).
@@ -931,6 +938,10 @@ So the range is a promise to every installation:
 
   A version 10 or 11 manifest that admits anything older is refused. Versions 8 and 9 are not refused for
   this, because modules made from earlier templates declared `^0.2.0`, but `pnpm doctor` names them.
+- **Your released version keeps working until 0.3.0**
+  ([ADR 0175](../architecture/decisions/0175-released-modules-keep-working-until-0-3-0.md)). What runs on one 0.2 release
+  runs on every later one, so you need no new version because Ekklesia got one, and `<0.3.0` is a safe end. It
+  covers what this guide describes. Ekklesia checks it on every change by running the published first-party modules.
 - **End it before the next minor release, until you have tested on it.** Before 1.0 a minor release
   may break modules, so write `>=0.2.15 <0.3.0` and widen it in a release you have tested on the next
   minor line. `pnpm doctor` names each installed module whose range excludes the next minor
@@ -2056,8 +2067,8 @@ acquired — guard on what you actually took, and never assume `start` completed
 
 Stop and rollback hooks have finite time: the platform waits at most **10 seconds** per module hook,
 then records a timeout and continues with the next module in reverse order. Settle promptly. A hook
-that exceeds its deadline is not killed — the platform simply stops waiting for it — but the shared
-PostgreSQL pool closes after the bounded stop sequence, so **a timed-out hook cannot rely on
+that exceeds its deadline is not killed — the platform simply stops waiting for it — but your module's
+database connections close after the bounded stop sequence, so **a timed-out hook cannot rely on
 database availability afterwards**, and any late query will fail. The platform cannot undo side
 effects your module performed outside its stop hook.
 
@@ -2638,8 +2649,7 @@ export default moduleDrizzleSchemaMetadata("calendar", { events });
 ```
 
 A module without an ORM declares the same metadata directly with `defineModuleSchemaMetadata` from
-`@ekklesia/module-database`. A legacy-v8 module's schema entrypoint default-exports
-`{ moduleId, tables }` with the Drizzle table objects themselves.
+`@ekklesia/module-database`.
 
 The prefix callback converts the module ID to a snake-case namespace and prefixes every local table
 name. Here the physical PostgreSQL name is `calendar_events`; `care-team` plus `members` becomes
@@ -2678,8 +2688,7 @@ export default defineConfig({
 Keep `tables.ts` limited to Drizzle declarations so the stable generator can load it without
 executing the ESM module wrapper. For an ABI-v1 module, `src/schema/index.ts` remains the production
 compiled schema entrypoint and converts those same table objects to plain metadata with
-`moduleDrizzleSchemaMetadata`; tables are not declared twice. A legacy-v8 module continues to export
-them as `{ moduleId, tables }` while that facade exists.
+`moduleDrizzleSchemaMetadata`; tables are not declared twice.
 
 Run the module's `migration:generate` script with a lowercase snake-case name, review the generated
 SQL and snapshot, and add the matching entry to `drizzle/meta/_ekklesia.json`. Every entry must
@@ -2722,10 +2731,10 @@ remain trusted SQL.
 
 The stable database boundary is Module Database ABI v1: SQL text, ordered bound values, an explicit
 row mode, low-level PostgreSQL result values, and callback-scoped transactions. ORM objects never
-cross it. A manifest version 8 module opts in with `"database": { "abi": 1 }`; omitting `database`
-selects the temporary legacy facade. “Legacy” here describes that facade, never a version 7
-manifest. Core selects the service from the validated manifest and gives each ABI module its own
-executor, reused by that module's lifecycle hooks and route handlers.
+cross it. A module that has tables declares `"database": { "abi": 1 }` in its manifest. A module without
+tables omits `database`, and its `services` hold no database. Core reads which from the validated
+manifest and gives each module that declares one its own executor, reused by that module's lifecycle
+hooks and route handlers. It is the only supported way for module code to reach PostgreSQL.
 
 A Drizzle module imports the optional adapter subpath and declares its own exact compatible
 `drizzle-orm` dependency. The adapter's peer range (`>=0.45.2 <0.46.0`) describes adapter API
@@ -2748,9 +2757,8 @@ export default defineModuleRuntime({
 ```
 
 The repeated runtime discriminator is what gives lifecycle and route-handler code the exact
-`ModuleDatabaseExecutor` type instead of a legacy-or-ABI union. Core still chooses from the static
-manifest and refuses startup when the runtime discriminator disagrees with it; neither contract can
-silently receive the other service.
+`ModuleDatabaseExecutor` type. Core still chooses from the static manifest and refuses startup when the
+runtime discriminator disagrees with it.
 
 Drizzle compiles SQL and parameters before calling the ABI. The adapter always requests positional
 (`rowMode: "array"`) results, gives those rows back to Drizzle in column order, and Drizzle applies
@@ -2819,82 +2827,21 @@ plain schema metadata derived with `moduleDrizzleSchemaMetadata`. Its Module Pac
 bundles Drizzle, but carries no `transitional.databaseRuntime`: that version belongs to the module,
 not Core.
 
-## Legacy database access
+### Using it well
 
-> **New modules use [Module Database ABI v1](#module-database-abi-v1).** Core still serves the
-> legacy facade described here for its deprecation window
-> ([ADR 0050](../architecture/decisions/0050-module-database-abi-v1.md)), so existing legacy modules
-> keep running. But the Module SDK no longer exposes the facade's type
-> ([ADR 0053](../architecture/decisions/0053-standalone-module-development-packages.md)): built
-> against the current SDK, a module that declares no database sees `services.database` as `never`,
-> and the example below no longer typechecks. Migrate to ABI v1 rather than reaching for the type
-> elsewhere.
-
-For a version 8 manifest that omits `database`, `context.services.database` — available in `start`, `stop`, and every authorized route handler,
-never in `register` — is a `ModuleDatabase`: a typed Drizzle query surface over exactly `select`,
-`selectDistinct`, `selectDistinctOn`, `insert`, `update`, `delete`, `execute`, and `transaction`,
-preserving Drizzle's own table-aware argument and result inference. It is the platform's only
-supported way for module code to reach PostgreSQL:
-
-```ts
-import { defineModuleRuntime } from "@ekklesia/module-sdk";
-import { events } from "./schema/tables.js";
-
-export default defineModuleRuntime({
-  id: "calendar",
-  version: "0.1.0",
-
-  register({ http }) {
-    http.route({
-      method: "GET",
-      path: "/events",
-      permission: "calendar.events.read",
-      maxBodyBytes: 0,
-      async handler(_request, context) {
-        const rows = await context.services.database
-          .select({ id: events.id, title: events.title })
-          .from(events);
-        return Response.json(rows);
-      },
-    });
-  },
-});
-```
-
-Import your module's own table objects (`src/schema/tables.js` — the same declarations
-[Drizzle schema definition](#drizzle-schema-definition) already covers) exactly as you would with
-an independently constructed Drizzle instance; the only difference is that `services.database`,
-not a client you built yourself, executes the query. Never:
-
-- Construct a `Pool`, a `Client`, or a Drizzle instance in module code.
-- Read `DATABASE_URL` or any other connection configuration.
-- Access `$client`, a session, or a dialect object — `ModuleDatabase` exposes none of them, and not
-  merely at the type level: the constructed facade physically has no such property.
-- Stash `services` (or `services.database`) in a module-global variable. The platform provides the
-  identical object directly to `start`, `stop`, and every authorized handler; there is nothing to
-  cache.
-- Run or generate a migration from `register`, `start`, `stop`, or a route handler. Schema and
-  migration changes remain [explicit deployment work](#drizzle-migrations) — generate, review,
-  commit, and apply them the same way as any other module migration, *before* starting code that
-  depends on the new shape. Nothing in discovery, registration, or startup infers a schema or
-  creates a table automatically.
-
-A handler's database error is sanitized through the same `500 {"code":"MODULE_HANDLER_FAILED"}`
-boundary as any other handler failure (see [HTTP routes](#http-routes)) — there is no separate,
-database-specific error contract. Catch a failure yourself if your route should return something
-more specific; an uncaught one is sanitized automatically.
-
-`ModuleDatabase` is an integration boundary for trusted, compiled backend module code, not a
-sandbox: it exists so your module never has to construct or configure a PostgreSQL connection
-itself, not to defend against malicious code, since a module already runs arbitrary code in this
-process. It provides no tenant isolation and does not stop your own code from querying a table it
-imports; `execute` in particular lets trusted code run arbitrary SQL, exactly as every other
-operation already lets it construct arbitrary queries. Keep querying only your own module's tables
-— the same convention [Drizzle schema definition](#drizzle-schema-definition) already establishes
-for imports, just extended to runtime queries. See
-[API](../development/api.md#module-database-access) for how `apps/api` composes and wires the
-facade, and [ADR 0016](../architecture/decisions/0016-module-database-access.md) for the complete
-design.
+- **Never construct a `Pool`, a `Client`, or a driver of your own, and never read `DATABASE_URL`.**
+  `services.database` is the connection.
+- **Don't stash `services` in a module-global variable.** The platform gives `start`, `stop`, and every
+  authorized handler the identical object.
+- **Never run or generate a migration from code.** Schema changes remain
+  [explicit deployment work](#drizzle-migrations), applied before the code that depends on them starts.
+- **Query only your own tables.** To get another module's information, use a capability it offers. Your
+  module signs in to the database as itself, so PostgreSQL refuses every other table, Core's included,
+  with SQLSTATE `42501` ([ADR 0153](../architecture/decisions/0153-a-database-user-for-each-module.md)).
+- **Your module has at most five connections.** A transaction holds one until it ends, so keep it short, and
+  never wait in it for something that needs another connection.
+- **A database error in a handler** becomes the same `500 {"code":"MODULE_HANDLER_FAILED"}` as any other
+  failure (see [HTTP routes](#http-routes)). Catch it yourself to answer something more specific.
 
 ## Discovery and lifecycle
 

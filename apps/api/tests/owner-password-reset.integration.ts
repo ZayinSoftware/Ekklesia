@@ -28,6 +28,7 @@ import {
   dropRestrictedDatabase,
   ownerUrlFor,
   privilegesFor,
+  restrictedDatabaseFor,
 } from "./support/restricted-database.js";
 
 /**
@@ -127,6 +128,7 @@ async function startApiWithoutMail(url: string): Promise<RunningApi> {
     createApiRuntimeConfig(
       {
         databaseUrl: url,
+        moduleDatabaseSecret: restrictedDatabaseFor(url).moduleDatabaseSecret,
         host: "127.0.0.1",
         identity: {
           baseUrl: identityBaseUrl,

@@ -328,7 +328,7 @@ tables.
 
 | Table | Operation | Record |
 | --- | --- | --- |
-| `ekklesia_core_session` | `INSERT` | `auth.signin`: the Account, the session **row id**, and the client network and kind from the row. A trigger cannot tell a Better Auth sign-in from a row inserted by SQL. Updates and deletes record nothing. |
+| `ekklesia_core_session` | `INSERT` | `auth.signin`: the Account, the session **row id**, and the client network and kind from the row, which holds only those two (ADR 0081 §1; migration `core:0031_session_client_reduced` lets the kind describe itself). A trigger cannot tell a Better Auth sign-in from a row inserted by SQL. Updates and deletes record nothing. |
 | `ekklesia_core_account` | `INSERT`, `DELETE` | `account.signin-method.add` / `.remove`, with the provider id only |
 | | `UPDATE` of `password` | `auth.password.changed`. The hash is never copied. Any other update: nothing. The operator's terminal reset (ADR 0117) writes its own `auth.password.changed` as the `operator`, which describes the change, so this trigger stays silent for it. |
 | `ekklesia_core_user` | `INSERT` | `account.created`, how `database` |
@@ -496,8 +496,9 @@ A definer runs with its owner's privileges for whoever may call it, so each of t
 can do as the owner. Restore the release's grants with `pnpm migrations:apply`, which reconciles
 them, or with provisioning.
 
-The API, every module, and the operator commands share **one runtime role** (ADR 0084), or in
-single-role mode one superuser. The audit worker has a role of its own, the **sealer role** (P4). With
+The API and the operator commands share **one runtime role** (ADR 0084), or in single-role mode one
+superuser. Each module has a login of its own (ADR 0153), which may call no audit function and read no
+audit table. The audit worker has a role of its own, the **sealer role** (P4). With
 the roles separated (ADR 0084 P2, migration 0016, and P4):
 - **Records.** The runtime role appends **only** through the `SECURITY DEFINER` append function,
   with a fixed search path. It cannot insert a record directly (`42501`, the function's validation
@@ -1122,8 +1123,8 @@ every audited change, sign-ins included, because restore detection cannot run.
   scope types that installed modules declare, which the API writes when it starts, and fourteen
   functions, Core's part of a module's transaction, with their digests
   (`EXPECTED_MODULE_FUNCTIONS`). A relationship grant is written and recorded by them instead of by
-  SQL from the API; the records are the same. The runtime role may execute three, the forms that take a
-  module's id. No role may execute the forms for modules' own logins yet.
+  SQL from the API; the records are the same. Modules' logins may execute the five forms for them. The
+  three that take a module's id serve single-role mode, and no other role may execute them.
   - **Apply it before starting this release:** an image started before it runs, but its startup
     comparison fails, logs, and retries until the migration is applied. Until then modules can't give
     or take back access, and an event handler that asks for an Account's state fails and is retried.
@@ -1214,6 +1215,21 @@ every audited change, sign-ins included, because restore detection cannot run.
       intact, and its Doctor's privilege checks pass.
     - **It cannot migrate:** `MIGRATION_UNKNOWN_APPLIED`.
     - **Rolling forward** applies nothing new; every check passes and every record is sealed.
+- **Migration `core:0031_session_client_reduced`** (task 56a, ADR 0081 §1) replaces the client-kind
+  function, so that a session's row, which now holds only the network and the kind, describes itself. It
+  records the new digest and reduces the sessions already stored.
+  - **Shown with the earlier release's own code** (`v0.2.14`), against a database migrated through 0031:
+    - **It signs people in,** each sign-in recorded as before, and stores the full address and user
+      agent in the session's row.
+    - **Its protection check fails** on the replaced function and its recorded digest, so **its sealer
+      stops** (`integrity-failed`): records are written, not sealed.
+    - **It cannot migrate:** `MIGRATION_UNKNOWN_APPLIED`, nothing changed.
+    - **Rolling forward** applies nothing new. Every record is sealed, and the API reduces the sessions
+      the earlier release stored (`reduceStoredSessionClients`, `core/src/identity/expiry-sweep.ts`).
+  - **Held by tests:** the earlier contract against this database
+    (`core/tests/security-audit-integrity.integration.ts`), and a session an earlier image stored after
+    the migration (`apps/api/tests/upgrade-0.2.8.integration.ts`). That test also shows the supported way
+    back: a restored earlier database, upgraded again, has every session reduced.
 - **Migration `core:0019_account_status`** (task 15, ADR 0088) is additive: the status table, its
   event capture and `TRUNCATE` refusal, its audit capture, its ending of the Account's sessions, the
   session table's refusal of a deactivated Account, and the four functions' digests. The runtime role reads the status table and
@@ -1327,8 +1343,8 @@ every audited change, sign-ins included, because restore detection cannot run.
 
 Stated plainly, as ADR 0080 §6 and §11 and ADR 0084 require:
 
-- **The shared runtime role.** Anything holding it (any in-process module, an injection in one, a
-  holder of `DATABASE_URL`) can append a forged record through the append function, which is sealed
+- **The runtime role.** Anything holding it (module code that takes the API's credential from the process
+  they share, a holder of `DATABASE_URL`) can append a forged record through the append function, which is sealed
   and signed as genuine; P2 removed the direct insert that skipped validation, and P4 every write to
   links, the sealer's progress, and checkpoints. It can still take the sealer's or the worker's
   advisory lock, which needs no privilege, and hold it to stall sealing or signing; it cannot seal or

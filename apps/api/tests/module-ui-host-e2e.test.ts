@@ -16,8 +16,7 @@ import {
   composePlatformPermissionRegistry,
   createModuleUiPublicationRegistry,
   discoverModules,
-  type LegacyModuleRuntimeServices,
-  type ModuleDatabase,
+  type ModuleServicesWithoutDatabase,
   startDiscoveredModuleRuntime,
 } from "@ekklesia/core/modules";
 import {
@@ -252,9 +251,7 @@ async function startHarness(options: HarnessOptions = {}): Promise<Harness> {
     modulesDirectory,
     platformVersion: "0.1.0",
   });
-  const services: LegacyModuleRuntimeServices = Object.freeze({
-    database: Object.freeze({}) as unknown as ModuleDatabase,
-  });
+  const services: ModuleServicesWithoutDatabase = Object.freeze({});
   // The module's real runtime: its server entrypoint is imported, registered, and started, and the
   // route snapshot below is the one it actually published.
   const moduleRuntime = await startDiscoveredModuleRuntime(modules, services);

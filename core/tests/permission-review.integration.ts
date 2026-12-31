@@ -321,7 +321,7 @@ async function withHolders(install: Installation) {
     sourceKind: "explicit",
     userId: lee,
   });
-  const relationship = await writeRelationshipGrant(install.runtime, "people", {
+  const relationship = await writeRelationshipGrant(install.owner, "people", {
     account: lee,
     permission: READ,
     sourceRef: "roster:1",

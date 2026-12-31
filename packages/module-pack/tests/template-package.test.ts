@@ -32,15 +32,8 @@ async function readJson(file: string): Promise<Record<string, unknown>> {
   return JSON.parse(await readFile(file, "utf8")) as Record<string, unknown>;
 }
 
-async function platform(databaseRuntimeVersion?: string) {
-  const core = await readJson(path.join(repositoryRoot, "core", "package.json"));
+async function platform() {
   return {
-    databaseRuntime: {
-      "drizzle-orm":
-        databaseRuntimeVersion ??
-        (core.dependencies as Record<string, string>)["drizzle-orm"] ??
-        "",
-    },
     moduleSdkVersion: String(
       (await readJson(path.join(repositoryRoot, "packages", "module-sdk", "package.json"))).version,
     ),
@@ -135,7 +128,7 @@ describe("the module template as a Module Package v1", () => {
       verifyModulePackage({
         archivePath: result.archivePath,
         expectedSha256: result.sha256,
-        platform: await platform("99.0.0"),
+        platform: await platform(),
       }),
     ).resolves.toMatchObject({ moduleId: "example" });
   });

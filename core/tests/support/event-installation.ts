@@ -3,8 +3,15 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { type ModuleId, moduleTablePrefix } from "@ekklesia/contracts";
 import { Client, type Pool, type QueryResultRow } from "pg";
-import { createValidatedPostgresPool } from "../../src/database/index.js";
+import {
+  createValidatedPostgresPool,
+  MODULE_POOL_CONNECTIONS,
+  moduleLoginRoleName,
+  type PostgresPoolHandle,
+  sqlIdentifier,
+} from "../../src/database/index.js";
 import {
   applyModuleMigrations,
   createPostgresMigrationDatabase,
@@ -16,15 +23,15 @@ import {
   createRestrictedDatabase,
   type DatabaseLocale,
   dropRestrictedDatabase,
+  moduleUrlFor,
   ownerUrlFor,
   privilegesFor,
-  restrictedDatabaseFor,
 } from "./restricted-database.js";
 
 /**
  * The event dispatcher's integration harness (plan task 11): a database provisioned as an
  * installation is (ADR 0084), Core's migrations applied as the owner role, and connections as the
- * runtime role, which every delivery path runs as. `owner` is for the few setup steps a test states
+ * runtime role and as each test module's own login (ADR 0153), as the API makes them. `owner` is for the few setup steps a test states
  * need it (backdating a clock, simulating a restore).
  */
 
@@ -69,7 +76,11 @@ export async function errorOf(work: () => Promise<unknown>): Promise<Error & { c
   throw new EventHarnessError("Expected the operation to fail.");
 }
 
-async function applyCoreMigrations(url: string, through?: string): Promise<void> {
+async function applyCoreMigrations(
+  url: string,
+  modulePrefixes: readonly string[],
+  through?: string,
+): Promise<void> {
   const modules = await mkdtemp(path.join(tmpdir(), "ekklesia-delivery-no-modules-"));
   try {
     const discovered = await discoverAllMigrations({
@@ -91,7 +102,7 @@ async function applyCoreMigrations(url: string, through?: string): Promise<void>
     await applyModuleMigrations({
       aggregate,
       database: createPostgresMigrationDatabase(ownerUrlFor(url)),
-      privileges: privilegesFor(url),
+      privileges: privilegesFor(url, modulePrefixes),
     });
   } finally {
     await rm(modules, { force: true, recursive: true });
@@ -107,8 +118,10 @@ export interface EventInstallation {
   readonly runtime: Client;
   readonly second: Client;
   readonly owner: Client;
-  /** The runtime role's name, for granting a test module's own tables to it. */
-  readonly runtimeRole: string;
+  /** One module's own pool, signed in as that module, as the API makes one (ADR 0153 §3). */
+  modulePool(moduleId: string): Pool;
+  /** Gives every test module's login the rights on these tables that it has on its own. */
+  grantToModules(tables: readonly string[]): Promise<void>;
   close(): Promise<void>;
 }
 
@@ -119,18 +132,25 @@ export interface EventInstallation {
 export async function eventInstallation(
   label: string,
   locale: DatabaseLocale = "cluster-default",
-  options: { readonly throughMigration?: string } = {},
+  options: {
+    readonly throughMigration?: string;
+    /** The test modules, which each get a login. */
+    readonly modules?: readonly string[];
+  } = {},
 ): Promise<EventInstallation> {
   databaseCounter += 1;
   const name = `ekk_delivery_${process.pid}_${databaseCounter}_${label}_${randomBytes(3).toString("hex")}`;
   trackedDatabases.add(name);
-  const url = (await createRestrictedDatabase(name, [], locale)).runtimeUrl;
-  await applyCoreMigrations(url, options.throughMigration);
+  const modules = options.modules ?? [];
+  const prefixes = modules.map((id) => moduleTablePrefix(id as ModuleId));
+  const url = (await createRestrictedDatabase(name, prefixes, locale)).runtimeUrl;
+  await applyCoreMigrations(url, prefixes, options.throughMigration);
   await assertRestrictedRuntime(url);
   const { pool, close } = createValidatedPostgresPool(url);
   const runtime = await connect(url);
   const second = await connect(url);
   const owner = await connect(ownerUrlFor(url));
+  const modulePools = new Map<string, PostgresPoolHandle>();
   return {
     url,
     name,
@@ -138,8 +158,26 @@ export async function eventInstallation(
     runtime,
     second,
     owner,
-    runtimeRole: restrictedDatabaseFor(url).roles.runtime,
+    modulePool: (moduleId) => {
+      let own = modulePools.get(moduleId);
+      if (own === undefined) {
+        own = createValidatedPostgresPool(moduleUrlFor(url, moduleId), {
+          maxConnections: MODULE_POOL_CONNECTIONS,
+        });
+        modulePools.set(moduleId, own);
+      }
+      return own.pool;
+    },
+    grantToModules: async (tables) => {
+      const logins = modules.map((id) => sqlIdentifier(moduleLoginRoleName(name, id)));
+      await owner.query(
+        `GRANT SELECT, INSERT, UPDATE, DELETE ON ${tables.join(", ")} TO ${logins.join(", ")}`,
+      );
+    },
     close: async () => {
+      for (const own of modulePools.values()) {
+        await own.close();
+      }
       for (const client of [runtime, second, owner]) {
         await client.end().catch(() => undefined);
       }

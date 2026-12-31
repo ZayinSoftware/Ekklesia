@@ -9,6 +9,8 @@
   - **2026-12-20, 17:00 UTC:** the design in issue #300 is approved, with a Read box on every row
     that the design had left with Write only (Roles, Displays, Modules, Module settings and
     Navigation).
+- One more row, for restarting computers and their programs, added by:
+  [0178](0178-one-devices-install-for-every-managed-computer.md) §14, once it is built
 - Date: 2026-12-20
 - Tracking issue: #300.
 - **Amends:**
@@ -18,6 +20,8 @@
   - **[0097](0097-settings-accounts-and-access.md) §1 and §9:** Settings shows **Accounts** and
     **Roles** in place of Roles & Access, and an Account's roles are given on its page (§5 below).
   - **DESIGN.md §10.1**, in the same pull request as this ADR, through the product documents' review.
+- §1 and §5 amended by [0162](0162-governance-protects-the-church.md) (2026-12-31), once it is built: with keyholders
+  named, a tick that would give or end authority over the church becomes a request to them, and the box shows that it waits.
 - **Leaves unchanged:** every authorization and delegation rule
   ([0090](0090-the-evaluator-decides-from-permission-records.md),
   [0091](0091-authorization-administration-and-delegation-rules.md),

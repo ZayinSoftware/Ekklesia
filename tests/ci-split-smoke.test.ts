@@ -118,7 +118,7 @@ describe("the two halves of the split smoke do every step the single run did", (
     const script = await read("scripts/smoke-deploy.sh");
     const matrix = (await workflow())["deploy-smoke-split"]?.strategy?.matrix?.scenario ?? [];
     expect(matrix).toEqual(["restarts", "lifecycle"]);
-    expect(script).toContain("all | restarts | lifecycle | upgrade) ;;");
+    expect(script).toContain("all | restarts | lifecycle | upgrade | released) ;;");
     expect(script).toContain('scenario="${EKKLESIA_SMOKE_SCENARIO:-all}"');
   });
 

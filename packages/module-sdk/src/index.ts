@@ -3,7 +3,7 @@
  *
  * Every export is chosen. The platform's internal contracts (identity parsing, authorization,
  * lifecycle, manifest internals beyond what a module validates about itself) are not re-exported,
- * and neither is the legacy Drizzle database facade. A module that uses a database declares
+ * and neither is a Drizzle database of Core's. A module that uses a database declares
  * `database: { abi: 1 }` and gets its database types and helpers from `@ekklesia/module-database`.
  * Nothing here loads or requires Drizzle.
  */

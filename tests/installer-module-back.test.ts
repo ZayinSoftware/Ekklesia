@@ -129,6 +129,7 @@ describe("what an update leaves to go back to", () => {
   });
 
   it.each<[string, string[]]>([
+    ["provisioned", []],
     ["migrated", []],
     ["started", ["calendar 0.1.0 from 0.2.0"]],
     ["decided", ["calendar 0.1.0 from 0.2.0"]],
@@ -251,6 +252,7 @@ describe("going back to the version before", () => {
     ["stopped", "undone"],
     ["kept", "undone"],
     ["changed", "undone"],
+    ["provisioned", "undone"],
     ["migrated", "undone"],
     ["started", "finished"],
     ["checked", "finished"],
