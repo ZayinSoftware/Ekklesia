@@ -37,9 +37,10 @@
 #   back      A server is installed in the terminal, with the published release 0.2.14, the last whose modules
 #             share the platform's own database login, and every first-party module that is published. It goes to a
 #             release of this commit as in `upgrade`, its power fails once the modules run with logins of their own
-#             (ADR 0153), and 0.2.14's own installer goes back, and later forward again. Then an older backup is
-#             restored in place, and a module's removal is undone, because the power fails before it is decided. Each
-#             time everything is there that has to be, the modules are used, and the database itself says which
+#             (ADR 0153), and 0.2.14's own installer goes back, with the one step that its operators have to do,
+#             and later forward again. Then a restore in place is cut off, and what it replaced is put back; an
+#             older backup is restored in place; and a module's removal is undone, because the power fails before
+#             it is decided. Each time everything is there that has to be, and the database itself says which
 #             logins there are and what each one reaches.
 #
 # .github/workflows/setup-servers.yml runs all of them every night, and by hand; no pull request waits for
@@ -519,9 +520,16 @@ back() {
   lab_say "Release ${published}'s own installer goes back"
   to_github_itself first
   log="${lab_evidence}/first-back.log"
-  in_turn "$log" patiently /dev/stdout lab_terminal first \
-    "/root/ekklesia-${published}/deploy/ekklesia-install rollback --instance main --answers /root/upgrade.env --confirm main" ||
-    lab_fail "it could not go back: $(tail -n 20 "$log")"
+  # This release gives the database's rights while no module is there, and puts the modules back after it. So
+  # its API can't start with one that uses its tables at once, as Signage does, and its installer stops. It
+  # goes on once somebody gives the rights again (deploy/README.md, "Rolling an upgrade back").
+  ! in_turn "$log" patiently /dev/stdout going_back first || lab_fail "release ${published} went back without the step that its operators are told of."
+  grep -qxF "ekklesia-install: the services did not become healthy." "$log" || lab_fail "it could not go back: $(tail -n 20 "$log")"
+  lab_run first 'docker logs --tail 40 ekklesia-main-api-1 2>&1' </dev/null | tee "$lab/said" >>"$log"
+  grep -m 1 "^Module signage: " "$lab/said" || lab_fail "release ${published}'s API didn't start for another reason: $(tail -n 5 "$lab/said")"
+  rights_again first >>"$log" 2>&1 || lab_fail "the rights could not be given again: $(tail -n 5 "$log")"
+  log="${lab_evidence}/first-back-again.log"
+  in_turn "$log" patiently /dev/stdout going_back first || lab_fail "it could not go back: $(tail -n 20 "$log")"
   grep -qxF "Rolled back: release ${lab_candidate}, to release ${published}" "$log" || lab_fail "the installer doesn't say that it went back."
   runs_release first "$published"
   in_charge first hope.example.org
@@ -544,16 +552,33 @@ back() {
   logins first own "release ${lab_candidate}, after going back and forward"
   used first forward before back
 
+  lab_say "A restore in place begins, its power fails, and what it replaces is put back"
+  rows first "$lab/rows-kept"
+  backup first kept
+  log="${lab_evidence}/first-put-back.log"
+  in_turn "$log" in_place first "--run $(last_backup first)" &
+  person=$!
+  lab_pause=0 lab_wait 15 "Signage's login is closed" signed_out first signage
+  lab_power_off first
+  sleep 5
+  lab_power_on first
+  wait "$person" || true
+  person=""
+  lab_wait 5 "Docker runs on first" lab_run first 'docker info >/dev/null 2>&1' </dev/null
+  in_turn "$log" in_place first "--put-back --confirm main" || lab_fail "what was replaced was not put back: $(tail -n 20 "$log")"
+  in_charge first hope.example.org
+  rows first "$lab/rows-put-back"
+  same_data "what was put back" "$lab/rows-kept" "$lab/rows-put-back"
+  logins first own "a restore in place that was put back"
+
   lab_say "An older backup is restored in place"
   rows first "$lab/rows-older"
   backup first older
-  older="$(lab_run first "sed -n 's/^last-success=\([^ ]*\) .*/\1/p' /var/lib/ekklesia/main/backup-status" </dev/null)"
+  older="$(last_backup first)"
   used first later before back forward
   backup first newer
   log="${lab_evidence}/first-restore.log"
-  in_turn "$log" lab_terminal first \
-    "${its_installer} restore --mode in-place --run ${older} --instance main --answers /root/upgrade.env" ||
-    lab_fail "the older backup was not restored: $(tail -n 20 "$log")"
+  in_turn "$log" in_place first "--run ${older}" || lab_fail "the older backup was not restored: $(tail -n 20 "$log")"
   grep -qxF "Restored: run ${older}" "$log" || lab_fail "the installer doesn't say that it restored run ${older}."
   runs_release first "$lab_candidate"
   in_charge first hope.example.org
@@ -584,6 +609,23 @@ back() {
   used first undone before back forward restored
   no_secrets first /root/share.credentials
 }
+
+# going_back <server>: what its administrator types, again when it stopped.
+going_back() {
+  lab_terminal "$1" "/root/ekklesia-${published}/deploy/ekklesia-install rollback --instance main --answers /root/upgrade.env --confirm main"
+}
+# rights_again <server>: as deploy/README.md has it for this release.
+rights_again() {
+  lab_run "$1" "bash /root/ekklesia-${published}/deploy/scripts/provision-database.sh --project-name ekklesia-main \
+    --project-directory /etc/ekklesia/main/compose --env-file /etc/ekklesia/main/compose.env \
+    --file /etc/ekklesia/main/compose/compose.yaml --file /etc/ekklesia/main/resources.yaml" </dev/null
+}
+# in_place <server> <option ...>: a restore in place, or what else there is to do with one, at a terminal.
+in_place() {
+  lab_terminal "$1" "${its_installer} restore --mode in-place ${*:2} --instance main --answers /root/upgrade.env"
+}
+# last_backup <server>: the run that its newest backup is.
+last_backup() { lab_run "$1" "sed -n 's/^last-success=\([^ ]*\) .*/\1/p' /var/lib/ekklesia/main/backup-status" </dev/null; }
 
 # signed_in <server>: while it is upgraded, a module of the new release uses the database as itself.
 signed_in() {

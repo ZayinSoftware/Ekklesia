@@ -2012,8 +2012,8 @@ These need Docker and build images locally; nothing is pushed or published.
   every row of the database, what runs, and what the network answers. `upgrade` and `back` begin at a
   published release, with the published modules, both from GitHub itself. `upgrade` takes 0.2.13 to the commit
   through two power cuts. `back` proves modules' own database logins (ADR 0153 §10): from 0.2.14 to the commit,
-  back with 0.2.14's own installer after a power cut, and forward again, then an older backup restored in place
-  and a module's removal undone. After each, the modules are used, and the database says which logins there are
+  back with 0.2.14's own installer after a power cut, and forward again, then a restore in place cut off and put
+  back, an older backup restored in place, and a module's removal undone. After each, the modules are used, and the database says which logins there are
   and what each reaches; each login is also tried with its password (`first-logins.log` among what is kept).
 
   They need a computer that can run virtual machines (KVM), root, and about half an hour, or an hour and a half
