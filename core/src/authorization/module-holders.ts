@@ -102,6 +102,30 @@ function besideOwners(facts: HolderFacts): HolderFacts {
 const givesSomebody = (impact: PermissionImpact): boolean =>
   impact.baseline !== "restricted" || impact.accounts > 0;
 
+/** Who has a permission now, besides the platform owners. */
+export interface PermissionHolders {
+  /** By its baseline: everyone who is signed in, or anyone at all. */
+  readonly everyone: boolean;
+  /** How many people have it through a role or a grant. */
+  readonly people: number;
+}
+
+/** Of each active permission of these modules. Any other one gives nobody anything now. */
+export function permissionHolders(
+  moduleIds: readonly string[],
+  facts: HolderFacts,
+): ReadonlyMap<string, PermissionHolders> {
+  const others = besideOwners(facts);
+  return new Map(
+    facts.records
+      .filter(({ moduleId, state }) => state === "active" && moduleIds.includes(moduleId ?? ""))
+      .map((record) => {
+        const { accounts, baseline } = impactOf(record, record.approved, others);
+        return [record.permissionId, { everyone: baseline !== "restricted", people: accounts }];
+      }),
+  );
+}
+
 /** Who can use an installed module; `undefined` when no permission of it is on record. */
 export function moduleHolders(
   moduleId: string,

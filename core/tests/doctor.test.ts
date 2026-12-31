@@ -2401,6 +2401,32 @@ describe("Ekklesia Doctor: permission classification and encryption (Stage 2 pla
     ]);
     expect(JSON.stringify(report)).not.toContain("people-private-dir");
   });
+
+  it("explains that a module's information about people can't be protected yet, without its files", async () => {
+    const report = await diagnoseEkklesia(
+      options(),
+      dependencies({
+        discoverModules: vi.fn(async () => {
+          throw new ModuleDiscoveryError([
+            {
+              code: "MODULE_INFORMATION_UNAVAILABLE",
+              message: "people 1.0.0 says that it keeps or shows information about people.",
+              moduleDirectory: "people-private-dir",
+              moduleId: "people",
+              path: "data",
+            },
+          ]);
+        }),
+      }),
+    );
+
+    const discovery = check(report, "modules.discovery");
+    expect(discovery.status).toBe("failure");
+    expect(discovery.details).toEqual([
+      "An installed module keeps or shows information about people, which this platform can't protect for a module yet. Run pnpm modules:validate to see which.",
+    ]);
+    expect(JSON.stringify(report)).not.toContain("people-private-dir");
+  });
 });
 
 describe("Ekklesia Doctor: module compatibility with the next release (Stage 2 plan task 2)", () => {

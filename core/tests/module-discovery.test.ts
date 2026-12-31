@@ -1472,16 +1472,17 @@ describe("manifest v8 and v9 side by side (ADR 0063)", () => {
   });
 });
 
-// Version 11 keeps every rule of version 10, so Core must treat both alike (ADR 0128 §2).
+// Later versions keep every rule of version 10, so Core must treat them alike (ADR 0128 §2, ADR 0156 §10).
 describe.each([
   { firstPlatform: "0.2.10", manifestVersion: 10 },
   { firstPlatform: "0.2.15", manifestVersion: 11 },
+  { firstPlatform: "0.2.17", manifestVersion: 12 },
 ])("manifest v$manifestVersion (Stage 2 plan task 5)", ({ firstPlatform, manifestVersion }) => {
   // Each version is read from one platform on, and its range may not claim anything older.
   const platform = { moduleSdkVersion: firstPlatform, platformVersion: firstPlatform };
-  /** What version 11 adds to a permission: its row, and its box in that row. */
+  /** What version 11 added to a permission: its row, and its box in that row. */
   const placed = (access: "read" | "write") =>
-    manifestVersion === 11 ? { access, label: "Records" } : {};
+    manifestVersion >= 11 ? { access, label: "Records" } : {};
   function classifiedManifest(id: string): Record<string, unknown> {
     return {
       ...manifestFor(id),
@@ -1489,7 +1490,8 @@ describe.each([
         moduleSdk: `>=${firstPlatform} <0.3.0`,
         platform: `>=${firstPlatform} <0.3.0`,
       },
-      ...(manifestVersion === 11
+      ...(manifestVersion === 12 ? { content: [] } : {}),
+      ...(manifestVersion >= 11
         ? {
             dataReadableBy: [],
             externalConnections: [{ id: "maps", name: "Maps", purpose: "Shows places." }],
@@ -1560,7 +1562,7 @@ describe.each([
       throw new Error("Expected a classified manifest.");
     }
     expect(manifest.manifestVersion).toBe(manifestVersion);
-    if (manifest.manifestVersion === 11) {
+    if (manifest.manifestVersion !== 10) {
       expect(manifest.permissions.map(({ access, label }) => [label, access])).toEqual([
         ["Records", "read"],
         ["Records", "write"],

@@ -17,6 +17,12 @@ import {
   parseModuleRequestStatus,
 } from "../src/modules/index.js";
 import {
+  manifestAboutPeople,
+  originSnapshotId,
+  snapshotId,
+  snapshotTables,
+} from "./support/migration-module-fixture.js";
+import {
   modulePackageFixture,
   type PackageFixtureOptions,
 } from "./support/module-package-fixture.js";
@@ -41,7 +47,10 @@ async function scratch(): Promise<string> {
   return directory;
 }
 
-async function inspected(options: PackageFixtureOptions = {}) {
+async function inspected(
+  options: PackageFixtureOptions = {},
+  more: Partial<Parameters<typeof inspectModulePackage>[0]> = {},
+) {
   const fixture = await modulePackageFixture(options);
   const directory = await scratch();
   const archivePath = path.join(directory, "package.tar.gz");
@@ -55,6 +64,7 @@ async function inspected(options: PackageFixtureOptions = {}) {
       expectedSha256: fixture.sha256,
       extractTo,
       platform,
+      ...more,
     }),
   };
 }
@@ -71,7 +81,8 @@ const manifest = {
 
 const VIDEO = { id: "video", name: "Example Video", purpose: "Shows your videos." };
 
-/** The same module as each manifest version states it. */
+/** The same module as each manifest version states it. The fields that versions 11 and 12
+ * added say nothing here. */
 const versions = [
   { manifest, permission: {}, version: 10 },
   {
@@ -84,6 +95,18 @@ const versions = [
     },
     permission: { access: "read", label: "Screens" },
     version: 11,
+  },
+  {
+    manifest: {
+      ...manifest,
+      manifestVersion: 12,
+      compatibility: { platform: ">=0.2.17 <0.3.0", moduleSdk: ">=0.2.17 <0.3.0" },
+      content: [],
+      dataReadableBy: [],
+      externalConnections: [],
+    },
+    permission: { access: "read", label: "Screens" },
+    version: 12,
   },
 ] as const;
 
@@ -168,6 +191,20 @@ describe("the services outside a module says it talks to", () => {
   it("are each one it declares, in its own words and order", () => {
     expect(connected.access).toEqual(access);
     expect(describeModule(parseModuleManifest(manifest), "any").access).toEqual([]);
+  });
+
+  it("are among what it says about people from version 12 on, and nowhere else", () => {
+    const { manifest: newest } = versions[2];
+    const { access: can, people } = describeModule(
+      parseModuleManifest({
+        ...newest,
+        externalConnections: [{ ...mail, optional: true, receives: [] }],
+        storage: { buckets: [{ id: "pictures", protection: "internal" }] },
+      }),
+      "any",
+    );
+    expect(can).toEqual([{ kind: "files" }]);
+    expect(people?.externalConnections).toMatchObject([mail]);
   });
 
   it("are in its offer, and read only as the manifest could have said them", () => {
@@ -324,6 +361,51 @@ describe("inspecting a module package without running it (ADR 0143 §4)", () => 
         ],
       }),
     );
+  });
+
+  it("refuses a table the module says nothing about, and an update that leaves one out", async () => {
+    const version = { ...platform, moduleSdkVersion: "0.2.17", platformVersion: "0.2.17" };
+    const tables = (names: Record<string, Record<string, string>>): PackageFixtureOptions => ({
+      files: {
+        "dist/schema/index.js": "export default {};\n",
+        "drizzle/meta/0000_snapshot.json": JSON.stringify({
+          version: "7",
+          dialect: "postgresql",
+          id: snapshotId(0),
+          prevId: originSnapshotId,
+          tables: snapshotTables(names),
+        }),
+      },
+      manifest: () => manifestAboutPeople("example"),
+      metadata: (made) => ({ ...made, incorporates: { "@ekklesia/module-sdk": "0.2.17" } }),
+    });
+    const environment = "development";
+    const refused = async (...given: Parameters<typeof inspected>) => {
+      const error = await inspected(...given).catch((caught: unknown) => caught);
+      expect(error).toBeInstanceOf(ModulePackageVerificationError);
+      return (error as ModulePackageVerificationError).issueCodes;
+    };
+    const person = { id: "uuid", phone: "text" };
+    const whole = tables({ example_person: person });
+    const replaces = parseModuleManifest(manifestAboutPeople("example"));
+    const offered = await inspected(whole, { environment, platform: version, replaces });
+    expect(offered.inspection.suits).toBe(true);
+    // Nothing protects what it keeps yet, so nobody can install it.
+    expect(await refused(whole, { platform: version })).toEqual(["MODULE_INFORMATION_UNAVAILABLE"]);
+    expect(
+      await refused(tables({ example_forgotten: { id: "uuid" }, example_person: person }), {
+        environment,
+        platform: version,
+      }),
+    ).toEqual(["MODULE_DATA_TABLE_UNACCOUNTED"]);
+    const silent = {
+      ...whole,
+      manifest: () => ({ ...manifestAboutPeople("example"), data: undefined }),
+    };
+    expect((await inspected(silent, { platform: version })).inspection.suits).toBe(true);
+    expect(await refused(silent, { platform: version, replaces })).toEqual([
+      "MODULE_DATA_MAP_LEAVES_OUT",
+    ]);
   });
 
   it.each<[string, PackageFixtureOptions, string]>([

@@ -33,6 +33,15 @@ describe("verify-module-package arguments", () => {
     ).toEqual({ archivePath: "x.tar.gz", sha256File: "x.tar.gz.sha256" });
   });
 
+  it("takes the replaced version's manifest only where one is compared with", () => {
+    const argv = ["x.tar.gz", "--replaces", "/package/installed.json"];
+    expect(parseVerifyModulePackageArguments(argv, ["--replaces"])).toEqual({
+      archivePath: "x.tar.gz",
+      replaces: "/package/installed.json",
+    });
+    expect(() => parseVerifyModulePackageArguments(argv)).toThrow();
+  });
+
   it.each([
     ["no archive", []],
     ["two archives", ["a.tar.gz", "b.tar.gz"]],

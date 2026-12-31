@@ -11,6 +11,7 @@ import {
   INSTALLED,
   type ModuleServer,
   OFFER,
+  PEOPLE,
   REQUEST,
   SERVICE,
   UPDATE,
@@ -379,6 +380,37 @@ describe("installing", () => {
     expect(history.pathname()).toBe("/settings/access");
   });
 
+  it("says what the module knows about people, and folds away what it does with it", async () => {
+    const server = createModuleServer();
+    server.view = { ...server.view, found: [{ ...OFFER, people: PEOPLE }] };
+    await render(server);
+    await click("install-announcements");
+    const headings = (testId: string) =>
+      [...required(testId).querySelectorAll("h3")].map(({ textContent }) => textContent);
+    expect(headings("module-change-people")).toEqual([
+      "It knows about people",
+      "It connects to",
+      "People can appear in",
+    ]);
+    expect(said("module-change-people")).toContain("The module says this itself");
+    expect(required("module-change-people-more").hasAttribute("open")).toBe(false);
+    expect(headings("module-change-people-rest")).toContain("What it does with it");
+    expect(said("module-change-people-notice")).toContain("privacy notice");
+    expect(query("module-change-people-summary")).toBeNull();
+    expect(required("module-change-install").querySelector(".ek-badge")).toBeNull();
+  });
+
+  it("says of an older module only that it doesn't say", async () => {
+    await render(createModuleServer());
+    await click("install-announcements");
+    expect(said("module-change-people-summary")).toBe(
+      "It doesn’t say whether it knows anything about people.",
+    );
+    for (const part of ["people", "people-more", "people-notice"]) {
+      expect(query(`module-change-${part}`), part).toBeNull();
+    }
+  });
+
   it("shows the offer again when it isn't the one that was approved", async () => {
     const server = createModuleServer();
     await render(server);
@@ -664,6 +696,23 @@ describe("updating", () => {
     await render(server, { view: "installed" });
     await click("update-countdown");
   };
+
+  it("shows what is new about people, and who can see it from then on", async () => {
+    const readBy = { everyone: false, people: 12 };
+    const old = { ...PEOPLE.kinds[0], changes: [] };
+    const people = {
+      ...PEOPLE,
+      compared: true,
+      kinds: [old, { ...PEOPLE.kinds[1], changes: ["permission"], readBy }],
+    };
+    await ask(withCountdown({ update: { ...UPDATE, people } }));
+    const [line] = required("module-change-people").querySelectorAll("li");
+    expect(line?.textContent).toContain("Health notes");
+    expect(line?.textContent).toContain("12 people can see it now.");
+    expect(line?.querySelector(".ek-badge")?.lastChild?.textContent).toBe("Changed");
+    expect(said("module-change-people-rest")).toContain("So that everyone knows who serves");
+    expect(said("module-change-people-notice")).toContain("before you update");
+  });
 
   it("says what is new in what it can do, then updates to exactly that version", async () => {
     const server = withCountdown({ update: UPDATE });

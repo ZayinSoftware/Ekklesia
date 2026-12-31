@@ -354,6 +354,117 @@ export default { database: { abi: 1 }, id: "example", version: "0.1.0", register
   });
 });
 
+describe("packModule: a module that knows something about people (ADR 0156 §3)", () => {
+  const records = { id: "uuid", value: "text" };
+  const aboutPeople = (manifest: Record<string, unknown>) => ({
+    ...manifest,
+    manifestVersion: 12,
+    compatibility: { platform: ">=0.2.17 <0.3.0", moduleSdk: ">=0.2.17 <0.3.0" },
+    database: { abi: 1 },
+    permissions: [
+      {
+        id: "example.phone.view",
+        label: "Phone numbers",
+        access: "read",
+        baseline: "restricted",
+        description: "See phone numbers.",
+        protection: "internal",
+      },
+    ],
+    externalConnections: [],
+    dataReadableBy: [],
+    content: [],
+    data: {
+      kinds: [
+        {
+          id: "phone",
+          name: "Phone number",
+          dataClass: "personal",
+          purpose: "So that the church can call",
+          optional: true,
+          readPermission: "example.phone.view",
+          recordClass: "phone",
+        },
+      ],
+      tasks: [{ id: "see-phone", name: "See phone numbers", kinds: ["phone"], effect: "show" }],
+      subjects: [{ type: "person", is: "person-in-people" }],
+      recordClasses: [
+        {
+          id: "phone",
+          description: "How to call somebody.",
+          basis: "operational",
+          subjects: "single",
+          children: false,
+          deletionMode: "shred",
+          tables: [
+            {
+              table: "example_records",
+              recordIdColumn: "id",
+              about: [{ subject: "person", column: "id", kind: "phone" }],
+            },
+          ],
+        },
+      ],
+      fields: [
+        {
+          id: "phone.number",
+          name: "Phone number",
+          kind: "phone",
+          keyScope: "subject:person",
+          storedIn: [{ table: "example_records", column: "value" }],
+        },
+      ],
+    },
+  });
+  const knowing = {
+    databaseAbi: 1,
+    manifest: aboutPeople,
+    tables: { example_records: records },
+    withSchema: true,
+  } as const;
+
+  it("is packed when its manifest accounts for every table", async () => {
+    expect((await pack(knowing)).result.moduleId).toBe("example");
+  });
+
+  it("is refused with a table it doesn't account for, by name", async () => {
+    const error = await packRejection(
+      { ...knowing, tables: { example_forgotten: { id: "uuid" }, example_records: records } },
+      "MODULE_PACK_DATA_MAP_INCOMPLETE",
+    );
+    expect(error.detail).toContain("example_forgotten");
+  });
+
+  it("is refused when its migrations don't say which tables they make", async () => {
+    const { tables: _, ...without } = knowing;
+    await packRejection(without, "MODULE_PACK_DATA_MAP_INCOMPLETE");
+  });
+
+  it("is refused as an update that forgets what the last release accounted for", async () => {
+    const last = path.join(await fixtureModule(knowing), "ekklesia.module.json");
+    const forgetful = {
+      ...knowing,
+      manifest: (manifest: Record<string, unknown>) => ({
+        ...aboutPeople(manifest),
+        data: undefined,
+      }),
+    };
+    expect((await pack(forgetful)).result.moduleId).toBe("example");
+    const error = await packRejection(forgetful, "MODULE_PACK_DATA_MAP_INCOMPLETE", {
+      previousManifestFile: last,
+    });
+    expect(error.detail).toContain("example_records");
+    await pack(knowing, { previousManifestFile: last });
+  });
+
+  it("refuses a previous manifest it can't read, or another module's", async () => {
+    const other = path.join(await fixtureModule({ id: "other" }), "ekklesia.module.json");
+    for (const previousManifestFile of [other, `${other}.missing`]) {
+      await packRejection({}, "MODULE_PACK_PREVIOUS_MANIFEST_INVALID", { previousManifestFile });
+    }
+  });
+});
+
 describe("packModule: identity and inputs", () => {
   it("refuses a development package.json whose version differs from the manifest", async () => {
     await packRejection(

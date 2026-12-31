@@ -1190,6 +1190,54 @@ export const CORE_SECURITY_AUDIT_ACTIONS = Object.freeze({
       packageSha256: { kind: "identifier", optional: true },
     },
   }),
+  // What a module says about people that is new, one record for each, under the id of the request that agreed
+  // to it (ADR 0156 §8): which part of the review, the declared id, and how it changed. The module's words
+  // aren't here: they are kept with the version that ran.
+  "module.change.people": action({
+    action: "module.change.people",
+    category: "module",
+    actionVersion: 1,
+    retentionClass: "administrative",
+    targetKind: "module",
+    subjectAccount: "none",
+    permission: "none",
+    metadata: {
+      requestId: { kind: "identifier" },
+      part: {
+        kind: "enum",
+        values: [
+          "kinds",
+          "passesOn",
+          "tasks",
+          "services",
+          "searched",
+          "readable",
+          "content",
+          "aboutNobody",
+        ],
+      },
+      item: { kind: "identifier" },
+      change: {
+        kind: "enum",
+        values: [
+          "new",
+          "class",
+          "purpose",
+          "permission",
+          "period",
+          "history",
+          "required",
+          "copy",
+          "effect",
+          "kinds",
+          "receives",
+          "terms",
+          "where",
+          "ended",
+        ],
+      },
+    },
+  }),
   "module.change.result": action({
     action: "module.change.result",
     category: "module",

@@ -43,6 +43,13 @@ import {
   moduleContributionDeclarationSchema,
 } from "./module-contribution.js";
 import {
+  externalRecipientFields,
+  informationKindIdSchema,
+  moduleContentDeclarationSchema,
+  moduleDataDeclarationSchema,
+} from "./module-data.js";
+import { MODULE_DATA_ISSUE_CODES, refineModuleData } from "./module-data-rules.js";
+import {
   EMPTY_MODULE_NAVIGATION,
   type ModuleNavigationDeclaration,
   moduleNavigationDeclarationSchema,
@@ -54,6 +61,7 @@ import {
   semanticVersionRangeSchema,
   semanticVersionSchema,
 } from "./versions.js";
+import { visibleTextSchema } from "./visible-text.js";
 
 const moduleVersionMapSchema = z.record(moduleIdSchema, semanticVersionRangeSchema);
 const capabilityVersionMapSchema = z.record(capabilityIdSchema, semanticVersionRangeSchema);
@@ -200,24 +208,27 @@ function reportDuplicates(
  * outside services the module talks to, and which earlier versions can go on with its data (ADR 0143)
  * (`moduleManifestV11Schema`, below).
  *
+ * Version 12 says what the module knows about people, and what it does with it (ADR 0156)
+ * (`moduleManifestV12Schema`, below).
+ *
  * Every other version fails validation: there is no conversion and no guessing. Version 7 and
  * earlier must be rebuilt; omitting `database` selects the legacy facade.
  */
-export const SUPPORTED_MODULE_MANIFEST_VERSIONS = Object.freeze([8, 9, 10, 11] as const);
+export const SUPPORTED_MODULE_MANIFEST_VERSIONS = Object.freeze([8, 9, 10, 11, 12] as const);
 
 /** The newest manifest version: what a new module declares, and what the template uses. */
-export const MODULE_MANIFEST_VERSION = 11;
+export const MODULE_MANIFEST_VERSION = 12;
 
 /**
  * The first platform release that reads each manifest version. A module's `compatibility.platform`
  * must never admit a platform older than this, because that platform refuses the manifest outright
  * (and a refused module stops the platform from starting). Version 10 is read from 0.2.10, the first
  * release after 0.2.9 that includes Stage 2 task 5: 0.2.9 published its contracts but refuses it.
- * Version 11 is read from 0.2.15.
+ * Version 11 is read from 0.2.15, and version 12 from 0.2.17.
  */
 export const MODULE_MANIFEST_FIRST_PLATFORM_VERSIONS: Readonly<
   Record<(typeof SUPPORTED_MODULE_MANIFEST_VERSIONS)[number], string>
-> = Object.freeze({ 8: "0.2.0", 9: "0.2.6", 10: "0.2.10", 11: "0.2.15" });
+> = Object.freeze({ 8: "0.2.0", 9: "0.2.6", 10: "0.2.10", 11: "0.2.15", 12: "0.2.17" });
 
 /**
  * When a declared platform range admits a platform too old to read the manifest's version: the lowest
@@ -480,8 +491,8 @@ const moduleManifestV9Schema = z
   });
 
 /**
- * The stable codes manifest versions 10 and 11 attach to each rule they enforce beyond version 9's
- * (ADRs 0076, 0078, 0128, and 0143), so that tools, tests, and later Core diagnostics can name a
+ * The stable codes manifest versions 10 to 12 attach to each rule they enforce beyond version 9's
+ * (ADRs 0076, 0078, 0128, 0143, and 0156), so that tools, tests, and later Core diagnostics can name a
  * failure without matching its message. Each issue also carries a message that says what to change.
  * Shape errors (a missing required field, a wrong type) keep Zod's own issue code and path.
  */
@@ -526,13 +537,14 @@ export const MODULE_MANIFEST_ISSUE_CODES = Object.freeze([
   "MANIFEST_EXTERNAL_CONNECTION_DUPLICATED",
   "MANIFEST_DATA_READABLE_BY_DUPLICATED",
   "MANIFEST_DATA_READABLE_BY_NOT_EARLIER",
+  ...MODULE_DATA_ISSUE_CODES,
 ] as const);
 
 export type ModuleManifestIssueCode = (typeof MODULE_MANIFEST_ISSUE_CODES)[number];
 
 const moduleManifestIssueCodes: ReadonlySet<string> = new Set(MODULE_MANIFEST_ISSUE_CODES);
 
-/** The stable code of a manifest validation issue, when a rule of version 10 or 11 raised it. */
+/** The stable code of a manifest validation issue, when a rule of version 10 or later raised it. */
 export function moduleManifestIssueCode(issue: object): ModuleManifestIssueCode | undefined {
   const params = (issue as { readonly params?: unknown }).params;
   if (typeof params !== "object" || params === null) {
@@ -589,6 +601,20 @@ export const moduleClassifiedBucketDeclarationSchema = z
 const moduleClassifiedStorageSchema = z
   .object({
     buckets: z.array(moduleClassifiedBucketDeclarationSchema).default(() => []),
+  })
+  .strict()
+  .default(() => ({ buckets: [] }));
+
+/** A bucket of version 12 also names the kind its files are (ADR 0156 §1). */
+const moduleKindStorageSchema = z
+  .object({
+    buckets: z
+      .array(
+        moduleClassifiedBucketDeclarationSchema
+          .extend({ kind: informationKindIdSchema.optional() })
+          .strict(),
+      )
+      .default(() => []),
   })
   .strict()
   .default(() => ({ buckets: [] }));
@@ -1077,8 +1103,9 @@ function refineAccountAndAuditDeclarations(
   });
 }
 
-/** What versions 10 and 11 share beyond version 9: classified buckets, scope types, role templates,
- * and the account and audit declarations. Version 11 replaces `permissions` alone. */
+/** What versions 10 to 12 share beyond version 9: classified buckets, scope types, role templates,
+ * and the account and audit declarations. Version 11 replaces `permissions` alone,
+ * and version 12 `storage` too. */
 const classifiedManifestFields = {
   ...manifestFields,
   permissions: z.array(classifiedPermissionDeclarationSchema).default(() => []),
@@ -1092,10 +1119,10 @@ const classifiedManifestFields = {
 
 const classifiedManifestFieldsObject = z.object(classifiedManifestFields);
 
-/** Every rule of version 10, which version 11 keeps unchanged. */
+/** Every rule of version 10, which later versions keep unchanged. */
 function refineManifestV10(
   manifest: z.output<typeof classifiedManifestFieldsObject> & {
-    readonly manifestVersion: 10 | 11;
+    readonly manifestVersion: 10 | 11 | 12;
   },
   context: z.RefinementCtx,
 ): void {
@@ -1157,15 +1184,6 @@ export const moduleManifestV10Schema = z
 export const EXTERNAL_CONNECTION_NAME_MAX_LENGTH = 40;
 export const EXTERNAL_CONNECTION_PURPOSE_MAX_LENGTH = 80;
 
-/** One line of text a person reads before they approve a module. */
-const approvalTextSchema = (maximum: number) =>
-  z
-    .string()
-    .trim()
-    .min(1)
-    .max(maximum)
-    .regex(/^[^\p{C}\p{Zl}\p{Zp}]+$/u, { message: "This must be one line of visible text." });
-
 /**
  * An outside service a module talks to (ROADMAP §3.5, ADR 0143): what it is, and what it is for, as
  * the owner reads it before installing the module. It is the module's own statement: it neither
@@ -1177,8 +1195,8 @@ export const moduleExternalConnectionDeclarationSchema = z
       .string()
       .max(64)
       .regex(/^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/u),
-    name: approvalTextSchema(EXTERNAL_CONNECTION_NAME_MAX_LENGTH),
-    purpose: approvalTextSchema(EXTERNAL_CONNECTION_PURPOSE_MAX_LENGTH),
+    name: visibleTextSchema(EXTERNAL_CONNECTION_NAME_MAX_LENGTH),
+    purpose: visibleTextSchema(EXTERNAL_CONNECTION_PURPOSE_MAX_LENGTH),
   })
   .strict();
 
@@ -1281,20 +1299,72 @@ export const moduleManifestV11Schema = z
   .strict()
   .superRefine((manifest, context) => {
     refineManifestV10(manifest, context);
-    refinePermissionRows(manifest.permissions, context);
-    const connections = new Set<string>();
-    manifest.externalConnections.forEach((connection, index) => {
-      if (connections.has(connection.id)) {
-        addCodedIssue(
-          context,
-          "MANIFEST_EXTERNAL_CONNECTION_DUPLICATED",
-          `${connection.id} is declared more than once.`,
-          ["externalConnections", index, "id"],
-        );
-      }
-      connections.add(connection.id);
+    refineManifestV11(manifest, context);
+  });
+
+/** Every rule that version 11 adds, which version 12 keeps unchanged. */
+function refineManifestV11(
+  manifest: {
+    readonly version: string;
+    readonly permissions: readonly PlacedPermissionDeclaration[];
+    readonly externalConnections: readonly { readonly id: string }[];
+    readonly dataReadableBy: readonly string[];
+  },
+  context: z.RefinementCtx,
+): void {
+  refinePermissionRows(manifest.permissions, context);
+  const connections = new Set<string>();
+  manifest.externalConnections.forEach((connection, index) => {
+    if (connections.has(connection.id)) {
+      addCodedIssue(
+        context,
+        "MANIFEST_EXTERNAL_CONNECTION_DUPLICATED",
+        `${connection.id} is declared more than once.`,
+        ["externalConnections", index, "id"],
+      );
+    }
+    connections.add(connection.id);
+  });
+  refineDataReadableBy(manifest, context);
+}
+
+/** An outside service with what it gets to know about people (ADR 0156 §6). */
+export const moduleExternalRecipientDeclarationSchema = moduleExternalConnectionDeclarationSchema
+  .extend(externalRecipientFields)
+  .strict();
+
+/**
+ * **Manifest version 12**: version 11, and what the module knows about people (ADR 0156). Nothing else about
+ * version 11 changes.
+ *
+ * - `content`, required: where people can appear in what users write or upload. Empty when they can't. A module
+ *   that keeps nothing else about people declares nothing more.
+ * - `data`: the kinds of information it keeps, the tasks they are opened for, the map of where they stand and
+ *   whom they are about, and the fields Ekklesia encrypts (ADR 0081).
+ * - `externalConnections[]`: which kinds a service receives, what else it learns, where it is, and how long it
+ *   keeps what it got.
+ *
+ * Declaring opens nothing. A module of an earlier version says nothing of all this, which isn't the same as
+ * saying that it knows nothing.
+ */
+export const moduleManifestV12Schema = z
+  .object({
+    manifestVersion: z.literal(12),
+    ...classifiedManifestFields,
+    permissions: z.array(placedPermissionDeclarationSchema).default(() => []),
+    storage: moduleKindStorageSchema,
+    externalConnections: z.array(moduleExternalRecipientDeclarationSchema),
+    dataReadableBy: z.array(semanticVersionSchema),
+    data: moduleDataDeclarationSchema,
+    content: z.array(moduleContentDeclarationSchema),
+  })
+  .strict()
+  .superRefine((manifest, context) => {
+    refineManifestV10(manifest, context);
+    refineManifestV11(manifest, context);
+    refineModuleData(manifest, (code, message, path) => {
+      addCodedIssue(context, code, message, path);
     });
-    refineDataReadableBy(manifest, context);
   });
 
 /** Every manifest version Core loads, discriminated by `manifestVersion`. */
@@ -1303,6 +1373,7 @@ export const moduleManifestSchema = z.discriminatedUnion("manifestVersion", [
   moduleManifestV9Schema,
   moduleManifestV10Schema,
   moduleManifestV11Schema,
+  moduleManifestV12Schema,
 ]);
 
 export function parseModuleManifestV10(input: unknown): ModuleManifestV10 {
@@ -1321,6 +1392,14 @@ export function safeParseModuleManifestV11(input: unknown) {
   return moduleManifestV11Schema.safeParse(input);
 }
 
+export function parseModuleManifestV12(input: unknown): ModuleManifestV12 {
+  return moduleManifestV12Schema.parse(input);
+}
+
+export function safeParseModuleManifestV12(input: unknown) {
+  return moduleManifestV12Schema.safeParse(input);
+}
+
 /**
  * Whether a manifest classifies its permissions and buckets and may declare scope types, account
  * contracts, and audit actions: version 10 and every later one. Ask this rather than comparing the
@@ -1328,7 +1407,7 @@ export function safeParseModuleManifestV11(input: unknown) {
  */
 export function isClassifiedManifest<Manifest extends { readonly manifestVersion: number }>(
   manifest: Manifest,
-): manifest is Extract<Manifest, { readonly manifestVersion: 10 | 11 }> {
+): manifest is Extract<Manifest, { readonly manifestVersion: 10 | 11 | 12 }> {
   return manifest.manifestVersion >= 10;
 }
 
@@ -1362,8 +1441,13 @@ export type ModuleManifestV10Input = z.input<typeof moduleManifestV10Schema>;
 export type ModuleManifestV10 = z.output<typeof moduleManifestV10Schema>;
 export type ModuleManifestV11Input = z.input<typeof moduleManifestV11Schema>;
 export type ModuleManifestV11 = z.output<typeof moduleManifestV11Schema>;
+export type ModuleManifestV12Input = z.input<typeof moduleManifestV12Schema>;
+export type ModuleManifestV12 = z.output<typeof moduleManifestV12Schema>;
 export type ModuleExternalConnectionDeclaration = z.output<
   typeof moduleExternalConnectionDeclarationSchema
+>;
+export type ModuleExternalRecipientDeclaration = z.output<
+  typeof moduleExternalRecipientDeclarationSchema
 >;
 export type ModuleScopeTypeDeclaration = z.output<typeof moduleScopeTypeDeclarationSchema>;
 export type ModuleRoleTemplateDeclaration = z.output<typeof moduleRoleTemplateDeclarationSchema>;

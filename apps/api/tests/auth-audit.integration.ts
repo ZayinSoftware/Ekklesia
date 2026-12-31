@@ -119,10 +119,10 @@ async function freshInstallation(label: string, modulesDirectory?: string): Prom
         modulesDirectory === undefined
           ? { moduleSdkVersion: "0.1.0", modulesDirectory: emptyModules, platformVersion: "0.1.0" }
           : {
-              moduleSdkVersion: "0.2.15",
+              moduleSdkVersion: "0.2.17",
               modulesDirectory,
               modulesDirectoryRequired: true,
-              platformVersion: "0.2.15",
+              platformVersion: "0.2.17",
             },
     });
     await applyModuleMigrations({

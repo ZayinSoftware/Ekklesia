@@ -10,6 +10,7 @@ import { ModulePackError, type PackModuleOptions, packModule } from "./pack-modu
  *
  *   ekklesia-pack-module --module <built module directory> --target <any|linux-x64-glibc> --out <directory>
  *     --license-file <file> --source-revision <full commit id> [--repository <url>]
+ *     [--previous-manifest <the last release's ekklesia.module.json>]
  *
  * Writes `<id>-<version>-<target>.tar.gz` and its `.sha256` line to the output directory, and nothing
  * else anywhere. Run it in the module's CI after building the module.
@@ -18,12 +19,13 @@ import { ModulePackError, type PackModuleOptions, packModule } from "./pack-modu
 class PackArgumentsError extends Error {}
 
 const USAGE =
-  "Usage: ekklesia-pack-module --module <directory> --target <any|linux-x64-glibc> --out <directory> --license-file <file> --source-revision <commit> [--repository <url>]";
+  "Usage: ekklesia-pack-module --module <directory> --target <any|linux-x64-glibc> --out <directory> --license-file <file> --source-revision <commit> [--repository <url>] [--previous-manifest <file>]";
 
 const OPTIONS: Readonly<Record<string, keyof PackModuleOptions>> = Object.freeze({
   "--license-file": "licenseFile",
   "--module": "moduleDirectory",
   "--out": "outDirectory",
+  "--previous-manifest": "previousManifestFile",
   "--repository": "repository",
   "--source-revision": "sourceRevision",
   "--target": "target",
@@ -54,11 +56,13 @@ export function parsePackModuleArguments(argv: readonly string[]): PackModuleOpt
   if (required.some((option) => !values.has(option))) {
     throw new PackArgumentsError(USAGE);
   }
+  const previousManifestFile = values.get("previousManifestFile");
   const repository = values.get("repository");
   return {
     licenseFile: values.get("licenseFile") ?? "",
     moduleDirectory: values.get("moduleDirectory") ?? "",
     outDirectory: values.get("outDirectory") ?? "",
+    ...(previousManifestFile === undefined ? {} : { previousManifestFile }),
     ...(repository === undefined ? {} : { repository }),
     sourceRevision: values.get("sourceRevision") ?? "",
     target: values.get("target") ?? "",

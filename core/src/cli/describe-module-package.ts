@@ -1,5 +1,7 @@
+import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { type ModuleManifest, parseModuleManifest } from "@ekklesia/contracts";
 import {
   describeModule,
   inspectModulePackage,
@@ -18,6 +20,8 @@ import {
  *
  *   node core/dist/cli/describe-module-package.js <archive> --sha256 <hex>
  *     [--extract-to <new directory>]            write the checked module directory there
+ *     [--replaces <manifest>]                   the installed version's `ekklesia.module.json`: an update
+ *                                               that leaves out what that one accounts for is refused
  *
  * Three lines on success, for the installer: `identity=<id> <version> <target>`, then `suits=yes` and the
  * module's description, or `suits=no` and what introduces it, when the package is sound but needs
@@ -35,9 +39,14 @@ export function describeInspection(inspection: ModulePackageInspection): readonl
   ];
 }
 
+async function readManifest(file: string): Promise<ModuleManifest> {
+  return parseModuleManifest(JSON.parse(await readFile(file, "utf8")));
+}
+
 async function main(): Promise<void> {
-  const { archivePath, expectedSha256, extractTo } = parseVerifyModulePackageArguments(
+  const { archivePath, expectedSha256, extractTo, replaces } = parseVerifyModulePackageArguments(
     process.argv.slice(2),
+    ["--replaces"],
   );
   const executionScratchDirectory = moduleVerifierScratchDirectory(process.env);
   const inspection = await inspectModulePackage({
@@ -46,6 +55,7 @@ async function main(): Promise<void> {
     ...(executionScratchDirectory === undefined ? {} : { executionScratchDirectory }),
     ...(expectedSha256 === undefined ? {} : { expectedSha256 }),
     ...(extractTo === undefined ? {} : { extractTo }),
+    ...(replaces === undefined ? {} : { replaces: await readManifest(replaces) }),
   });
   for (const line of describeInspection(inspection)) {
     console.log(line);

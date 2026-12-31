@@ -20,6 +20,8 @@ import {
   type HolderFacts,
   type ModuleHolders,
   moduleHolders,
+  type PermissionHolders,
+  permissionHolders,
   type ReturningHolders,
   type ReturningModule,
   returningHolders,
@@ -173,6 +175,8 @@ export interface PermissionReview {
   /** For each installed module, by id: who can use it now (ADR 0143 §8). One without a permission on
    * record isn't in the answer. */
   moduleHolders(): Promise<ReadonlyMap<string, ModuleHolders>>;
+  /** Who has each active permission of these modules now. */
+  permissionHolders(moduleIds: readonly string[]): Promise<ReadonlyMap<string, PermissionHolders>>;
   /** For each of these modules that aren't installed: who can use it once it is. One that has nothing
    * suspended isn't in the answer. */
   returningHolders(
@@ -455,6 +459,16 @@ export function createPermissionReview(options: CreatePermissionReviewOptions): 
             return holders === undefined ? [] : [[id, holders] as const];
           }),
         );
+      } catch {
+        throw new PermissionReviewError("PERMISSION_REVIEW_FAILED");
+      }
+    },
+    permissionHolders: async (moduleIds) => {
+      if (moduleIds.length === 0) {
+        return new Map();
+      }
+      try {
+        return permissionHolders(moduleIds, await holderFacts(moduleIds));
       } catch {
         throw new PermissionReviewError("PERMISSION_REVIEW_FAILED");
       }

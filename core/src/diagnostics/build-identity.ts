@@ -12,7 +12,7 @@ export interface BuildIdentity {
   readonly version: string;
   /** The line a development build belongs to, such as `0.2`. */
   readonly line?: string;
-  /** The release a development build is checked as for module compatibility, such as `0.2.15`;
+  /** The release a development build is checked as for module compatibility, such as `0.2.17`;
    * absent when it has no valid target, and then no module range is met (fail closed). */
   readonly compatibleAs?: string;
   /** The full Git commit the build was made from, when its build recorded one. */

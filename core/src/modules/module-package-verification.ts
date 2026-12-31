@@ -29,6 +29,7 @@ import {
   safeParseModulePackageMetadata,
   safeParseModulePackageRuntimePackage,
 } from "@ekklesia/contracts/module-package";
+import type { ProtectionEnvironment } from "../authorization/protection.js";
 import { discoverModules, MODULE_MANIFEST_FILENAME, ModuleDiscoveryError } from "./discovery.js";
 import {
   currentModulePackageHost,
@@ -189,6 +190,8 @@ export interface VerifyModulePackageOptions {
    */
   readonly executionScratchDirectory?: string;
   readonly loadTimeoutMs?: number;
+  /** Which rules apply, as in `discoverModules`. Omitted, it is production. */
+  readonly environment?: ProtectionEnvironment;
 }
 
 export interface ModulePackageVerificationResult {
@@ -699,12 +702,19 @@ async function readModulePackage(
 
 type CandidateDiscoveryOptions = Pick<
   Parameters<typeof discoverModules>[0],
+  | "environment"
   | "moduleSdkVersion"
   | "modulesDirectory"
   | "modulesDirectoryRequired"
   | "platformVersion"
   | "requirementsAnsweredLater"
 >;
+
+interface CandidateRules {
+  readonly environment?: ProtectionEnvironment | undefined;
+  /** The version it would replace. */
+  readonly replaces?: ModuleManifest | undefined;
+}
 
 /** Writes the candidate, alone, to an inventory of its own under `scratch` (never module storage),
  * and runs the same static validation the platform runs, but for the modules and capabilities it
@@ -714,6 +724,7 @@ async function validateCandidate(
   scratch: string,
   read: ReadModulePackage,
   platform: ModulePackagePlatform,
+  { environment = "production", replaces }: CandidateRules,
 ): Promise<{
   readonly discovered: Awaited<ReturnType<typeof discoverModules>>[number];
   readonly discoveryOptions: CandidateDiscoveryOptions;
@@ -723,6 +734,7 @@ async function validateCandidate(
   await writeTree(path.join(modulesDirectory, read.metadata.module.id), read.archive);
 
   const discoveryOptions = {
+    environment,
     moduleSdkVersion: platform.moduleSdkVersion,
     modulesDirectory,
     modulesDirectoryRequired: true,
@@ -734,7 +746,7 @@ async function validateCandidate(
     if (discovered === undefined) {
       fail("MODULE_PACKAGE_MODULE_INVALID");
     }
-    await discoverModuleMigrations(discoveryOptions);
+    await discoverModuleMigrations(discoveryOptions, replaces);
     return { discovered, discoveryOptions };
   } catch (error) {
     if (error instanceof ModulePackageVerificationError) {
@@ -774,6 +786,7 @@ export async function verifyModulePackage(
       scratch,
       read,
       options.platform,
+      { environment: options.environment },
     );
     const entrypoints = {
       server: discovered.entrypoints.server,
@@ -848,7 +861,11 @@ function laterManifestIntroduction(raw: unknown): ModuleIntroduction | undefined
  * for another platform version isn't an error here: the module is introduced, and `suits` says so.
  */
 export async function inspectModulePackage(
-  options: Omit<VerifyModulePackageOptions, "loadTimeoutMs">,
+  options: Omit<VerifyModulePackageOptions, "loadTimeoutMs"> & {
+    /** The installed version's manifest, when the package would update it: what the update may not leave
+     * out of the module's map (ADR 0156 §3). */
+    readonly replaces?: ModuleManifest;
+  },
 ): Promise<ModulePackageInspection> {
   const read = await readModulePackage(options);
   const { archive, files, metadata } = read;
@@ -884,7 +901,7 @@ export async function inspectModulePackage(
 
   const scratch = await createExecutionScratch(options.executionScratchDirectory ?? tmpdir());
   try {
-    await validateCandidate(scratch, read, options.platform);
+    await validateCandidate(scratch, read, options.platform, options);
     if (options.extractTo !== undefined) {
       await extractPackage(options.extractTo, archive);
     }

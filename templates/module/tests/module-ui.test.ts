@@ -241,7 +241,7 @@ describe("module UI build pipeline", () => {
     const manifest = parseModuleManifest(
       JSON.parse(await readFile(path.join(moduleDirectory, "ekklesia.module.json"), "utf8")),
     );
-    expect(manifest.manifestVersion).toBe(11);
+    expect(manifest.manifestVersion).toBe(12);
     expect(moduleManifestNavigation(manifest)).toEqual({
       icon: "clipboard-list",
       pages: [

@@ -77,6 +77,7 @@ export interface VerifyModulePackageArguments {
   readonly expectedSha256?: string;
   readonly sha256File?: string;
   readonly extractTo?: string;
+  readonly replaces?: string;
 }
 
 function normalizedDigest(value: string): string {
@@ -87,15 +88,17 @@ function normalizedDigest(value: string): string {
   return digest;
 }
 
+/** `more` are the options only one of the two commands takes. */
 export function parseVerifyModulePackageArguments(
   argv: readonly string[],
+  more: readonly "--replaces"[] = [],
 ): VerifyModulePackageArguments {
   const positional: string[] = [];
   const options = new Map<string, string>();
   for (let index = 0; index < argv.length; index += 1) {
     const argument = argv[index] ?? "";
     if (argument.startsWith("--")) {
-      if (!["--sha256", "--sha256-file", "--extract-to"].includes(argument)) {
+      if (!["--sha256", "--sha256-file", "--extract-to", ...more].includes(argument)) {
         throw new VerifyArgumentsError(USAGE);
       }
       const value = argv[index + 1];
@@ -118,11 +121,13 @@ export function parseVerifyModulePackageArguments(
   const sha256 = options.get("--sha256");
   const sha256File = options.get("--sha256-file");
   const extractTo = options.get("--extract-to");
+  const replaces = options.get("--replaces");
   return {
     archivePath,
     ...(sha256 === undefined ? {} : { expectedSha256: normalizedDigest(sha256) }),
     ...(sha256File === undefined ? {} : { sha256File }),
     ...(extractTo === undefined ? {} : { extractTo }),
+    ...(replaces === undefined ? {} : { replaces }),
   };
 }
 

@@ -339,3 +339,20 @@ functions now, with the same rules and the same records. Nothing to do. Modules 
 database user in this release.
 
 No API, permission, or module contract changes.
+
+## Module manifest version 12: what a module knows about people (ADR 0156, Stage 2 plan task 53a)
+
+**For module authors:** a new module declares manifest version 12. It is version 11 with one required field,
+`content`: where people can appear in what users write or upload, or `[]` when they can't. A module that
+keeps records about people also declares `data`: what it keeps, in which tables, why, and what it opens it
+for. The module's platform range starts at this release. Modules on versions 8 to 11 load as before. The
+module development guide has the steps, under "Manifest version 12".
+
+A module that declares `data` about people can't be installed yet: Core refuses it until it can encrypt that
+information and record who opens it.
+
+**For operators:** before you install or update a module, the Dashboard shows what it says about people, and
+what an update adds. Core doesn't encrypt or open such information for a module yet.
+
+No migration, and no permission changes. The HTTP API's answers about a module to install or update also have
+`people`, which is `null` for a module on an older manifest version.

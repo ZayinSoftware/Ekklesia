@@ -11,7 +11,15 @@ import {
   readModuleRequest,
   setModuleEnabled,
 } from "../src/module-installer-protocol.js";
-import { INSTALLED, OFFER, REQUEST, SERVICE, UPDATE, VIEW } from "./support/module-installer.js";
+import {
+  INSTALLED,
+  OFFER,
+  PEOPLE,
+  REQUEST,
+  SERVICE,
+  UPDATE,
+  VIEW,
+} from "./support/module-installer.js";
 
 /**
  * What Discover and Installed read and ask (ADR 0143). That the API really answers this is proven
@@ -61,6 +69,50 @@ describe("reading", () => {
         { id: "signage", isNew: false, kind: "module", name: "Signage", required: false },
       ],
     });
+  });
+
+  it("reads what a module says about people, and nothing that it doesn't know", () => {
+    const read = (people: unknown) =>
+      parseModuleInstaller({ ...VIEW, found: [{ ...OFFER, people }] }).found[0];
+    expect(read(PEOPLE)).toMatchObject({ people: PEOPLE });
+    expect(read(null)).toMatchObject({ people: null });
+    const marked = { ...PEOPLE.kinds[0], recordedLike: "sensitive" };
+    expect(read({ ...PEOPLE, kinds: [marked] })).toMatchObject({ people: { kinds: [marked] } });
+    const [kind] = PEOPLE.kinds;
+    const [mail] = PEOPLE.services;
+    const unknown = { ...PEOPLE, services: [{ ...mail, countries: "unknown" }] };
+    expect(read(unknown)).toMatchObject({ people: { services: [{ countries: null }] } });
+    const gone = {
+      changes: ["ended"],
+      id: "people:name",
+      module: "People",
+      name: "Name",
+      part: "passesOn",
+    };
+    expect(read({ ...PEOPLE, ended: [gone] })).toMatchObject({ people: { ended: [gone] } });
+
+    const { children: _children, ...silent } = PEOPLE;
+    for (const people of [
+      undefined,
+      {},
+      silent,
+      { ...PEOPLE, more: [] },
+      { ...PEOPLE, noticeChanges: "yes" },
+      { ...PEOPLE, ended: undefined },
+      { ...PEOPLE, ended: [{ ...gone, part: "purposes" }] },
+      { ...PEOPLE, kinds: [{ ...kind, dataClass: "harmless" }] },
+      { ...PEOPLE, kinds: [{ ...kind, days: -1 }] },
+      { ...PEOPLE, kinds: [{ ...kind, recordedLike: "personal" }] },
+      { ...PEOPLE, kinds: [{ ...kind, recordedLike: undefined }] },
+      { ...PEOPLE, kinds: [{ ...kind, permission: "teams.view" }] },
+      { ...PEOPLE, kinds: [{ ...kind, readBy: { everyone: false } }] },
+      { ...PEOPLE, services: [{ ...mail, countries: ["Switzerland"] }] },
+      { ...PEOPLE, services: [{ ...mail, receives: ["team"] }] },
+    ]) {
+      expect(() => read(people), JSON.stringify(people)).toThrow(
+        "The request could not be completed.",
+      );
+    }
   });
 
   it("reads the services outside that a module says it talks to", () => {

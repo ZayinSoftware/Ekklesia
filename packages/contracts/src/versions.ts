@@ -55,7 +55,7 @@ export function isDevelopmentVersion(version: string): boolean {
  * release that reads the newest manifest version this code reads (tests enforce both). It is never a
  * released version's identity: a release is checked as its own exact version, whatever this says.
  */
-const DEVELOPMENT_COMPATIBILITY_TARGET = "0.2.15";
+const DEVELOPMENT_COMPATIBILITY_TARGET = "0.2.17";
 
 /**
  * What a development version is checked as: the explicit target, but only when it is a release of that
@@ -69,7 +69,7 @@ export function developmentCompatibilityTarget(version: string): string | undefi
   return `${target.major}.${target.minor}` === line ? target.version : undefined;
 }
 
-/** `0.2.15`, or for a development version `0.2.0-development (checked as 0.2.15)`: for messages. */
+/** `0.2.17`, or for a development version `0.2.0-development (checked as 0.2.17)`: for messages. */
 export function describeCompatibilityVersion(version: string): string {
   if (developmentLine(version) === undefined) return version;
   const target = developmentCompatibilityTarget(version);
@@ -82,7 +82,7 @@ export function describeCompatibilityVersion(version: string): string {
  * Whether `version` meets `range`. A release version must satisfy it exactly. A development version
  * (`0.2.0-development`) is not any release, so it is checked as its explicit compatibility target
  * (`developmentCompatibilityTarget`), exactly as that release would be: `0.2.0-development` runs a
- * module declaring `>=0.2.15 <0.3.0` or `^0.2.6`, and refuses `>=0.2.99 <0.3.0`, `>=0.2.16`, and
+ * module declaring `>=0.2.17 <0.3.0` or `^0.2.6`, and refuses `>=0.2.99 <0.3.0`, `>=0.2.18`, and
  * `^0.3.0`. Without a valid target it meets nothing. A build that must be checked as one exact release
  * is given that version explicitly (the release workflow, the deploy smoke).
  */

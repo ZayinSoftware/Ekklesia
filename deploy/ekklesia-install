@@ -28359,7 +28359,7 @@ plan_module_set() {
   output="$(in_module_set migrations)" || status=$?
   printf '%s\n' "$output" >"$state_directory/logs/module-plan.log"
   if ((status != 0)); then
-    module_blocked="$(sed -n -E 's/^\[MODULE_(DEPENDENCY|CAPABILITY)_(MISSING|INCOMPATIBLE)\] ([a-z0-9-]+)[ :].*/\3/p' <<<"$output" | sed -n 1p)"
+    module_blocked="$(sed -n -E 's/^\[MODULE_(DEPENDENCY|CAPABILITY|KIND)_(MISSING|INCOMPATIBLE)\] ([a-z0-9-]+)[ :].*/\3/p' <<<"$output" | sed -n 1p)"
     [[ -n "$module_blocked" ]] || {
       tail -n 5 -- "$state_directory/logs/module-plan.log" >&2
       return 1
@@ -28434,7 +28434,7 @@ newest_module_versions() {
 # what its package says of itself; and, when none does, what introduces the newest that needs a newer
 # platform. Dies when it cannot be said, and what was kept stays.
 module_fetch() {
-  local id="$1" repository="$2" kept next installed versions version target file status output identity prerelease later="" tried=0
+  local id="$1" repository="$2" kept next installed versions version target file status output identity prerelease later="" tried=0 replaces=()
   kept="$(module_offers_directory)/${id}"
   next="$(module_offers_directory)/.${id}.next"
   installed="$(installed_module_version "$id")"
@@ -28461,8 +28461,9 @@ module_fetch() {
       note "module ${id} ${version} is a prerelease, and this installation is not one; it is not offered."
       continue
     fi
-    # Kept already, for this platform: nothing about the same bytes is asked again.
-    if [[ "$(marker_get "$kept/release" sha256)" == "$module_digest" && "$(marker_get "$kept/release" platform)" == "$(module_platform)" ]]; then
+    # Kept already, for this platform and to replace this version: nothing about the same bytes is asked again.
+    if [[ "$(marker_get "$kept/release" sha256)" == "$module_digest" && "$(marker_get "$kept/release" platform)" == "$(module_platform)" &&
+      "$(marker_get "$kept/release" replaces)" == "$installed" ]]; then
       rm -f -- "$kept/later.json"
       say "Module ${id} ${version} is its newest release that suits."
       return 0
@@ -28474,8 +28475,13 @@ module_fetch() {
     install -m 644 -o root -g root -- "$(field_of "$module_verified" directory)/$file" "$next/package/$file"
     [[ "$(sha256sum -- "$next/package/$file" | awk '{ print $1 }')" == "$module_digest" ]] ||
       die "module ${id} ${version}'s package changed after its release authorization was verified."
+    replaces=()
+    if [[ -n "$installed" ]]; then
+      install -m 644 -o root -g root -- "$state_directory/modules/$id/ekklesia.module.json" "$next/package/installed.json"
+      replaces=(--replaces /package/installed.json)
+    fi
     output="$(module_package_command describe-module-package "$next/package" "$next/staging" "/package/$file" \
-      --sha256 "$module_digest" --extract-to /staging/module 2>&1)" || {
+      --sha256 "$module_digest" --extract-to /staging/module "${replaces[@]}" 2>&1)" || {
       printf '%s\n' "$output" | tail -n 5 >&2
       note "module ${id} ${version}'s package was refused by the image's checks; it is not offered."
       continue
@@ -28495,8 +28501,8 @@ module_fetch() {
     chown -R root:root -- "$next/module"
     chmod -R a+rX,go-w -- "$next/module"
     sed -n 's/^module=//p' <<<"$output" | write_file "$next/description.json" 600 root:root
-    printf 'version=%s\ntarget=%s\nrepository=%s\nsha256=%s\nprerelease=%s\nplatform=%s\n' "$version" "$target" \
-      "$repository" "$module_digest" "$prerelease" "$(module_platform)" | write_file "$next/release" 600 root:root
+    printf 'version=%s\ntarget=%s\nrepository=%s\nsha256=%s\nprerelease=%s\nplatform=%s\nreplaces=%s\n' "$version" "$target" \
+      "$repository" "$module_digest" "$prerelease" "$(module_platform)" "$installed" | write_file "$next/release" 600 root:root
     rm -rf -- "$kept"
     mv -T -- "$next" "$kept"
     say "Module ${id} ${version} was verified, and is kept to be offered."

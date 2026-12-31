@@ -2,16 +2,19 @@ import { createHash } from "node:crypto";
 import { mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { parseModuleManifest } from "@ekklesia/contracts";
 import { afterEach, describe, expect, it } from "vitest";
 import { formatMigrationValidationReport } from "../src/cli/migration-report.js";
 import {
   discoverModuleMigrations,
+  discoverModules,
   ModuleDiscoveryError,
   ModuleMigrationDiscoveryError,
   type ModuleMigrationDiscoveryIssueCode,
 } from "../src/modules/index.js";
 import {
   createMigrationModule,
+  manifestAboutPeople,
   manifestFor,
   originSnapshotId,
   snapshotId,
@@ -62,6 +65,165 @@ function issueCodes(error: ModuleMigrationDiscoveryError): ModuleMigrationDiscov
 function sha256(contents: string | Uint8Array): string {
   return createHash("sha256").update(contents).digest("hex");
 }
+
+describe("a module that knows something about people, before anything protects that", () => {
+  const discover = async (manifest: Record<string, unknown>, environment?: "production") => {
+    const modulesDirectory = await createModulesDirectory();
+    await createMigrationModule(modulesDirectory, "people", {
+      manifest,
+      migrations: [{ sql: "SELECT 1;", tag: "0000_a", tables: {} }],
+      schemaSource: "export default {};",
+    });
+    try {
+      await discoverModules({
+        ...discoveryOptions(modulesDirectory),
+        ...(environment === undefined ? {} : { environment }),
+        moduleSdkVersion: "0.2.17",
+        platformVersion: "0.2.17",
+      });
+      return [];
+    } catch (error) {
+      if (!(error instanceof ModuleDiscoveryError)) throw error;
+      expect(JSON.stringify(error.issues)).not.toContain(modulesDirectory);
+      return error.issues;
+    }
+  };
+  const about = manifestAboutPeople("people");
+  /** Has nothing of its own, and passes on what another module keeps. */
+  const passingOn = {
+    ...about,
+    data: { passesOn: ["directory:name"] },
+    database: undefined,
+    dependencies: { modules: { optional: { directory: "^1.0.0" } } },
+    entrypoints: { server: "./dist/server/index.js" },
+  };
+
+  it.each([
+    ["keeps it", about],
+    ["passes on another module's", passingOn],
+  ])("is refused in production, and wherever nothing else is said, when it %s", async (_label, manifest) => {
+    for (const environment of ["production", undefined] as const) {
+      expect(await discover(manifest, environment)).toEqual([
+        {
+          code: "MODULE_INFORMATION_UNAVAILABLE",
+          message:
+            "people 0.1.0 says that it keeps or shows information about people. This platform can't protect that for a module yet. Install a release of this module that does not declare it.",
+          moduleDirectory: "people",
+          moduleId: "people",
+          path: "data",
+        },
+      ]);
+    }
+  });
+
+  it("is accepted when it only says where people can appear in what users write", async () => {
+    const content = [
+      {
+        id: "notes",
+        name: "Notes",
+        notFor: "Anything private about a person",
+        where: "Under Notes",
+      },
+    ];
+    expect(await discover({ ...about, content, data: undefined }, "production")).toEqual([]);
+    expect(await discover({ ...about, content, data: { aboutNobody: ["people_team"] } })).toEqual(
+      [],
+    );
+  });
+});
+
+describe("the tables of a module that knows something about people (ADR 0156 §3)", () => {
+  const person = { id: "uuid", phone: "text" };
+  const discover = async (
+    tables: Parameters<typeof createMigrationModule>[2],
+    replaced?: unknown,
+  ): Promise<ModuleMigrationDiscoveryError["issues"]> => {
+    const modulesDirectory = await createModulesDirectory();
+    await createMigrationModule(modulesDirectory, "people", {
+      manifest: manifestAboutPeople("people"),
+      schemaSource: "export default {};",
+      ...tables,
+    });
+    try {
+      await discoverModuleMigrations(
+        {
+          ...discoveryOptions(modulesDirectory),
+          environment: "development",
+          moduleSdkVersion: "0.2.17",
+          platformVersion: "0.2.17",
+        },
+        replaced === undefined ? undefined : parseModuleManifest(replaced),
+      );
+      return [];
+    } catch (error) {
+      if (error instanceof ModuleMigrationDiscoveryError) return error.issues;
+      throw error;
+    }
+  };
+
+  it("accepts it when the manifest accounts for every table of the newest migration", async () => {
+    expect(
+      await discover({
+        migrations: [
+          {
+            sql: "SELECT 1;",
+            tag: "0000_a",
+            tables: { people_person: person, people_old: person },
+          },
+          { sql: "SELECT 2;", tag: "0001_b", tables: { people_person: person } },
+        ],
+      }),
+    ).toEqual([]);
+  });
+
+  it("refuses it without a database, naming the table that was forgotten", async () => {
+    const issues = await discover({
+      migrations: [
+        { sql: "SELECT 1;", tag: "0000_a", tables: { people_person: person } },
+        {
+          sql: "SELECT 2;",
+          tag: "0001_b",
+          tables: { people_note: { id: "uuid" }, people_person: { id: "uuid", phone: "jsonb" } },
+        },
+      ],
+    });
+    expect(issues.map(({ code, path: place }) => [code, place])).toEqual([
+      ["MODULE_DATA_TABLE_UNACCOUNTED", "data.people_note"],
+      ["MODULE_DATA_COLUMN_NOT_TEXT", "data.people_person"],
+    ]);
+    expect(issues[0]?.message).toContain("people_note");
+  });
+
+  it("refuses an update that leaves out what the installed version accounts for", async () => {
+    const silent = { ...manifestAboutPeople("people"), data: undefined };
+    const migrations = [{ sql: "SELECT 1;", tag: "0000_a", tables: { people_person: person } }];
+    expect(await discover({ manifest: silent, migrations })).toEqual([]);
+    const update = await discover({ manifest: silent, migrations }, manifestAboutPeople("people"));
+    expect(update.map(({ code, path: place }) => [code, place])).toEqual([
+      ["MODULE_DATA_MAP_LEAVES_OUT", "data.people_person"],
+    ]);
+    // Another module's map is none of its business, and what a migration removed isn't there any more.
+    expect(await discover({ manifest: silent, migrations }, manifestAboutPeople("teams"))).toEqual(
+      [],
+    );
+    expect(
+      await discover(
+        { manifest: silent, migrations: [{ sql: "SELECT 1;", tag: "0000_a", tables: {} }] },
+        manifestAboutPeople("people"),
+      ),
+    ).toEqual([]);
+  });
+
+  it("refuses it when its newest snapshot doesn't say which tables there are", async () => {
+    const issues = await discover({
+      migrations: [
+        { sql: "SELECT 1;", tag: "0000_a", tables: { people_person: person } },
+        { sql: "SELECT 2;", tag: "0001_b" },
+      ],
+    });
+    expect(issues.map(({ code }) => code)).toEqual(["MODULE_MIGRATION_SNAPSHOT_INVALID"]);
+  });
+});
 
 describe("module migration discovery", () => {
   it("aggregates dependency-first modules and journal-ordered migrations with an exact report", async () => {

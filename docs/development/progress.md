@@ -1079,7 +1079,9 @@ Stage 2 (accounts, roles, administration without a permanent owner, protected co
 the security audit, and data protection) is decided in ADRs 0074–0081 and is **being implemented**,
 in the order of the [Stage 2 implementation plan](stage-2-implementation-plan.md).
 So far: the manifest version 10 contracts (tasks 3 and 4, published in 0.2.9), Core reading
-version 10 (task 5) and version 11 (ADR 0128 §2), the upgrade-path harness from a frozen 0.2.8 database (task 1), the
+version 10 (task 5), version 11 (ADR 0128 §2), and version 12 (ADR 0156, task 53a: a module says what it
+knows about people, Core compares that with its tables, and the Dashboard shows it before the module is
+installed or updated; nothing encrypts or opens such information yet), the upgrade-path harness from a frozen 0.2.8 database (task 1), the
 module compatibility gate (task 2), the shared snapshot-window reader (task 7), and the security
 audit's store, writer, and sealed chain with `pnpm audit:verify` (task 8), and its authentication
 records: capture triggers on Better Auth's tables, boundary records for failed sign-ins and refusals,

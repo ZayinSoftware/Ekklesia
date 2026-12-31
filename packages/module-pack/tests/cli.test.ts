@@ -46,6 +46,28 @@ describe("ekklesia-pack-module arguments", () => {
     ).toBe("https://example.org/acme/example.git");
   });
 
+  it("takes the last release's manifest, to compare with", () => {
+    const required = [
+      "--module",
+      ".",
+      "--target",
+      "any",
+      "--out",
+      "o",
+      "--license-file",
+      "LICENSE",
+    ];
+    expect(
+      parsePackModuleArguments([
+        ...required,
+        "--source-revision",
+        revision,
+        "--previous-manifest",
+        "last.json",
+      ]).previousManifestFile,
+    ).toBe("last.json");
+  });
+
   it.each([
     ["no arguments", []],
     ["a missing target", ["--module", ".", "--out", "o", "--source-revision", revision]],

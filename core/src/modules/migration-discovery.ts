@@ -3,15 +3,18 @@ import type { Dirent } from "node:fs";
 import { lstat, readFile, readdir, realpath } from "node:fs/promises";
 import path from "node:path";
 import {
+  checkModuleData,
   DRIZZLE_MIGRATION_JOURNAL_FILENAME,
   DRIZZLE_MIGRATION_META_DIRECTORY,
   DRIZZLE_MIGRATION_ORIGIN_UUID,
-  EKKLESIA_MIGRATION_POLICY_FILENAME,
   type DrizzleMigrationJournal,
   type DrizzleMigrationSnapshotHeader,
+  EKKLESIA_MIGRATION_POLICY_FILENAME,
+  type ModuleDataTableIssueCode,
   type ModuleId,
   type ModuleMigrationDestructiveDeclaration,
   type ModuleMigrationPolicy,
+  moduleDataMap,
   moduleMigrationTagSchema,
   parseDrizzleMigrationJournal,
   parseDrizzleMigrationSnapshotHeader,
@@ -24,6 +27,7 @@ import {
 } from "./discovery.js";
 
 export type ModuleMigrationDiscoveryIssueCode =
+  | ModuleDataTableIssueCode
   | "MODULE_MIGRATION_CHECKSUM_INVALID"
   | "MODULE_MIGRATION_DIRECTORY_INVALID"
   | "MODULE_MIGRATION_EMPTY"
@@ -475,12 +479,14 @@ function validatePolicy(
   });
 }
 
+/** Checks the chain of snapshots, and hands back the newest one: what the database has once all ran. */
 async function validateSnapshots(
   root: string,
   moduleId: ModuleId,
   journal: DrizzleMigrationJournal,
   issues: ModuleMigrationDiscoveryIssue[],
-): Promise<void> {
+): Promise<unknown> {
+  let newest: unknown;
   const seenIds = new Set<string>();
   let previousId: string | undefined = DRIZZLE_MIGRATION_ORIGIN_UUID;
 
@@ -500,7 +506,8 @@ async function validateSnapshots(
 
     let snapshot: DrizzleMigrationSnapshotHeader;
     try {
-      snapshot = parseDrizzleMigrationSnapshotHeader(parseJson(bytes));
+      newest = parseJson(bytes);
+      snapshot = parseDrizzleMigrationSnapshotHeader(newest);
     } catch {
       issues.push(
         issue(
@@ -531,6 +538,7 @@ async function validateSnapshots(
     seenIds.add(snapshot.id);
     previousId = snapshot.id;
   }
+  return newest;
 }
 
 function validateInventory(
@@ -577,16 +585,46 @@ function validateInventory(
   });
 }
 
+/** What a module says of its tables, and what the version it replaces said, if it is an update. */
+type DeclaredMaps = Parameters<typeof checkModuleData>[0];
+
+/** `snapshot` is the newest migration's, or null where a module has no migrations and so no tables. */
+function inspectModuleData(
+  moduleId: ModuleId,
+  maps: DeclaredMaps,
+  snapshot: unknown,
+  issues: ModuleMigrationDiscoveryIssue[],
+): void {
+  const found = checkModuleData(maps, () => snapshot);
+  if (found === undefined) {
+    issues.push(
+      issue(
+        "MODULE_MIGRATION_SNAPSHOT_INVALID",
+        moduleId,
+        `Module ${moduleId}'s newest Drizzle snapshot doesn't say which tables it has.`,
+        "snapshots",
+      ),
+    );
+    return;
+  }
+  for (const { code, message, table } of found) {
+    issues.push(issue(code, moduleId, `Module ${moduleId}: ${message}`, `data.${table}`));
+  }
+}
+
 /**
  * Validates and reads the Drizzle migration inventory at `migrationRoot`, attributing every
  * migration and issue to `moduleId`. Shared by module-owned discovery (moduleId taken from the
  * module manifest) and Core's own migration source (moduleId fixed to "core"), so both reuse the
- * exact same journal, checksum, breakpoint, and destructive-policy validation.
+ * exact same journal, checksum, breakpoint, and destructive-policy validation. `maps` is what a module's
+ * manifest says of its tables: one that doesn't account for a table is refused here, before a church is
+ * offered it (ADR 0156 §3).
  */
 export async function inspectMigrationsAtPath(
   moduleId: ModuleId,
   migrationRoot: string,
   issues: ModuleMigrationDiscoveryIssue[],
+  maps?: DeclaredMaps,
 ): Promise<readonly DiscoveredModuleMigration[]> {
   const issueCountBeforeModule = issues.length;
   const inventory = await readInventory(migrationRoot, moduleId, issues);
@@ -650,7 +688,10 @@ export async function inspectMigrationsAtPath(
   if (inventory) {
     validateInventory(moduleId, inventory, journal, issues);
   }
-  await validateSnapshots(migrationRoot, moduleId, journal, issues);
+  const newestSnapshot = await validateSnapshots(migrationRoot, moduleId, journal, issues);
+  if (maps !== undefined && issues.length === issueCountBeforeModule) {
+    inspectModuleData(moduleId, maps, journal.entries.length === 0 ? null : newestSnapshot, issues);
+  }
 
   const migrations: DiscoveredModuleMigration[] = [];
   for (const [position, entry] of journal.entries.entries()) {
@@ -737,17 +778,26 @@ export async function inspectMigrationsAtPath(
 
 async function inspectModuleMigrations(
   discovered: DiscoveredModule,
+  replaced: DiscoveredModule["manifest"] | undefined,
   issues: ModuleMigrationDiscoveryIssue[],
 ): Promise<readonly DiscoveredModuleMigration[]> {
+  const { manifest } = discovered;
+  const maps = {
+    declared: moduleDataMap(manifest),
+    replaced: replaced?.id === manifest.id ? moduleDataMap(replaced) : undefined,
+  };
   const migrationRoot = discovered.entrypoints.migrations;
   if (!migrationRoot) {
+    inspectModuleData(manifest.id, maps, null, issues);
     return Object.freeze([]);
   }
-  return inspectMigrationsAtPath(discovered.manifest.id, migrationRoot, issues);
+  return inspectMigrationsAtPath(manifest.id, migrationRoot, issues, maps);
 }
 
+/** `replaced` is the installed version's manifest, where a module is checked as its update. */
 export async function discoverModuleMigrations(
   options: ModuleDiscoveryOptions,
+  replaced?: DiscoveredModule["manifest"],
 ): Promise<ModuleMigrationAggregate> {
   const discoveredModules = await discoverModules(options);
   const issues: ModuleMigrationDiscoveryIssue[] = [];
@@ -756,7 +806,7 @@ export async function discoverModuleMigrations(
   for (const discovered of discoveredModules) {
     modules.push(
       Object.freeze({
-        migrations: await inspectModuleMigrations(discovered, issues),
+        migrations: await inspectModuleMigrations(discovered, replaced, issues),
         moduleId: discovered.manifest.id,
       }),
     );

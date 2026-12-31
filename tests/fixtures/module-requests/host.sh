@@ -8,6 +8,9 @@
 #   requires               the modules it needs, `<id>` or `<id> <exact version>` each
 #   migrations             its migrations, `<identity>@<SHA-256>` each
 #   refused                the image's verifier refuses it
+#   leaves-out             it no longer accounts for something that the version it updates does
+#   ekklesia.module.json   its manifest, of which the installed one's is what an update is compared with
+#   copies-too-low         it stores another module's kind of information as less protected than that one does
 #   clashes                the platform's checks refuse it beside the other modules
 #   does-not-start         the API ends again and again with it
 #   makes-doctor-fail      Doctor fails `module.tables` with it
@@ -91,7 +94,8 @@ directory=${to}"
 
 # --- The image ---
 
-# module_package_command <command> <packages> <staging> /package/<file> --sha256 <digest> --extract-to …
+# module_package_command <command> <packages> <staging> /package/<file> --sha256 <digest> --extract-to <directory>
+#   [--replaces /package/<manifest>]
 module_package_command() {
   local command="$1" package="$2/${4#/package/}" staging="$3" expected="$6"
   printf 'image %s\n' "$command" >>"$WORK/calls"
@@ -104,6 +108,13 @@ module_package_command() {
   if [[ "$command" == verify-module-package ]]; then
     [[ ! -e "$staging/module/refused" ]]
     return
+  fi
+  if [[ "${9-}" == --replaces ]]; then
+    printf 'replacing %s\n' "$(cat -- "$2/${10#/package/}")" >>"$WORK/calls"
+    [[ ! -e "$staging/module/leaves-out" ]] || {
+      echo "Module validation issues: MODULE_DATA_MAP_LEAVES_OUT"
+      return 1
+    }
   fi
   echo "A line of Docker's own."
   printf 'identity=%s\n' "$(cat -- "$staging/module/ekklesia.package.json")"
@@ -242,6 +253,10 @@ host_pending() {
 host_plan() {
   local module needed version migration
   for module in "$1"/*/; do
+    [[ ! -f "$module/copies-too-low" ]] || {
+      echo "[MODULE_KIND_INCOMPATIBLE] $(basename -- "$module") (data.kinds.0.copyOf): A copy never has a lower class."
+      return 1
+    }
     [[ -f "$module/requires" ]] || continue
     while read -r needed version; do
       [[ -d "$1/$needed" ]] || {

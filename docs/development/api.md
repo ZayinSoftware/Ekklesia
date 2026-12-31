@@ -849,10 +849,26 @@ Each `POST` needs a trusted `Origin`, answers `202` with the request's `id`, and
 **What `installed` and `found` say beside the module itself:**
 - `access`, of one that can be installed: what it can do, as fixed kinds the Dashboard has words for. A
   `service` is one outside the installation, with the `name` and the `purpose` the module states in
-  `externalConnections`. Nothing checks or enforces that statement.
+  `externalConnections`. Nothing checks or enforces that statement. A module on manifest version 12 or later
+  says more about each of them, so its services are in `people` and not here.
 - `update`: the newer version, the approval it takes (`digest`, `sha256`, `repository`, `migrations`), and
   what the new version can do (`access`), each with `isNew`. A service with another name or purpose than
   before is new. `null` when there is no newer version.
+- `people`, of an update and of a module to install: what its manifest says about people (ADR 0156 §8), in
+  the parts `kinds`, `passesOn`, `tasks`, `services`, `searched`, `readable`, `content` and `aboutNobody`.
+  `null` when the manifest is older than version 12 and doesn't say it.
+  - `ended` lists what the installed version says in any of these parts (`part`) and this one doesn't.
+  - Each thing has `changes`: what is new beside the installed version. `compared` is `false` when that
+    version doesn't say it either, or there is none; then everything is `new`.
+  - `recordedLike`, of a kind: `sensitive` when its history is kept, and shown, like that of `sensitive`
+    information though it is `personal` (ADR 0162 §3), and `null` otherwise.
+  - `readBy`, of a kind in an update: who has its permission now, besides the owners. `null` when nobody can,
+    because the permission comes with the update.
+  - `noticeChanges`: a kind or a purpose is new, a kind is gone, or what an outside service gets isn't as it
+    was, more or less. The church's privacy notice has to say so first. Another module isn't a recipient: what
+    is shown from it is a change to read, and none to that notice.
+  - Whoever agrees is recorded with each of these changes, as `module.change.people`
+    ([security audit](security-audit.md)).
 - `accessGiven` and `accessWaits`, of an installed module: somebody besides an owner can use it now; and
   some of its access waits in Permission review.
 - `accessReturns` and `accessWaits`, of one that isn't installed: whether whoever could use it before it

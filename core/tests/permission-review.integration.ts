@@ -543,6 +543,9 @@ describe.sequential("the administrator's review (ADR 0093)", () => {
       // Only of what is installed, and only of what has a permission.
       const notes = async () => Object.fromEntries(await review.moduleHolders());
       expect(await notes()).toEqual({ people: { given: true, waits: false } });
+      const reading = async () => Object.fromEntries(await review.permissionHolders(["people"]));
+      expect(await reading()).toEqual({ [NOTES]: { everyone: false, people: 1 } });
+      expect(await review.permissionHolders([])).toEqual(new Map());
       // An owner can use everything: the role an owner has too says nothing about anybody else.
       const grants = createAuthorizationStore(install.db);
       await grants.grantPlatformOwner(ada, actor);
@@ -550,6 +553,7 @@ describe.sequential("the administrator's review (ADR 0093)", () => {
       expect(await notes()).toEqual({ people: { given: true, waits: false } });
       await roles.revokeAssignment({ actor, assignmentId: sams.id });
       expect(await notes()).toEqual({ people: { given: false, waits: false } });
+      expect(await reading()).toEqual({ [NOTES]: { everyone: false, people: 0 } });
       await install.reconcile(core, "startup-without-people");
       expect(await returning({ people: [NOTES] })).toEqual({
         people: { returns: "none", waits: false },

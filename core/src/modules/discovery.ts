@@ -20,6 +20,7 @@ import {
   type ProtectionEnvironment,
   protectedLevelRefusal,
 } from "../authorization/protection.js";
+import { type ForeignKindIssueCode, foreignKindIssues } from "./foreign-kinds.js";
 import { claimsCoreDatabaseNamespace, isReservedModuleId } from "./reserved-ids.js";
 
 export const MODULE_MANIFEST_FILENAME = "ekklesia.module.json";
@@ -41,6 +42,7 @@ function isCompiledEntrypoint(entrypointName: string): boolean {
 }
 
 export type ModuleDiscoveryIssueCode =
+  | ForeignKindIssueCode
   | "DISCOVERY_CONFIGURATION_INVALID"
   | "MODULE_CAPABILITY_INCOMPATIBLE"
   | "MODULE_CAPABILITY_MISSING"
@@ -52,6 +54,7 @@ export type ModuleDiscoveryIssueCode =
   | "MODULE_ENTRYPOINT_MISSING"
   | "MODULE_ID_DUPLICATE"
   | "MODULE_ID_RESERVED"
+  | "MODULE_INFORMATION_UNAVAILABLE"
   | "MODULE_MANIFEST_INVALID"
   | "MODULE_MANIFEST_MISSING"
   | "MODULE_PACKAGE_INVALID"
@@ -151,9 +154,9 @@ export interface ModuleDiscoveryOptions {
    */
   readonly requirementsAnsweredLater?: boolean;
   /**
-   * Which rules for protected levels apply (`protectedLevelRefusal`). Omitted, it is production, so
-   * nothing is relaxed by omission. While the owner bypass exists the environment changes nothing:
-   * protected levels are refused everywhere.
+   * Which rules for protected levels (`protectedLevelRefusal`) and for information about people apply.
+   * Omitted, it is production, so nothing is relaxed by omission. While the owner bypass exists the
+   * environment changes nothing for protected levels: they are refused everywhere.
    */
   readonly environment?: ProtectionEnvironment;
 }
@@ -595,11 +598,33 @@ function refuseProtectedLevels(
   }
 }
 
+/**
+ * Refuses a module that knows anything about people (ADR 0156). It counts on Core to encrypt that and to
+ * record who opens it, and Core does neither yet, so the module would store it readable and unrecorded.
+ * Nothing that runs asks for `development`; Core's tests do, for the rules that come after this one. Task
+ * 53b replaces this with the state of the installation: such a module starts once encryption is activated.
+ */
+function refuseInformationAboutPeople(
+  manifest: ModuleManifest,
+  directoryName: string,
+  issues: ModuleDiscoveryIssue[],
+): void {
+  const data = "content" in manifest ? manifest.data : undefined;
+  if (data === undefined || (data.kinds.length === 0 && data.passesOn.length === 0)) return;
+  issues.push({
+    code: "MODULE_INFORMATION_UNAVAILABLE",
+    message: `${manifest.id} ${manifest.version} says that it keeps or shows information about people. This platform can't protect that for a module yet. Install a release of this module that does not declare it.`,
+    moduleDirectory: directoryName,
+    moduleId: manifest.id,
+    path: "data",
+  });
+}
+
 async function scanModuleDirectory(
   modulesDirectory: string,
   directoryName: string,
   issues: ModuleDiscoveryIssue[],
-  protectedLevels: ProtectedLevelRefusalReason | undefined,
+  environment: ProtectionEnvironment,
 ): Promise<ModuleCandidate | undefined> {
   const moduleDirectory = path.join(modulesDirectory, directoryName);
   const packagePath = path.join(moduleDirectory, "package.json");
@@ -714,8 +739,12 @@ async function scanModuleDirectory(
     });
   }
 
+  const protectedLevels = protectedLevelRefusal(environment);
   if (protectedLevels !== undefined) {
     refuseProtectedLevels(manifest, directoryName, protectedLevels, issues);
+  }
+  if (environment !== "development") {
+    refuseInformationAboutPeople(manifest, directoryName, issues);
   }
 
   const artifacts = await resolveEntrypoints(moduleDirectory, directoryName, manifest, issues);
@@ -836,7 +865,7 @@ export async function discoverModules(
   if (issues.length > 0) {
     throw new ModuleDiscoveryError(issues);
   }
-  const protectedLevels = protectedLevelRefusal(options.environment ?? "production");
+  const environment = options.environment ?? "production";
 
   let directoryEntries: Dirent[];
   try {
@@ -877,7 +906,7 @@ export async function discoverModules(
       options.modulesDirectory,
       directoryName,
       issues,
-      protectedLevels,
+      environment,
     );
     if (candidate) {
       candidates.push(candidate);
@@ -969,6 +998,8 @@ export async function discoverModules(
   }
 
   for (const candidate of modulesById.values()) {
+    /** The modules it works with that are here, in a version that suits it. */
+    const works = new Map<string, ModuleManifest>();
     for (const dependencyKind of ["required", "optional"] as const) {
       for (const [dependencyId, versionRange] of Object.entries(
         candidate.manifest.dependencies.modules[dependencyKind],
@@ -986,7 +1017,9 @@ export async function discoverModules(
           }
           continue;
         }
-        if (!isVersionCompatible(dependency.manifest.version, versionRange)) {
+        if (isVersionCompatible(dependency.manifest.version, versionRange)) {
+          works.set(dependencyId, dependency.manifest);
+        } else {
           issues.push({
             code: "MODULE_DEPENDENCY_INCOMPATIBLE",
             message: `${dependencyId} ${dependency.manifest.version} does not satisfy ${versionRange}.`,
@@ -997,6 +1030,13 @@ export async function discoverModules(
         }
         addGraphEdge(dependencyId, candidate.manifest.id, dependents, indegrees);
       }
+    }
+    for (const found of foreignKindIssues(candidate.manifest, (id) => works.get(id))) {
+      issues.push({
+        ...found,
+        moduleDirectory: candidate.directoryName,
+        moduleId: candidate.manifest.id,
+      });
     }
 
     for (const dependencyKind of ["required", "optional"] as const) {

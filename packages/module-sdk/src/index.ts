@@ -123,6 +123,7 @@ export {
   type ModuleManifestIssueCode,
   type ModuleManifestV10,
   type ModuleManifestV11,
+  type ModuleManifestV12,
   type ModuleNavigationDeclaration,
   type ModuleNavigationIcon,
   type ModuleNavigationPage,
@@ -176,9 +177,11 @@ export {
   parseModuleManifest,
   parseModuleManifestV10,
   parseModuleManifestV11,
+  parseModuleManifestV12,
   parseModuleMigrationPolicy,
   safeParseModuleManifestV10,
   safeParseModuleManifestV11,
+  safeParseModuleManifestV12,
 } from "@ekklesia/contracts";
 export {
   createModuleAuthorizationRecorder,

@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   type HolderFacts,
   moduleHolders,
+  permissionHolders,
   type ReturningModule,
   returningHolders,
 } from "../src/authorization/module-holders.js";
@@ -293,5 +294,55 @@ describe("who can use an installed module", () => {
     const wider = active({ pending: declaration({ relationshipGrantable: true }) });
     expect(holders([wider], [])).toEqual({ given: false, waits: false });
     expect(holders([wider], [grant(SING)])).toEqual({ given: true, waits: true });
+  });
+});
+
+describe("who has each permission of a module now (ADR 0156 §8)", () => {
+  const active = (permissionId: string, approved: Declared = {}): PermissionRecord => ({
+    ...away(permissionId, approved),
+    state: "active",
+  });
+  const holders = (
+    records: readonly PermissionRecord[],
+    given: readonly PermissionImpactSource[],
+    modules: readonly string[] = ["songs"],
+  ) =>
+    Object.fromEntries(
+      permissionHolders(modules, {
+        installedScopeTypes: new Set(),
+        owners,
+        records,
+        sources: given,
+      }),
+    );
+  const [SING, LEAD, READ] = ["songs.sing", "songs.lead", "teams.read"];
+
+  it("counts each person once, however they got it, and never an owner", () => {
+    const lee = { ...grant(SING), userId: "u_lee" };
+    expect(holders([active(SING)], [grant(SING), grant(SING), lee, toOwner(grant(SING))])).toEqual({
+      [SING]: { everyone: false, people: 2 },
+    });
+    expect(holders([active(SING)], [toOwner(grant(SING))])).toEqual({
+      [SING]: { everyone: false, people: 0 },
+    });
+  });
+
+  it("counts whoever has it through a permission that implies it", () => {
+    const records = [active(SING), active(LEAD, { implies: [SING] })];
+    expect(holders(records, [grant(LEAD)])).toEqual({
+      [LEAD]: { everyone: false, people: 1 },
+      [SING]: { everyone: false, people: 1 },
+    });
+  });
+
+  it("says when everyone who signs in has it", () => {
+    expect(holders([active(SING, { baseline: "authenticated" })], [])).toEqual({
+      [SING]: { everyone: true, people: 0 },
+    });
+  });
+
+  it("leaves out what is suspended, and every other module", () => {
+    expect(holders([away(SING), active(READ)], [grant(SING), grant(READ)])).toEqual({});
+    expect(holders([active(READ)], [grant(READ)], [])).toEqual({});
   });
 });

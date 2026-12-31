@@ -4,8 +4,13 @@ import { isBuiltin } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  checkModuleData,
+  DRIZZLE_MIGRATION_JOURNAL_FILENAME,
+  DRIZZLE_MIGRATION_META_DIRECTORY,
   isVersionCompatible,
   type ModuleManifest,
+  moduleDataMap,
+  parseDrizzleMigrationJournal,
   safeParseModuleManifest,
 } from "@ekklesia/contracts";
 import {
@@ -53,6 +58,7 @@ import { deterministicTarGz, TarPathError } from "./tar.js";
 export type ModulePackErrorCode =
   | NativeErrorCode
   | "MODULE_PACK_BUNDLE_FAILED"
+  | "MODULE_PACK_DATA_MAP_INCOMPLETE"
   | "MODULE_PACK_DATABASE_RUNTIME_CONFLICT"
   | "MODULE_PACK_ENTRYPOINT_MISSING"
   | "MODULE_PACK_ENTRYPOINT_UNSUPPORTED"
@@ -75,6 +81,7 @@ export type ModulePackErrorCode =
   | "MODULE_PACK_NATIVE_TARGET_UNNEEDED"
   | "MODULE_PACK_OUTPUT_FAILED"
   | "MODULE_PACK_PATH_UNSUPPORTED"
+  | "MODULE_PACK_PREVIOUS_MANIFEST_INVALID"
   | "MODULE_PACK_REVISION_INVALID"
   | "MODULE_PACK_RUNTIME_UNKNOWN"
   | "MODULE_PACK_SDK_INCOMPATIBLE"
@@ -84,6 +91,8 @@ export type ModulePackErrorCode =
 const messages: Readonly<Record<ModulePackErrorCode, string>> = Object.freeze({
   MODULE_PACK_BUNDLE_FAILED:
     "The backend could not be bundled into self-contained files. Every import must resolve and bundle cleanly.",
+  MODULE_PACK_DATA_MAP_INCOMPLETE:
+    "What the manifest says about its tables doesn't match the tables the migrations make.",
   MODULE_PACK_DATABASE_RUNTIME_CONFLICT: "The backend bundles more than one Drizzle version.",
   MODULE_PACK_ENTRYPOINT_MISSING:
     "A declared backend entrypoint does not exist. Build the module before packaging it.",
@@ -132,6 +141,8 @@ const messages: Readonly<Record<ModulePackErrorCode, string>> = Object.freeze({
   MODULE_PACK_OUTPUT_FAILED: "The package could not be written to the output directory.",
   MODULE_PACK_PATH_UNSUPPORTED:
     "A package path is not portable printable ASCII that fits the archive format.",
+  MODULE_PACK_PREVIOUS_MANIFEST_INVALID:
+    "The previous version's manifest is missing, invalid, or another module's.",
   MODULE_PACK_REVISION_INVALID: "The source revision must be a full 40- or 64-character commit id.",
   MODULE_PACK_RUNTIME_UNKNOWN:
     "The module's package.json must declare the Node.js versions it supports in engines.node.",
@@ -172,6 +183,9 @@ export interface PackModuleOptions {
   readonly outDirectory: string;
   /** The full commit id the module was built from. */
   readonly sourceRevision: string;
+  /** The `ekklesia.module.json` of the version this one updates, to refuse an update that no longer accounts
+   * for what that one did. */
+  readonly previousManifestFile?: string;
   /** Informational only; recorded as given. */
   readonly repository?: string;
   /** The Node.js range the package is built for. Defaults to the module's own `engines.node`. */
@@ -268,6 +282,48 @@ function forbidden(relative: string): boolean {
     /(^|\/)(src|tests?|node_modules)\//u.test(relative) ||
     /\.(map|d\.ts|d\.mts|d\.cts)$/u.test(relative)
   );
+}
+
+/**
+ * A module that knows something about people accounts for every table it has, and an update leaves none of it
+ * out (ADR 0156 §3). Its author learns here what an installation would refuse before offering it.
+ */
+function checkDataMap(
+  maps: Parameters<typeof checkModuleData>[0],
+  declared: string | undefined,
+  migrations: ReadonlyMap<string, Buffer>,
+): void {
+  const issues = checkModuleData(maps, () => {
+    if (declared === undefined) return null;
+    const meta = `${moduleRelative(declared)}/${DRIZZLE_MIGRATION_META_DIRECTORY}`;
+    const json = (name: string): unknown =>
+      JSON.parse(migrations.get(`${meta}/${name}`)?.toString("utf8") ?? "");
+    try {
+      const { entries } = parseDrizzleMigrationJournal(json(DRIZZLE_MIGRATION_JOURNAL_FILENAME));
+      const newest = entries.at(-1);
+      return newest === undefined
+        ? null
+        : json(`${newest.idx.toString().padStart(4, "0")}_snapshot.json`);
+    } catch {
+      return undefined;
+    }
+  });
+  if (issues === undefined || issues.length > 0) {
+    throw new ModulePackError(
+      "MODULE_PACK_DATA_MAP_INCOMPLETE",
+      issues?.map(({ message }) => message).join(" ") ??
+        "The migrations' newest snapshot can't be read.",
+    );
+  }
+}
+
+/** The manifest of the version before, which this one updates. */
+async function readPreviousManifest(file: string, id: string): Promise<ModuleManifest> {
+  const parsed = safeParseModuleManifest(await readJson(file).catch(() => undefined));
+  if (!parsed.success || parsed.data.id !== id) {
+    throw new ModulePackError("MODULE_PACK_PREVIOUS_MANIFEST_INVALID");
+  }
+  return parsed.data;
 }
 
 async function readTree(root: string, relative: string, files: Map<string, Buffer>): Promise<void> {
@@ -495,6 +551,10 @@ export async function packModule(options: PackModuleOptions): Promise<ModulePack
     throw new ModulePackError("MODULE_PACK_MANIFEST_INVALID");
   }
   const manifest = parsedManifest.data;
+  const previous =
+    options.previousManifestFile === undefined
+      ? undefined
+      : await readPreviousManifest(options.previousManifestFile, manifest.id);
   const developmentPackage = await readJson(path.join(moduleDirectory, "package.json")).catch(
     () => undefined,
   );
@@ -703,8 +763,8 @@ export async function packModule(options: PackModuleOptions): Promise<ModulePack
       await readFile(artifact.outputFile),
     );
   }
+  const migrations = new Map<string, Buffer>();
   if (manifest.entrypoints.migrations !== undefined) {
-    const migrations = new Map<string, Buffer>();
     try {
       await readTree(moduleDirectory, moduleRelative(manifest.entrypoints.migrations), migrations);
     } catch (error) {
@@ -717,6 +777,11 @@ export async function packModule(options: PackModuleOptions): Promise<ModulePack
       add(relative, data);
     }
   }
+  checkDataMap(
+    { declared: moduleDataMap(manifest), replaced: moduleDataMap(previous) },
+    manifest.entrypoints.migrations,
+    migrations,
+  );
   // A native target's runtime dependencies, as real files, flat under node_modules/<name>. They are
   // third-party packages carried as published, so the module's own source and test path rules do
   // not apply to their contents; declarations and source maps were already left out.

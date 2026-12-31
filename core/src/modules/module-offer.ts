@@ -3,6 +3,9 @@ import {
   EXTERNAL_CONNECTION_PURPOSE_MAX_LENGTH,
   isClassifiedManifest,
   isModuleNavigationIcon,
+  moduleContentDeclarationSchema,
+  moduleDataDeclarationSchema,
+  moduleExternalRecipientDeclarationSchema,
   type ModuleManifest,
   type ModuleNavigationIcon,
   moduleExternalConnectionDeclarationSchema,
@@ -15,6 +18,7 @@ import {
   semanticVersionSchema,
 } from "@ekklesia/contracts";
 import type { ReadonlyModuleManifest } from "./discovery.js";
+import { type ModulePeopleStatement, modulePeopleStatement } from "./module-information.js";
 import { type ModulePermission, modulePermissions } from "./permissions.js";
 
 /**
@@ -30,8 +34,9 @@ import { type ModulePermission, modulePermissions } from "./permissions.js";
  * outside its rule, and it is unreadable. Nothing here holds a path, a log, or a cause.
  */
 export const MODULE_OFFER_FORMAT = 1;
-/** Far more than the catalog's modules need; anything larger is refused unread. */
-export const MODULE_FINDINGS_MAX_BYTES = 256 * 1024;
+/** Far more than the catalog's modules need, with what each says about people (at most
+ * `MODULE_DATA_MAX_LENGTH`); anything larger is refused unread. */
+export const MODULE_FINDINGS_MAX_BYTES = 1024 * 1024;
 
 /** What introduces a module to a person. Every manifest version states these fields alike. */
 export interface ModuleIntroduction {
@@ -52,7 +57,8 @@ export interface ModuleIntroduction {
  * - `screens`: it shows its own page on a paired screen (`entrypoints.display`);
  * - `module`: it works with another module; `required` when it can't be installed without it;
  * - `service`: it talks to a service outside (`externalConnections`). The name and the purpose are the
- *   module's own statement, which nothing here checks or enforces.
+ *   module's own statement, which nothing here checks or enforces. Only of a manifest of version 11: a later
+ *   one says more about each service, in `ModuleDescription.people`.
  */
 export type ModuleAccess =
   | { readonly kind: "files" | "names" | "accounts" | "sign-up" | "screens" }
@@ -74,6 +80,8 @@ export interface ModuleDescription extends ModuleIntroduction {
   readonly access: readonly ModuleAccess[];
   /** What it declares: who can use it once it is installed again follows from it (ADR 0143 §8). */
   readonly permissions: readonly ModulePermission[];
+  /** What it says about people (ADR 0156). Absent when its manifest is older and doesn't say it. */
+  readonly people?: ModulePeopleStatement;
 }
 
 export interface ModuleOffer {
@@ -221,7 +229,8 @@ export function moduleAccess(manifest: ReadonlyModuleManifest): readonly ModuleA
   for (const module of [...others].sort()) {
     access.push({ kind: "module", module, required: required.has(module) });
   }
-  if ("externalConnections" in manifest) {
+  // From version 12 on they are among what the module says about people, with what each of them gets.
+  if ("externalConnections" in manifest && !("content" in manifest)) {
     for (const { id, name, purpose } of manifest.externalConnections) {
       access.push({ kind: "service", service: id, name, purpose });
     }
@@ -236,6 +245,7 @@ export function introduceModule(introduction: ModuleIntroduction): ModuleIntrodu
 
 export function describeModule(manifest: ModuleManifest, target: string): ModuleDescription {
   const { icon } = moduleManifestNavigation(manifest);
+  const people = modulePeopleStatement(manifest);
   return {
     ...introduceModule(manifest),
     target,
@@ -243,6 +253,7 @@ export function describeModule(manifest: ModuleManifest, target: string): Module
     ...(icon === undefined ? {} : { icon }),
     access: moduleAccess(manifest),
     permissions: modulePermissions(manifest),
+    ...(people === undefined ? {} : { people }),
   };
 }
 
@@ -272,6 +283,13 @@ function contract(schema: {
 }): Read<string> {
   return (value) =>
     typeof value === "string" && schema.safeParse(value).success ? value : unreadable();
+}
+
+/** A part of the manifest, held whole to the rules it was written under. */
+function part<T>(schema: {
+  safeParse(value: unknown): { readonly success: boolean; readonly data?: T };
+}): Read<T> {
+  return (value) => schema.safeParse(value).data ?? unreadable();
 }
 
 function oneOf<const T extends string>(values: readonly T[]): Read<T> {
@@ -386,11 +404,22 @@ const readPermission: Read<ModulePermission> = (value) => {
   };
 };
 
+const readPeople: Read<ModulePeopleStatement> = (value) => {
+  const given = record(value, ["content", "data", "externalConnections"]);
+  return {
+    content: listOf(part(moduleContentDeclarationSchema))(given.content),
+    data: part(moduleDataDeclarationSchema)(given.data),
+    externalConnections: listOf(part(moduleExternalRecipientDeclarationSchema))(
+      given.externalConnections,
+    ),
+  };
+};
+
 const readDescription: Read<ModuleDescription> = (value) => {
   const given = record(
     value,
     [...INTRODUCTION_KEYS, "target", "platform", "access", "permissions"],
-    ["description", "icon"],
+    ["description", "icon", "people"],
   );
   return {
     ...readIntroductionFields(given),
@@ -399,6 +428,7 @@ const readDescription: Read<ModuleDescription> = (value) => {
     ...(given.icon === undefined ? {} : { icon: icon(given.icon) }),
     access: listOf(readAccess)(given.access),
     permissions: listOf(readPermission)(given.permissions),
+    ...(given.people === undefined ? {} : { people: readPeople(given.people) }),
   };
 };
 

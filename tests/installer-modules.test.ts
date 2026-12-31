@@ -178,6 +178,43 @@ describe("what a look offers", () => {
     ]);
   });
 
+  it("compares an update with the version that is installed, and offers none that leaves something out", async () => {
+    const forgetful = { ...SIGNAGE, version: "0.5.0", flags: ["leaves-out"] };
+    const host = await ModuleHost.create([SIGNAGE]);
+    await host.release(forgetful);
+    await host.ask("look");
+    expect(await host.serve()).toContain("0.5.0's package was refused by the image's checks");
+    expect(await host.calls()).toContain("replacing signage 0.4.0 any");
+    expect(await host.found()).toEqual([]);
+
+    // One that is installed anew leaves nothing out.
+    const fresh = await ModuleHost.create([]);
+    await fresh.release(forgetful);
+    await fresh.ask("look");
+    await fresh.serve();
+    expect(await fresh.found()).toEqual(["signage 0.5.0 ready"]);
+    expect((await fresh.calls()).filter((call) => call.startsWith("replacing"))).toEqual([]);
+  });
+
+  it("asks again about a kept release once it would replace another version", async () => {
+    const host = await ModuleHost.create([SIGNAGE]);
+    await host.release({ ...SIGNAGE, version: "0.5.0" });
+    const described = async () =>
+      (await host.calls()).filter((call) => call === "image describe-module-package").length;
+    for (const _look of ["first", "second"]) {
+      await host.ask("look");
+      await host.serve();
+      expect(await described()).toBe(1);
+    }
+    await host.write(
+      "etc/modules",
+      (await host.read("etc/modules"))?.replace("signage 0.4.0 any", "signage 0.4.1 any") ?? "",
+    );
+    await host.ask("look");
+    await host.serve();
+    expect(await described()).toBe(2);
+  });
+
   it("says when the newest needs a newer platform, unless an earlier one suits", async () => {
     const host = await ModuleHost.create([]);
     await host.release({ ...CALENDAR, version: "0.3.0", suits: "no" });
@@ -226,6 +263,14 @@ describe("what a look offers", () => {
     await host.serve();
     expect(await host.told(request)).toMatchObject(DONE);
     expect(await host.found()).toEqual(["countdown 0.1.0 ready"]);
+  });
+
+  it("doesn't offer one whose copy of another module's information is less protected than that", async () => {
+    const host = await ModuleHost.create([CALENDAR], ["calendar", "countdown"]);
+    await host.release({ id: "countdown", flags: ["copies-too-low"], requires: ["calendar"] });
+    await host.ask("look");
+    await host.serve();
+    expect(await host.found()).toEqual(["countdown 0.1.0 needs-module"]);
   });
 
   it("offers nothing whose release, package or name isn't its own", async () => {

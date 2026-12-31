@@ -1,5 +1,6 @@
 import {
   createAuthenticatedPrincipal,
+  MODULE_MANIFEST_FIRST_PLATFORM_VERSIONS,
   type PermissionBaseline,
   parseEkklesiaUserId,
   parseModuleManifest,
@@ -285,13 +286,14 @@ function discovered(input: Record<string, unknown>): DiscoveredModule {
 }
 
 /** A module whose metadata, if anything acted on it, would widen access: `implies`, a role template,
- * scopes, and `relationshipGrantable`. Version 11 also says where each permission sits. */
-function classifiedPeople(manifestVersion: 10 | 11 = 10): DiscoveredModule {
-  const firstPlatform = manifestVersion === 11 ? "0.2.15" : "0.2.10";
+ * scopes, and `relationshipGrantable`. Later versions also say where each permission sits. */
+function classifiedPeople(manifestVersion: 10 | 11 | 12 = 10): DiscoveredModule {
+  const firstPlatform = MODULE_MANIFEST_FIRST_PLATFORM_VERSIONS[manifestVersion];
   const placed = (label: string, access: "read" | "write") =>
-    manifestVersion === 11 ? { access, label } : {};
+    manifestVersion === 10 ? {} : { access, label };
   return discovered({
-    ...(manifestVersion === 11 ? { dataReadableBy: [], externalConnections: [] } : {}),
+    ...(manifestVersion === 10 ? {} : { dataReadableBy: [], externalConnections: [] }),
+    ...(manifestVersion === 12 ? { content: [] } : {}),
     manifestVersion,
     id: "people",
     name: "People",
@@ -363,7 +365,7 @@ function legacySignage(): DiscoveredModule {
 }
 
 describe.each([
-  10, 11,
+  10, 11, 12,
 ] as const)("manifest version %i permissions in the platform registry (Stage 2 plan task 5)", (manifestVersion) => {
   it("registers a permission with exactly the three registered fields", () => {
     const registry = composePlatformPermissionRegistry([classifiedPeople(manifestVersion)]);
@@ -504,8 +506,8 @@ describe("what a start's registry declares, for the permission records (ADR 0087
     });
   });
 
-  it("records a version 11 module as it records a version 10 one", () => {
-    expect(composeObservedPermissions([legacySignage(), classifiedPeople(11)])).toEqual(
+  it.each([11, 12] as const)("records a version %i module as a version 10 one", (version) => {
+    expect(composeObservedPermissions([legacySignage(), classifiedPeople(version)])).toEqual(
       composeObservedPermissions([legacySignage(), classifiedPeople(10)]),
     );
   });
