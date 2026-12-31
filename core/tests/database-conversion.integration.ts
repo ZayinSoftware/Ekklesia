@@ -171,13 +171,13 @@ async function migrate(database: RestrictedDatabase) {
 }
 
 async function doctor(url: string) {
-  const [roles, privileges, ownerRights] = databaseRoleChecks(
+  const [roles, , privileges, ownerRights] = databaseRoleChecks(
     await readDatabaseRoleDiagnosis(url, {
       connectionTimeoutMs: 10_000,
       operationTimeoutMs: 30_000,
     }),
     { migrationCredentialInEnvironment: false, modulePrefixes: [] },
-  ) as [DatabaseRoleCheck, DatabaseRoleCheck, DatabaseRoleCheck];
+  ) as [DatabaseRoleCheck, DatabaseRoleCheck, DatabaseRoleCheck, DatabaseRoleCheck];
   return { ownerRights, privileges, roles };
 }
 
@@ -226,6 +226,7 @@ async function provisioningMessage(name: string): Promise<string> {
       await client.query(
         createDatabaseProvisioningSql({
           databaseName: name,
+          moduleDatabaseSecret: "0123456789abcdef".repeat(4),
           modulePrefixes: [],
           ownerPassword: "owner-password-0123456789",
           runtimePassword: "runtime-password-012345",

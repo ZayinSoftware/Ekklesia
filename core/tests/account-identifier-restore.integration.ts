@@ -213,6 +213,7 @@ async function provision(cluster: Cluster): Promise<void> {
     admin(cluster),
     createDatabaseProvisioningSql({
       databaseName,
+      moduleDatabaseSecret: "0123456789abcdef".repeat(4),
       modulePrefixes: [],
       ownerPassword,
       runtimePassword,
@@ -242,6 +243,7 @@ async function migrate(cluster: Cluster, through?: string) {
       database: createPostgresMigrationDatabase(ownerUrl(cluster)),
       operatorRun: { correlationId: `cli-idrestore-${randomBytes(3).toString("hex")}` },
       privileges: {
+        databaseName,
         modulePrefixes: [],
         ownerRole: roles.owner,
         runtimeRole: roles.runtime,
