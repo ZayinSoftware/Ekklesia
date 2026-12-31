@@ -37,11 +37,17 @@ update, ends together with what it belongs to. Otherwise it would keep the time 
 One function of Core's makes it from the entry, always the same way:
 
 - the **month**, and no day or time;
-- **for an opening, a change or a refusal of information about people,** no more than: `source`, `category`, `action`, `actionVersion`,
-  `outcome`, `reasonCode`, `retentionClass`, `retentionPeriod`, the `kinds`, what it was for in general (shown, exported, sent), and whether it was about **one
-  person, up to ten, or more.** Not in which module, which task or step it was, by which permission or way, and not the exact number. Few people have a task or a module, the longer entry of the same moment has the same one, and the entries about permissions say who that was. If the action's own name has the module in it, the line has Core's word for it: opened, changed, refused;
-- **for everything else,** the same, and also `moduleId`, `authority`, `permissionId` and `protectionLevel`;
-- **who, as a kind only:** `actor.kind`, so an Account, a device, a module, the system or an operator. `actor.id` only for a module, the system or
+- **for whatever is about people's information,** so an opening, a change, a refusal, an answer that was lost, and a person's request with what came of it:
+  `source`, `category`, `action`, `actionVersion`, `outcome`, `reasonCode`, `retentionClass`, `retentionPeriod`, what it was for in general (shown, exported,
+  sent), whether it was about **one person, up to ten, or more,** and `actor.kind`. **This list is everything.** The rules below about who, what it was done to and
+  `metadata` add nothing to it, and a test compares the line with exactly these fields. If the action's own name has the module in it, the line has Core's word
+  for it: opened, changed, refused;
+  - So there is nothing in it that leads to a module: neither its id, nor the `kinds`, because one module declares each of them and Core keeps the list of
+    whose they are (0156 §1), nor a target, which is the module, nor a task, a step, a permission, or the number of a module's own words. How sensitive it
+    was stays: `retentionClass` says `personal` or `sensitive`;
+  - few people have a module or a task, the longer entry of the same moment has the same one, and the entries about permissions say who that was;
+- **for everything else,** the same and what follows. First `moduleId`, `authority`, `permissionId` and `protectionLevel`;
+- **who, as a kind only** (from here on again only for everything else)**:** `actor.kind`, so an Account, a device, a module, the system or an operator. `actor.id` only for a module, the system or
   the database, which is a program's name;
 - **what it was done to, as a kind only:** `target.kind`. `target.id` only for a role, a permission, a module, its configuration, the installation and the
   audit;

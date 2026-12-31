@@ -613,7 +613,7 @@ removed one, but a schedule would have.
 
 | | What is in it | How long |
 | --- | --- | --- |
-| **What happened** | One line in the list of its month: what was done, with which kind of information, how it ended, whether it was about one person, up to ten or more, and which period the entry had. For everything that isn't about people's information also the module | For good |
+| **What happened** | One line in the list of its month: what was done, whether it was `personal` or `sensitive`, how it ended, whether it was about one person, up to ten or more, and which period the entry had. For everything that isn't about people's information also the module and what it was done to | For good |
 | **The entry itself** | All of that, and: who acted, in which role, from which session and network, whom it was about, every free text, the exact time, its number among the others, the number that all entries of one request share, and a random value of its own | Until its period ends, then all of it at once |
 
 **The three conditions, and how each is met:**
@@ -650,10 +650,11 @@ removed one, but a schedule would have.
   was then guessed rightly for 100 of 100 entries with the exact time, for 88 with only the month, the task and the number, and for 46 with what is
   proposed here. Always naming whoever did the most in that month gives 40. **So what stays of an event says the month and no longer the minute, and
   not which task it was.**
-- **And it doesn't say in which module.** Several things that are kept can give a name away together, though none does alone. The entries about
-  permissions stay for seven years. They say who could open something in pastoral care that month, and often that is two people. With the module in
-  the line the name was guessed rightly for 52 of 100 entries, and in 1 to 4 of 100 only one person was possible at all. Without it, it was 26, which
-  is no better than without any of the other entries. The kind of information stays, because that is what the event was about.
+- **And nothing in it says which module it was,** neither its name nor the exact kind of information, because each kind belongs to one module (0156
+  §1). Several things that are kept can give a name away together, though none does alone. The entries about permissions stay for seven years. They
+  say who could open something in pastoral care that month, and often that is two people. With the module in the line the name was guessed rightly for
+  52 of 100 entries, and in 1 to 4 of 100 only one person was possible at all. With the kinds in its place it was 52 again. Without either it was 26,
+  which is no better than without any of the other entries. So what stays says how sensitive it was: `personal` or `sensitive`.
 
 **The exact form** is in [a document of its own](../privacy/history-form.md): what stays in a line, the lists, the statements, the keys, and what the
 verifier says. It is proposed with this decision, because it can't be changed for months that are closed.
@@ -721,8 +722,9 @@ On 2026-12-30, at 20:54 UTC about the first version, and at 21:37 UTC about the 
 
 ### New here, to be looked at
 
-- **The line of an event doesn't name the module any more** when it is about people's information (§12). The further tests that were asked for at
-  23:51 UTC showed that it gives a name away together with the entries about permissions.
+- **The line of an event has neither the module nor the exact kind of information any more** when it is about people's information (§12). It had both
+  in the version of 22:42 UTC. The further tests that were asked for at 23:51 UTC showed that each of them gives a name away together with the entries
+  about permissions. The month, what was done, `personal` or `sensitive`, how it ended, and the proof stay.
 - **What else follows from the decision on the history** (§12): a church can't set any period any more, also not a longer one. Where no period is
   decided, names stay. Who created or gave something ends in Core's own rows at the same time.
 
@@ -933,8 +935,9 @@ sign in. A login with the module's rights. One person's id in 4,000 of the rows.
   | What stays of an entry about people's information | Guessed rightly | Only one person possible |
   | --- | --- | --- |
   | With the module's name | 52 of 100 | 1. Where one person alone has pastoral care: 4 |
+  | With the exact kinds in its place | 52 | 1 |
   | With the module's name only where three or more could do it | 44 | 0 |
-  | **Without the module's name** | **26** | 0 |
+  | **With neither** | **26** | 0 |
 
   With twelve people in the office it was 50 and 20.
 - **Whether names are really gone from the disk** (§12), on the same image, by the thread that builds the entries. Set to nothing in the entry's row,
