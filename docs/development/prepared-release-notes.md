@@ -87,6 +87,30 @@ two commands that create the first owner and reset an owner's password, ignore e
 
 No migration, and no API, permission, or module contract changes.
 
+## Sign-ins keep less about the device, and expired ones are deleted (ADR 0081 §1)
+
+**For operators. Migration `core:0031_session_client_reduced` is applied by `pnpm migrations:apply`**,
+as every migration is. A signed-in session was stored with the full network address and the browser's
+full description. It now keeps only the network the address belongs to (`203.0.113.0/24` instead of
+`203.0.113.77`) and a short name such as "Firefox on Linux", which is what the security audit already
+recorded. The migration shortens the sessions already stored in the same way; the full values can't be
+brought back, and nothing used them. Nobody is signed out.
+
+Expired sessions, and expired password-reset links, were refused but could stay in the database for
+good. They are now deleted when the server starts and every hour after that.
+
+Backups made before the upgrade still hold the full values until they are deleted. The migration replaces
+one of the security audit's functions, `ekklesia_core_security_audit_client_kind`, so Doctor names it
+between the new image and the migration. There is nothing else to do.
+
+**Going back** to the earlier release means restoring the backup made before the upgrade, which the
+installer's `rollback` does. Running the earlier release against the upgraded database is not supported: it
+signs people in, but its audit worker stops sealing, and it stores the full values again. Once this
+release starts again, it seals what waited and shortens those sign-ins too
+([Rolling back](../../deploy/README.md#rolling-back)).
+
+No API, permission, or module contract changes.
+
 ## Upgrading from 0.2.13, not from 0.2.12
 
 **For operators:** an installation of 0.2.13 upgrades to this release with 0.2.13's own installer:

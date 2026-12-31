@@ -3,6 +3,10 @@
 - Status: Accepted on the maintainer's approval of the pull request that adds it. It records the
   maintainer's decision of 2026-12-25 (20:27 UTC), made on pictures of the pages: the design as shown,
   with approved controls in the building working for up to 14 days while Ekklesia is unreachable (§9).
+  - **Extended and amended by [0178](0178-one-devices-install-for-every-managed-computer.md) (2026-12-31), once it is built:** one install for
+    every computer, checked like Ekklesia's own; a scan or eight characters instead of six digits (§5); a site node
+    that the installer puts beside Ekklesia (§6); a computer that keeps its identity when its hardware is replaced;
+    and software updates, copies and restoring, which *Not included* left out. §9 is unchanged.
 - Date: 2026-12-26
 - **Amends:** [0036](0036-managed-device-identity-and-pairing.md) (a device may be a computer, whose
   credential is a key pair rather than a cookie), [0061](0061-settings-hierarchy-and-module-settings-routes.md)
