@@ -21,7 +21,7 @@
   | [0161](0161-when-the-dashboard-may-have-a-public-address.md) §1, §3, §6, §7 | A second public name, for pages without a sign-in. It has conditions of its own, stands behind the same gate with an entry of its own in the record and the permit, and has entries on the list of what answers without a sign-in (§9) |
   | [0156](0156-modules-say-what-they-know-about-people.md) §2, §5, §8 | A module can declare that something is reached by a link. Core gives it out without a permission of the reader's. `personal` information only, and the review shows it (§2). One use of Core's own takes in more, and no manifest can ask for it (§7a) |
   | [0155](0155-every-opening-is-recorded-and-people-can-see-it.md) §5 | A new "who": somebody with the link that was sent to a certain person (§8) |
-  | [0080](0080-security-audit.md) §9 | A redacted reader sees who acted. If it was a guardian's link, or a link that opened a young person's part, they don't see whose it was (§8) |
+  | [0080](0080-security-audit.md) §9 | A redacted reader sees who acted. If it was somebody with a link to a roster or to their choices, they don't see whose link it was, an adult's neither (§8) |
 
 - [0148](0148-messages-are-delivered-through-core-routes.md) and [0150](0150-what-a-message-is-for-decides-how-it-may-be-sent.md) are still proposed.
   What this needs from them is in §10.
@@ -318,7 +318,9 @@ information. **This one use may go beyond that** *(the maintainer, 2026-12-30, 1
     on saying what was shown, Theo's dates, and that the mark is about the entry itself. It never claims that something `sensitive` was shown.
 - **In both cases the recipient is hidden too** from a reader who sees it redacted, and whoever else it names: for the emails, opening, asking for a
   code, answering and the end they read "with a link in an email", and no name. Otherwise 0080 §9 would show who acted, and that would be a list of
-  the guardians. The entries of the others may name the guardian: that says only that this person gets the roster.
+  the guardians.
+- **The same holds for every link to a roster or to somebody's choices,** an adult's too, for each of these steps. Entries about who serves are
+  redacted for everybody (0169 §10). Each step has one name for all links, such as "Answered with a link". So a guardian's don't stand out among them.
 - **In their own history each reads only about themselves** (0155 §8). Naomi reads that it was given out that she answers for a young person, and not
   for whom. Theo's goes to nobody by itself (0169 §10).
 - **Of two adults at one address an entry names one,** never both. The first page makes one entry for each part, with that part's own person. What
@@ -492,7 +494,8 @@ If the first fails, the design comes back to the maintainer. The secret doesn't 
   that asks them:** each has an entry that names both people and the `sensitive` kind, on disk before the submission and before the first question.
   With it refused, or with openings stopped, no email leaves and nothing is asked. The entry for opening Theo's dates says that his dates were shown,
   and nowhere that something `sensitive` was. An administrator without the permission for protected entries searches the whole audit: no guardian's
-  name, also not as the one who acted. Roster's calls and database are the same before and after, but for the name.
+  name, also not as the one who acted, and no difference between the entries of a guardian's link and of an adult's. Roster's calls and database are
+  the same before and after, but for the name.
 - **On an installation where a condition of 0169 §11 isn't met,** the server refuses to send the link, also without the page.
 - A manifest with a use for a `sensitive` kind, an export or a device is refused. A module without a use can't get a link.
 
