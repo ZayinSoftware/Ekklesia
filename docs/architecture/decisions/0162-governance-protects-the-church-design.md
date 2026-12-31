@@ -2,7 +2,7 @@
 
 - Status: accepted with [ADR 0162](0162-governance-protects-the-church.md), which holds the decisions. This page shows how they are carried
   out. Not built.
-- A number like 0154 is an ADR in [this folder](README.md). 0157, 0163, 0164, 0168 and 0169 are reserved and being written, so what is said
+- A number like 0154 is an ADR in [this folder](README.md). 0157, 0163, 0164, 0168, 0169 and 0177 are being written, so what is said
   about them here follows their text once it is accepted.
 - For: tasks 25, 26, 26a, 26b, 26c, 27a and 27b
 
@@ -55,10 +55,11 @@ says.
 | **6. Lowering a protection** | Two-step sign-in no longer required. A permission's level (0078 §10). Readable storage, optional or required (0081 §5). A shorter period for the church's records that exist. A hold's end without somebody who knows the matter. Safeguarding's rules (#202). A new recovery kit without the old one's code. The last backup place, or the last place for the history, removed, or a lock made shorter, each for what comes after. **Not possible at all:** an entry removed, changed or ended before its time | A module's update that lets a kind be read with a lower permission: both permissions are asked for until 2K. A module that needs readable storage: that version waits, the one before goes on |
 | **7. Destroying for good** | What a removed module left. A whole kind of record. A domain key. Going back to an earlier moment on an installation that still runs (0167 §11) | Many single deletions: counted when each becomes final. A period made shorter: 6 |
 
-- **Authority over the church** is the permissions that Core marks as such: whoever has one could give themselves, or somebody else, more
-  than an ordinary permission lets them. Today these are 0076's `core.authorization.*` for the whole church, 0077's module access, and
-  0081's three `core.data.*`. Handing on permissions inside one ministry isn't. An **Operations administrator** (0077) has none of them, and
-  stays ordinary.
+- **Authority over the church** is the permissions that Core marks as such: whoever has one could give themselves, or somebody else, more than
+  an ordinary permission lets them. Today these are the ones among 0076's `core.authorization.*` that change something, for the whole church,
+  0077's module access, and 0081's three `core.data.*`. **Those that only show something aren't:** 0128's Read boxes for Accounts and Roles
+  give nobody anything. For them 0076 §6 goes on as it is. Handing on permissions inside one ministry isn't. An **Operations administrator**
+  (0077) has none of them, and stays ordinary.
 - **Many people at once:** 0162 §3b. How it is counted: §1a.
 - **No other operation may be added** without a decision that amends 0162. That keeps governance from growing into everyday work.
 - **Every route that changes something is on Core's list** (0165 §1): ordinary, ordinary with the sign-in, or protected, and why. A new one
@@ -378,8 +379,9 @@ it. The restored one can't know of it, so it says from when on something can be 
   Everyday work goes on.
 - **Only a proof of the end makes that unnecessary:** a planned stop, whose last line is in every place, or the very disk that the newest sign
   of life names, by 0177 §6's rules. That disk shows what was still waiting. Every place can be whole, and an end that none of them has is
-  missing all the same. Places that fell silent in the same minute are no proof, and nobody's word is. So this is stricter than 0177's first
-  level, which lets everything else come back by itself: it costs two people a few minutes, and no everyday work waits for it.
+  missing all the same. Places that fell silent in the same minute are no proof, and nobody's word is. 0177's first level says the same (§5),
+  though it lets other things come back by themselves. It takes two people a few minutes. Meanwhile everybody works with the permissions there
+  are, and only what needs authority over the church waits.
 - **What that disk shows** is taken over, because it only takes away. It is no place (0155 §11), and never shows who is a keyholder.
 
 ### Taking over
@@ -519,6 +521,10 @@ destroyed keys; ended accounts and sign-ins of administrators and protected acco
 one of these is on 0167 §11's list, and a test fails for one that isn't. **Without a complete place** an administrator from the backup starts
 without authority over the church, and does everyday work.
 
+**What was to be destroyed and isn't yet** waits, though its mark is there and two keyholders agreed: a legal hold can be what was only waiting on
+the lost server. It is destroyed once whoever may place holds has looked at it, by 0177 §5. The yes of the two stands and isn't asked for again.
+Only a proof of the end makes that unnecessary, as for the administrators.
+
 **The recovery tests of task 21a,** each run after a restore, each with one person who counts and one who doesn't, expecting "not two":
 
 1. somebody removed after the last anchor, in every copy;
@@ -540,7 +546,7 @@ without authority over the church, and does everyday work.
      first thing in it, in their order. The server is lost before that: the restored one names the time, asks everybody on the list, and the
      administrators' authority rests until two keyholders confirm them. With the very disk at hand the end is in effect again without a
      question, and the administrators go on. With a new disk in the same computer and every place whole, they still rest until the two confirm
-     them;
+     them, and what two had agreed to destroy is still there until the question about holds is answered;
    - **a change that was only announced,** in one place, in some, in all: it counts in no restore, also not with a single place that is whole
      and a minute old. With its mark in one place it is shown as decided, and nobody has anything by it. Once every place is read the others
      get the mark, and it comes into effect;

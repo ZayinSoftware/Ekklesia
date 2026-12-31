@@ -30,7 +30,8 @@
   §7 and §9, [0078](0078-protected-content-and-emergency-access.md) §1, §3, §5, §10 and §11, [0080](0080-security-audit.md) §3 and §9,
   [0081](0081-encryption-keys-deletion-and-retention.md) §5 and §8, [0084](0084-database-roles-migration-authority-and-module-trust.md) §1 and
   §6, [0088](0088-account-status-and-account-information.md) §1, §3 and §7, [0097](0097-settings-accounts-and-access.md) §5 and §12,
-  [0107](0107-dashboard-mail-settings.md), [0129](0129-settings-general-joins-branding.md) §2,
+  [0107](0107-dashboard-mail-settings.md), [0128](0128-roles-as-a-read-write-permission-matrix.md) §1 and §5,
+  [0129](0129-settings-general-joins-branding.md) §2,
   [0131](0131-two-step-sign-in-and-the-8-character-minimum.md) §8, [0135](0135-guided-setup-in-the-browser-and-one-recovery-kit.md) §7 and §8,
   [0154](0154-privacy-is-a-property-of-the-platform.md) §5 (who may agree, and a sign-in that somebody else changed),
   [0155](0155-every-opening-is-recorded-and-people-can-see-it.md) §10 (one period) and §11 (the 72 hours also while nothing waits),
@@ -396,7 +397,8 @@ Settings → Keyholders, the Overview and Doctor show one of three states. It sa
   administrator's authority over the church rests until two keyholders who count confirm the administrators, once and all together. That gives
   nobody more than a complete place shows, so it needs no more than one. Only a proof of the end makes that unnecessary: a planned stop, or the
   very disk that the server ran on last (0177 §6). 0177 also has the rule for every other kind of withdrawal, an administrator's own new
-  password among them.
+  password among them, and for what was to be destroyed and isn't yet: without that proof it waits until somebody has looked whether a legal
+  hold is missing, also when two keyholders had agreed to it.
 - **A place is taken out** by an entry in the place itself. If it is gone, more than half of the keyholders agree to go on without it (with
   three that is two, and never fewer than two), and that counts after 30 days. If the list itself was being changed just then, it takes more
   than half of the list before and of the one after.
@@ -467,6 +469,7 @@ and §3c hold as soon as they are built,** with keyholders or without.
 | 0076 §6 | Whoever holds it may hand on administration, also through a role | Two keyholders |
 | 0076 §6, 0077 §4 | To give, one needs a general right to assign, and holds what one gives. Administrators needn't hold it | Administrators as before. They can give somebody else the right to give, which names what and where and doesn't need holding it, except for protected levels (§3a) |
 | 0078 §3, 0154 §5 | Whoever holds a permission may agree that somebody gets it | Only who may give it, and doesn't owe that right to the one who asks. A keyholder as before |
+| 0128 §1, §5 | Each tick in a role or on an Account's page saves at once, with Undo | The same, but for a tick that would give or end authority over the church: it becomes a request, and the box shows that it waits. Undoing it later is a request too |
 | 0046, 0129 §2, 0107 | The name saves when one leaves the field, and Undo brings it back | It becomes a request. The first name, and any before keyholders are named, saves as today |
 | 0131 §8 | An administrator removes another one's second step | Two keyholders, for administrators and protected accounts. For everybody else as before, to get in. What the Account opens about people, and what it can give, rests (§3c) |
 | 0038 | A new password by mail brings the whole Account back | The same, where the Account has no second step (§3c) |
@@ -506,6 +509,8 @@ only.
 - Nobody who serves in the church notices any of it, except after losing every way to sign in: then one more person confirms who they are
   before they see people's information again (§3c). Keyholders hear from Ekklesia a few times a year.
 - One more process, login and page to run, and a WebAuthn library in Core.
+- No released module needs a new version for this (0175). What it uses of Core stays as it is. What a kind says about how long its entries are
+  kept comes with a manifest version that knows kinds (0156).
 - **Limits, said plainly:**
   - Whoever controls the server can change the program, the database, or what a page shows (0084). The API holds the keys that open
     information (0168). So this stops mistakes, a single person and a stolen Account. It doesn't stop code that has taken over the server.
