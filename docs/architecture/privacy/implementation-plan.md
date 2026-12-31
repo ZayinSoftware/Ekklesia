@@ -80,7 +80,7 @@ and 53 is built in five slices. The others get a part of this.
 | **44** Reading and redaction | Hidden parts, and a person's own entries, at first given out by the church | 2.5, 2.8 |
 | **45** Alerts and Security activity | Who is told when copying is interrupted. Then *Your account → Privacy* | 2.3, 3.1 |
 | **48** Account deletion | Whoever acted stays known until the entry ends | 2.2 |
-| **48a** *(new)* Requests, export and erasure across modules | ADR 0157, also for a removed module. With 0177's second and third level after a restore | 2.1, 2.4 |
+| **48a** *(new)* Requests, export and erasure across modules | ADR 0157, also for a removed module. With what waits for an answer after a restore (0177 §5) | 2.1, 2.4 |
 | **57** Settings → Data | Requests, holds, outside connections | 3.3 |
 | **58** Stage 2 exit | Somebody has tried to break it | 2.9 |
 | **Stage 2.5b** | The history's copy off the server, the confirmed time, what a restore does with both, the step that repeats what was taken back (ADR 0167 §11), activation's conditions 7 and 8. A withdrawal is carried out only when a storage outside has it, and a restore shows whether anything is missing (ADR 0177, proposed: first its trials with real and virtual machines, then its slices). Repeating erasures (0157 §9) joins that step with 48a | 2.3, gate B |

@@ -1988,7 +1988,7 @@ People module. Task 49 is done (ADR 0083). Each still ships dormant. *Updated 20
   Repeating after a restore (48a-7) also needs [ADR 0177](../architecture/decisions/0177-a-withdrawal-outlives-the-server.md),
   whose trials with real and virtual machines and slices 1, 2, 3 and 5 belong to Stage 2.5b: a withdrawal
   is carried out only when a storage outside the server has it, and a restore shows by itself whether
-  anything is missing.
+  anything that was confirmed is missing.
 - **Needs:** tasks 47, 48, 53 and 55, and ADRs 0157 and 0177 accepted.
 - **Tests:** ADR 0157's list. At least: a person made up for the test is exported, corrected and erased in
   two modules, and stays erased after an older backup is restored; a module without export or erasure isn't

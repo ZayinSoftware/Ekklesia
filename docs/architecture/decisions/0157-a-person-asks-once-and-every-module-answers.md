@@ -5,7 +5,7 @@
   to be looked at](#for-the-maintainer). Nothing is built.
 - Date: 2026-12-30.
 - Goes with [0177](0177-a-withdrawal-outlives-the-server.md), in which a withdrawal is carried out only when a storage outside the server has it, and
-  in which nothing comes back after a loss because nothing speaks against it. After an ordinary failure nobody in the congregation is asked anything.
+  in which nothing comes back after a loss because nothing speaks against it. After an ordinary failure nobody has to confirm what they had.
 - Carries out [0154](0154-privacy-is-a-property-of-the-platform.md) §8 and §11, and what
   [0155](0155-every-opening-is-recorded-and-people-can-see-it.md) and [0156](0156-modules-say-what-they-know-about-people.md) leave to it.
 - **Amends,** each once the part it belongs to is built:
@@ -495,21 +495,21 @@ A table can't be used while it is written anew. A million rows took one second, 
 
   | | For requests, and for people |
   | --- | --- |
-  | **1. All that was confirmed is back.** Every place that was in use can be read, on a virtual server too | Everything that was asked for, called off or taken back, and confirmed, is there. Requests go on, their days too. Nobody in the congregation is asked anything. Whoever had read "not confirmed" asks again |
+  | **1. All that was confirmed is back.** Every place that was in use can be read, on a virtual server too | Everything that was asked for, called off or taken back, and confirmed, is there. Requests go on, their days too. Whoever had read "not confirmed" asks again. Unless the end of the old server is shown, by a planned stop or by its very disk, nothing becomes final without an answer (below) |
   | **2. In part.** For example after a fire that took one of the places | The same up to the last sign of the place that is left. **Nothing about a person opens before they have answered,** their name neither. After that, what waits is one thing: one permission, one consent, one guardian. Each has its own way to come back (0177 §5) |
   | **3. Uncertain** | The rule below |
 
-- **An erasure that waits may have been called off without anybody knowing it now,** on the second and third level. So it doesn't simply go on, and **no
-  number of days settles it:**
+- **An erasure that waits may have been called off without anybody knowing it now,** on every level, the first too, unless the end of the old server
+  is shown. So it doesn't simply go on, and **no number of days settles it:**
   - Core tells the person at every contact they have that it still waits, and asks: does it stand? **It is final only after they have answered,**
     recognised as in §2, and not before its 30 days are over. If they say that they had called it off, or do it now, it is called off.
   - As long as they haven't answered, it goes on waiting, however long that takes. They stay held back, as they were, on no page. Somebody who handles
     requests is reminded to talk to them.
   - Where the office or a period began it, somebody who may delete looks at it again and decides anew.
-- **A legal hold may be missing too.** Until that is settled, nothing at all becomes final: no erasure, no key, no module's information, no period, no
-  name in the history. Each person who may place holds is asked what they placed after the last sign. Then, for each thing that would end, one of them
-  looks at it and decides anew that none is needed (0177 §5). For the names in the history, which nobody may choose, that is the register of holds as
-  a whole.
+- **A legal hold may be missing too,** in the same cases. Until that is settled, nothing at all becomes final: no erasure, no key, no module's
+  information, no period, no name in the history. Each person who may place holds is asked what they placed after the last sign. Then, for each thing
+  that would end, one of them looks at it and decides anew that none is needed (0177 §5). For the names in the history, which nobody may choose, that
+  is the register of holds as a whole.
 
 **When it is uncertain,** nobody can show what was taken back and since when. Then it doesn't count until it is verified or confirmed anew (0154 §11,
 0155 §11 no. 3). The door opens with all of this closed, also for work that the church needs:
@@ -858,7 +858,7 @@ what is in the answer. **Where the entry is made:** in Core, at every step. **Wh
   that person doesn't look after the church's mail as well. Otherwise it takes a second one. That is a talk, and no work at the computer but one yes.
 - Somebody whose only contact is shared, new or unsafe has to come to the church, or be recognised by two people. That is meant.
 - Until 48a is released, no church can answer a request with Ekklesia. That is why it comes before real information.
-- **After an ordinary failure a church restores its backup and goes on,** and nobody in the congregation is asked anything (0177). After a fire that
+- **After an ordinary failure a church restores its backup and goes on,** and nobody has to confirm what they had (0177). After a fire that
   took a storage too, work with people comes back person by person, as each one answers, mostly from home.
 - **Nobody can take what they did out of the history, however long ago it was.** After its period nobody can find out any more who it was either, an
   authority included.
