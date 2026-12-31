@@ -195,17 +195,16 @@ While Roster is only being updated the page stays, because the copy is Core's. T
 into the copy when it makes it.
 
 **After a restore, a move, or going back to an earlier moment,** the page stays closed until somebody with the permission puts the roster there again,
-and Core draws it anew. The public name itself opens again only by the owner (0161 §6). Who is named then depends on whether the restore can show that
-nothing else was taken back (0155 §11, and 0169 §12 with [0177](https://github.com/ZayinSoftware/Ekklesia/pull/457), still proposed):
+and Core draws it anew. The public name itself opens again only by the owner (0161 §6). Who is named then depends on whether the restore has all that
+was confirmed (0155 §11, and 0169 §12 with [0177](https://github.com/ZayinSoftware/Ekklesia/pull/457), still proposed):
 
 - **What was taken back, stays taken back:** a no since the backup, and a yes that was taken back since. Both are on the list of what is taken back
   again (0167 §11).
-- **It can,** after a planned stop, or if the old disk can still be read: everybody else is named as before, and nobody is asked.
-- **Only something that was never confirmed can be missing,** for example after a broken disk. 0177 asks the maintainer what may open by itself then,
-  and what is decided there holds here. Until it is decided, it counts as "it can't".
-- **It can't: nobody is named,** not even an adult who had been told. That nobody knows of a no doesn't show that there was none. Each of them needs a
-  yes of their own to exactly this, through a new link, or in person where somebody at the church recognises them (0157 §2). A young person needs the
-  guardian's, once she counts again (0169 §12). Nobody on staff can say it for them.
+- **It has,** for example after a broken disk: everybody else is named as before, and nobody is asked (the maintainer, 2026-12-31). Only a no that was
+  held back and never confirmed can be missing. Whoever said it has read that, and everybody is told for 30 days to say it again (0169 §12).
+- **It hasn't: nobody is named,** not even an adult who had been told. That nobody knows of a no doesn't show that there was none. Each of them needs
+  a yes of their own to exactly this, through a new link, or in person where somebody at the church recognises them (0157 §2). A young person needs
+  the guardian's, once she counts again (0169 §12). Nobody on staff can say it for them.
 - **Then telling somebody and waiting a week isn't enough,** because somebody may have said no already, and silence can't show that. The email says
   why it comes: "We had to restore Ekklesia, and can't know whether you said no since January 3. So your name stays off our website until you say
   yes."
@@ -306,8 +305,10 @@ Before anything is built on it, with an empty test page:
   comes back without the name. The second time it stays, if its own entry is safe. While it waits, a guardian's yes and no look the same.
 - **The module** is removed, switched off, and not started because of a finding: the page is gone. While it is updated, the page stays.
 - **A restore, a move, an earlier moment:** the page is closed. Put there again, it doesn't have a name that was taken off after the backup.
-- **Where the restore can show that nothing else was taken back,** nobody gets an email about it, and everybody else is named as before.
-- **Where it can't,** also if only a minute is missing: an adult's no, a limited adult's taken back yes and a guardian's taken back yes were lost.
+- **Where the restore has all that was confirmed,** nobody gets an email about it, and everybody else is named as before. A no that was only held back
+  is lost with the disk: the name is there again, and the page behind this person's next link has the sentence about asking again. If the old disk can
+  be read, the no is found and holds.
+- **Where it hasn't,** also if only a minute is missing: an adult's no, a limited adult's taken back yes and a guardian's taken back yes were lost.
   After a new telling and after seven days, and after thirty, none of them is named, nor is anybody else who hasn't said yes again. Staff who try to
   say it for them are refused.
 - **Neighbours:** a script that a test puts into the page reads no cookie, opens no page behind a link, and sends nothing. The Dashboard and every
@@ -340,7 +341,7 @@ Before anything is built on it, with an empty test page:
 - **Short names for young people only.** Rejected: the short name would then say who is young.
 - **Name everybody without telling them.** Rejected: a website reaches everybody, and the safe setting has to be the one at first (0154 §2).
 - **Wait for a yes from every adult.** Rejected: most never answer, and the page would stay empty. It holds for whoever has a limit, and after a
-  restore that can't show that nobody said no since (§6).
+  restore that doesn't have all that was confirmed (§6).
 - **Close the page whenever openings have stopped.** Simpler, and without an exception to 0155 §11. Rejected: it protects nothing once the entry is
   safe elsewhere, and people would lose the roster because a storage in the building is broken.
 - **Leave it to a list of words** to find positions that say an age. Rejected: no list has all of them in every language, and "Kids' check-in" is done

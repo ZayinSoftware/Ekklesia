@@ -119,10 +119,12 @@ The link, the code, the page, the settings and the history are Core's. A module 
   There is none if the recipient ended it, if the use is off, or if the time is over.
 - The link's own record is deleted 30 days after its end. The entries in the history stay like all others.
 - **What was decided through a link stays decided.** The list of 0167 §11 takes in an agreement that ended, a setting or a choice that became
-  narrower, and the church's limit (§7) when it was lowered, each from the release that brings it. What a restore can't show stays off until the
-  person has chosen again (0169 §12).
-- **After a restore staff send the roster again,** because no link works any more. "I can't make it" is an answer to those who plan, and not something
-  that has to hold in spite of a restore: it comes back as far as the backup goes, and 0167 §11 says up to when that is.
+  narrower, and the church's limit (§7) when it was lowered, each from the release that brings it. If a restore doesn't have all that was confirmed,
+  everything stays off until the person has chosen again (0169 §12).
+- **After a restore staff send the roster again,** because no link works any more. If something can be missing that was never confirmed, each page
+  behind a link says for 30 days: "If you asked for something and got no confirmation, please ask again" (0177 §5). "I can't make it" is an answer to
+  those who plan, and not something that has to hold in spite of a restore: it comes back as far as the backup goes, and 0167 §11 says up to when that
+  is.
 
 ### 5. The code
 
@@ -278,7 +280,8 @@ information. **This one use may go beyond that** *(the maintainer, 2026-12-30, 1
     back: neither the old answer counts nor the new one. The new one counts when a place has the line. If the server stops in between, Core goes on
     there when it starts again.
   - **If no place takes it,** the agreement stays held back, and everything about people closes for everybody (0177 §4), after a yes just as after a
-    no. The page says the same after both, that the answer isn't confirmed yet, and so does the next request through this link.
+    no. The page says the same after both, and so does the next request through this link: the answer isn't confirmed yet, an email comes when it is,
+    and without that email she should answer again.
 - **The answers it takes are fixed too:** a choice among those shown, and one date. The ticket (§7) holds them only as a keyed hash, like the code
   (§5), and that goes as soon as the ticket is used or over: whoever also had the key could try every date.
 - **What says that she answers for him is on record before anybody can read it, as what it is.** Two things say so: the email with the questions, in

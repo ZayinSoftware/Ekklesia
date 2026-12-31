@@ -351,19 +351,22 @@ The number opens nothing by itself. Until then everything is built and tried wit
 
 **After a restore** the old agreement would be there again, and the name with it. So an agreement that has ended since the backup stays ended, and a
 setting that became narrower stays narrow. Both are on the list of what is taken back again (0167 §11), from the release that brings them. **For
-everything else it counts whether the restore can show that nothing else was taken back.** That nobody knows of a change doesn't show it (0155 §11).
+everything else it counts whether the restore has all that was confirmed.** That nobody knows of a change doesn't show it (0155 §11).
 [0177](https://github.com/ZayinSoftware/Ekklesia/pull/457), still proposed, says how a restore finds that out by itself:
 
 | | Agreements, and the settings of §3 |
 | --- | --- |
-| **All that was confirmed is back, and nothing else was waiting:** after a planned stop, or if the old disk can still be read | They count as they did, less what was taken back. Nobody is asked anything, but for a guardian whose last answer the database doesn't have (0171 §7a) |
-| **All that was confirmed is back, but something that was only held back can be missing,** for example after a broken disk | 0177 asks the maintainer what may open by itself then. What is decided there holds here, for agreements and settings alike. Until it is decided, as in the next row |
+| **All that was confirmed is back,** for example after a broken disk | They count as they were confirmed last, less what was taken back. Nobody is asked anything, but for a guardian whose last answer the database doesn't have (0171 §7a). One thing can be missing: what was only held back and never confirmed. That was decided by the maintainer on 2026-12-31 (below) |
 | **In part:** everything up to a last sign, and nothing after it, for example after a fire | Anybody could have changed something in the last minute. So nothing about anybody is shown before they have answered, their name neither, and each agreement waits (below) |
 | **Uncertain** | The same. Nothing is taken over from before, and each thing is given anew (0177 §5) |
 
-- **An agreement counts again with both:** the guardian's own answer, through a contact that was hers before, and the office, which confirms by name
-  who the guardian is and the address (§5). Neither is enough alone. The office talks to her first, because what is missing can have been a yes to the
-  safety question.
+- **What was never confirmed can be lost with a broken disk,** a guardian's no too, and then the earlier yes counts again. Whoever had asked has read
+  that it isn't confirmed. After such a restore everybody reads for 30 days: "If you asked for something and got no confirmation, please ask again"
+  (0177 §5). Whoever serves without an Account reads it on each page behind a link. If the old disk can still be read, nothing is missing, and nobody
+  reads it.
+- **After anything worse an agreement counts again with both:** the guardian's own answer, through a contact that was hers before, and the office,
+  which confirms by name who the guardian is and the address (§5). Neither is enough alone. The office talks to her first, because what is missing can
+  have been a yes to the safety question.
 - **Everybody who serves answers for themselves,** on one page with their own things, their settings among them. No member of staff can do it for
   them. What staff have limited stays.
 - **Until then the roster has a gap there,** for whoever plans too, in emails and on paper alike, and says nothing about whose it was. The date stays
@@ -399,10 +402,11 @@ church, and are recognised as everybody is who asks for their own. They don't ge
 - Searching the whole church for the exact name finds nobody, with the same words, the same entry and the same "there are more" as for a name that
   doesn't exist. The same with a setting that can't be opened.
 - The guardian's record is deleted: the name is gone from every view, past months included.
-- A backup from before an agreement ended is restored: no view and no email shows the name. **Each row of §12's table about a restore:** where nothing
-  can be missing, nobody is asked, and the other agreements go on. Otherwise nobody's name is anywhere before they have answered, and staff who try to
-  answer for them are refused. The guardian answers alone, the office confirms alone, and a year goes by: none of these opens an agreement. Whoever
-  plans can't tell a young person whose agreement waits from an adult who hasn't answered.
+- A backup from before an agreement ended is restored: no view and no email shows the name. **Each row of §12's table about a restore:** where all
+  that was confirmed is back, nobody is asked, and the other agreements go on. If a no was only held back and is lost with the disk, the yes from
+  before counts, and the guardian's next page has the sentence about asking again, in the same words as everybody's. Otherwise nobody's name is
+  anywhere before they have answered, and staff who try to answer for them are refused. The guardian answers alone, the office confirms alone, and a
+  year goes by: none of these opens an agreement. Whoever plans can't tell a young person whose agreement waits from an adult who hasn't answered.
 - A deletion that the guardian asked for is called off: the record is there, and the name isn't, until she has answered again.
 - Another module, which doesn't declare the value, asks for Theo, for an adult who can't be found, and for an id that doesn't exist: the same answer
   three times.
