@@ -5,6 +5,7 @@ export * from "./bootstrap-identity.js";
 export * from "./client-address.js";
 export * from "./config.js";
 export * from "./database.js";
+export * from "./expiry-sweep.js";
 export * from "./notifications.js";
 export { isPasswordOf } from "./owner-sign-in-check.js";
 export * from "./password-enforcement.js";

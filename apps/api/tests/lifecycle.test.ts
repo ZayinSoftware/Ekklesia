@@ -520,6 +520,16 @@ describe("Ekklesia API shutdown lifecycle", () => {
     mockSuccessfulServe();
 
     const running = await startApi(validConfig());
+    // Stored sign-ins are first cleaned up as the API starts, and then hourly (ADR 0081 §1).
+    // That pass ends here, so every query counted below is readiness's own.
+    await vi.waitFor(() =>
+      expect(query).toHaveBeenCalledWith(
+        expect.objectContaining({
+          text: expect.stringContaining("UPDATE ekklesia_core_session"),
+        }),
+        expect.anything(),
+      ),
+    );
     query.mockClear();
 
     const ready = await running.app.request(HEALTH_READY_PATH);

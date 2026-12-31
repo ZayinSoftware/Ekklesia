@@ -846,7 +846,7 @@ export const EXPECTED_SECURITY_AUDIT_FUNCTIONS: readonly ExpectedSecurityAuditFu
         ],
         [
           "ekklesia_core_security_audit_client_kind(text)",
-          "37dd28ec0a5f746378a1b691be254a9c13390352771ac4ef9793fd49b97d221b",
+          "d45d7cb2c487e84f3a4163004922c9719d1ea35348a420dbf456b9932a7c39fe",
           "i",
         ],
         [
