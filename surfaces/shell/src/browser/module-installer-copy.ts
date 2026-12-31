@@ -1,7 +1,9 @@
 import type { EkklesiaStatusTone } from "@ekklesia/ui";
 import type { DiscoverView } from "../dashboard-routes.js";
 import type {
+  FoundModule,
   InstalledModule,
+  LeftModule,
   ModuleAccess,
   ModuleInstaller,
   NamedModule,
@@ -15,8 +17,9 @@ import type { ShellIconName } from "./shell-icons.js";
  * implementation term.
  */
 
-/** What an owner can do to a module here. */
-export type ModuleActionKind = "install" | "update" | "remove" | "on" | "off";
+/** What an owner can do to a module here. `return`: installs the version that one which an update of the
+ * system left behind has waited for, which is its update to whoever reads this. */
+export type ModuleActionKind = "install" | "return" | "update" | "remove" | "on" | "off";
 
 /** "Countdown", "Countdown and Songs", "Countdown, Songs and Teams". */
 function together(modules: readonly NamedModule[]): string {
@@ -50,9 +53,27 @@ export function accessLine(access: Exclude<ModuleAccess, { readonly kind: "servi
 }
 
 /** Why it can't be installed yet. */
-export const NEEDS_SYSTEM_UPDATE = "Needs a system update";
-export function needsModules(needs: readonly NamedModule[]): string {
-  return `Needs ${together(needs)} first`;
+export function waitsFor(found: Exclude<FoundModule, { readonly state: "ready" }>): string {
+  switch (found.state) {
+    case "needs-platform":
+      return "Needs a system update";
+    case "needs-release":
+      return "No version for this system yet";
+    case "needs-module":
+      return `Needs ${together(found.needs)} first`;
+  }
+}
+
+export const UPDATE_READY = "Update ready";
+
+/** How a module that an update of the system left behind stands. */
+export function leftState({ found }: LeftModule): string {
+  if (found?.state === "ready") {
+    return UPDATE_READY;
+  }
+  return found === null || found.state === "needs-release"
+    ? "Waiting for its own update"
+    : waitsFor(found);
 }
 
 /** What is said of an installed module that doesn't simply run. `installed` is every one there is. */
@@ -79,6 +100,14 @@ export function installedBadge(
     }
   }
 }
+
+const UPDATE_COPY = Object.freeze({
+  ask: (name: string) => `Update ${name}?`,
+  busy: (name: string) => `Updating ${name}`,
+  button: "Update",
+  doing: "Updating",
+  failed: (name: string) => `${name} couldn’t be updated`,
+});
 
 /** The question before each change, its button, and what a row or a card says meanwhile. */
 export const ACTION_COPY: Readonly<
@@ -122,13 +151,8 @@ export const ACTION_COPY: Readonly<
     doing: "Removing",
     failed: (name) => `${name} couldn’t be removed`,
   },
-  update: {
-    ask: (name) => `Update ${name}?`,
-    busy: (name) => `Updating ${name}`,
-    button: "Update",
-    doing: "Updating",
-    failed: (name) => `${name} couldn’t be updated`,
-  },
+  return: UPDATE_COPY,
+  update: UPDATE_COPY,
 });
 
 export const REMOVE_KEEPS = "What you wrote is kept, and comes back if you install it again.";
@@ -185,6 +209,7 @@ export interface ChangeProgress {
 /** What puts a version of the module in place, which then starts. */
 const PUTTING: Readonly<Partial<Record<ModuleActionKind, string>>> = Object.freeze({
   install: "Adding it",
+  return: "Updating it",
   update: "Updating it",
 });
 
@@ -201,7 +226,7 @@ export function changeProgress(
   switch (step) {
     case "checking":
       return {
-        label: action === "install" || action === "update" ? "Checking it" : "Getting ready",
+        label: action in PUTTING ? "Checking it" : "Getting ready",
         part: 25,
       };
     case "stopping":
@@ -235,6 +260,8 @@ function notStarted(action: ModuleActionKind, name: string): string {
   switch (action) {
     case "install":
       return "It didn’t start, so it was taken out again.";
+    case "return":
+      return `It didn’t start, so ${name} is off again. Nothing was lost.`;
     case "update":
       return `${name} is back on the version you had. Nothing was lost.`;
     case "on":

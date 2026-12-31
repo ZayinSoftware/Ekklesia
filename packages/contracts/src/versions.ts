@@ -1,4 +1,4 @@
-import { inc, lt, minVersion, parse, satisfies, valid, validRange } from "semver";
+import { gtr, inc, lt, minVersion, parse, satisfies, valid, validRange } from "semver";
 import { z } from "zod";
 
 export const semanticVersionSchema = z.string().refine((value) => valid(value) === value, {
@@ -93,6 +93,17 @@ export function isVersionCompatible(version: string, range: string): boolean {
     return target !== undefined && satisfies(target, range);
   }
   return satisfies(version, range);
+}
+
+/**
+ * Whether `version` is newer than everything `range` admits: nothing newer meets it either. A development
+ * version is checked as its compatibility target, as `isVersionCompatible` does.
+ */
+export function isVersionPast(version: string, range: string): boolean {
+  if (valid(version) !== version || validRange(range) === null) return false;
+  const checked =
+    developmentLine(version) === undefined ? version : developmentCompatibilityTarget(version);
+  return checked !== undefined && gtr(checked, range);
 }
 
 export type SemanticVersion = z.infer<typeof semanticVersionSchema>;

@@ -667,6 +667,7 @@ use, with
   module-requests/told/       what was found and done, root's to write, the API's to read
   module-offers/              each module's newest release that suits, checked, root, 700
   module-access/              the access that comes back with a module that was removed, root, 700
+  modules-left/               what an update left behind until the module has its own, root, 700
   module-change.journal       only while a module is being installed, updated or removed: its journal,
   module-change/              root, 600, and what it needs to finish or to put everything back
   history                     each install and upgrade, and when, root, 600
@@ -2851,6 +2852,9 @@ offer names the package by its SHA-256, and every migration by its own. The SHA-
 what the owner's click approves. It stands for the pin of a first install, and for the approval of
 exactly those migrations. When GitHub can't be reached, what was found before stays.
 
+Of a module that has no release that suits, Discover says why: its newest one needs a newer platform, or
+it was made for older ones and the module has none for this platform yet.
+
 **Making a change.** One change at a time, under the instance's lock. Waiting for a backup to
 end is part of it.
 1. **First, everything that can refuse it,** with nothing changed: the offer is still the one that was
@@ -2912,6 +2916,12 @@ owner updates.
   and all of a module that was removed without such a record, for example at a terminal.
 
 Access somebody took away in the meantime stays away. An update alone gives nobody anything new.
+
+**A module that an update of the platform left behind** isn't installed any more, since no version of it
+suited the new platform. Its data stays, and its access is kept as before a removal. What introduces it is in
+`<STATE_ROOT>/<instance>/modules-left/<module>`, so Installed goes on listing it until it has a version that
+suits. Its update is an install like any other, and the file goes with it. When an owner removes the module
+instead, only the file goes, and nothing stops.
 
 After a rollback to a release from before this, the units stay and do
 nothing. To look at what it did, or to see why something was refused:

@@ -17,6 +17,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   isVersionCompatible,
+  isVersionPast,
   type ModuleManifest,
   moduleManifestSchema,
   safeParseModuleManifest,
@@ -814,6 +815,8 @@ export type ModulePackageInspection = ModulePackageVerificationResult &
         /** A sound package that needs another platform than this one: a range that does not admit it,
          * or a manifest version it does not read yet. Nothing more was checked. */
         readonly suits: false;
+        /** Whether that one is `newer`, or this one is past everything it was made for. */
+        readonly needs: "newer" | "older";
         readonly introduction: ModuleIntroduction;
       }
   );
@@ -866,7 +869,7 @@ export async function inspectModulePackage(
     ) {
       fail("MODULE_PACKAGE_IDENTITY_MISMATCH");
     }
-    return Object.freeze({ ...result, introduction: later, suits: false });
+    return Object.freeze({ ...result, introduction: later, needs: "newer", suits: false });
   }
 
   const manifest = checkIdentity(archive, metadata, files);
@@ -875,7 +878,15 @@ export async function inspectModulePackage(
     !isVersionCompatible(options.platform.platformVersion, platform) ||
     !isVersionCompatible(options.platform.moduleSdkVersion, moduleSdk)
   ) {
-    return Object.freeze({ ...result, introduction: introduceModule(manifest), suits: false });
+    const past =
+      isVersionPast(options.platform.platformVersion, platform) ||
+      isVersionPast(options.platform.moduleSdkVersion, moduleSdk);
+    return Object.freeze({
+      ...result,
+      introduction: introduceModule(manifest),
+      needs: past ? "older" : "newer",
+      suits: false,
+    });
   }
   checkCompatibility(metadata, manifest, files, options.platform);
 

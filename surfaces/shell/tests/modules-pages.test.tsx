@@ -172,6 +172,7 @@ describe("Discover", () => {
       ["Countdown", "Installed"],
       ["Kiosk", "Needs People first"],
       ["People", "Needs a system update"],
+      ["Rota", "No version for this system yet"],
       ["Signage", "Installed"],
     ]);
     expect(said("discover-module-announcements")).toContain(OFFER.description);
@@ -1009,6 +1010,149 @@ describe("Installed", () => {
     expect(page.textContent).toContain("No modules yet");
     await act(async () => page.querySelector<HTMLElement>(".ek-message button")?.click());
     expect(history.pathname()).toBe("/settings/discover");
+  });
+});
+
+describe("a module that an update of the system left behind", () => {
+  const announcements = { id: "announcements", name: "Announcements", version: "0.0.9" };
+  const waiting = (found: object | null) =>
+    createModuleServer({
+      found: [],
+      installed: [INSTALLED.signage],
+      left: [{ ...announcements, found }],
+    });
+  const row = () => required("installed-module-announcements");
+  const badge = () => row().querySelector(".ek-badge")?.lastChild?.textContent;
+
+  it.each<[string, object | null]>([
+    ["Waiting for its own update", null],
+    ["Waiting for its own update", { ...announcements, state: "needs-release" }],
+    ["Needs a system update", { ...announcements, state: "needs-platform" }],
+    [
+      "Needs People first",
+      { ...announcements, needs: [{ id: "people", name: "People" }], state: "needs-module" },
+    ],
+  ])("is still there, and says “%s”", async (text, found) => {
+    const server = waiting(found);
+    await render(server, { view: "installed" });
+    expect(
+      [...container.querySelectorAll(".ek-shell-module-row h2")].map((name) => name.textContent),
+    ).toEqual(["Announcements", "Signage"]);
+    expect(badge()).toBe(text);
+    expect(query("update-announcements")).toBeNull();
+
+    await render(server);
+    await shows("discover-module-announcements");
+    expect(
+      required("discover-module-announcements").querySelector(".ek-shell-module-card__end")
+        ?.textContent,
+    ).toBe(text);
+  });
+
+  it("is updated once there is a version for it, and then says who can use it", async () => {
+    const server = waiting({ ...OFFER, accessReturns: "all" });
+    await render(server, { view: "installed" });
+    expect(badge()).toBe("Update ready");
+    await click("update-announcements");
+    const window = required("module-change-return");
+    expect(window.querySelector("h2")?.textContent).toBe("Update Announcements?");
+    expect(said("module-change-confirm")).toBe("Update");
+    expect(required("module-change-news").getAttribute("href")).toBe(
+      "https://github.com/example-org/announcements/releases/tag/v0.1.0",
+    );
+    expect(said("module-change-access")).toBe("Store filesWork with Signage");
+    expect(said("module-change-returns")).toBe(
+      "Everyone who could use it before can use it again.",
+    );
+    expect(query("module-change-no-way-back")).toBeNull();
+
+    await click("module-change-confirm");
+    await until(() => expect(server.asked).toEqual([INSTALL_CALL]));
+    expect(required("module-changing").querySelector("h2")?.textContent).toBe(
+      "Updating Announcements",
+    );
+    expect(row().textContent).toContain("Updating");
+    server.request = { ...REQUEST, step: "changing" };
+    await until(() => expect(said("module-changing-step")).toBe("Updating it"));
+
+    installed(server, { accessGiven: true });
+    server.view = { ...server.view, left: [] };
+    await shows("module-ready");
+    expect(required("module-ready").querySelector("h2")?.textContent).toBe(
+      "Announcements is ready",
+    );
+    expect(badge()).toBeUndefined();
+  });
+
+  it("is off again when that version didn't start, with nothing lost", async () => {
+    const server = waiting(OFFER);
+    await render(server, { view: "installed" });
+    await click("update-announcements");
+    await click("module-change-confirm");
+    await until(() => expect(server.asked).toHaveLength(1));
+    server.request = { ...REQUEST, reason: "NOT_STARTED", state: "failed", step: null };
+    await shows("module-change-failed");
+    expect(required("module-change-failed").querySelector("h2")?.textContent).toBe(
+      "Announcements couldn’t be updated",
+    );
+    expect(said("module-change-failed")).toContain(
+      "It didn’t start, so Announcements is off again. Nothing was lost.",
+    );
+  });
+
+  it("shows the update again when it isn't the one that was approved", async () => {
+    const server = waiting(OFFER);
+    await render(server, { view: "installed" });
+    await click("update-announcements");
+    server.refuse = { code: "OFFER_CHANGED", status: 409 };
+    server.view = {
+      ...server.view,
+      left: [{ ...announcements, found: { ...OFFER, digest: "f".repeat(64), version: "0.2.0" } }],
+    };
+    await click("module-change-confirm");
+    await shows("module-change-changed");
+    expect(required("module-change-return").textContent).toContain("0.2.0");
+  });
+
+  it("is found being updated by a page that is opened meanwhile", async () => {
+    const server = waiting(OFFER);
+    server.request = REQUEST;
+    server.view = { ...server.view, open: REQUEST };
+    await render(server, { view: "installed" });
+    await until(() => expect(row().textContent).toContain("Updating"));
+  });
+
+  it("can be removed, which takes nobody away", async () => {
+    const server = waiting(null);
+    await render(server, { view: "installed" });
+    await click("installed-actions-announcements");
+    expect(
+      [...container.querySelectorAll('[role="menuitem"]')].map((item) => item.textContent),
+    ).toEqual(["Remove"]);
+    await click("remove-announcements");
+    const window = required("module-change-remove");
+    expect(window.textContent).toContain("What you wrote is kept");
+    expect(query("module-change-away")).toBeNull();
+    expect(query("module-change-later")).toBeNull();
+    await click("module-change-confirm");
+    await until(() =>
+      expect(server.asked).toEqual([
+        "POST /api/v1/module-installer/modules/announcements/remove {}",
+      ]),
+    );
+    server.view = { ...server.view, left: [] };
+    server.request = { ...REQUEST, state: "done", step: null, verb: "remove" };
+    await gone("module-changing");
+    expect(query("installed-module-announcements")).toBeNull();
+  });
+
+  it("is an owner's to update or remove", async () => {
+    const server = waiting(OFFER);
+    server.view = { ...server.view, installed: [], owner: false };
+    await render(server, { view: "installed" });
+    expect(badge()).toBe("Update ready");
+    expect(query("update-announcements")).toBeNull();
+    expect(query("installed-actions-announcements")).toBeNull();
   });
 });
 
