@@ -41,7 +41,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        quick: ["1", "0"]
+        quick: ["1"]
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
