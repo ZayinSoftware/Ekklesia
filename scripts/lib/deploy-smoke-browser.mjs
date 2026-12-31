@@ -1294,9 +1294,8 @@ check(
   })()`;
   const roomRow = `[...(${selector("room-list")}?.querySelectorAll("li") ?? [])].find((row) => row.textContent.includes("Smoke foyer"))`;
   await evaluate(`${selector("open-rooms")}.click()`);
-  await waitFor(selector("room-add"), "the Rooms dialog");
-  await evaluate(`${selector("room-add")}.click()`);
-  await waitFor(selector("room-name"), "the new room's name field");
+  // Without a room yet, the dialog opens on the first one's name.
+  await waitFor(selector("room-name"), "the first room's name field in the Rooms dialog");
   await evaluate(`(() => {
     ${typeInto("room-name", "Smoke foyer")};
     ${selector("room-name")}.form.requestSubmit();
