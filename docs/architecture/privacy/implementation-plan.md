@@ -72,7 +72,7 @@ and 53 is built in five slices. The others get a part of this.
 | **53d** The calls | With a task and a person, who is covered by an answer, one module asking another, and the test kit that fails what forgets somebody. **The first release with any call has 53c too** | 1.1, 1.5 |
 | **53e** Core's search | Hits recorded before they are given, keys fetched together, and 0155 §1's rules for anything faster. Before People | 1.4 |
 | **54** Encrypted buckets | A file about people belongs to a record, and Core compares before it delivers (0156 §3). Refused until then | 1.2 |
-| **21a**, **24**, **26b** Keyholders and granting | Nobody gives themselves access alone: the comparison before and after a change, who agrees, the 72 announced hours that end with the first keyholder, the mark that a module has held information | 2.6 |
+| **21a**, **24**, **26b** Keyholders and granting | Nobody gives themselves access alone: the comparison before and after a change, who agrees, the 72 announced hours that end with the first keyholder, the mark that a module has held information. *Decided in [0162](../decisions/0162-governance-protects-the-church.md):* who agrees needs the right to give it, not only the permission | 2.6 |
 | **25** Recovery | Gives nobody access to people's information. A restored installation is never new | 2.6 |
 | **27** The cutover | The owner no longer passes every check | 2.5 |
 | **38**, **39** Emergency access, appointments | 0154 §5 in place of the rules for a single administrator. Refused if the entry can't be saved | 2.6 |

@@ -847,8 +847,12 @@ Each `POST` needs a trusted `Origin`, answers `202` with the request's `id`, and
 | `503 MODULE_REQUEST_FAILED` | The request could not be recorded in the audit, or left for the server. |
 
 **What `installed` and `found` say beside the module itself:**
+- `access`, of one that can be installed: what it can do, as fixed kinds the Dashboard has words for. A
+  `service` is one outside the installation, with the `name` and the `purpose` the module states in
+  `externalConnections`. Nothing checks or enforces that statement.
 - `update`: the newer version, the approval it takes (`digest`, `sha256`, `repository`, `migrations`), and
-  what the new version can do, each with `isNew`. `null` when there is none.
+  what the new version can do (`access`), each with `isNew`. A service with another name or purpose than
+  before is new. `null` when there is no newer version.
 - `accessGiven` and `accessWaits`, of an installed module: somebody besides an owner can use it now; and
   some of its access waits in Permission review.
 - `accessReturns` and `accessWaits`, of one that isn't installed: whether whoever could use it before it

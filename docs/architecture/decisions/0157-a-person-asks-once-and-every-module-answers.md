@@ -25,8 +25,7 @@
 
 - The API's login gets `MAINTAIN` on every one of Core's tables that can be about a person, and not only on the two of
   [0167](0167-changes-reach-the-backup-within-seconds.md) §10 (§8).
-- Rests on [0162](https://github.com/ZayinSoftware/Ekklesia/pull/448) for what two keyholders agree to, which isn't accepted yet,
-  and on 0167 for the copies of the database.
+- Rests on [0162](0162-governance-protects-the-church.md) for what two keyholders agree to, and on 0167 for the copies of the database.
 
 ## Context
 
@@ -683,7 +682,7 @@ and without any period. Through that an entry without names would still lead to 
   the first statement also seals the list of what happened, and that this list never ends.
 - **The entries that the audit has written since its first release** end the same way. Nothing has to be taken out of them, and nobody has to convert
   them.
-- **0162 §3** lets an entry that names several kinds stay for the longest of their periods. With this decision it is written as one for each.
+- **0162 §3 stays:** an entry has one period, and what one step opens under several becomes an entry for each. How that is written is above.
 - **Each action says which of its fields lead to somebody.** The id of a role doesn't, the id of what one person was given does. A test fails for an
   action that doesn't say it.
 - **An event without names is on nobody's page.** Whoever may read the audit can still see it.

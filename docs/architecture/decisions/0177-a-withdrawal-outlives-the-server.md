@@ -18,7 +18,7 @@
   | [0167](0167-changes-reach-the-backup-within-seconds.md) §11 | "Repeat what was taken back" runs after every way back, the ordinary one too (§5) |
 
 - 0154 §11 stays word for word, its last sentence above all: "Where that can't be established, the installation says so and doesn't pretend."
-  [0162](https://github.com/ZayinSoftware/Ekklesia/pull/448) §10 goes with this one. It has the rules for who is a keyholder, and for the one server
+  [0162](0162-governance-protects-the-church.md) §10 goes with this one. It has the rules for who is a keyholder, and for the one server
   that is active.
 
 ## Context

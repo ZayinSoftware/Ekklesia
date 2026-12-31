@@ -1,10 +1,8 @@
 # 0088: Account status is a Core table an operator changes, enforced at every authentication point, announced by the event log, and read by modules through two gated lookups
 
 - Status: Accepted
-- Cross-reference (2026-11-26): the maintainer's Governance & Recovery decision (Stage 2 plan
-  [D7](../../development/stage-2-implementation-plan.md#d7-governance-and-recovery), tasks 21a and
-  26c) plans in-product deactivation and reactivation through an isolated execution boundary, which
-  may amend §1, §3, and §7. This ADR stands unchanged until that ADR is accepted.
+- Amended by [0162](0162-governance-protects-the-church.md) (2026-12-30), once it is built, §1, §3 and §7: accounts are made active and inactive in Settings, through a
+  process of its own. For administrators and protected accounts two keyholders agree.
 - Cross-reference (2026-11-27): [0100](0100-exact-account-identifiers.md) (Accepted, #273, merged as
   `3cb1294`) has the host status commands validate with the exact identifier contract, and take the
   identifier by an explicit literal or encoded option (steps 273a–273c; not implemented yet). This
