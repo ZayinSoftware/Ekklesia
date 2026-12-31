@@ -2,8 +2,8 @@
 
 It explains how [ADR 0154](../decisions/0154-privacy-is-a-property-of-the-platform.md) and
 [ADR 0155](../decisions/0155-every-opening-is-recorded-and-people-can-see-it.md) work together with what is
-decided already, and outlines three decisions that aren't written yet: 0156, 0157 and 0158. Outlines are a
-direction, not a decision.
+decided already, and outlines one decision that isn't written yet: 0158. An outline is a direction, not a
+decision.
 
 It adds to the threat model in [`security.md`](../../development/security.md) and ADR 0081 §12, and doesn't
 replace either.
@@ -13,8 +13,8 @@ replace either.
 3. [Which information, and how little of it](#3-which-information-and-how-little-of-it)
 4. [Encryption and who holds the keys](#4-encryption-and-who-holds-the-keys)
 5. [The history of openings](#5-the-history-of-openings)
-6. [What modules declare (outline of ADR 0156)](#6-what-modules-declare-outline-of-adr-0156)
-7. [A person's requests (outline of ADR 0157)](#7-a-persons-requests-outline-of-adr-0157)
+6. [What modules declare](#6-what-modules-declare)
+7. [A person's requests](#7-a-persons-requests)
 8. [Consent and purpose](#8-consent-and-purpose)
 9. [What leaves the server](#9-what-leaves-the-server)
 10. [Safeguarding](#10-safeguarding)
@@ -38,7 +38,7 @@ replace either.
  │                │ keys in memory                                                 │
  │  PostgreSQL  (encrypted fields, readable links)     audit worker (signing key)  │
  └───────────┬──────────────────────────────────────────────┬──────────────────────┘
-             │ encrypted backups                            │ hashes, and the encrypted entries (proposed)
+             │ encrypted backups                            │ hashes, and the encrypted entries (decided)
       [ backup place ]                    [ a place the server can add to, and not delete from ]
              │
    recovery kit, on paper, with the church
@@ -50,7 +50,7 @@ replace either.
 | Someone who gives out roles | `sensitive` and `safeguarding`: no, once the owner bypass ends (task 27). **Directory and contact details: today's rules let them give themselves the permission.** Then: only when somebody independent agrees (0154 §5) | ADR 0078 keeps administration away from the protected levels. The directory and contact details have ordinary (`internal`) permissions |
 | An installed module | **Everything the API can** | Nothing technical. Trust in who made and reviewed it |
 | Whoever runs the server | **Everything** | Nothing. For a church at home that is someone it chose |
-| Someone with only the database | Accounts' names and sign-in addresses, times, and which records belong together. Not the encrypted fields: contact details, households, and names in People | The key isn't in the database |
+| Someone with only the database | Accounts' names and sign-in addresses, times, and which records belong together. Not the encrypted fields: contact details, households, and names in People. **For some people they can work out something sensitive,** such as that they are in a recovery group: no value says so, but times and the names of kinds and groups can (0156 §3) | The key isn't in the database |
 | Someone with only the backup place, or the place for the history's copy | Nothing but sizes and times | Both are encrypted. The keys are elsewhere |
 | Someone with the recovery kit and a backup | **Everything** | The kit is the church's to keep safe |
 | Cloudflare, where its tunnel is used | **All traffic, in clear** | Nothing. Other ways in don't have this |
@@ -60,7 +60,7 @@ replace either.
 
 **P** prevented by the software. **R** made harder by permissions or limits. **D** can be found out afterwards.
 **O** outside what the software can control today. **F** needs work that isn't designed yet. "Then" assumes
-that everything decided and proposed is built.
+that everything decided is built.
 
 | # | Threat | Today | Then | What remains |
 | --- | --- | --- | --- | --- |
@@ -100,7 +100,8 @@ and for hosting it isn't, so both stay closed until there is an answer.
 
 **An unusually curious account.** Nobody reads a million entries. A fixed rule could tell those responsible when
 one account opens many more people's details than its work ever needs, for example 200 in an hour. PRINCIPLES
-§17A wants such a rule to be readable, not a guess. FDPIC's advice is that logs aren't there to watch employees.
+§17A wants such a rule to be readable, not a guess. The history isn't there to watch
+employees.
 Recommended: only the count, only above a limit the church knows, and to the people responsible for
 safeguarding or administration. It fits ADR 0080's alerts (task 45). Left open in §17.
 
@@ -187,47 +188,31 @@ entry ─► sealed chain ─► hashes kept elsewhere
 Core asks People "which person is this Account?" ─► Your account → Privacy
 ```
 
-What is claimed about each step, from "refused" to "delivered", is in 0155 §3. When an entry ends, and what is left of it,
-is in 0155 §10. "Nobody can erase what happened" and "nothing is kept for ever" are both true, because an entry ends by a
-rule for all, and the proof that nothing was changed doesn't need its content.
+What is claimed about each step, from "refused" to "delivered", is in 0155 §3. How long is in 0155 §10, and what ends then in 0157 §12.
+"Nobody can erase what happened" and "no name is kept for ever" are both true: what happened stays, the names end by a rule for all, and the proof that
+nothing was changed doesn't need them. For safeguarding information the second is only true once its period is decided (0155 §10).
 
-## 6. What modules declare (outline of ADR 0156)
+## 6. What modules declare
 
-**One manifest.** Everything goes into fields that exist or are planned, in the manifest version that brings
-task 53's `data`. There is no privacy file, and no second list.
+**Decided in [ADR 0156](../decisions/0156-modules-say-what-they-know-about-people.md),** in the manifest and nowhere else. In short:
 
-| Declaration | Where | What Core does with it |
-| --- | --- | --- |
-| Kinds of records, their class, how long, why, what happens at the end | `data.recordClasses` (task 53) | **Refuses** a value or a retention outside it |
-| Encrypted fields and their permission, and **whether Core may search them** (new) | `data.fields` (task 53) | **Refuses** to open or seal anything else, or to search what isn't marked |
-| Fields stored readable, with the reason and the risk | `data.encryptionExceptions` (task 53) | **Refuses** the module until an administrator accepts it |
-| **Kinds of information that aren't one field:** who is on a team, who was there, names in readable content | New, beside `data.fields` | **Refuses** `disclose` for a kind that isn't declared |
-| **Tasks**: a plain name, which kinds, what it does with them (shows, uses inside, exports, prints, sends), whether it needs a matter of safeguarding | New: `data.operations[]` | **Refuses** a release without one |
-| **What each route, capability and file can give out,** or "none". A live channel is always "none" (0155 §7) | New, on each of them | **Refuses** an answer that doesn't say which saved entry covers each person and kind in it, piece by piece (0155 §1) |
-| **Whether people appear in what users write or upload,** and what the module isn't made for | New, on the module | Shows it, lists the place in requests (§7), tells Lite (§12) |
-| **Where a record says whom it is about:** table, id, person | New, on the record class | Finds the records without the module's code after it was removed (§7) |
-| **Purpose** of each kind of record, and whether the person must give it | New, on the record class | Shows it, and puts it in the privacy notice |
-| Outside services, **what they get, from which record classes, where they are, how long they keep it, optional or not** | `externalConnections[]`, more fields | Shows it, asks again when it grows. **Can't stop** a connection that isn't listed |
-| That it can **export, erase and restrict** a person's records | New entry points on the server side | **Refuses to start** a module with personal records and without them. Whether they are complete, tests show |
-| Whether records can be about children | New, on the record class | Refused until the safeguarding design is accepted |
-| Needs for backups | Nothing new: all module data is in the backup | — |
-| Permissions | `permissions[]`, as today | As today |
-
-**What an update may not do quietly.** ADR 0143 §9 already shows new permissions and outside services before a
-module is updated. The same review shows a new kind of information, a higher class shown as lower, a changed
-purpose, a new task, a new recipient, and a longer time. The person who agrees is recorded.
-
-**How far each promise goes:**
-
-| | Means |
+| A module declares | Core |
 | --- | --- |
-| **Refused by Core** | It doesn't work without. True for every module that uses Core's calls |
-| **Shown as the module's own word** | "Giving says that it sends amounts to Stripe" |
-| **Tested** | The module test kit and Core's deployment test show it for the cases they cover |
-| **Needs walls** | Only a process of its own could enforce it: outside connections, reading another module's keys, naming the right person |
+| **Kinds** of information, with class, purpose, permission and period | Refuses to open or give out anything else |
+| **Tasks,** each with one effect: show, use, export, print, send to a service | Refuses a release without one, and takes the entry's words from it |
+| **Whom records and files are about, and where they stand** | Finds them when the module is gone (§7) |
+| **What each route, capability and file gives out,** or "none" | Refuses an answer in which somebody has no saved entry |
+| **What outside services receive,** where they are, how long they keep it | Shows it, and refuses a task that sends more. **Can't stop** a connection that isn't listed |
+| **Where people can appear in what others write** | Shows it, and lists the place in requests |
 
-**For authors** *(after the contracts are released, not before)*. The template gets one small example: a record with
-one encrypted field, one task, an export and an erase. The test kit fails a module that:
+A link that says something sensitive by itself never stands readable. Everything beside it counts as sensitive too, takes the permission for
+the link as well, and isn't searched. That is no promise that nothing can be inferred (§1).
+
+An update that changes any of this shows it before anybody agrees. The names a module had stay readable in the history for good, and
+no later version can rewrite them.
+
+**For authors** *(after the contracts are released, not before)*. The template gets one small example: a record with one encrypted field,
+one task, an export and an erase. The test kit fails a module that:
 
 - puts a protected value into a log, an error, a live update or a temporary file;
 - returns a protected value without `no-store`;
@@ -237,100 +222,44 @@ one encrypted field, one task, an export and an erase. The test kit fails a modu
 
 An author never touches a key. Where there is no `open`, one call to `disclose` makes the entry (0155 §1).
 
-## 7. A person's requests (outline of ADR 0157)
+## 7. A person's requests
 
-**One request, every module.** Core keeps the request, the due date and each module's answer. Modules keep the
-information.
+[ADR 0157](../decisions/0157-a-person-asks-once-and-every-module-answers.md) decides it. In short:
 
 ```text
-asked ─► who is it? ─► each module answers ─► someone looks it over ─► handed over / partly refused, with reasons
-           │                 │
-     how it was checked      ├─ here it is
-     is recorded             ├─ kept, because …, until …
-                             └─ hasn't answered  ← the request can't be finished
+opened ─► recognised ─► every module answers ─► looked over ─► handed over, or done
+              │                  │
+      how, and by whom           ├─ here it is
+                                 ├─ kept, because …, until …
+                                 └─ no answer yet: the request can't be finished
 ```
 
-| Kind | What happens |
+- **One request, every module.** Core keeps the request and each module's answer. Modules keep the information.
+- **Handling a request opens nothing.** Whoever takes it in sees how far it is, and not what is in it. The copy is a closed file, and the
+  person has the passphrase.
+- **One way to erase a person,** whoever starts it. Core compares with the map of 0156, so "done" isn't only the module's word. What the person asked for, only
+  they can call off.
+- **A module that is gone is still answered for,** by the map and without its code. What it left in the database is switched off first, because a trigger or a
+  row policy can mislead whoever counts (tried).
+- **After a restore, erasures are repeated from the history itself.** No list of erased people exists anywhere, and no hashes of them. A list that is brought in
+  is looked at before anything in it is used.
+
+**When a server is lost** ([ADR 0177](../decisions/0177-a-withdrawal-outlives-the-server.md)). What somebody takes back is held back at once on every way out. It is carried out only when a storage outside the server has it, and the person is told where it is kept. If no storage takes it, everything about people closes. A
+restore works out by itself how much can be shown, and **nothing comes back because nothing speaks against it:**
+
+| | |
 | --- | --- |
-| **A copy** | A readable file and a file for other software, by kind of record, with why each is held, how long, who gets it, and the history of openings. 30 days (FADP Art. 25(7), DPO Art. 18) |
-| **A correction** | Goes to where the field is edited. If the church disagrees, the person's objection is noted beside it (FADP Art. 32(3)) |
-| **Erasure** | Each module erases, or says which rule keeps what until when. Ekklesia shows ADR 0081's three steps: asked, deleted, erased |
-| **Restriction or objection** | The person's record is marked. Modules stop optional use: messages, directories, statistics. Safeguarding and legal duties go on, and the answer says so |
-| **Withdrawing consent** | Works at once, without a request (0150) |
-
-**Who can ask**
-
-- **Someone with an Account** in *Your account → Privacy*, after their password again.
-- **Someone without one** asks at the church. A member of staff opens the request, notes how they checked who
-  it is, and hands over a file that is protected by a passphrase. Nobody has to sign up for anything.
-- **A former member:** the same. Where nothing is found, that is the answer.
-- **Someone who was only a guest,** and never had a record in People: the same. The module that knows them answers, and the
-  history of who opened their information is part of it (0155 §4). They show the registration, or its message.
-- **For a child:** waits for the safeguarding design. A parent isn't always entitled to everything.
-- **For someone who has died, or with a power of attorney:** the church decides. Ekklesia has the note, not the
-  rule.
-
-**Hard cases, with what is proposed**
-
-| Case | Answer |
-| --- | --- |
-| Something about several people: a household, a counselling note, a group's chat | Each person gets their part. If it can't be separated, a person decides, and the file says that something was left out |
-| Merged records | The request covers both. The merge's memory, kept so that it can be undone, is part of the copy, and is erased with the person |
-| Giving | Kept as long as the law of the country says, with the reason shown. The church sets it (0081 §8) |
-| A legal hold | Nothing it covers is erased. The person learns that something is kept for a legal reason, unless showing that is itself restricted |
-| Safeguarding records | Never in an automatic copy. Two people who oversee decide, with 0155 §9's rules, and the answer is recorded |
-| Slides, announcements, events that name someone | Not found by themselves. The request lists the places, a person looks (0154 §3) |
-| Entries about the person | In the copy. Not erased. They keep a reference that leads to nobody, and the person gets a code to ask again (0155 §4) |
-| What someone did as staff | Stays in the entries about others. Erasing a person doesn't erase what they did |
-| **Deleting an Account** | Ends the login. The page says: "This doesn't remove what your church knows about you", and offers the request |
-
-**Modules that are off or gone.** Today, removing a module keeps its data and forgets what it was (0143 §8). A
-request would then be answered wrongly. The maintainer has decided: removing asks **"Delete its information, or keep
-it?"** What 0157 has to settle:
-
-- **No export by itself.** An export is a release of everybody's information. Whoever wants one asks for it, needs the
-  permission, gets it encrypted, and it is recorded (0081 §10).
-- **Deleting respects what has to stay.** Records under a legal hold, or a period that hasn't ended, stay and are listed
-  with the reason and the date. Core ends them when the time comes.
-- **When it is kept, Core remembers:** the module and its publisher, its last version, its declarations, periods and holds,
-  who decided and when. Settings shows "Giving was removed on 3 March. Its records are still here".
-- **Every later request names it,** and isn't finished while that part is open.
-
-**Answering without the module's code.** Installing it again isn't possible when it was discontinued or doesn't fit
-Core any more, and must not be needed when it was removed because it was harmful. Four ways, best first:
-
-| Way | Can do | Can't do |
-| --- | --- | --- |
-| **1. Core uses the map in the manifest:** table, record id, whom it is about, which fields | Find a person's records, hand them out as plain fields, erase them and destroy their keys, add a note that something is disputed | Understand what only the module understood, or correct it in its place |
-| **2. A successor takes over:** another module that declares it can read these records | Everything | Exists only if somebody writes it. The church approves it like a new recipient |
-| **3. The same module again,** a repaired version | Everything | Not for one that was removed for security |
-| **4. Delete everything** | End it for good | Give anybody a copy afterwards |
-
-- 1 is what makes the promise true for every module, so the map is required, and the test kit compares what Core finds by it
-  with what the module exports itself.
-- **It needs a way that doesn't exist yet.** With 0153, the API has no right to any module's tables, and that should stay
-  so. Recommended: a command that an operator runs with the module's owner role, which stays when the module goes. The
-  database-user decision doesn't give this, 0157 has to.
-- For content written by hand, 1 shows where to look, not what is in it.
-
-**A restore must not undo it.** Encrypted information is safe by ADR 0081's ledger: the key is gone. Readable rows
-and choices aren't. Proposed: a **journal of what must be done again**, kept with the key backup and not with the
-data:
-
-- one line for each erasure and each withdrawn consent: which module, which record or person id, what, when;
-- after a restore, before anyone can sign in, every line newer than the backup is done again and checked;
-- a line ends when the last backup from before it has expired, 35 days by default. It must hold an id to work, so
-  it must not live longer than it is needed;
-- without the journal, the restored installation says that erasures since the backup may have been undone, lists
-  the dates, and isn't `READY`;
-- the history's copy (0155 §11) is read first, because it says which erasures there were.
+| **All that was confirmed is back.** The ordinary failure: the disk, the computer or a virtual server's host breaks, and every storage that was in use can be read | Only a request that was never confirmed can be missing. If the old disk can be read, not even that, and everything goes on by itself. Otherwise nothing becomes final without an answer, and two keyholders confirm the administrators once (0162 §10). All else opens by itself (decided 31 December 2026), and everybody reads for 30 days that they should ask again if they got no confirmation |
+| **In part.** A fire or a theft that took one of the storages | Nothing about a person opens before they have answered. Ekklesia asks by itself, and staff see how far it is without opening anybody's record. A guardian counts only after their answer and the office's yes, and no old printed list counts |
+| **Uncertain.** A break-in, or the last sign is long ago. The last resort | What is affected stays closed until each person has answered |
 
 | Event | What happens to people's information |
 | --- | --- |
 | Ordinary backup | Holds what was there. Expires by the church's rule |
-| Restore on the same or another server | The journal and the key ledger are applied first. Newer entries come back as evidence (0155 §11) |
+| Restore on the same or another server | Destroyed keys, erasures, restrictions and withdrawn consents are applied first. Newer entries come back as evidence (0155 §11). Then it is worked out whether anything can be missing (0177 §5) |
+| A virtual server is put back to a snapshot | It is a restore like any other. Everything opens by itself only if it was stopped as planned before; otherwise it is treated like a lost server (0177 §6) |
 | Moving to a new server | ADR 0136: one is in charge. The old one still has a copy until it is wiped, and the page says so until somebody confirms it |
-| Removing a module | Above |
+| Removing a module | "Keep its information, or delete it?" (0157 §7) |
 | A lost root key | Encrypted information is gone. Readable information isn't, and has to be deleted |
 | **A church closes** | A written procedure: tell people, answer open requests, hand over what the law says must be kept, then destroy the root key, the kits, the backups and the disk. Ekklesia can prove the part it did itself, and lists the rest |
 
@@ -414,8 +343,8 @@ contact can, and the entry is made on the way. What protects the person who repo
 see in a history that a report exists.
 
 **A conflict that stays:** a person under suspicion may ask what is held about them. The law may let the church
-withhold it, but may also ask it to say that something is withheld (FADP Art. 26). Only a lawyer can say how that is
-worded without warning them.
+withhold it, but may also ask it to say that something is withheld. How that is worded without warning them belongs to
+the safeguarding design, and somebody who knows the church's law looks at it (0166 §3).
 
 ## 11. Hosting (outline of ADR 0158)
 
@@ -486,7 +415,7 @@ too, with Microsoft as "whoever runs the server".
 **Money:** hosting may cost what machines, storage and work cost. B, C or D is never "the secure plan". If it exists,
 it is how hosting works.
 
-**In law,** Ekklesia would then be the church's processor (FADP Art. 9): a contract, sub-processors only with the
+**Towards the church,** Ekklesia would then be a processor: a contract, sub-processors only with the
 church's agreement, breaches reported to the church at once, its own list of processing, and its own logs.
 
 ## 12. Ekklesia Lite
@@ -511,11 +440,11 @@ in DESIGN with its first part, in this order:
 
 1. **Requests.** Who asked for what, what is still missing, until when.
 2. **What we hold, and why.** From the modules' declarations: kinds of information, purpose, how long. It is the
-   basis for the church's list of processing (FADP Art. 12) and its privacy notice.
+   basis for the church's list of processing and its privacy notice.
 3. **Who else gets it.** The outside connections.
 4. **How well it is protected.** Below.
-5. Later, if churches need them: notes on an incident with the facts a report needs (DPO Art. 15), and the facts for
-   an impact assessment (FADP Art. 22). Ekklesia supplies facts and never the judgement.
+5. Later, if churches need them: notes on an incident with the facts a report needs, and the facts for
+   an impact assessment. Ekklesia supplies facts and never the judgement.
 
 Retention stays in *Settings → Data* (task 57), and who has access in *Roles & Access*. Privacy links to them.
 
@@ -599,8 +528,11 @@ people in tests are **invented**; and what no test can show is written down as s
 | The longer history doesn't win by its length | Restore with two places whose histories are both whole and valid and part at one entry, the wrong one longer. With an anchor that fits one: that one is taken. Without, or with anchors for both: both are kept, the rest is marked as disputed, nothing opens, and nobody gets access back from either. A place that only lags behind stops nothing |
 | A long interruption is told as it was | Stop copying for ten days. After the limit send in forms, change a permission, hand in a station's journal, refuse openings. Then lose the server: the gap says ten days, its number is "not known" after the newest seal that left, and nothing says "three days at most" |
 | The directory gives nobody away | A dump of the database: no person's id is readable in it, also not together with the entries and the keys' records of protected links |
+| What names and times give away is known | An invented church with a recovery group, a small one too. Try to name its members with the dump alone: by equal values nobody, with times and numbers so many. The number is written down, not hidden |
+| A harmless field gives no sensitive link away | A phone number in the recovery group's records: refused as `personal`, never searched, and closed to whoever may not see the group |
 | What waits isn't lost by a restore | With entries waiting: restore, undo an update, set up again. They are saved first, or the gap is recorded |
-| A restore brings nothing back that was taken back | After the backup: end somebody's access, withdraw a readable field, replace a keyholder, erase a person. Restore, with the copy and without it. All of it stays ended, or waits for a new yes |
+| A restore brings nothing back that was taken back | After the backup: end somebody's access, withdraw a readable field, replace a keyholder, erase a person. Restore, with the copy and without it. All of it stays ended, or waits for a new yes. Cut the power at each step in between, with each storage out, and put a virtual server back to a snapshot (0177) |
+| A removed module can't fool Core | Leave a trigger, a rule, a row policy, a check and a comparison of its own in its tables. Remove it, then erase and count (0157 §7) |
 | Recording here goes on, or nothing opens | Break the local entry an hour after copying failed and an hour after the limit, also with emergency access and on a station that can't write its journal |
 | The way for somebody's safety stays narrow | An hour after the limit: one card with the permission, without it, two at once, a list, an export. Each one is on the list for review |
 | Nobody gets access to people's information alone | As the only administrator and as one of two, by each way in 0154 §5's table, for each class, before and after the first record. A keyholder agrees and still can't open anything. Nobody answers for a month: still no |
@@ -651,7 +583,6 @@ people in tests are **invented**; and what no test can show is written down as s
 - whether an unusual number of openings raises an alert, and at what number (§2);
 - the files and the tool for the history's copy, on each kind of place (0155 §11), after a trial;
 - whether Core's search over encrypted names holds up in a real church, once keys can be fetched together (0155 §1);
-- where the journal for restores lives in the key backup (§7);
 - which attacks on a sealed machine matter for a church (§11), with a trial;
 - how a church's own network storage does with one small file a minute, and which models have a write-once mode that
   even their administrator can't undo.

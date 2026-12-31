@@ -1,8 +1,9 @@
+import { DatabaseRoleError } from "@ekklesia/core/database";
 import { PasswordBreachCheckSettingError } from "@ekklesia/core/identity";
 import { MailDirectoryError } from "@ekklesia/core/mail";
 import { ModuleRuntimeError, type ModuleRuntimeIssue } from "@ekklesia/core/modules";
 import { describe, expect, it } from "vitest";
-import { ApiEnvironmentError, startFailureLines } from "../src/server.js";
+import { ApiEnvironmentError, ModuleSignInError, startFailureLines } from "../src/server.js";
 
 /**
  * What the API prints when it cannot start (#292). A module that cannot be loaded, registered, or
@@ -62,6 +63,26 @@ describe("startFailureLines", () => {
     expect(startFailureLines(setting)).toEqual([`[${setting.code}] ${setting.message}`]);
     expect(startFailureLines(new Error(`connection to ${secret} refused`))).toEqual([
       "Ekklesia API failed to start.",
+    ]);
+  });
+
+  it("names the modules whose database login was refused, and says what to run (ADR 0153 §7)", () => {
+    expect(startFailureLines(new ModuleSignInError(["signage"]))).toEqual([
+      "Ekklesia API failed to start: the database refused the login of module signage.",
+      "Provision the database roles again (in development, pnpm database:provision), then start the API again. A module is never started on another role instead (ADR 0153).",
+    ]);
+    expect(startFailureLines(new ModuleSignInError(["calendar", "signage"]))[0]).toContain(
+      "the login of modules calendar, signage.",
+    );
+    expect(
+      startFailureLines(
+        new DatabaseRoleError(
+          "DATABASE_ROLE_SECRET_MISSING",
+          "EKKLESIA_MODULE_DATABASE_SECRET is not set, so modules can't sign in to the database.",
+        ),
+      ),
+    ).toEqual([
+      "Ekklesia API failed to start: [DATABASE_ROLE_SECRET_MISSING] EKKLESIA_MODULE_DATABASE_SECRET is not set, so modules can't sign in to the database.",
     ]);
   });
 

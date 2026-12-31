@@ -497,8 +497,9 @@ describe("the release is the reference (#189)", () => {
         // (migration 0019) adds account status (an event capture, a TRUNCATE refusal, and an audit
         // capture, the session ending) and the session refusal: 5 triggers, 4 functions, and the status
         // table. Migration 0024 adds the creation rule on the Account table: 1 trigger, 1 function.
+        // Migration 0030 adds Core's part of a module's transaction: 14 functions (ADR 0153 §4).
         triggersChecked: 65,
-        functionsChecked: 65,
+        functionsChecked: 79,
         tablesChecked: 33,
         problems: [],
       });

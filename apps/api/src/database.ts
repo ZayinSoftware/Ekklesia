@@ -24,12 +24,16 @@ import {
   type DashboardDrizzleDatabase,
 } from "@ekklesia/core/dashboard";
 import {
+  checkModuleSignIns,
   createValidatedPostgresClient,
   createValidatedPostgresPool,
+  MODULE_POOL_CONNECTIONS,
+  type ModuleDatabaseAccess,
   type PostgresPoolHandle,
   type PostgresPoolOptions,
 } from "@ekklesia/core/database";
 import { createDeviceDrizzleView, type DeviceDrizzleDatabase } from "@ekklesia/core/devices";
+import type { ConnectEncryptionKeys } from "@ekklesia/core/encryption";
 import { createIdentityDrizzleView, type IdentityDrizzleDatabase } from "@ekklesia/core/identity";
 import {
   createInstallationDrizzleView,
@@ -40,12 +44,10 @@ import {
   createAccountStatusLookup,
   createModuleConfigurationView,
   createModuleDatabaseExecutor,
-  createModuleDatabaseView,
   createModuleInventoryView,
   createModuleLifecycleView,
   type EventDispatcher,
   type ModuleConfigurationDrizzleDatabase,
-  type ModuleDatabase,
   type ModuleInventoryDrizzleDatabase,
   type ModuleLifecycleDrizzleDatabase,
   startAccountEventDispatcher,
@@ -59,9 +61,16 @@ export interface ApiDatabaseHandle {
   readonly identity: IdentityDrizzleDatabase;
   /** The church's name and branding (ADR 0102 §9). */
   readonly installation: InstallationDrizzleDatabase;
-  readonly module: ModuleDatabase;
-  /** Builds one ABI-v1 executor attributed to exactly one module, over this handle's shared pool. */
+  /**
+   * Builds one ABI-v1 executor attributed to exactly one module, over that module's own pool, which
+   * signs in as the module (ADR 0153 §3). Where one database role does everything, it is Core's pool.
+   */
   readonly moduleExecutor: (moduleId: ModuleId) => ModuleDatabaseExecutor;
+  /**
+   * Signs in once as each of these modules, and returns the ids of those the database refused (ADR 0153
+   * §7). Empty where one database role does everything, so modules have no login.
+   */
+  readonly refusedModuleSignIns: (moduleIds: readonly ModuleId[]) => Promise<readonly string[]>;
   readonly moduleConfiguration: ModuleConfigurationDrizzleDatabase;
   readonly moduleLifecycle: ModuleLifecycleDrizzleDatabase;
   /** The module inventory the audit's module records compare with (ADR 0086 §3). */
@@ -126,8 +135,11 @@ export interface ApiDatabaseHandle {
   /** Where Dashboard mail's transition records are written and read, each on a dedicated client in
    * its own durable transaction (ADR 0107): this handle's pool. */
   readonly mailTransitions: PostgresPoolHandle["pool"];
-  /** Closes the one shared pool exactly once, regardless of how many typed views were created
-   * over it. Safe to call from both a startup-failure cleanup path and normal shutdown. */
+  /** Opens the one connection platform encryption's key work runs on, outside the pool, only while
+   * there is key work to do (ADR 0081 §2; `core/src/encryption/key-connection.ts`). */
+  readonly connectEncryptionKeys: ConnectEncryptionKeys;
+  /** Closes Core's pool and every module's exactly once, regardless of how many typed views were
+   * created over them. Safe to call from both a startup-failure cleanup path and normal shutdown. */
   readonly close: () => Promise<void>;
 }
 
@@ -141,23 +153,56 @@ function pingStatement(statementTimeoutMs: number): string {
 }
 
 /**
- * Composes the one physical PostgreSQL pool this process uses for Core's identity and
- * authorization schemas plus the module database facade: one validated, timeout-bounded
- * `pg.Pool` (`createValidatedPostgresPool`, `@ekklesia/core/database`), wrapped by independent
- * typed Drizzle views (`createIdentityDrizzleView`, `createAuthorizationDrizzleView`,
- * `createDashboardDrizzleView`, `createModuleLifecycleView`, `createModuleConfigurationView`,
- * `createModuleDatabaseView`). No domain
- * owns or closes the pool in this composition — `close()`
- * here is the only thing that ever calls `pool.end()`. `createIdentityDrizzleDatabase`/
- * `createAuthorizationDrizzleDatabase` remain available, unaffected, and independently testable
- * for callers that only need one domain.
+ * Composes every PostgreSQL pool this process uses, each validated and timeout-bounded
+ * (`createValidatedPostgresPool`, `@ekklesia/core/database`):
+ *
+ * - **Core's one pool,** wrapped by independent typed Drizzle views (`createIdentityDrizzleView`,
+ *   `createAuthorizationDrizzleView`, `createDashboardDrizzleView`, `createModuleLifecycleView`,
+ *   `createModuleConfigurationView`).
+ * - **One small pool for each module** that has asked for an executor, signed in as that module (ADR
+ *   0153 §3). It opens no connection before the module's first statement. With `shared` access, one
+ *   database role does everything, and modules' executors use Core's pool.
+ *
+ * No domain owns or closes a pool in this composition — `close()` here is the only thing that ever
+ * calls `pool.end()`. `createIdentityDrizzleDatabase`/`createAuthorizationDrizzleDatabase` remain
+ * available, unaffected, and independently testable for callers that only need one domain.
  */
 export function createApiDatabase(
   databaseUrl: string,
+  moduleAccess: ModuleDatabaseAccess,
   options: PostgresPoolOptions = {},
 ): ApiDatabaseHandle {
-  const { close, pool } = createValidatedPostgresPool(databaseUrl, options);
-  // A dedicated client, never one from the pool: what a snapshot reader's claim holds.
+  const core = createValidatedPostgresPool(databaseUrl, options);
+  const { pool } = core;
+  const modulePools = new Map<ModuleId, PostgresPoolHandle>();
+  const modulePool = (moduleId: ModuleId): PostgresPoolHandle["pool"] => {
+    if (moduleAccess.kind === "shared") {
+      return pool;
+    }
+    let own = modulePools.get(moduleId);
+    if (own === undefined) {
+      own = createValidatedPostgresPool(moduleAccess.urlFor(moduleId), {
+        ...options,
+        maxConnections: MODULE_POOL_CONNECTIONS,
+      });
+      modulePools.set(moduleId, own);
+    }
+    return own.pool;
+  };
+  const moduleExecutor = (moduleId: ModuleId) =>
+    createModuleDatabaseExecutor(modulePool(moduleId), { moduleId });
+  const close = async () => {
+    // Every pool is closed, whatever closing another one did.
+    const closed = await Promise.allSettled(
+      [...modulePools.values(), core].map((handle) => handle.close()),
+    );
+    const failure = closed.find((result) => result.status === "rejected");
+    if (failure !== undefined) {
+      throw failure.reason;
+    }
+  };
+  // A dedicated client, never one from the pool: what a snapshot reader's claim holds, and what
+  // platform encryption's key work runs on.
   const connectDedicated = async () => {
     const client = createValidatedPostgresClient(databaseUrl, options);
     try {
@@ -181,20 +226,24 @@ export function createApiDatabase(
       startAccountEventDispatcher({
         ...dispatcherOptions,
         connect: connectDedicated,
-        executorFor: (moduleId) =>
-          createModuleDatabaseExecutor(pool, { moduleId: moduleId as ModuleId }),
+        executorFor: (moduleId) => moduleExecutor(moduleId as ModuleId),
+        moduleAccess: moduleAccess.kind,
         pool,
       }),
     authorization: createAuthorizationDrizzleView(pool),
     close,
+    connectEncryptionKeys: connectDedicated,
     createSecurityAuditBoundaryRecorder: (recorderOptions = {}) =>
       createSecurityAuditBoundaryRecorder({ ...recorderOptions, pool }),
     devices: createDeviceDrizzleView(pool),
     dashboard: createDashboardDrizzleView(pool),
     identity: createIdentityDrizzleView(pool),
     installation: createInstallationDrizzleView(pool),
-    module: createModuleDatabaseView(pool),
-    moduleExecutor: (moduleId: ModuleId) => createModuleDatabaseExecutor(pool, { moduleId }),
+    moduleExecutor,
+    refusedModuleSignIns: async (moduleIds: readonly ModuleId[]) =>
+      moduleAccess.kind === "shared"
+        ? Object.freeze([])
+        : await checkModuleSignIns(moduleAccess, moduleIds, options),
     moduleConfiguration: createModuleConfigurationView(pool),
     moduleInventory: createModuleInventoryView(pool),
     moduleLifecycle: createModuleLifecycleView(pool),

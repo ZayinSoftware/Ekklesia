@@ -68,6 +68,10 @@
       "types": "./dist/devices/index.d.ts",
       "import": "./dist/devices/index.js"
     },
+    "./encryption": {
+      "types": "./dist/encryption/index.d.ts",
+      "import": "./dist/encryption/index.js"
+    },
     "./mail": {
       "types": "./dist/mail/index.d.ts",
       "import": "./dist/mail/index.js"

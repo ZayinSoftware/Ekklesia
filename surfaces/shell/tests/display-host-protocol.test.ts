@@ -135,24 +135,49 @@ describe("display host protocol — outer route", () => {
 });
 
 describe("display host protocol — authenticated bootstrap", () => {
-  it("asks only the descriptor, which is the display's actual authorization boundary", async () => {
+  it("asks the descriptor first, which is the display's actual authorization boundary, then the church's time zone", async () => {
     const calls: Array<{ init: RequestInit | undefined; url: string }> = [];
     const fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       calls.push({ init, url });
-      return json(displayPayload());
+      return url.endsWith("/api/v1/installation/time-zone")
+        ? json({ timeZone: "America/Denver" })
+        : json(displayPayload());
     }) as unknown as typeof globalThis.fetch;
 
     const bootstrap = await bootstrapDisplayHost({ apiBaseUrl, fetch }, "announcements");
 
     expect(bootstrap.status).toBe("ready");
+    expect(bootstrap.timeZone).toBe("America/Denver");
     // Deliberately **not** principal-first, unlike the Dashboard: `/api/v1/principal` answers about
     // people, and a paired device is anonymous to it by design, so asking it first would conclude
     // that every display in the building was signed out (ADR 0036).
     expect(calls.map((call) => call.url)).toEqual([
       `${apiBaseUrl}/api/v1/module-displays/announcements`,
+      `${apiBaseUrl}/api/v1/installation/time-zone`,
     ]);
     expect(calls.every((call) => call.init?.credentials === "include")).toBe(true);
+  });
+
+  it("still starts when the time zone can't be read, or isn't an answer it knows (ADR 0142)", async () => {
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      for (const answer of [
+        () => json({ code: "INSTALLATION_READ_FAILED" }, 503),
+        () => json({ code: "NOT_FOUND" }, 404),
+        () => json({ timeZone: 7 }),
+        () => json({ name: "extra", timeZone: null }),
+      ]) {
+        const fetch = vi.fn(async (input: RequestInfo | URL) =>
+          String(input).endsWith("/time-zone") ? answer() : json(displayPayload()),
+        ) as unknown as typeof globalThis.fetch;
+        const bootstrap = await bootstrapDisplayHost({ apiBaseUrl, fetch }, "announcements");
+        expect(bootstrap.status).toBe("ready");
+        expect(bootstrap.timeZone).toBeUndefined();
+      }
+    } finally {
+      consoleError.mockRestore();
+    }
   });
 
   it("reports the viewer the host authorized, for a person and for a device alike", async () => {

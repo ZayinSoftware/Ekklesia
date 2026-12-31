@@ -16,7 +16,17 @@ interface SchemaModuleFixture {
   readonly serverSource?: string;
 }
 
-const drizzlePgCoreUrl = import.meta.resolve("drizzle-orm/pg-core");
+/** A schema entrypoint's plain metadata (ADR 0050): `{ name: [tables its foreign keys name] }`. */
+function schemaSource(moduleId: string, tables: Readonly<Record<string, readonly string[]>>) {
+  return `export default ${JSON.stringify({
+    moduleId,
+    tables: Object.entries(tables).map(([name, foreignKeys]) => ({
+      foreignKeys: foreignKeys.map((table) => ({ table })),
+      name,
+    })),
+  })};`;
+}
+
 const temporaryDirectories: string[] = [];
 const eventSymbols: symbol[] = [];
 
@@ -39,7 +49,6 @@ async function createModulesDirectory(): Promise<string> {
 function manifestFor(
   id: string,
   options: {
-    database?: { abi: 1 };
     dependencies?: Record<string, unknown>;
     schema?: string | false;
   } = {},
@@ -53,7 +62,7 @@ function manifestFor(
     ...(options.dependencies ? { dependencies: options.dependencies } : {}),
     capabilities: [],
     permissions: [],
-    ...(options.database ? { database: options.database } : {}),
+    ...(options.schema === false ? {} : { database: { abi: 1 } }),
     entrypoints: {
       server: "./dist/server/index.js",
       ...(options.schema === false ? {} : { schema: options.schema ?? "./dist/schema/index.js" }),
@@ -134,7 +143,6 @@ describe("module schema discovery", () => {
   it("loads ABI-v1 schema entrypoints as plain metadata without importing an ORM", async () => {
     const modulesDirectory = await createModulesDirectory();
     await createSchemaModule(modulesDirectory, "calendar", {
-      manifest: manifestFor("calendar", { database: { abi: 1 } }),
       schemaSource: `
         export default {
           moduleId: "calendar",
@@ -152,14 +160,11 @@ describe("module schema discovery", () => {
       "calendar_attendees",
       "calendar_events",
     ]);
-    expect(aggregate.tables.every((table) => table.table === undefined)).toBe(true);
-    expect(aggregate.drizzleSchema).toEqual({});
   });
 
   it("aggregates ABI-v1 prefix, duplicate, cross-module FK, missing target, and malformed errors", async () => {
     const modulesDirectory = await createModulesDirectory();
     await createSchemaModule(modulesDirectory, "alpha", {
-      manifest: manifestFor("alpha", { database: { abi: 1 } }),
       schemaSource: `export default {
         moduleId: "alpha",
         tables: [
@@ -170,7 +175,6 @@ describe("module schema discovery", () => {
       };`,
     });
     await createSchemaModule(modulesDirectory, "malformed", {
-      manifest: manifestFor("malformed", { database: { abi: 1 } }),
       schemaSource: `export default { moduleId: "malformed", tables: [{ name: "malformed_rows", unknown: true }] };`,
     });
 
@@ -200,7 +204,6 @@ describe("module schema discovery", () => {
     expect(aggregate.discoveredModules).toHaveLength(1);
     expect(aggregate.modules).toEqual([]);
     expect(aggregate.tables).toEqual([]);
-    expect(aggregate.drizzleSchema).toEqual({});
     expect(recorder.events).toEqual([]);
     expect(Object.isFrozen(aggregate)).toBe(true);
     expect(Object.isFrozen(aggregate.tables)).toBe(true);
@@ -241,43 +244,22 @@ describe("module schema discovery", () => {
       manifest: manifestFor("calendar", {
         dependencies: { modules: { required: { people: "^0.1.0" } } },
       }),
-      schemaSource: `
-        import { integer, pgTable, text } from ${JSON.stringify(drizzlePgCoreUrl)};
-        ${recorder.expression}.push("calendar:schema");
-        const events = pgTable("calendar_events", { id: integer("id").primaryKey() });
-        const locations = pgTable("calendar_locations", {
-          id: integer("id").primaryKey(),
-          eventId: integer("event_id").references(() => events.id)
-        });
-        export default { moduleId: "calendar", tables: { locations, events } };
-      `,
+      schemaSource: `${recorder.expression}.push("calendar:schema");
+        ${schemaSource("calendar", { calendar_locations: ["calendar_events"], calendar_events: [] })}`,
       serverSource: 'throw new Error("server entrypoint must remain unloaded");',
     });
     await createSchemaModule(modulesDirectory, "people", {
-      schemaSource: `
-        import { integer, pgTable, text } from ${JSON.stringify(drizzlePgCoreUrl)};
-        ${recorder.expression}.push("people:schema");
-        const records = pgTable("people_records", { id: integer("id").primaryKey() });
-        const notes = pgTable("people_notes", {
-          id: integer("id").primaryKey(),
-          recordId: integer("record_id").references(() => records.id),
-          body: text("body")
-        });
-        export default { moduleId: "people", tables: { records, notes } };
-      `,
+      schemaSource: `${recorder.expression}.push("people:schema");
+        ${schemaSource("people", { people_records: [], people_notes: ["people_records"] })}`,
     });
 
     const aggregate = await discoverModuleSchemas(discoveryOptions(modulesDirectory));
 
     expect(recorder.events).toEqual(["people:schema", "calendar:schema"]);
     expect(aggregate.modules.map((module) => module.moduleId)).toEqual(["people", "calendar"]);
-    expect(aggregate.modules[0]?.tables.map((table) => table.exportName)).toEqual([
-      "notes",
-      "records",
-    ]);
-    expect(aggregate.modules[1]?.tables.map((table) => table.exportName)).toEqual([
-      "events",
-      "locations",
+    expect(aggregate.modules[0]?.tables).toEqual([
+      { moduleId: "people", name: "people_notes" },
+      { moduleId: "people", name: "people_records" },
     ]);
     expect(aggregate.tables.map((table) => table.name)).toEqual([
       "calendar_events",
@@ -285,11 +267,7 @@ describe("module schema discovery", () => {
       "people_notes",
       "people_records",
     ]);
-    expect(Object.keys(aggregate.drizzleSchema)).toEqual(
-      aggregate.tables.map((table) => table.name),
-    );
     expect(Object.isFrozen(aggregate.modules)).toBe(true);
-    expect(Object.isFrozen(aggregate.drizzleSchema)).toBe(true);
     expect(Object.isFrozen(aggregate.modules[0])).toBe(true);
     expect(Object.isFrozen(aggregate.modules[0]?.tables)).toBe(true);
     expect(Object.isFrozen(aggregate.tables[0])).toBe(true);
@@ -304,11 +282,7 @@ describe("module schema discovery", () => {
       schemaSource: 'export default { moduleId: "beta", tables: { rows: {} } };',
     });
     await createSchemaModule(modulesDirectory, "gamma", {
-      schemaSource: `
-        import { integer, pgTable } from ${JSON.stringify(drizzlePgCoreUrl)};
-        const rows = pgTable("gamma_rows", { id: integer("id") });
-        export default { moduleId: "wrong", tables: { rows } };
-      `,
+      schemaSource: schemaSource("wrong", { gamma_rows: [] }),
     });
 
     const error = await captureSchemaError(modulesDirectory);
@@ -324,103 +298,89 @@ describe("module schema discovery", () => {
     expect(report).not.toContain(modulesDirectory);
   });
 
-  it("rejects malformed, unnamespaced, duplicate, and custom-schema tables", async () => {
+  it("rejects a module with tables that declares no database, before importing any of its code", async () => {
+    const modulesDirectory = await createModulesDirectory();
+    const recorder = createGlobalEventRecorder();
+    const { database: _database, ...undeclared } = manifestFor("example");
+    await createSchemaModule(modulesDirectory, "example", {
+      manifest: undeclared,
+      schemaSource: `${recorder.expression}.push("schema"); ${schemaSource("example", { example_records: [] })}`,
+    });
+
+    await expect(discoverModuleSchemas(discoveryOptions(modulesDirectory))).rejects.toMatchObject({
+      issues: [{ code: "MODULE_DATABASE_UNDECLARED", moduleId: "example", path: "database" }],
+      name: "ModuleDiscoveryError",
+    });
+    expect(recorder.events).toEqual([]);
+  });
+
+  it("rejects a local table name that is not valid, without repeating it", async () => {
     const modulesDirectory = await createModulesDirectory();
     await createSchemaModule(modulesDirectory, "example", {
-      schemaSource: `
-        import { integer, pgSchema, pgTable } from ${JSON.stringify(drizzlePgCoreUrl)};
-        const duplicateA = pgTable("example_records", { id: integer("id") });
-        const duplicateB = pgTable("example_records", { id: integer("id") });
-        const invalid = pgTable("secret at /machine/path", { id: integer("id") });
-        const invalidLocal = pgTable("example_1records", { id: integer("id") });
-        const other = pgTable("other_records", { id: integer("id") });
-        const privateTable = pgSchema("private").table("example_private", { id: integer("id") });
-        export default {
-          moduleId: "example",
-          tables: {
-            repeated: duplicateA,
-            privateTable,
-            other,
-            invalid,
-            invalidLocal,
-            duplicateB,
-            duplicateA
-          }
-        };
-      `,
+      schemaSource: schemaSource("example", { example_1records: [] }),
     });
 
     const error = await captureSchemaError(modulesDirectory);
-
-    expect(issueCodes(error)).toEqual(
-      expect.arrayContaining([
-        "MODULE_SCHEMA_POSTGRES_SCHEMA_UNSUPPORTED",
-        "MODULE_SCHEMA_TABLE_DUPLICATE",
-        "MODULE_SCHEMA_TABLE_NAME_INVALID",
-        "MODULE_SCHEMA_TABLE_NAMESPACE_INVALID",
-      ]),
-    );
-    expect(
-      issueCodes(error).filter((code) => code === "MODULE_SCHEMA_TABLE_DUPLICATE"),
-    ).toHaveLength(2);
-    expect(
-      issueCodes(error).filter((code) => code === "MODULE_SCHEMA_TABLE_NAME_INVALID"),
-    ).toHaveLength(2);
-    expect(JSON.stringify(error.issues)).not.toContain("secret at /machine/path");
+    expect(issueCodes(error)).toEqual(["MODULE_SCHEMA_TABLE_NAME_INVALID"]);
+    expect(JSON.stringify(error.issues)).not.toContain("1records");
   });
 
   it("rejects duplicate physical names across module namespaces", async () => {
     const modulesDirectory = await createModulesDirectory();
-    for (const [moduleId, exportName] of [
-      ["foo", "barRows"],
-      ["foo-bar", "rows"],
-    ] as const) {
+    for (const moduleId of ["bar", "foo"]) {
       await createSchemaModule(modulesDirectory, moduleId, {
-        schemaSource: `
-          import { integer, pgTable } from ${JSON.stringify(drizzlePgCoreUrl)};
-          const table = pgTable("foo_bar_rows", { id: integer("id") });
-          export default { moduleId: ${JSON.stringify(moduleId)}, tables: { ${exportName}: table } };
-        `,
+        schemaSource: schemaSource(moduleId, { foo_rows: [] }),
       });
     }
 
     const error = await captureSchemaError(modulesDirectory);
     expect(error.issues).toEqual([
       expect.objectContaining({
+        code: "MODULE_SCHEMA_TABLE_NAMESPACE_INVALID",
+        moduleId: "bar",
+        tableName: "foo_rows",
+      }),
+      expect.objectContaining({
         code: "MODULE_SCHEMA_TABLE_DUPLICATE",
-        moduleId: "foo-bar",
-        tableName: "foo_bar_rows",
+        moduleId: "foo",
+        tableName: "foo_rows",
       }),
     ]);
+  });
+
+  it("reads no table of two modules that could both name it rightly: discovery refuses the pair (ADR 0153)", async () => {
+    const modulesDirectory = await createModulesDirectory();
+    for (const moduleId of ["foo", "foo-bar"]) {
+      await createSchemaModule(modulesDirectory, moduleId, {
+        schemaSource: schemaSource(moduleId, { foo_bar_rows: [] }),
+      });
+    }
+
+    await expect(
+      discoverModuleSchemas({
+        moduleSdkVersion: "0.1.0",
+        modulesDirectory,
+        platformVersion: "0.1.0",
+      }),
+    ).rejects.toMatchObject({
+      issues: [{ code: "MODULE_ID_OVERLAP", moduleId: "foo-bar" }],
+      name: "ModuleDiscoveryError",
+    });
   });
 
   it("rejects cross-module and omitted local foreign-key targets", async () => {
     const modulesDirectory = await createModulesDirectory();
     await createSchemaModule(modulesDirectory, "people", {
-      schemaSource: `
-        import { integer, pgTable } from ${JSON.stringify(drizzlePgCoreUrl)};
-        export const records = pgTable("people_records", { id: integer("id").primaryKey() });
-        export default { moduleId: "people", tables: { records } };
-      `,
+      schemaSource: schemaSource("people", { people_records: [] }),
     });
     await createSchemaModule(modulesDirectory, "calendar", {
       manifest: manifestFor("calendar", {
         dependencies: { modules: { required: { people: "^0.1.0" } } },
       }),
-      schemaSource: `
-        import { integer, pgTable } from ${JSON.stringify(drizzlePgCoreUrl)};
-        import { records } from "../../../people/dist/schema/index.js";
-        const privateTable = pgTable("calendar_private", { id: integer("id").primaryKey() });
-        const events = pgTable("calendar_events", {
-          id: integer("id"),
-          personId: integer("person_id").references(() => records.id)
-        });
-        const attendees = pgTable("calendar_attendees", {
-          id: integer("id"),
-          privateId: integer("private_id").references(() => privateTable.id)
-        });
-        export default { moduleId: "calendar", tables: { events, attendees } };
-      `,
+      schemaSource: schemaSource("calendar", {
+        calendar_attendees: ["calendar_private"],
+        calendar_events: ["people_records"],
+      }),
     });
 
     const error = await captureSchemaError(modulesDirectory);
@@ -429,105 +389,6 @@ describe("module schema discovery", () => {
       "MODULE_SCHEMA_FOREIGN_KEY_TARGET_MISSING",
       "MODULE_SCHEMA_CROSS_MODULE_FOREIGN_KEY",
     ]);
-  });
-
-  it("rejects compound foreign keys that mix target-table ownership", async () => {
-    const modulesDirectory = await createModulesDirectory();
-    await createSchemaModule(modulesDirectory, "people", {
-      schemaSource: `
-        import { integer, pgTable } from ${JSON.stringify(drizzlePgCoreUrl)};
-        export const records = pgTable("people_records", {
-          id: integer("id").notNull(),
-          alternateId: integer("alternate_id").notNull()
-        });
-        export default { moduleId: "people", tables: { records } };
-      `,
-    });
-    await createSchemaModule(modulesDirectory, "calendar", {
-      manifest: manifestFor("calendar", {
-        dependencies: { modules: { required: { people: "^0.1.0" } } },
-      }),
-      schemaSource: `
-        import { foreignKey, integer, pgTable } from ${JSON.stringify(drizzlePgCoreUrl)};
-        import { records } from "../../../people/dist/schema/index.js";
-        const targets = pgTable("calendar_targets", {
-          id: integer("id").notNull(),
-          alternateId: integer("alternate_id").notNull()
-        });
-        const links = pgTable("calendar_links", {
-          targetId: integer("target_id").notNull(),
-          alternateId: integer("alternate_id").notNull()
-        }, (table) => [
-          foreignKey({
-            columns: [table.targetId, table.alternateId],
-            foreignColumns: [targets.id, records.alternateId]
-          })
-        ]);
-        export default { moduleId: "calendar", tables: { links, targets } };
-      `,
-    });
-
-    const error = await captureSchemaError(modulesDirectory);
-    expect(issueCodes(error)).toEqual(["MODULE_SCHEMA_FOREIGN_KEY_INVALID"]);
-  });
-
-  it("rejects table aliases and sanitizes hostile metadata proxies", async () => {
-    const modulesDirectory = await createModulesDirectory();
-    await createSchemaModule(modulesDirectory, "alias-table", {
-      schemaSource: `
-        import { alias, integer, pgTable } from ${JSON.stringify(drizzlePgCoreUrl)};
-        const base = pgTable("private_records", { id: integer("id") });
-        const records = alias(base, "alias_table_records");
-        export default { moduleId: "alias-table", tables: { records } };
-      `,
-    });
-    await createSchemaModule(modulesDirectory, "proxy-table", {
-      schemaSource: `
-        import { integer, pgTable } from ${JSON.stringify(drizzlePgCoreUrl)};
-        const base = pgTable("proxy_table_records", { id: integer("id") });
-        const aliasSymbol = Symbol.for("drizzle:IsAlias");
-        let aliasReads = 0;
-        const records = new Proxy(base, {
-          get(target, key, receiver) {
-            if (key === aliasSymbol && ++aliasReads > 1) {
-              throw new Error("proxy-secret at /machine/private/schema");
-            }
-            return Reflect.get(target, key, receiver);
-          }
-        });
-        export default { moduleId: "proxy-table", tables: { records } };
-      `,
-    });
-
-    const error = await captureSchemaError(modulesDirectory);
-    expect(issueCodes(error)).toEqual([
-      "MODULE_SCHEMA_EXPORT_INVALID",
-      "MODULE_SCHEMA_TABLE_INVALID",
-    ]);
-    const report = `${error.stack}\n${JSON.stringify(error.issues)}`;
-    expect(report).not.toContain("proxy-secret");
-    expect(report).not.toContain("/machine/private/schema");
-  });
-
-  it("sanitizes errors thrown while resolving lazy foreign-key metadata", async () => {
-    const modulesDirectory = await createModulesDirectory();
-    await createSchemaModule(modulesDirectory, "unsafe", {
-      schemaSource: `
-        import { integer, pgTable } from ${JSON.stringify(drizzlePgCoreUrl)};
-        const rows = pgTable("unsafe_rows", {
-          id: integer("id"),
-          ownerId: integer("owner_id").references(() => {
-            throw new Error("foreign-key-secret at /machine/schema/path");
-          })
-        });
-        export default { moduleId: "unsafe", tables: { rows } };
-      `,
-    });
-
-    const error = await captureSchemaError(modulesDirectory);
-    expect(issueCodes(error)).toEqual(["MODULE_SCHEMA_FOREIGN_KEY_INVALID"]);
-    expect(JSON.stringify(error.issues)).not.toContain("foreign-key-secret");
-    expect(JSON.stringify(error.issues)).not.toContain("/machine/schema/path");
   });
 
   it("produces schema diagnostics independent of the absolute modules path", async () => {

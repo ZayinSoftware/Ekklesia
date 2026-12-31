@@ -1368,6 +1368,8 @@ The UI uses clear action language such as:
 
 Permissions are grouped by module/domain and capability.
 
+A role is edited as a matrix: one row per area, with a short name, and a **Read** and a **Write** box. Write includes Read, so ticking Write ticks Read, and unticking Read unticks Write. Each permission keeps its own box. Each tick takes effect at once, with Undo. A permission's longer description shows only when asked for.
+
 The exact simplification into combined levels (for example View vs View & Edit) may vary by domain, but the system must not collapse distinct risk boundaries merely for visual simplicity.
 
 Example: a church may need someone who can create/edit livestream schedules but cannot delete media.
@@ -2222,6 +2224,8 @@ Modules supply the details a message can use. There is no fixed list in the prod
 - **Results say what is known, and no more:** Waiting, Sent, Delivered, Not delivered, Not sent with the reason, or We can't tell. *Sent* means that the provider took the message. It is not called delivered.
 - **Every message has a time after which it must not go out,** and staff see it when they approve: "Not after Sunday, 9:00". A message that was held for too long, by a limit or an outage, is shown as *Not sent: its time had passed*. It is never sent late, and never disappears without a word. Mail that has left can still arrive later, so a message that is only true for a day names the day.
 - Before sending, staff see when a limit would hold messages back, how many, and until when.
+- **Opens and clicks are not tracked,** by the product or by a provider for it. Church email goes out only through a service that was checked for this.
+- **An email says how to answer, or says that nobody reads replies.** The church sets one contact for its email: a phone number, an email address, or both, confirmed before an email names it. The address an email was sent from never counts as one. An email that offers no way to answer warns staff before they send it.
 - *We can't tell* stays until there is evidence. Ekklesia does not send such a message again by itself. A person can, after reading that some recipients may get it twice.
 
 ## 18A.6 Approval and scheduled messages
@@ -2246,7 +2250,9 @@ An approval keeps, and the message's history shows:
 **Details have two moments,** shown apart in the editor and the preview:
 
 - **Fixed at approval,** which is the normal case: the month, dates, places, assignments.
-- **Filled in when it is sent,** only for what is meant to be current then, such as the recipient's preferred name.
+- **Filled in when it is sent,** only for what is meant to be current then, such as the recipient's preferred name, or for what nobody else may see before, such as a link that is only for them.
+
+**People who share an address get one email,** with a part for each of them, each as it was approved. The preview shows one person's part at a time and says so. It never shows who shares an address, because that can tell who a young person's guardian is.
 
 **What was approved is what goes out.** The finished message is kept as it was approved, so a later change of a picture, a file, the logo, a template, or a section can't slip into it. What happens with such a change depends on what it means:
 
@@ -2300,7 +2306,7 @@ It does not need the complete email designer. Roster can be finished, released, 
 
 ## 18A.10 Not decided yet
 
-- ADRs 0148 to 0151 are proposals: delivery through the platform, a provider's key, what a message is for and what is recorded, and checking a contact number. Each lists what the maintainer approved and what is still open.
+- ADRs 0148 to 0151 are proposals: delivery through the platform, a provider's key, what a message is for and what is recorded, and checking a contact number. Each lists what the maintainer approved and what is still open. Two more are to come: the blocks and the look of an email, and links that work without an Account.
 - How the designer produces email. MJML is a candidate to be evaluated, not a choice.
 - The contracts between modules for personal details and ready-made sections, and pictures in email.
 - The scope and the date of the first version of Communications.

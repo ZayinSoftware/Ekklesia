@@ -14,10 +14,8 @@
 
   The design is accepted; nothing in it is built yet. Task 19 is complete only when 19a–19d are each
   reviewed and merged (§15).
-- Cross-reference (2026-11-26): §5's deferred in-product Account status is taken up by the
-  maintainer's Governance & Recovery decision (Stage 2 plan
-  [D7](../../development/stage-2-implementation-plan.md#d7-governance-and-recovery), tasks 21a and
-  26c). This ADR stands unchanged until that design's ADR is accepted.
+- Amended by [0162](0162-governance-protects-the-church.md) (2026-12-30), once it is built, §5 and §12: Settings makes accounts active and inactive, through a
+  process of its own. For administrators and protected accounts two keyholders agree. The host commands stay for maintenance.
 - **Implemented** (2026-11-29): 19a merged as `f1d937f` (PR #264), 19b as `5ea0025` (PR #265), 19c
   as `71add77` (PR #268), and 19d as `3c9e405` (PR #293, reviewed at `21930f5`); #267 is complete (PR
   #290, `c3ded5d`). **Task 19 is complete.** The design's presentation revision and 19d's decisions,

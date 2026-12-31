@@ -1271,6 +1271,75 @@ describe("display host — continuity across reconnects and revocation", () => {
   });
 });
 
+describe("display host — the church's time zone (ADR 0142)", () => {
+  /** A display whose time zone answer the test changes; each mount records what the module is told. */
+  async function renderZoned(initial: () => Response) {
+    let answer = initial;
+    let descriptor = descriptorPayload();
+    const told: unknown[] = [];
+    const fetch = vi.fn(async (input: RequestInfo | URL) =>
+      String(input).endsWith("/api/v1/installation/time-zone") ? answer() : json(descriptor),
+    ) as unknown as typeof globalThis.fetch;
+    await act(async () => {
+      root.render(
+        <DisplayApp
+          config={{ apiBaseUrl, fetch }}
+          importModule={async (url) =>
+            artifact("announcements", url.includes("/2.0.0/") ? "2.0.0" : "1.2.0", {
+              mount(_element, context) {
+                told.push(context.installation);
+                return () => undefined;
+              },
+            })
+          }
+          moduleId="announcements"
+          offlineIndicatorDelayMs={0}
+          periodicRevalidationMs={20}
+        />,
+      );
+    });
+    const wait = () =>
+      act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 90));
+      });
+    await wait();
+    return {
+      answer: async (next: () => Response) => {
+        answer = next;
+        await wait();
+      },
+      publish: async (version: string) => {
+        descriptor = descriptorPayload("announcements", version);
+        await wait();
+      },
+      told,
+    };
+  }
+
+  it("reaches a running screen on its next check, replacing what it shows once", async () => {
+    const screen = await renderZoned(() => json({ timeZone: null }));
+    expect(screen.told).toEqual([{ timeZone: null }]);
+    await screen.answer(() => json({ timeZone: "America/Denver" }));
+    expect(screen.told).toEqual([{ timeZone: null }, { timeZone: "America/Denver" }]);
+  });
+
+  it("leaves a running screen alone while it can't be read, and keeps the one it had", async () => {
+    const screen = await renderZoned(() => json({ timeZone: "America/Denver" }));
+    await screen.answer(() => json({ code: "INSTALLATION_READ_FAILED" }, 503));
+    expect(screen.told).toHaveLength(1);
+    // A new version of the module replaces the display meanwhile: it is told what the last one was.
+    await screen.publish("2.0.0");
+    expect(screen.told).toEqual([{ timeZone: "America/Denver" }, { timeZone: "America/Denver" }]);
+  });
+
+  it("starts without it when it can't be read, and is told once it can", async () => {
+    const screen = await renderZoned(() => json({ code: "NOT_FOUND" }, 404));
+    expect(screen.told).toEqual([undefined]);
+    await screen.answer(() => json({ timeZone: "America/Denver" }));
+    expect(screen.told).toEqual([undefined, { timeZone: "America/Denver" }]);
+  });
+});
+
 describe("display host — following what the screen is set to show (ADR 0065)", () => {
   async function wait(ms: number): Promise<void> {
     await act(async () => {

@@ -1,7 +1,11 @@
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { loadHostConfiguration } from "../host/index.js";
-import { createIdentityConfig, createIdentityDrizzleDatabase } from "../identity/index.js";
+import {
+  createIdentityConfig,
+  createIdentityDrizzleDatabase,
+  switchOffIdentityTelemetry,
+} from "../identity/index.js";
 import { isSessionKept, takeKeptSession } from "../identity/kept-session.js";
 import { resolveExecutableDatabaseTransport } from "./database-transport-environment.js";
 
@@ -22,6 +26,7 @@ export const SIGNED_OUT_EXIT_STATUS = 3;
 const FAILED = "Whether people stay signed in could not be checked.";
 
 async function main(args: readonly string[]): Promise<void> {
+  switchOffIdentityTelemetry(process.env);
   const [command] = args;
   const databaseUrl = process.env.DATABASE_URL;
   if (

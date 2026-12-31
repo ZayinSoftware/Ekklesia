@@ -45,8 +45,8 @@ export interface ModuleRuntimeDefinitionWithoutDatabase {
   readonly stop?: (context: ModuleRuntimeContext<never>) => Awaitable<void>;
 }
 
-/** Every runtime definition the Module SDK supports. The legacy Drizzle database facade is not one
- * of them: a module that uses a database declares `database: { abi: 1 }` (ADR 0053). */
+/** Every runtime definition the Module SDK supports. A module that uses a database declares
+ * `database: { abi: 1 }` (ADR 0053). */
 export type ModuleRuntimeDefinition =
   | ModuleRuntimeDefinitionWithDatabase
   | ModuleRuntimeDefinitionWithoutDatabase;

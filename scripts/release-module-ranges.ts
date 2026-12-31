@@ -42,6 +42,8 @@ import { compareVersions, type ParsedVersion, parseVersion } from "./release-ver
 
 export const FIRST_PARTY_MODULES_FILE = ".github/first-party-modules.txt";
 export const FIRST_PARTY_MODULE_RELEASES_FILE = ".github/first-party-module-releases.json";
+/** The published releases Core's own checks run (ADR 0175); `scripts/lib/released-modules.mjs` reads it. */
+export const RELEASED_MODULES_FILE = ".github/released-modules.json";
 export const MODULE_RELEASES_FORMAT = 1;
 
 /** The functions the gate needs from `@ekklesia/contracts`: the CLI passes the built package, the
@@ -311,6 +313,8 @@ export async function firstPartyModuleRangeVerdict(
     readonly records?: readonly ModuleReleaseRecord[];
     readonly unreleased?: readonly UnreleasedModule[];
     readonly verify?: ModuleReleaseVerifier;
+    /** The release of each module Core's checks ran on this commit (ADR 0175). */
+    readonly tested?: readonly { readonly repository: string; readonly version: string }[];
     /** The repositories installers trust. Only a test passes others. */
     readonly signers?: Readonly<Record<string, Partial<Signer>>>;
   } = {},
@@ -418,6 +422,13 @@ export async function firstPartyModuleRangeVerdict(
     basis.push(
       `${decided.id} ${decided.moduleVersion}: ${decided.where}, platform ${decided.platform}`,
     );
+    // Said, never refused: a module's release must not hold up Ekklesia's (ADR 0175 §3).
+    const tested = options.tested?.find((entry) => entry.repository === repository);
+    if (options.tested !== undefined && tested?.version !== decided.moduleVersion) {
+      basis.push(
+        `${decided.id} ${decided.moduleVersion}: not the release Core's checks ran (${tested?.version ?? "none"}). Name it in ${RELEASED_MODULES_FILE}.`,
+      );
+    }
     if (!contracts.isVersionCompatible(version, decided.platform)) {
       refuse(
         `${decided.id} ${decided.moduleVersion} (${decided.where}) declares platform ${decided.platform}, which excludes ${version}: an installation running it would not start on this release.`,

@@ -146,12 +146,11 @@ See [API](api.md#module-http-routes),
 [Module development](../module-development/README.md#http-routes), and
 [ADR 0014](../architecture/decisions/0014-module-permission-declarations-and-platform-registry.md#deferred).
 
-Phase 5C gives a module's own lifecycle hooks and HTTP handlers typed access to their own
-PostgreSQL tables. `context.services.database` — a restricted, typed `ModuleDatabase` view over
-Drizzle's `select`/`selectDistinct`/`selectDistinctOn`/`insert`/`update`/`delete`/`execute`/
-`transaction`, never a raw `pg` client, pool, or connection string — is available to `start`,
-`stop`, and every authorized route handler, and reuses the one PostgreSQL pool `apps/api` already
-owns; registration remains declarative and database-free. Modules continue to own and import their
+Phase 5C gives a module's own lifecycle hooks and HTTP handlers access to their own PostgreSQL
+tables. `context.services.database` — since ADR 0050 the Module Database ABI v1 executor, and only that
+since ADR 0153; never a raw `pg` client, pool, or connection string — is available to `start`,
+`stop`, and every authorized route handler, and since ADR 0153 signs in as that module's own database
+login; registration remains declarative and database-free. Modules continue to own and import their
 own Drizzle schemas and generated migrations, applied explicitly and never automatically at
 startup. See [API](api.md#module-database-access),
 [Module development](../module-development/README.md#module-database-abi-v1), and
@@ -1080,13 +1079,25 @@ tried beside the one that runs, and that one is put back when the new one doesn'
 own proxy in an update](../../deploy/README.md#the-installations-own-proxy-in-an-update)). **Not built yet:** Settings →
 System's own part of it.
 
+**A database user for each module** ([ADR 0153](../architecture/decisions/0153-a-database-user-for-each-module.md))
+is built for what modules do while they run. Each installed module signs in to PostgreSQL as itself, over
+a small pool of its own, and PostgreSQL refuses it every table but its own. What Core does inside a module's
+transaction (giving and taking back access because of a relationship, reading an Account's state in an
+event handler, acknowledging an event) is one database function each, which takes the module from that
+login. Two modules whose tables' names could be either's are refused, so whose a table is never depends on
+what is installed. `provision` makes, repairs and closes the logins, the installer runs it whenever a
+module comes or goes, and Doctor checks them ([Database roles](database-roles.md)). A module's migrations
+still run as the owner role, and Core doesn't yet record which module asks another for something: those are
+the next parts. This protects against mistakes and SQL injection. It isn't isolation, because modules still run in the
+API's process.
+
 ## Stage 2: accounts, access, and data protection
 
 Stage 2 (accounts, roles, administration without a permanent owner, protected content, enrollment,
 the security audit, and data protection) is decided in ADRs 0074–0081 and is **being implemented**,
 in the order of the [Stage 2 implementation plan](stage-2-implementation-plan.md).
 So far: the manifest version 10 contracts (tasks 3 and 4, published in 0.2.9), Core reading
-version 10 (task 5), the upgrade-path harness from a frozen 0.2.8 database (task 1), the
+version 10 (task 5) and version 11 (ADR 0128 §2), the upgrade-path harness from a frozen 0.2.8 database (task 1), the
 module compatibility gate (task 2), the shared snapshot-window reader (task 7), and the security
 audit's store, writer, and sealed chain with `pnpm audit:verify` (task 8), and its authentication
 records: capture triggers on Better Auth's tables, boundary records for failed sign-ins and refusals,
@@ -1149,3 +1160,5 @@ any new identifier outside the creation rule, the same on every locale, and its 
 the contract (step 273e, migration 0024, which needs a UTF-8 database).
 Core records a version 10 module's role templates without acting on them, and
 refuses protected levels until the owner role is retired and encryption is activated.
+The cryptographic core of platform encryption is built and dormant (ADR 0081, task 50): nothing is
+encrypted yet, and no production installation can activate it ([encryption.md](encryption.md)).

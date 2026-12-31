@@ -88,11 +88,14 @@ export const DISPLAY_CONNECTING_MAX_MS = 10_000;
 
 /** Whether a fresh resolution describes exactly the display already mounted. Compared structurally:
  * the descriptor and principal are small, server-produced, and carry nothing volatile, so any
- * difference — a new version, a new contribution, a different principal — is a real one. */
-function sameDisplay(left: DisplayHostBootstrap, right: DisplayHostBootstrap): boolean {
+ * difference — a new version, a new contribution, a different principal, a different time zone — is a
+ * real one. A time zone that couldn't be read this time is no difference: the display keeps the one
+ * it has. */
+function sameDisplay(mounted: DisplayHostBootstrap, next: DisplayHostBootstrap): boolean {
   return (
-    JSON.stringify([left.descriptor, left.principal]) ===
-    JSON.stringify([right.descriptor, right.principal])
+    JSON.stringify([mounted.descriptor, mounted.principal]) ===
+      JSON.stringify([next.descriptor, next.principal]) &&
+    (next.timeZone === undefined || next.timeZone === mounted.timeZone)
   );
 }
 
@@ -300,7 +303,10 @@ export function DisplayApp(props: DisplayAppProps): ReactElement {
             return;
           }
           if (!sameDisplay(latest.bootstrap, next)) {
-            setState({ bootstrap: next, generation: latest.generation + 1, status: "ready" });
+            // Replaced for another reason while the time zone couldn't be read: it keeps the one it had.
+            const bootstrap =
+              next.timeZone === undefined ? { ...next, timeZone: latest.bootstrap.timeZone } : next;
+            setState({ bootstrap, generation: latest.generation + 1, status: "ready" });
           }
         })
         .catch((error: unknown) => {
@@ -502,6 +508,7 @@ export function DisplayApp(props: DisplayAppProps): ReactElement {
           key={`${state.bootstrap.descriptor.id}@${state.bootstrap.descriptor.version}:${state.generation}`}
           onAuthorizationResponse={onAuthorizationResponse}
           principal={state.bootstrap.principal}
+          timeZone={state.bootstrap.timeZone}
         />
       ) : undefined}
     </div>
