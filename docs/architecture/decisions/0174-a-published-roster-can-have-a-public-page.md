@@ -200,7 +200,9 @@ nothing else was taken back (0155 §11, and 0169 §12 with [0177](https://github
 
 - **What was taken back, stays taken back:** a no since the backup, and a yes that was taken back since. Both are on the list of what is taken back
   again (0167 §11).
-- **It can,** for example after a broken disk: everybody else is named as before, and nobody is asked.
+- **It can,** after a planned stop, or if the old disk can still be read: everybody else is named as before, and nobody is asked.
+- **Only something that was never confirmed can be missing,** for example after a broken disk. 0177 asks the maintainer what may open by itself then,
+  and what is decided there holds here. Until it is decided, it counts as "it can't".
 - **It can't: nobody is named,** not even an adult who had been told. That nobody knows of a no doesn't show that there was none. Each of them needs a
   yes of their own to exactly this, through a new link, or in person where somebody at the church recognises them (0157 §2). A young person needs the
   guardian's, once she counts again (0169 §12). Nobody on staff can say it for them.
