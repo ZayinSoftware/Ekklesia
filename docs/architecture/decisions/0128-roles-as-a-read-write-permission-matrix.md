@@ -9,6 +9,8 @@
   - **2026-12-20, 17:00 UTC:** the design in issue #300 is approved, with a Read box on every row
     that the design had left with Write only (Roles, Displays, Modules, Module settings and
     Navigation).
+- One more row, for restarting computers and their programs, added by:
+  [0178](0178-one-devices-install-for-every-managed-computer.md) §14, once it is built
 - Date: 2026-12-20
 - Tracking issue: #300.
 - **Amends:**
