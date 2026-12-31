@@ -376,11 +376,11 @@ it. The restored one can't know of it, so it says from when on something can be 
 - **Everybody on the list is told at once and asked.** An end is asked for again in the usual way. One key alone agrees to nothing.
 - **An administrator's authority over the church rests** until two keyholders who count confirm the administrators, once and all together.
   Everyday work goes on.
-- **Only a proof of the end makes that unnecessary,** and 0177 says what one is: a planned stop, whose last line is in every place, the very
-  disk that the server ran on last, or a counter in the server that shows nothing later than the places do. Places that fell silent in the same
-  minute are no proof, and nobody's word is.
-- **What that disk or a drive in the server shows** is taken over, because it only takes away. Neither is a place (0155 §11), and neither ever
-  shows who is a keyholder.
+- **Only a proof of the end makes that unnecessary:** a planned stop, whose last line is in every place, or the very disk that the newest sign
+  of life names, by 0177 §6's rules. That disk shows what was still waiting. Every place can be whole, and an end that none of them has is
+  missing all the same. Places that fell silent in the same minute are no proof, and nobody's word is. So this is stricter than 0177's first
+  level, which lets everything else come back by itself: it costs two people a few minutes, and no everyday work waits for it.
+- **What that disk shows** is taken over, because it only takes away. It is no place (0155 §11), and never shows who is a keyholder.
 
 ### Taking over
 
@@ -445,9 +445,10 @@ reach from one server to another. What separates them is the number in a place, 
 - **The number decides which changes belong to both.** The restore's entry was there first: the old one's mark is refused, so it never has it
   in every place, and carries out nothing. The mark was there first: the change is part of what the new generation begins with.
 - **A generation has its authority from the places, and only for a time.** Every minute a server writes its sign of life into every place (0155
-  §11), under the next number of a row of its own there, with a random value. **Its authority ends 72 hours after the last sign that a place
-  took and showed again,** counted from before it was written, by the longest of its clocks (0155 §11), the computer's hardware clock among
-  them. That holds also while no entry waits to be copied. It is the outage that 0155 allows, and not an hour less.
+  §11), under the next number of a row of its own there, with a random value. It is the same sign as 0177's (§2), which also names the places
+  in use, the computer and the disk. **Its authority ends 72 hours after the last sign that a place in use took and showed again,** counted
+  from before it was written, by the longest of its clocks (0155 §11), the clock of a virtual machine's host among them. That holds also while
+  no entry waits to be copied. It is the outage that 0155 allows, and not an hour less.
 - **What ends with it:** what 0155 §11 stops at its limit, and everything of §2. It comes back with the next answer that shows no newer
   generation.
 - **Between two signs** the server looks where 0155 §11 looks at its limit: when something is asked for, directly before it is handed on or
@@ -461,7 +462,8 @@ reach from one server to another. What separates them is the number in a place, 
   of this section.
 - **The same server twice,** as a clone or from a snapshot, has the same generation on both. The next sign of one of them is refused, because
   its number is taken, and there is another random value there. That one closes in the same way. An older snapshot always loses, because its
-  next number is long gone.
+  next number is long gone. 0177 §6 has what else shows it, also while no place answers: the host's clock, and the number that the host gives
+  each machine.
 - **The new server lets nobody in and sends nothing for 10 minutes** after its entry in the last place that it can reach. By then every server
   that still reaches one of these places has asked it and closed. 5 and 10 minutes are first numbers. The second is always at least twice the
   first.
@@ -470,7 +472,7 @@ reach from one server to another. What separates them is the number in a place, 
   | How that is known | Who is asked |
   | --- | --- |
   | The old one was stopped as planned. Its last line, in every place, gives its authority up. If it is started again, it needs an answer from a place first | Nobody |
-  | Its disk is at hand and shows the end, or the restore runs on the very computer, by 0177's rules for the disk and for the computer's chip. Neither runs the old server any more. A drive that was only pulled out shows nothing about that, because the server can go on without it | Nobody |
+  | The very disk that the newest sign of life names is at hand, connected itself, with every place read that was in use. Or the restore runs on the very computer that it names. For a virtual server that is the machine with the same number, and no copy (0177 §6). Neither runs the old server any more | Nobody |
   | Its note: it has closed | Nobody |
   | **None of these.** Its authority has run out: 72 hours and 10 minutes since the last sign of life in the places, by the time at which the place took it, and a confirmed present time (0155 §11) | **Two keyholders authorize the change of server** |
 
@@ -478,8 +480,8 @@ reach from one server to another. What separates them is the number in a place, 
     The page shows the last sign, when the authority ends, and that a paused virtual machine isn't off. They can do it at once. The time runs
     from the last sign and not from their yes, so part of it has mostly passed. If one of the first three turns up meanwhile, the wait is over.
   - An administrator can't do it, one keyholder alone can't, whoever restores can't by themselves, and no longer wait stands in for the two.
-  - Signs, screens, the calendar and whatever has nothing about people don't wait, and may run on both for a while. 0177 says what people are
-    asked meanwhile, and that asking to be erased goes on.
+  - Signs, screens, the calendar and whatever has nothing about people don't wait, and may run on both for a while. 0177's questions go out
+    once the two have authorized it. What is answered meanwhile is kept, and opens nothing before the wait is over.
 - **So the two are never open at the same time,** as far as the old one reaches a place that the restore has taken, or reaches none. Once the
   new one opens something about people, what it takes away can't be used on the old one. **During the wait** it still can, on an old one that
   reaches no place, because nothing can tell it. So the page of the new one says with each withdrawal from when on it holds there too: when the
@@ -498,9 +500,9 @@ reach from one server to another. What separates them is the number in a place, 
     keyholders also confirm that this storage is gone or off, by its name. If both are wrong, two servers are open, each with the permissions
     that it knows, until the old one reaches another place. Nothing of §2 happens in either meanwhile, but for the limit of 0162 §10 once the
     place was given up.
-  - **A virtual machine that was paused, or copied with its memory.** The hardware clock that its host gives it goes on meanwhile, so it can
-    tell how long it stood still. That is to be tried with the usual hosts, Proxmox first, before it is built. Where no clock can be relied on,
-    the time counts as unknown, and nothing about people opens until a place has answered (0155 §11's rule for a restart).
+  - **A virtual machine whose host tells it nothing.** The host's clock shows a pause, and the machine's number shows a copy and a snapshot.
+    Both did so in a small QEMU machine that was put back with its memory, while the machine itself noticed nothing. On Proxmox it is to be
+    tried before it is built. Where a host gives neither, setup says so, and nothing about people opens there while no place answers (0177 §6).
   - **One piece of an answer** that had passed its last look can arrive late, like a letter in the post. And whoever controls a server can
     change what runs on it (0084).
 
@@ -536,8 +538,9 @@ without authority over the church, and does everyday work.
    - **each kind of end while a place can't be reached:** refused here from its commit on, in open sessions too, and shown as not safe for a
      restore. Nothing that gives, lowers or destroys goes through for anybody, and a second end does. The place answers again: the ends are the
      first thing in it, in their order. The server is lost before that: the restored one names the time, asks everybody on the list, and the
-     administrators' authority rests until two keyholders confirm them. With the drive of 0177 at hand the end is in effect again without a
-     question;
+     administrators' authority rests until two keyholders confirm them. With the very disk at hand the end is in effect again without a
+     question, and the administrators go on. With a new disk in the same computer and every place whole, they still rest until the two confirm
+     them;
    - **a change that was only announced,** in one place, in some, in all: it counts in no restore, also not with a single place that is whole
      and a minute old. With its mark in one place it is shown as decided, and nobody has anything by it. Once every place is read the others
      get the mark, and it comes into effect;
@@ -582,8 +585,8 @@ without authority over the church, and does everyday work.
      stays closed without the two keyholders' word about it. With a wrong word, what is open on both is what §6 names, and nothing of §2;
    - **a virtual machine** is paused for an hour and for a week, with and without a place, cloned while it runs, and started from a snapshot
      with and without its memory: never two that open something about people beyond the rules above, on Proxmox and on one other host;
-   - a server that was stopped as planned is started again without a place: it opens nothing about people. The drive is pulled out of a server
-     that runs on, and plugged into the new one: that waits for the two and the 72 hours;
+   - a server that was stopped as planned is started again without a place: it opens nothing about people. An old image, the other half of a
+     mirror and a virtual copy are offered as the disk: they end no wait, and it takes the two and the 72 hours;
    - **an outage of 71 hours** of every storage on a church's only server: nothing closes but by 0177 §4. One of two storages is out for a
      month: nothing closes;
    - **two restores at once,** from the same backup, with every order in which they reach two and three places: exactly one is complete. With

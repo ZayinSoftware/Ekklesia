@@ -394,9 +394,9 @@ Settings → Keyholders, the Overview and Doctor show one of three states. It sa
 - **What can be missing** is an end that was in effect here and not safe for a restore when the server was lost. Whoever asked for it was told
   so. After the restore everybody on the list is told from when on something can be missing, and is asked. One key alone agrees to nothing. An
   administrator's authority over the church rests until two keyholders who count confirm the administrators, once and all together. That gives
-  nobody more than a complete place shows, so it needs no more than one. Only a proof of the end makes that unnecessary, such as a planned
-  stop, the very disk that the server ran on last, or a counter in it that shows nothing later than the places do (0177). 0177 also has the
-  rule for every other kind of withdrawal, an administrator's own new password among them.
+  nobody more than a complete place shows, so it needs no more than one. Only a proof of the end makes that unnecessary: a planned stop, or the
+  very disk that the server ran on last (0177 §6). 0177 also has the rule for every other kind of withdrawal, an administrator's own new
+  password among them.
 - **A place is taken out** by an entry in the place itself. If it is gone, more than half of the keyholders agree to go on without it (with
   three that is two, and never fewer than two), and that counts after 30 days. If the list itself was being changed just then, it takes more
   than half of the list before and of the one after.
@@ -413,9 +413,9 @@ Settings → Keyholders, the Overview and Doctor show one of three states. It sa
     in there any more, nothing about people is opened, nothing is sent, and nothing protected changes. A step that was held up halfway does
     nothing there, however late it goes on.
   - **The new one opens nothing about people before that authority is over.** Where Ekklesia can verify that, nobody is asked: the old one was
-    stopped as planned, its disk or the computer itself is at hand (0177), or it left a note in a place when it closed. **Where it can't, two
-    keyholders authorize the change of server, and the new one waits until the old one's 72 hours have run out,** counted from its last sign of
-    life. It takes both. No administrator, no single keyholder and no longer wait stands in for the two.
+    stopped as planned, the very disk or computer that its newest sign of life names is at hand (0177 §6), or it left a note in a place when it
+    closed. **Where it can't, two keyholders authorize the change of server, and the new one waits until the old one's 72 hours have run out,**
+    counted from its last sign of life. It takes both. No administrator, no single keyholder and no longer wait stands in for the two.
   - Signs, screens and whatever has nothing about people don't wait, and may run on both for a while.
 - **What stays, said plainly.** During the wait an old server that reaches no place still goes by the permissions it had, and the page says
   until when. And where the restore can't read one of the places, the old server may still have its answers from there, out of sight. After a
