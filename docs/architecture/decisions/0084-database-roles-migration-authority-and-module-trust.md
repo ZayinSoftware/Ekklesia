@@ -1,6 +1,8 @@
 # 0084: The runtime is not the database owner, migrations hold the only DDL authority, and modules stay trusted code
 
 - Status: Accepted
+- Amended by [0162](0162-governance-protects-the-church.md) (2026-12-30), once it is built, §1 and §6: one more process, `governance`, with a login of its
+  own, which alone writes who has authority over the church.
 - Amended by [0152](0152-the-platform-is-updated-from-the-dashboard.md) (2026-12-28), once it is
   built: §5, the new audit worker waits while a platform update isn't decided yet; and §7, a failed
   platform update is undone by the server from a local copy of the whole database.

@@ -306,20 +306,26 @@ describe("a backup that was asked for while something else goes on", () => {
     expect(await requests(installation).state()).toBe("none");
   });
 
-  it("waits for a module change that was cut off, which this server finishes by itself", async () => {
+  it.each([
+    [
+      "a module change",
+      'module_change_open() { return 0; }; module_change_words() { printf "module x being installed"; }; module_change_next_command() { :; }',
+    ],
+    [
+      "an update",
+      'upgrade_under_way() { return 0; }; recorded_upgrade() { [[ "$1" != way ]] || printf trial; }; upgrade_status_words() { :; }',
+    ],
+  ])("waits for %s that was cut off, which this server finishes by itself", async (_what, cut) => {
     const installation = await ready();
     await requests(installation).ask();
-    await tick(
-      installation,
-      'module_change_open() { return 0; }; module_change_words() { printf "module x being installed"; }; module_change_next_command() { :; }',
-      1,
-    );
+    await tick(installation, cut, 1);
     expect(await requests(installation).state()).toBe("waiting");
+    expect(await runs(installation)).toEqual([]);
     await tick(installation);
     expect(await runs(installation)).toEqual(["backup"]);
   });
 
-  it("is refused while an update or something else has to be finished, and not once it is", async () => {
+  it("is refused while an operator has to finish an upgrade or something else, and not once it is", async () => {
     const installation = await ready();
     const { ask, state } = requests(installation);
     for (const unfinished of [

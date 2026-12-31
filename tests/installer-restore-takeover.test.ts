@@ -729,7 +729,7 @@ describe("takeover: verified isolated, then taken over by an install run", () =>
     );
     // Taken over only once every step has run.
     expect(install).toMatch(
-      /\n {2}done\n {2}current_step=""\n\}\n[\s\S]*\ninstall_finish\(\) \{\n {2}restore_taken_over\n/u,
+      /\n {2}for step in "\$\{STEPS\[@\]\}"; do install_step "\$step"; done\n {2}current_step=""\n\}\n[\s\S]*\ninstall_finish\(\) \{\n {2}restore_taken_over\n/u,
     );
   });
 

@@ -2,6 +2,15 @@ import { randomBytes } from "node:crypto";
 import { readdir, readFile, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 
+import {
+  instant,
+  oneOf,
+  type Read,
+  readDocument,
+  record,
+  unreadable,
+} from "../host/told-document.js";
+
 /** The variable that names the directory of these requests inside the container (ADR 0167 §13). */
 export const BACKUP_REQUESTS_DIRECTORY_ENV = "EKKLESIA_BACKUP_REQUESTS_DIR";
 
@@ -31,27 +40,18 @@ export interface BackupRequests {
 }
 
 const NONE: BackupRequestState = Object.freeze({ state: "none" });
-const MOMENT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/u;
+const MAXIMUM_LENGTH = 1000;
 
-function readRequest(told: string): BackupRequestState {
-  let given: unknown;
-  try {
-    given = JSON.parse(told);
-  } catch {
-    return NONE;
+const request: Read<BackupRequestState> = (value) => {
+  const given = record(value, ["format", "state", "reason", "at"]);
+  const at = instant(given.at);
+  if (given.format !== 1) {
+    unreadable();
   }
-  const { at, format, reason, state } = (given ?? {}) as Readonly<Record<string, unknown>>;
-  if (format !== 1) {
-    return NONE;
-  }
-  if (state === "waiting" && typeof at === "string" && MOMENT.test(at)) {
-    return Object.freeze({ since: at, state });
-  }
-  const refusal = REFUSALS.find((known) => known === reason);
-  return state === "refused" && refusal !== undefined
-    ? Object.freeze({ reason: refusal, state })
-    : NONE;
-}
+  return oneOf(["waiting", "refused"])(given.state) === "waiting"
+    ? Object.freeze({ since: at, state: "waiting" })
+    : Object.freeze({ reason: oneOf(REFUSALS)(given.reason), state: "refused" });
+};
 
 /**
  * `directory` holds two: `asked`, the only one of these that the API can write in, where any file is a
@@ -94,8 +94,8 @@ export function createBackupRequests(directory: string | undefined): BackupReque
       if (since !== undefined) {
         return Object.freeze({ since, state: "waiting" });
       }
-      const request = await told("request");
-      return request === undefined ? NONE : readRequest(request);
+      const text = await told("request");
+      return text === undefined ? NONE : (readDocument(text, MAXIMUM_LENGTH, request) ?? NONE);
     },
   });
 }

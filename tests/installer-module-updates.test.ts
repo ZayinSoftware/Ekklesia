@@ -40,7 +40,7 @@ const usedWith = (version: string): string[] =>
 async function steps(host: ModuleHost): Promise<string[]> {
   return (await host.calls()).flatMap((call) => {
     const step =
-      /^tables (keep|put-back)|^compose (stop|up)|^compose run .*(doctor|apply|--active|--reactivate)/u.exec(
+      /^tables (keep|put-back)|^compose (stop|up)|^compose run .*(doctor|apply|--active|--reactivate)|^(provision)$/u.exec(
         call,
       );
     return step?.slice(1).filter((part) => part !== undefined) ?? [];
@@ -81,7 +81,15 @@ describe("updating a module", () => {
     const stored = await host.stored();
     expect(await host.install("calendar", "update")).toMatchObject(DONE);
     await host.settled();
-    expect(await steps(host)).toEqual(["doctor", "stop", "keep", "apply", "up", "doctor"]);
+    expect(await steps(host)).toEqual([
+      "doctor",
+      "stop",
+      "keep",
+      "provision",
+      "apply",
+      "up",
+      "doctor",
+    ]);
     expect((await host.read("applied"))?.includes("0002_colours")).toBe(changed.length > 0);
     expect((await host.stored()).sort()).toEqual(
       [...stored, ...changed, ...usedWith(module.version ?? "")].sort(),

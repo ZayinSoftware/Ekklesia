@@ -1,9 +1,9 @@
-import { stat, writeFile } from "node:fs/promises";
+import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { installerDoorIsClosed } from "../host/installer-door.js";
 
-/** Where the installer closes the door, which the API can only read, and where the API answers it. */
-const CLOSED = path.join("told", "closed");
+/** Where the API answers a closed door, which it can only read. */
 const STARTED = path.join("asked", "started");
 const AGAIN_MS = 100;
 
@@ -39,13 +39,7 @@ export function createModuleDoor(
   options: ModuleDoorOptions = {},
 ): ModuleDoor {
   const root = directory !== undefined && path.isAbsolute(directory) ? directory : undefined;
-  // Anything but its absence counts as closed: a wrong guess the other way could lose work.
-  const isClosed = async () =>
-    root !== undefined &&
-    (await stat(path.join(root, CLOSED)).then(
-      () => true,
-      (error: NodeJS.ErrnoException) => error.code !== "ENOENT" && error.code !== "ENOTDIR",
-    ));
+  const isClosed = () => installerDoorIsClosed(root);
   return Object.freeze({
     isClosed,
     async untilOpen(waiting: () => void) {

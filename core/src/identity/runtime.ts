@@ -10,9 +10,10 @@ import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import { APIError } from "better-auth/api";
 import { getCookies } from "better-auth/cookies";
 import { eq, sql } from "drizzle-orm";
+import { clientKindOf, clientNetworkOf } from "../audit/client.js";
+import { readInstallationName } from "../installation/store.js";
 import type { PasswordBreachChecker } from "../password-breach/index.js";
 import { TRUSTED_CLIENT_ADDRESS_HEADER } from "./client-address.js";
-import { readInstallationName } from "../installation/store.js";
 import type { IdentityConfig } from "./config.js";
 import type { IdentityDrizzleDatabase } from "./database.js";
 import type { IdentityNotifications } from "./notifications.js";
@@ -23,8 +24,8 @@ import {
   passwordInstallationDomains,
   passwordPolicyEmailAndPasswordOptions,
 } from "./password-enforcement.js";
-import { ekklesiaCoreSession, ekklesiaCoreUser, identityAdapterSchema } from "./schema.js";
 import { identityVerificationOptions, RESET_PASSWORD_TOKEN_TTL_SECONDS } from "./reset-token.js";
+import { ekklesiaCoreSession, ekklesiaCoreUser, identityAdapterSchema } from "./schema.js";
 import { normalizeSignInEmail } from "./sign-in-email.js";
 import { identityTelemetryOptions } from "./telemetry.js";
 
@@ -324,30 +325,11 @@ function constructBetterAuth<T>(build: () => T): T {
 }
 
 /**
- * Core's Better Auth composition boundary and Fetch-compatible identity transport. Constructs
- * Better Auth explicitly from injected, already-validated configuration and an injected Drizzle
- * database — it never reads environment variables and enables no provider or plugin beyond the
- * four core models and email/password sign-up/sign-in required for this slice.
+ * The part of Better Auth's options that decides the session cookie's name, stated once: both a runtime
+ * and whoever has to know that cookie without one (`kept-session.ts`) take it from here.
  */
-export function createIdentityRuntime(
-  options: CreateIdentityRuntimeOptions,
-): EkklesiaIdentityRuntime {
-  const rateLimitOverride = options.rateLimitOverride;
-  // Per runtime, never module scope: carries one request's correlation id to the password seam.
-  const requestContext = new AsyncLocalStorage<IdentityRequestContext>();
-  // The installation's domains for the password policy (ADR 0101 §10): its configured origins.
-  const installationDomains = passwordInstallationDomains([
-    options.config.baseUrl,
-    options.config.dashboardOrigin,
-    ...options.config.trustedOrigins,
-  ]);
-
-  // One options object feeds both `betterAuth()` and `getCookies()` below, so the session-cookie
-  // name this runtime detects is derived from the exact same configuration Better Auth itself
-  // uses. That makes drift structurally impossible rather than merely tested: there is no second
-  // hard-coded copy of the cookie name (or of the `__Secure-` prefix rule the configured HTTPS
-  // `baseURL` implies) anywhere in this repository.
-  const betterAuthOptions = {
+function betterAuthCookieOptions(config: IdentityConfig) {
+  return {
     advanced: {
       // Better Auth's own default is environment-sensitive: `skipOriginCheck` falls back to
       // `true` whenever `isTest()` is true (NODE_ENV=test, which Vitest sets, or TEST=1) unless
@@ -376,7 +358,41 @@ export function createIdentityRuntime(
         ipAddressHeaders: [TRUSTED_CLIENT_ADDRESS_HEADER],
       },
     },
-    baseURL: options.config.baseUrl,
+    baseURL: config.baseUrl,
+  } satisfies BetterAuthOptions;
+}
+
+/** The name of the session cookie that a runtime with this configuration sets and reads. */
+export function sessionCookieNameFor(config: IdentityConfig): string {
+  return getCookies(betterAuthCookieOptions(config)).sessionToken.name;
+}
+
+/**
+ * Core's Better Auth composition boundary and Fetch-compatible identity transport. Constructs
+ * Better Auth explicitly from injected, already-validated configuration and an injected Drizzle
+ * database — it never reads environment variables and enables no provider or plugin beyond the
+ * four core models and email/password sign-up/sign-in required for this slice.
+ */
+export function createIdentityRuntime(
+  options: CreateIdentityRuntimeOptions,
+): EkklesiaIdentityRuntime {
+  const rateLimitOverride = options.rateLimitOverride;
+  // Per runtime, never module scope: carries one request's correlation id to the password seam.
+  const requestContext = new AsyncLocalStorage<IdentityRequestContext>();
+  // The installation's domains for the password policy (ADR 0101 §10): its configured origins.
+  const installationDomains = passwordInstallationDomains([
+    options.config.baseUrl,
+    options.config.dashboardOrigin,
+    ...options.config.trustedOrigins,
+  ]);
+
+  // One options object feeds both `betterAuth()` and `getCookies()` below, so the session-cookie
+  // name this runtime detects is derived from the exact same configuration Better Auth itself
+  // uses. That makes drift structurally impossible rather than merely tested: there is no second
+  // hard-coded copy of the cookie name (or of the `__Secure-` prefix rule the configured HTTPS
+  // `baseURL` implies) anywhere in this repository.
+  const betterAuthOptions = {
+    ...betterAuthCookieOptions(options.config),
     /**
      * A deactivated Account gets no session (ADR 0088 §4, layer 3), by any path that creates one:
      * sign-in, and any later Better Auth path. Refused after its password is checked, with a stable
@@ -384,17 +400,31 @@ export function createIdentityRuntime(
      * to someone without the password. A concurrent deactivation is covered by the session table's
      * own refusal trigger (layer 2), and any session that ever survives by principal resolution
      * (layer 1). A status that cannot be read fails the request; it is never taken as active.
+     *
+     * The row keeps only the client's network and browser family, never its address or user-agent
+     * header (ADR 0081 §1). Rate limiting reads the address from the request, never from this row, and
+     * the security audit describes the sign-in from the row the same as from the full values.
      */
     databaseHooks: {
       session: {
         create: {
-          before: async (session: { readonly userId: string }) => {
+          before: async (session: {
+            readonly ipAddress?: string | null | undefined;
+            readonly userAgent?: string | null | undefined;
+            readonly userId: string;
+          }) => {
             if (await isAccountDeactivated(options.db, session.userId)) {
               throw new APIError("FORBIDDEN", {
                 code: "ACCOUNT_DEACTIVATED",
                 message: "This account cannot sign in.",
               });
             }
+            return {
+              data: {
+                ipAddress: clientNetworkOf(session.ipAddress) ?? null,
+                userAgent: clientKindOf(session.userAgent) ?? null,
+              },
+            };
           },
         },
       },

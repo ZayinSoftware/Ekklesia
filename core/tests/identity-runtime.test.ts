@@ -131,7 +131,8 @@ describe("Core identity runtime construction boundary", () => {
       "advanced",
       "baseURL",
       "database",
-      // ADR 0088 §4: the session hook that refuses a deactivated Account, and nothing else.
+      // The session hook that refuses a deactivated Account (ADR 0088 §4) and reduces what the row
+      // says about the client (ADR 0081 §1), and nothing else.
       "databaseHooks",
       "emailAndPassword",
       "emailVerification",
@@ -608,29 +609,72 @@ describe("Core identity runtime — resolvePrincipal", () => {
     expect(String((failure as Error).message)).not.toContain("ekklesia_core_account_status");
   });
 
-  it("refuses a session for a deactivated Account with 403 ACCOUNT_DEACTIVATED, and lets an active one through (ADR 0088 §4)", async () => {
+  /** The session-creation hook the runtime gives Better Auth. */
+  const sessionHookOf = (db: ReturnType<typeof fakeDb>) => {
+    betterAuthMock.mockReset();
     betterAuthMock.mockReturnValue({ api: { getSession: vi.fn() }, handler: vi.fn() });
-    const hookOf = (db: ReturnType<typeof fakeDb>) => {
-      betterAuthMock.mockClear();
-      createIdentityRuntime({ config: validConfig(), db });
-      const [options] = betterAuthMock.mock.calls[0] as [
-        {
-          databaseHooks: {
-            session: { create: { before: (s: { userId: string }) => Promise<unknown> } };
+    createIdentityRuntime({ config: validConfig(), db });
+    const [options] = betterAuthMock.mock.calls[0] as [
+      {
+        databaseHooks: {
+          session: {
+            create: {
+              before: (session: {
+                ipAddress?: string | null;
+                userAgent?: string | null;
+                userId: string;
+              }) => Promise<unknown>;
+            };
           };
-        },
-      ];
-      return options.databaseHooks.session.create.before;
-    };
-    await expect(hookOf(fakeDb())({ userId: "user_123" })).resolves.toBeUndefined();
-    const refusal = await hookOf(fakeDb({ deactivated: true }))({ userId: "user_123" }).catch(
-      (error: unknown) => error,
-    );
+        };
+      },
+    ];
+    return options.databaseHooks.session.create.before;
+  };
+
+  it("refuses a session for a deactivated Account with 403 ACCOUNT_DEACTIVATED, and lets an active one through (ADR 0088 §4)", async () => {
+    await expect(sessionHookOf(fakeDb())({ userId: "user_123" })).resolves.toBeDefined();
+    const refusal = await sessionHookOf(fakeDb({ deactivated: true }))({
+      userId: "user_123",
+    }).catch((error: unknown) => error);
     expect(refusal).toMatchObject({ body: { code: "ACCOUNT_DEACTIVATED" }, statusCode: 403 });
     // A status that cannot be read fails the sign-in; it is never taken as active.
     await expect(
-      hookOf(fakeDb({ statusError: new Error("down") }))({ userId: "user_123" }),
+      sessionHookOf(fakeDb({ statusError: new Error("down") }))({ userId: "user_123" }),
     ).rejects.toBeTruthy();
+  });
+
+  it.each([
+    [
+      "an IPv4 address and a browser",
+      "203.0.113.77",
+      "Mozilla/5.0 (X11; Linux x86_64; rv:127.0) Gecko/20100101 Firefox/127.0",
+      { ipAddress: "203.0.113.0/24", userAgent: "Firefox on Linux" },
+    ],
+    [
+      // Better Auth hands an IPv6 address over already cut to its /64, and written out in full.
+      "an IPv6 address and a program that is no browser",
+      "2001:0db8:abcd:12ff:0000:0000:0000:0000",
+      "curl/8.5.0 (someone@example.test)",
+      { ipAddress: "2001:db8:abcd:1200::/56", userAgent: "Other browser on another platform" },
+    ],
+    ["neither, as Better Auth writes it", "", "", { ipAddress: null, userAgent: null }],
+    ["neither", undefined, null, { ipAddress: null, userAgent: null }],
+    [
+      "something that is no address",
+      "not-an-address",
+      "Firefox on Linux",
+      { ipAddress: null, userAgent: "Firefox on Linux" },
+    ],
+  ])("stores a session with only the client's network and browser family: %s (ADR 0081 §1)", async (_name, ipAddress, userAgent, data) => {
+    // Better Auth merges `data` over what it was about to store, so both keys are always given.
+    await expect(
+      sessionHookOf(fakeDb())({
+        ...(ipAddress === undefined ? {} : { ipAddress }),
+        userAgent,
+        userId: "user_123",
+      }),
+    ).resolves.toEqual({ data });
   });
 
   it("performs zero identity database work for no cookie, unrelated cookies, or session-cookie lookalikes", async () => {

@@ -2,6 +2,8 @@
 
 - Status: Accepted
 - Date: 2026-10-16
+- Amended by [0157](0157-a-person-asks-once-and-every-module-answers.md) §12 (2026-12-31), once it is built: a removed display's row and its permissions go
+  when the names of the history's entry that says the same have ended.
 - The drawer's behaviour carries over, once it is built, to the sheet of:
   [0146](0146-one-navigation-drawn-three-ways.md)
 - Settings → Displays becoming Settings → Devices decided by: [0138](0138-devices-rooms-and-managed-computers.md)

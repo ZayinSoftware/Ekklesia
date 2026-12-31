@@ -14,9 +14,13 @@
 - Tracking: issue #196, including its checkpoint 2 comment on the migration runner.
 - **Update (track M1, #400):** decided in
   [ADR 0153](decisions/0153-a-database-user-for-each-module.md), for release 0.2.15 and so earlier than
-  D8 planned. It isn't built yet. Where it differs from this document, the ADR is right: module
-  migrations keep one transaction with Core's (§7 expected not), and a module's login gets three delivery
-  functions, not one (§11, *Track M1*).
+  D8 planned. Each module has its login and its pool (§3 of that ADR); a module's migrations still run as
+  the owner role until its next part. How to use it is in
+  [Database roles](../development/database-roles.md). Where it differs from this document, the ADR is
+  right: module migrations keep one transaction with Core's (§7 expected not), and a module's login gets
+  three delivery functions, not one (§11, *Track M1*).
+- **Update (ADR 0152):** while an update of the platform can still be undone, a copy of the whole PostgreSQL
+  volume is on the host (§10.5), and the audit worker waits behind the installer's closed door.
 - **Update (Task 12, #197):** the `audit` worker of §8 exists with the checkpoint signer only, the
   signing key mounted into it alone. It used the runtime role until P4, which moved the sealer into it
   under the sealer role (§11, *P4 as implemented*).
@@ -683,6 +687,30 @@ Single-role mode remains only for existing installations not yet converted, and 
 
 Development uses the same model. `infrastructure/compose.yaml` and `.env.example` provision both roles
 with the same command, so development and production differ only in where passwords come from.
+
+### 10.5 The copy an update goes back to
+
+*Added with [ADR 0152](decisions/0152-the-platform-is-updated-from-the-dashboard.md) §7; how it is made is in
+[the server's guide](../../deploy/README.md#an-update-that-undoes-itself).*
+
+An update that undoes itself copies the whole PostgreSQL volume, with the database shut down, before the new
+release touches it. The installation's configuration and records are copied beside it.
+
+- **It holds everything the volume does:** every role with its password's verifier, memberships, ownership and
+  grants, the event log and the audit's tables. So an undo brings back exactly the roles the older release
+  knows, whatever the newer one provisioned, and nothing is provisioned afterwards.
+- **Who can read it:** root on the host, as with the volume it is a copy of. It is a Docker volume of its own that no
+  service mounts. Only containers without a network do, for as long as they copy, compare or put back. The
+  API and the modules never see it. The configuration's copy has the environment files' secrets, in a
+  directory of root's, mode `700`.
+- **How long:** from the moment before the first migration until the update is decided or undone. A decided one's is
+  deleted before anybody is answered, so there is no moment in which an older database could be put over what
+  people entered. One that is left without an update is a fault: Doctor warns of it (`platform.update`).
+- **It is no backup.** It is on the same disk, unencrypted beyond the disk's own encryption, and the encrypted
+  restore point away from the host is made first, every time.
+- **The audit's history goes back with the database.** Between the restore point and the decision nobody seals and
+  nobody is answered: the audit worker waits behind the closed door. So no checkpoint that left this host is
+  newer than what is put back, and the history goes on without a gap.
 
 ## 11. Phased implementation roadmap
 
@@ -1382,14 +1410,16 @@ P4-provisioned database):
 
 ### Track M1 — Per-module database roles (later; not #196)
 
-> **Decided in [ADR 0153](decisions/0153-a-database-user-for-each-module.md) (#400), not built yet.** It
-> keeps this scope, except that module migrations run in the same transaction as Core's, each as its
-> module's role.
+> **Decided in [ADR 0153](decisions/0153-a-database-user-for-each-module.md) (#400), and built in parts:**
+> the login and the pool are there, migrations come next. It keeps this scope, except that module
+> migrations run in the same transaction as Core's, each as its module's role.
 
 - **Scope:**
   - one login role per module, with credentials generated and stored by Core;
   - a pool per module for ABI v1 executors;
   - module tables re-owned by their module's role;
+  - whose an object is stays the same whatever is installed, removed or restored: two modules whose
+    objects' names could be either's are refused together, a removed one included;
   - module migrations on that role's own connection;
   - appends from module roles bound to `session_user`;
   - the legacy facade removed first, since it shares Core's pool.

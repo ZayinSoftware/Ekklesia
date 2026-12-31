@@ -477,6 +477,7 @@ describe("the dispatcher's PostgreSQL feature floor (ADR 0075 §3)", () => {
       executorFor: () => {
         throw new Error("No handler may run below the floor.");
       },
+      moduleAccess: "logins",
       intervalMs: 3_600_000,
       log: (line) => lines.push(line),
     });

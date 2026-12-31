@@ -30,7 +30,7 @@ says what exists today, how to use it, and what it does **not** yet do.
 | The client's network and kind, in TypeScript and SQL | `core/src/audit/client.ts`, and the migration's twins |
 | Request ids (`X-Request-Id`) | `apps/api/src/request-id.ts`, assigned in `client-address.ts` |
 | Checkpoints, one row each, and the audit worker's claim | `ekklesia_core_security_audit_checkpoint`, `…_checkpointer` (migration `core:0015_security_audit_checkpoints`) |
-| The audit worker: the sealer, and checkpoints signed with a host key only it holds, as the sealer role (ADR 0084 P4) | `core/src/audit/sealer.ts`, `core/src/audit/checkpointer.ts`, `core/src/cli/audit-worker.ts`, `core/src/audit/worker-status.ts`; the reference deployment's `audit` service |
+| The audit worker: the sealer, and checkpoints signed with a host key only it holds, as the sealer role (ADR 0084 P4) | `core/src/audit/sealer.ts`, `core/src/audit/checkpointer.ts`, `core/src/cli/audit-worker.ts`, `core/src/audit/worker-door.ts`, `core/src/audit/worker-status.ts`; the reference deployment's `audit` service |
 | The signing key's host file, and its public half | `core/src/audit/signing-key.ts`, `pnpm audit:signing-key`, `deploy/scripts/create-audit-key.sh` |
 | The host's checkpoint file, and files it retained | `core/src/audit/checkpoint-file.ts`, in `EKKLESIA_AUDIT_DIR` |
 | A quiesced backup's check of its copy of the checkpoint file, and the off-host anchors uploader's of each copy, bound with `--key` to the installation's own public key, with the same reader | `core/src/cli/audit-checkpoint-file.ts` (`deploy/ekklesia-install` runs it in the installation's image) |
@@ -115,6 +115,9 @@ task 12's `audit.restore.detected`, `audit.gap.acknowledge`, `audit.signing-key.
 | `module.change.request` | the API, before it asks the server (ADR 0143) | the Account: a platform owner, or for `restart` whoever may turn modules on and off | `change` (`install`, `update`, `remove`, `restart`), the request's id, and for an install or an update the version and the package's SHA-256. A request that can't be recorded isn't made. |
 | `module.change.result` | the API that runs after the change | `system` | Once for each request, under its id. `failed` with the server's reason, such as `not-started`. A request without one was never finished. |
 | `module.look` | the API, before it asks the server to look for releases | the Account | Changes nothing. |
+| `platform.update.request` | the API, before it asks the server (ADR 0152) | the Account: a platform owner | `change` (`now`, `at`, `cancel`), the plan's id, and for an approval the version, the offer's SHA-256 and the moment. A request that can't be recorded isn't made. |
+| `platform.update.result` | the API that runs after the update | `system` | Once for each `now` and `at`, under the plan's id: `succeeded` when it was installed, `failed` when it was undone, missed or cancelled, `refused` when the server didn't plan it, each with the server's reason. The server keeps each one until it is told that it is recorded, so one is late, never lost, when the API or the database is away. Two reasons are the API's own: `not-asked` (`refused`), when it recorded the request and then saw that asking the server failed, and `unknown` (`failed`), when the audit has the request and the server nothing more of it. The latter may never have been asked, because the API stopped in between, or have ended in an audit that a restore has since replaced: read it with `audit.restore.detected`, and with the updates in the installation report. |
+| `platform.update.look` | the API, before it asks the server to look for a newer release | the Account | Changes nothing. |
 | `module.configuration.change` | the configuration store | the Account | **One record per changed key**, `key` and `change` (`set` or `cleared`), never a value (the envelope's metadata holds scalars only). An unchanged save records nothing. |
 | `settings.identity.update` | the installation store (ADR 0102 §9) | the Account (the platform owner, in Settings) | **One record per changed field**, `field` (`name`, `logo`, `sidebar`, or `time-zone`) and `change` (`set` or `cleared`), never the name, the place, or a logo's bytes, digest, or type. Target `installation`, with no id. An unchanged save records nothing; a change from a stale view is refused and records nothing. |
 | `migrations.apply` | the migration runner, after the run's last migration, in the run's transaction, for an **operator's run** (`pnpm migrations:apply`, the reference deployment's `migrations` service); other callers of the runner (tests, tooling) record nothing | `operator` | **One record per applied migration**, `moduleId` and `migration` (its identity), with the run's correlation id. A run that rolls back records nothing; a record that cannot be written rolls the run back (`MIGRATION_AUDIT_FAILED`). Appended as the migration role (the owner under split roles, who owns the append function). A run that creates the audit store records itself once the store exists. |
@@ -325,7 +328,7 @@ tables.
 
 | Table | Operation | Record |
 | --- | --- | --- |
-| `ekklesia_core_session` | `INSERT` | `auth.signin`: the Account, the session **row id**, and the client network and kind from the row. A trigger cannot tell a Better Auth sign-in from a row inserted by SQL. Updates and deletes record nothing. |
+| `ekklesia_core_session` | `INSERT` | `auth.signin`: the Account, the session **row id**, and the client network and kind from the row, which holds only those two (ADR 0081 §1; migration `core:0031_session_client_reduced` lets the kind describe itself). A trigger cannot tell a Better Auth sign-in from a row inserted by SQL. Updates and deletes record nothing. |
 | `ekklesia_core_account` | `INSERT`, `DELETE` | `account.signin-method.add` / `.remove`, with the provider id only |
 | | `UPDATE` of `password` | `auth.password.changed`. The hash is never copied. Any other update: nothing. The operator's terminal reset (ADR 0117) writes its own `auth.password.changed` as the `operator`, which describes the change, so this trigger stays silent for it. |
 | `ekklesia_core_user` | `INSERT` | `account.created`, how `database` |
@@ -493,8 +496,9 @@ A definer runs with its owner's privileges for whoever may call it, so each of t
 can do as the owner. Restore the release's grants with `pnpm migrations:apply`, which reconciles
 them, or with provisioning.
 
-The API, every module, and the operator commands share **one runtime role** (ADR 0084), or in
-single-role mode one superuser. The audit worker has a role of its own, the **sealer role** (P4). With
+The API and the operator commands share **one runtime role** (ADR 0084), or in single-role mode one
+superuser. Each module has a login of its own (ADR 0153), which may call no audit function and read no
+audit table. The audit worker has a role of its own, the **sealer role** (P4). With
 the roles separated (ADR 0084 P2, migration 0016, and P4):
 - **Records.** The runtime role appends **only** through the `SECURITY DEFINER` append function,
   with a fixed search path. It cannot insert a record directly (`42501`, the function's validation
@@ -545,9 +549,18 @@ beginning of history, `1:1:`, so its first pass seals the imported rows and ever
   with, not just its URL: the derived sealer role logged in as itself, or, in single-role mode, a
   database never converted to the roles. A wrong role is refused at once; a database not reachable yet
   is retried, and nothing seals or signs meanwhile.
+- **The installer's door, next** (ADR 0152 §6, `core/src/audit/worker-door.ts`). While the server's
+  installer tries another version, `told/closed` stands in the directory
+  `EKKLESIA_MODULE_REQUESTS_DIR` names, which the reference deployment mounts read-only into `audit`. A
+  worker that starts then has loaded its key and checked its role. It checks that it could begin
+  (`checkSecurityAuditStandby`: the protections, the host's checkpoint file, that the database reaches the
+  file's newest checkpoint, and every link after the newest checkpoint) and waits. It takes no claim and
+  writes nothing, in the database or on the host, so an update that is undone leaves a history that goes
+  on where it was. Once the file is gone it begins, by itself. A worker that is already past the door
+  never looks at it again: a module change closes the same door, and the history is kept meanwhile.
 - **Readiness.** The worker's container is healthy only while both jobs pass; a sealer stopped on a
   changed protection, or a signer waiting on a restore gap, makes it unhealthy while it stays alive
-  (`core/src/audit/worker-status.ts`).
+  (`core/src/audit/worker-status.ts`). Behind the door it is healthy only when it could begin.
 
 ## Checkpoints and the signing key
 
@@ -1106,6 +1119,22 @@ every audited change, sign-ins included, because restore detection cannot run.
     - **It cannot migrate:** `MIGRATION_UNKNOWN_APPLIED`.
     - **Rolling forward** applies nothing new. Every check passes, every record is sealed, and the
       capture finding has retired.
+- **Migration `core:0030_module_transaction_functions`** (ADR 0153 §4) is additive: one table of the
+  scope types that installed modules declare, which the API writes when it starts, and fourteen
+  functions, Core's part of a module's transaction, with their digests
+  (`EXPECTED_MODULE_FUNCTIONS`). A relationship grant is written and recorded by them instead of by
+  SQL from the API; the records are the same. Modules' logins may execute the five forms for them. The
+  three that take a module's id serve single-role mode, and no other role may execute them.
+  - **Apply it before starting this release:** an image started before it runs, but its startup
+    comparison fails, logs, and retries until the migration is applied. Until then modules can't give
+    or take back access, and an event handler that asks for an Account's state fails and is retried.
+  - **Shown with the earlier release's own code** (`main` before this migration, `2a463c0e`; run by
+    hand):
+    - **It runs** and is ready, and every change its start makes is described.
+    - **Its checks.** Its protection check passes, because it checks only what it knows. Its Doctor
+      fails `database.privileges` and `database.owner-rights`, naming the new table and functions.
+    - **It cannot migrate:** `MIGRATION_UNKNOWN_APPLIED`, nothing changed.
+    - **Rolling forward** applies nothing new. Every check passes, and nothing is unattributed.
 - **Migration `core:0023_relationship_grants`** (task 18c, ADR 0096) adds the permission records'
   relationship-grant flag (`approved_relationship_grantable`, false for every existing record, and
   `pending_relationship_grantable`), lets a grant's creating and revoking actor be a `module`, and
@@ -1186,6 +1215,21 @@ every audited change, sign-ins included, because restore detection cannot run.
       intact, and its Doctor's privilege checks pass.
     - **It cannot migrate:** `MIGRATION_UNKNOWN_APPLIED`.
     - **Rolling forward** applies nothing new; every check passes and every record is sealed.
+- **Migration `core:0031_session_client_reduced`** (task 56a, ADR 0081 §1) replaces the client-kind
+  function, so that a session's row, which now holds only the network and the kind, describes itself. It
+  records the new digest and reduces the sessions already stored.
+  - **Shown with the earlier release's own code** (`v0.2.14`), against a database migrated through 0031:
+    - **It signs people in,** each sign-in recorded as before, and stores the full address and user
+      agent in the session's row.
+    - **Its protection check fails** on the replaced function and its recorded digest, so **its sealer
+      stops** (`integrity-failed`): records are written, not sealed.
+    - **It cannot migrate:** `MIGRATION_UNKNOWN_APPLIED`, nothing changed.
+    - **Rolling forward** applies nothing new. Every record is sealed, and the API reduces the sessions
+      the earlier release stored (`reduceStoredSessionClients`, `core/src/identity/expiry-sweep.ts`).
+  - **Held by tests:** the earlier contract against this database
+    (`core/tests/security-audit-integrity.integration.ts`), and a session an earlier image stored after
+    the migration (`apps/api/tests/upgrade-0.2.8.integration.ts`). That test also shows the supported way
+    back: a restored earlier database, upgraded again, has every session reduced.
 - **Migration `core:0019_account_status`** (task 15, ADR 0088) is additive: the status table, its
   event capture and `TRUNCATE` refusal, its audit capture, its ending of the Account's sessions, the
   session table's refusal of a deactivated Account, and the four functions' digests. The runtime role reads the status table and
@@ -1299,8 +1343,8 @@ every audited change, sign-ins included, because restore detection cannot run.
 
 Stated plainly, as ADR 0080 §6 and §11 and ADR 0084 require:
 
-- **The shared runtime role.** Anything holding it (any in-process module, an injection in one, a
-  holder of `DATABASE_URL`) can append a forged record through the append function, which is sealed
+- **The runtime role.** Anything holding it (module code that takes the API's credential from the process
+  they share, a holder of `DATABASE_URL`) can append a forged record through the append function, which is sealed
   and signed as genuine; P2 removed the direct insert that skipped validation, and P4 every write to
   links, the sealer's progress, and checkpoints. It can still take the sealer's or the worker's
   advisory lock, which needs no privilege, and hold it to stall sealing or signing; it cannot seal or

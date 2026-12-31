@@ -20,6 +20,7 @@ import {
   dropRestrictedDatabase,
   ownerUrlFor,
   privilegesFor,
+  restrictedDatabaseFor,
 } from "./support/restricted-database.js";
 
 /**
@@ -184,6 +185,7 @@ async function installation(): Promise<Installation> {
   const config = createApiRuntimeConfig(
     {
       databaseUrl: url,
+      moduleDatabaseSecret: restrictedDatabaseFor(url).moduleDatabaseSecret,
       host: "127.0.0.1",
       identity: {
         baseUrl: origin,

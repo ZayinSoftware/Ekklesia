@@ -32,10 +32,19 @@ const GENERATED: Array<[string, string]> = [
   ["audit", "EKKLESIA_SEALER_DATABASE_URL"],
   ["backup", "EKKLESIA_BACKUP_DATABASE_URL"],
   ["migrations", "EKKLESIA_MIGRATION_DATABASE_URL"],
+  ["module-database", "EKKLESIA_MODULE_DATABASE_SECRET"],
   ["object-storage", "AWS_ACCESS_KEY_ID"],
   ["object-storage", "AWS_SECRET_ACCESS_KEY"],
 ];
-const ENV_FILES = ["ekklesia", "audit", "backup", "migrations", "postgres", "object-storage"];
+const ENV_FILES = [
+  "ekklesia",
+  "audit",
+  "backup",
+  "migrations",
+  "module-database",
+  "postgres",
+  "object-storage",
+];
 
 /** Env files as an install leaves them, with what rotate must keep beside the generated values. */
 const ENV_SET = [

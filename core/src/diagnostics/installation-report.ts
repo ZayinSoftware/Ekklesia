@@ -1,6 +1,12 @@
 import { constants } from "node:fs";
 import { open } from "node:fs/promises";
 import path from "node:path";
+import {
+  PLATFORM_UPDATE_REASONS,
+  PLATFORM_UPDATE_UNDONE_REASONS,
+  type PlatformUpdateReason,
+  type PlatformUpdateUndoneReason,
+} from "../platform-update/platform-update.js";
 
 /**
  * The installation report (ADR 0102 §3, §16; slice S10b): the small, versioned, credential-free copy
@@ -12,8 +18,8 @@ import path from "node:path";
  *
  * **One format.** Each part of the installation the installer reports on is one optional section of
  * this report, validated here: `storageEncryption` (S10), `backups` (S6, ADR 0103 §3),
- * `remoteProxy` (S3a part 2c), `certificates` (S3b, ADR 0112 §8) and `managedProxy` (S3b-2, ADR 0112
- * §2 and §6) now, and recovery (S7) later.
+ * `remoteProxy` (S3a part 2c), `certificates` (S3b, ADR 0112 §8), `managedProxy` (S3b-2, ADR 0112
+ * §2 and §6) and `updates` (ADR 0152 §7, §13) now, and recovery (S7) later.
  * A new section is added to this file, never as a second report.
  *
  * **Strict.** The report is read whole or not at all: a wrong format or version, anything larger
@@ -571,6 +577,32 @@ export interface ManagedProxySection {
 /** At most this many sites: far more than any installation names, and a bound on what is read. */
 export const MANAGED_PROXY_MAX_SITES = 64;
 
+/** How an update of the platform ended (ADR 0152 §13), whoever asked for it, or that it didn't begin. */
+export const REPORTED_UPDATE_RESULTS = Object.freeze(["installed", "undone", "missed"] as const);
+
+export interface ReportedUpdate {
+  readonly from: string;
+  readonly to: string;
+  /** When it ended, or didn't begin, RFC 3339 in UTC. */
+  readonly at: string;
+  readonly result: (typeof REPORTED_UPDATE_RESULTS)[number];
+  /** Why it was undone or didn't begin; `null` for one that was installed. */
+  readonly reason: PlatformUpdateReason | PlatformUpdateUndoneReason | null;
+}
+
+/** The platform's own updates; present once there was one, or something of one is left. */
+export interface UpdatesSection {
+  /** The last ones, the oldest first. */
+  readonly history: readonly ReportedUpdate[];
+  /** A copy that an update made of the database or the configuration is still here, and no update that it
+   * belongs to (ADR 0152 §7). */
+  readonly copyLeft: boolean;
+  /** An update could not be undone by itself. */
+  readonly stuck: boolean;
+}
+
+export const REPORTED_UPDATES_MAX = 20;
+
 export interface InstallationReport {
   readonly version: typeof INSTALLATION_REPORT_VERSION;
   readonly storageEncryption?: StorageEncryptionSection | undefined;
@@ -578,6 +610,7 @@ export interface InstallationReport {
   readonly certificates?: CertificatesSection | undefined;
   readonly managedProxy?: ManagedProxySection | undefined;
   readonly remoteProxy?: RemoteProxySection | undefined;
+  readonly updates?: UpdatesSection | undefined;
 }
 
 /** Why a report could not be used. Each has one fixed sentence in Doctor; none carries the file's
@@ -606,7 +639,8 @@ export type InstallationReportRule =
   | "backups"
   | "remote-proxy"
   | "certificates"
-  | "managed-proxy";
+  | "managed-proxy"
+  | "updates";
 
 export type InstallationReportReading =
   | { readonly kind: "not-configured" }
@@ -656,6 +690,8 @@ function oneOf<T extends string>(
   return value as T;
 }
 
+/** A release's version, as `RELEASE` is given to the installer. */
+const RELEASE_VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/u;
 const TIMESTAMP_PATTERN = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})Z$/u;
 
 /** RFC 3339, in UTC, to the second, and a real instant: what `date -u +%Y-%m-%dT%H:%M:%SZ` writes. */
@@ -1043,6 +1079,47 @@ function managedProxySection(value: unknown): ManagedProxySection {
   });
 }
 
+function reportedUpdate(value: unknown): ReportedUpdate {
+  const entry = exactObject(value, ["from", "to", "at", "result", "reason"]);
+  const releaseOf = (version: unknown): string =>
+    typeof version === "string" && version.length <= 64 && RELEASE_VERSION.test(version)
+      ? version
+      : invalid("updates");
+  const result = oneOf(entry.result, REPORTED_UPDATE_RESULTS, "updates");
+  if (result === "installed" && entry.reason !== null) invalid("updates");
+  return Object.freeze({
+    from: releaseOf(entry.from),
+    to: releaseOf(entry.to),
+    at: timestamp(entry.at),
+    result,
+    reason:
+      result === "installed"
+        ? null
+        : oneOf(
+            entry.reason,
+            result === "undone" ? PLATFORM_UPDATE_UNDONE_REASONS : PLATFORM_UPDATE_REASONS,
+            "updates",
+          ),
+  });
+}
+
+function updatesSection(value: unknown): UpdatesSection {
+  const { copyLeft, history, stuck } = exactObject(value, ["history", "copyLeft", "stuck"]);
+  if (
+    !Array.isArray(history) ||
+    history.length > REPORTED_UPDATES_MAX ||
+    typeof copyLeft !== "boolean" ||
+    typeof stuck !== "boolean"
+  ) {
+    invalid("updates");
+  }
+  return Object.freeze({
+    history: Object.freeze((history as unknown[]).map(reportedUpdate)),
+    copyLeft,
+    stuck,
+  });
+}
+
 /**
  * Validates a parsed report. Throws nothing: an unusable report is a reading, with a fixed reason.
  */
@@ -1287,7 +1364,7 @@ export function parseInstallationReport(value: unknown): InstallationReportReadi
     const report = exactObject(
       value,
       ["format", "version"],
-      ["storageEncryption", "backups", "remoteProxy", "certificates", "managedProxy"],
+      ["storageEncryption", "backups", "remoteProxy", "certificates", "managedProxy", "updates"],
     );
     return Object.freeze({
       kind: "read",
@@ -1306,6 +1383,7 @@ export function parseInstallationReport(value: unknown): InstallationReportReadi
         ...(report.managedProxy === undefined
           ? {}
           : { managedProxy: managedProxySection(report.managedProxy) }),
+        ...(report.updates === undefined ? {} : { updates: updatesSection(report.updates) }),
       }),
     });
   } catch (error) {

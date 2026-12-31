@@ -48,6 +48,7 @@ import {
 } from "./authorization-middleware.js";
 import { CORE_MUTATION_MAX_BODY_BYTES, platformBodyLimit } from "./body-limits.js";
 import { refuseCrossSite } from "./fetch-metadata.js";
+import { createTurns } from "./one-at-a-time.js";
 import { requirePlatformOwner } from "./platform-owner-gate.js";
 import { serviceAuditContext } from "./request-audit-context.js";
 
@@ -291,8 +292,9 @@ export function createModuleInstallerRoutes(options: CreateModuleInstallerRoutes
     manifest: DiscoveredModule["manifest"],
     named: (id: string) => NamedModuleView,
   ): ModuleUpdateView => {
+    // A service that is called something else, or used for something else, is new too.
     const key = (access: ModuleAccess) =>
-      access.kind === "module" ? `module ${access.module}` : access.kind;
+      JSON.stringify(access.kind === "module" ? [access.kind, access.module] : access);
     const now = new Set(moduleAccess(manifest).map(key));
     return {
       ...viewOfPackage(finding),
@@ -461,14 +463,11 @@ export function createModuleInstallerRoutes(options: CreateModuleInstallerRoutes
     }
   });
 
-  let lastTurn: Promise<unknown> = Promise.resolve();
-  /** Finding nothing open, recording a request and making it are one step: nobody else's comes between
-   * them. This is the only process that asks. What can't be done is answered as that, with no cause. */
-  const inTurn = (work: () => Promise<Response>, c: Context): Promise<Response> => {
-    const turn = lastTurn.then(work).catch(() => c.json({ code: "MODULE_REQUEST_FAILED" }, 503));
-    lastTurn = turn;
-    return turn;
-  };
+  const turns = createTurns();
+  /** Finding nothing open, recording a request and making it are one step. What can't be done is answered as
+   * that, with no cause. */
+  const inTurn = (work: () => Promise<Response>, c: Context): Promise<Response> =>
+    turns(work).catch(() => c.json({ code: "MODULE_REQUEST_FAILED" }, 503));
 
   /** Records the request, asks it of the server, and answers its id. */
   const ask = async (

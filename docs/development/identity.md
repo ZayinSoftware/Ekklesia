@@ -195,8 +195,8 @@ whatever the cluster's locale.
     refusal keeps it from being dodged by renaming. It holds for every role and every import,
     direct SQL included; a refused insert is `ekklesia accounts: a new Account identifier must be a
     letter or digit, then up to 127 letters, digits, underscores, or hyphens`, and nothing commits.
-    No role holds `EXECUTE` on it, and the runtime role, which modules use at run time, can neither
-    disable nor replace it. The owner role can disable it, as it can any Core protection (a module's
+    No role holds `EXECUTE` on it, and neither the runtime role nor a module's login can disable or
+    replace it. The owner role can disable it, as it can any Core protection (a module's
     migration runs as the owner, but since ADR 0084 P3 the runner refuses a module migration that
     changes it): the integrity check then names it, sealing stops, and Doctor's `events.log` fails
     until it is restored.
@@ -726,6 +726,26 @@ sessions from existing at all:
 Password reset revokes sessions and creates none, and verification never signs in, so neither
 restores access. A device principal is a separate path and is unaffected.
 
+### What a session keeps, and for how long (ADR 0081 §1)
+
+- **Only the client's network and browser family.** Better Auth would store the address and the
+  user-agent header of whoever signs in. The same session-creation hook replaces them before the row is
+  written: `ip_address` holds the IPv4 `/24` or IPv6 `/56` network, and `user_agent` holds a short text
+  such as "Firefox on Linux". They are the two values the security audit records, made by the same
+  functions (`core/src/audit/client.ts`). Migration `core:0031_session_client_reduced` reduced the
+  sessions already stored, because a session in use is extended and could otherwise have kept its full
+  values indefinitely. An earlier release's API that still runs while the migration is applied, or runs
+  again afterwards, stores full values once more: the hourly pass below reduces those the same way.
+  Rate limiting is unaffected: it reads the address from the request.
+- **Not after it has expired.** Better Auth refuses an expired session, and an expired verification or
+  reset row, but deletes one only when it is presented again. The API deletes all of them when it has
+  started and then every hour (`core/src/identity/expiry-sweep.ts`), over its own pool. This ends
+  nobody's access and changes no response, so it records nothing in the security audit. A pass that
+  fails writes one fixed line and the next one tries again. While no API runs, nothing is deleted; the
+  next start does it.
+
+A backup keeps what the database held when it was made, until the backup itself is deleted.
+
 ## Account status: deactivating and reactivating (ADR 0088)
 
 ```sh
@@ -740,8 +760,8 @@ docker compose run --rm migrations node core/dist/cli/account-status.js --deacti
 - **The host operator only.** No HTTP route changes status, and no permission does yet: an
   administrator-facing path arrives with ADR 0077's permissions (tasks 17, 19, 21). The command runs
   as the database's **owner** role (`EKKLESIA_MIGRATION_DATABASE_URL`, or `DATABASE_URL` in
-  single-role mode) and refuses the runtime role, because the runtime role, which every module shares,
-  holds only `SELECT` on the status table.
+  single-role mode) and refuses the runtime role, because the runtime role, whose credential is in the
+  process modules run in, holds only `SELECT` on the status table.
 - **Deactivation** ends every session the Account holds and refuses new ones. It keeps the Account,
   its sign-in methods, preferences, grants, role assignments, and everything modules hold.
 - **Reactivation** lets it sign in again. It restores no session and grants nothing.

@@ -463,8 +463,51 @@ describe("restore in place: setting the installation's data aside", () => {
     );
     expect(outcome.code, outcome.output).toBe(0);
     expect(await installation.lines("calls")).toEqual([
-      `DOCKER run --rm --network none --read-only --user 0 --cap-drop ALL --cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add FOWNER --cap-add FSETID --security-opt no-new-privileges --label org.ekklesia.install.instance=main --mount type=volume,source=${LIVE_VOLUME},target=/from,volume-nocopy,readonly --mount type=volume,source=${KEPT_VOLUME},target=/to,volume-nocopy --entrypoint sh postgres:pinned -ec true`,
+      `DOCKER run --rm --network none --read-only --user 0 --cap-drop ALL --cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add FOWNER --cap-add FSETID --security-opt no-new-privileges --label org.ekklesia.install.id=0f3c2a1b-4d5e-4f60-8a7b-9c0d1e2f3a4b --label org.ekklesia.install.instance=main --mount type=volume,source=${LIVE_VOLUME},target=/from,volume-nocopy,readonly --mount type=volume,source=${KEPT_VOLUME},target=/to,volume-nocopy --entrypoint sh postgres:pinned -ec true`,
     ]);
+  });
+
+  it("calls a volume copied only once the copy is on the disk and both hold the same, and never one that could not be read", async () => {
+    // Emptying the original is the next step: a copy that a power cut could still take would be the last one.
+    const copy = async (digests: string) => {
+      const installation = await Installation.create();
+      const outcome = await installation.run(
+        [
+          `in_place_volume_shell() { printf '%s\\n' "\${1%%$'\\n'*} \${*:2}" >>"$WORK/calls"; [[ "$1" == cp* ]] || printf '%s\\n' ${digests}; }`,
+          `in_place_volume_copy "${LIVE_VOLUME}" "${KEPT_VOLUME}" && echo "copied $volume_copied" || echo refused`,
+        ].join("\n"),
+      );
+      return { calls: await installation.lines("calls"), output: outcome.output.trim() };
+    };
+    const [one, other] = ["a".repeat(64), "b".repeat(64)];
+    const copied = await copy(`${one} ${one}`);
+    expect(copied.output).toBe(`copied ${one}`);
+    expect(copied.calls[0]).toBe(
+      `cp -a /from/. /to/; sync -f /to ${LIVE_VOLUME}:/from:ro ${KEPT_VOLUME}:/to`,
+    );
+    expect(copied.calls[1]).toContain(`${LIVE_VOLUME}:/from:ro ${KEPT_VOLUME}:/to:ro`);
+    expect((await copy(`${one} ${other}`)).output).toBe("refused");
+    expect((await copy(one)).output).toBe("refused");
+  });
+});
+
+describe("restore in place: the run's module storage", () => {
+  it("is there when the roles are provisioned once more, for each module's login and what its tables need", async () => {
+    // Found on a real server: the roles were provisioned while module storage was empty and never again, so
+    // the restored modules reached none of their tables, and the API didn't start.
+    const installation = await Installation.create();
+    await record(installation, "in-progress");
+    const outcome = await installation.run(
+      [
+        SETUP,
+        'act_provision() { call "PROVISION $(ls "$state_directory/modules")"; }',
+        "modules_record_problem() { :; }; module_storage_problem() { :; }",
+        'mkdir -p "$(restore_staged modules)/signage" "$state_directory/modules/half"',
+        'act_in_place_modules && verify_in_place_modules && call "VERIFIED"',
+      ].join("\n"),
+    );
+    expect(outcome.code, outcome.output).toBe(0);
+    expect(await installation.lines("calls")).toEqual(["PROVISION signage", "VERIFIED"]);
   });
 });
 
@@ -644,6 +687,23 @@ describe("restore in place: --put-back", () => {
     expect(await installation.exists("state-root/.restore/main.files")).toBe(false);
     expect(await installation.lines("state/in-place/record")).toContain("result=put-back");
     expect(outcome.output).toContain(`Put back: run ${RUN}`);
+  });
+
+  it("has the install run provision the roles again, with the modules that are back", async () => {
+    // The restore closed their logins: it provisions while no module is there.
+    const installation = await Installation.create();
+    await setAside(installation, "verified");
+    const outcome = await installation.run(
+      [
+        SETUP,
+        'printf "inputs=made\\n" >"$state_directory/steps/provision"',
+        'install_run() { call "INSTALL-RUN provisioned=$(step_recorded_inputs provision 2>/dev/null) $(ls "$state_directory/modules")"; }',
+        "confirm_name=main; composition_description() { echo 'release 0.9.30'; }",
+        "in_place_put_back",
+      ].join("\n"),
+    );
+    expect(outcome.code, outcome.output).toBe(0);
+    expect((await installation.lines("calls")).at(-1)).toBe("INSTALL-RUN provisioned= signage");
   });
 
   it("starts the installation with the Compose files it is set up with: its proxy's overlay again, never the isolation it removed", async () => {

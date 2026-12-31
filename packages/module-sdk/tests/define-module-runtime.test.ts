@@ -19,7 +19,7 @@ describe("defineModuleRuntime", () => {
       start({ services }) {
         expectTypeOf(services.database.query).toBeFunction();
         expectTypeOf(services.database.abiVersion).toEqualTypeOf<1>();
-        // @ts-expect-error ABI-v1 modules never receive the legacy Drizzle facade.
+        // @ts-expect-error the ABI has no query builder.
         services.database.select();
       },
       register({ http }) {
@@ -40,8 +40,7 @@ describe("defineModuleRuntime", () => {
       id: "no-database",
       version: "0.1.0",
       start({ services }) {
-        // The SDK never types the legacy Drizzle facade (ADR 0053): a module without the ABI has
-        // no database to reach.
+        // A module that declares no database has none to reach (ADR 0153 §7).
         expectTypeOf(services.database).toBeNever();
       },
     });

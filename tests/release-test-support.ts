@@ -126,6 +126,13 @@ export const CI_CHECKS = [
   "installer",
   "storage-encryption",
 ];
+/** What the seeded repository states about being updated to (deploy/dashboard-update.json). */
+export const UPDATE_FACTS = {
+  attended: [],
+  from: ["0.2.9", "0.2.10"],
+  previousImagesOpen: ["object-storage"],
+};
+
 export const PINNED_IMAGE =
   "postgres:18.4-alpine3.24@sha256:9a8afca54e7861fd90fab5fdf4c42477a6b1cb7d293595148e674e0a3181de15";
 
@@ -431,6 +438,10 @@ export async function seedRepository(
   await writeFile(
     path.join(seed, "deploy/compose.yaml"),
     `services:\n  postgres:\n    image: ${PINNED_IMAGE}\n  app:\n    image: \${EKKLESIA_IMAGE}\n`,
+  );
+  await writeFile(
+    path.join(seed, "deploy/dashboard-update.json"),
+    `${JSON.stringify(UPDATE_FACTS)}\n`,
   );
   await runGit(seed, ["add", "--all"]);
   await runGit(seed, ["commit", "--quiet", "-m", "Initial import"]);

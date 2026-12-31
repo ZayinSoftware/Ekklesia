@@ -1,15 +1,37 @@
 import {
+  EXTERNAL_CONNECTION_NAME_MAX_LENGTH,
+  EXTERNAL_CONNECTION_PURPOSE_MAX_LENGTH,
+  isClassifiedManifest,
   isModuleNavigationIcon,
   type ModuleManifest,
   type ModuleNavigationIcon,
-  moduleIdSchema,
+  moduleExternalConnectionDeclarationSchema,
   moduleManifestNavigation,
   namespaceOwnerOf,
   permissionIdSchema,
   scopeTypeIdSchema,
   semanticVersionRangeSchema,
-  semanticVersionSchema,
 } from "@ekklesia/contracts";
+import {
+  contract,
+  digest,
+  flag,
+  instant,
+  listOf,
+  matching,
+  moduleId,
+  nullable,
+  type OfferedMigration,
+  offeredMigration,
+  oneOf,
+  type Read,
+  readDocument,
+  record,
+  Unreadable,
+  unreadable,
+  version,
+  words,
+} from "../host/told-document.js";
 import type { ReadonlyModuleManifest } from "./discovery.js";
 import { type ModulePermission, modulePermissions } from "./permissions.js";
 
@@ -39,18 +61,26 @@ export interface ModuleIntroduction {
 
 /**
  * What a module can do, as fixed kinds the Dashboard has plain words for (ADR 0143 §9). They come from
- * the manifest by `moduleAccess` alone; the module writes none of the words.
+ * the manifest by `moduleAccess` alone; the module writes none of the words, but a service's.
  *
  * - `files`: it keeps files (the manifest declares storage buckets);
  * - `names`: it reads people's names (`account.displayNames`, ADR 0075);
  * - `accounts`: it is told when an account changes (`account.events`, ADR 0085);
  * - `sign-up`: it adds a step after someone signs up (`account.postRegistrationSteps`, ADR 0075 §6);
  * - `screens`: it shows its own page on a paired screen (`entrypoints.display`);
- * - `module`: it works with another module; `required` when it can't be installed without it.
+ * - `module`: it works with another module; `required` when it can't be installed without it;
+ * - `service`: it talks to a service outside (`externalConnections`). The name and the purpose are the
+ *   module's own statement, which nothing here checks or enforces.
  */
 export type ModuleAccess =
   | { readonly kind: "files" | "names" | "accounts" | "sign-up" | "screens" }
-  | { readonly kind: "module"; readonly module: string; readonly required: boolean };
+  | { readonly kind: "module"; readonly module: string; readonly required: boolean }
+  | {
+      readonly kind: "service";
+      readonly service: string;
+      readonly name: string;
+      readonly purpose: string;
+    };
 
 /** One module's version, as its verified package says it is. */
 export interface ModuleDescription extends ModuleIntroduction {
@@ -74,7 +104,7 @@ export interface ModuleOffer {
   /** The version it replaces, when the module is installed. */
   readonly replaces: string | null;
   /** The migrations installing it applies, in order. */
-  readonly migrations: readonly { readonly id: string; readonly sha256: string }[];
+  readonly migrations: readonly OfferedMigration[];
   /** The permissions given back with it: those that were active when it was removed here (ADR 0143 §8).
    * Each works again as far as it still declares it; any other suspended one waits for review. */
   readonly returns: readonly string[];
@@ -179,7 +209,7 @@ export function moduleAccess(manifest: ReadonlyModuleManifest): readonly ModuleA
   if (manifest.storage.buckets.length > 0) {
     access.push({ kind: "files" });
   }
-  if (manifest.manifestVersion === 10) {
+  if (isClassifiedManifest(manifest)) {
     const { displayNames, events, postRegistrationSteps } = manifest.account;
     if (displayNames) {
       access.push({ kind: "names" });
@@ -209,6 +239,11 @@ export function moduleAccess(manifest: ReadonlyModuleManifest): readonly ModuleA
   for (const module of [...others].sort()) {
     access.push({ kind: "module", module, required: required.has(module) });
   }
+  if ("externalConnections" in manifest) {
+    for (const { id, name, purpose } of manifest.externalConnections) {
+      access.push({ kind: "service", service: id, name, purpose });
+    }
+  }
   return Object.freeze(access);
 }
 
@@ -231,79 +266,19 @@ export function describeModule(manifest: ModuleManifest, target: string): Module
 
 // --- Reading ------------------------------------------------------------------------------------
 
-class Unreadable extends Error {}
-
-type Read<T> = (value: unknown) => T;
-
-const DIGEST = /^[0-9a-f]{64}$/u;
-const INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/u;
 const TARGET = /^[a-z0-9]+(?:-[a-z0-9]+)*$/u;
 const REPOSITORY = /^https:\/\/github\.com\/[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/u;
-const MIGRATION = /^[a-z][a-z0-9-]*:[A-Za-z0-9_-]{1,200}$/u;
 
-function unreadable(): never {
-  throw new Unreadable();
-}
-
-function matching(pattern: RegExp): Read<string> {
-  return (value) => (typeof value === "string" && pattern.test(value) ? value : unreadable());
-}
-
-/** One of the manifest contract's own rules, so a value means here what it means there. */
-function contract(schema: {
-  safeParse(value: unknown): { readonly success: boolean };
-}): Read<string> {
-  return (value) =>
-    typeof value === "string" && schema.safeParse(value).success ? value : unreadable();
-}
-
-function oneOf<const T extends string>(values: readonly T[]): Read<T> {
-  return (value) => values.find((candidate) => candidate === value) ?? unreadable();
-}
-
-function words(maximum: number): Read<string> {
-  return (value) =>
-    typeof value === "string" &&
-    value.trim() === value &&
-    value.length > 0 &&
-    value.length <= maximum
-      ? value
-      : unreadable();
-}
-
-function nullable<T>(read: Read<T>): Read<T | null> {
-  return (value) => (value === null ? null : read(value));
-}
-
-function listOf<T>(read: Read<T>): Read<readonly T[]> {
-  return (value) => (Array.isArray(value) ? value.map(read) : unreadable());
-}
-
-const flag: Read<boolean> = (value) => (typeof value === "boolean" ? value : unreadable());
-const moduleId = contract(moduleIdSchema);
-const version = contract(semanticVersionSchema);
 const permission = contract(permissionIdSchema);
 const icon: Read<ModuleNavigationIcon> = (value) =>
   isModuleNavigationIcon(value) ? value : unreadable();
 
-/** An object with exactly these keys, and any of the optional ones. */
-function record(
-  value: unknown,
-  keys: readonly string[],
-  optional: readonly string[] = [],
-): Readonly<Record<string, unknown>> {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    unreadable();
-  }
-  const present = Object.keys(value);
-  if (
-    keys.some((key) => !present.includes(key)) ||
-    present.some((key) => !keys.includes(key) && !optional.includes(key))
-  ) {
-    unreadable();
-  }
-  return value as Readonly<Record<string, unknown>>;
-}
+const { shape: connection } = moduleExternalConnectionDeclarationSchema;
+const serviceId = contract(connection.id);
+const serviceName: Read<string> = (value) =>
+  contract(connection.name)(words(EXTERNAL_CONNECTION_NAME_MAX_LENGTH)(value));
+const servicePurpose: Read<string> = (value) =>
+  contract(connection.purpose)(words(EXTERNAL_CONNECTION_PURPOSE_MAX_LENGTH)(value));
 
 function readFormat(value: unknown): typeof MODULE_OFFER_FORMAT {
   return value === MODULE_OFFER_FORMAT ? value : unreadable();
@@ -328,6 +303,15 @@ const readAccess: Read<ModuleAccess> = (value) => {
   if (kind === "module") {
     const given = record(value, ["kind", "module", "required"]);
     return { kind, module: moduleId(given.module), required: flag(given.required) };
+  }
+  if (kind === "service") {
+    const given = record(value, ["kind", "service", "name", "purpose"]);
+    return {
+      kind,
+      service: serviceId(given.service),
+      name: serviceName(given.name),
+      purpose: servicePurpose(given.purpose),
+    };
   }
   return {
     kind: oneOf(["files", "names", "accounts", "sign-up", "screens"])(record(value, ["kind"]).kind),
@@ -384,16 +368,10 @@ const readOffer: Read<ModuleOffer> = (value) => {
     format: readFormat(given.format),
     module: readDescription(given.module),
     repository: matching(REPOSITORY)(given.repository),
-    sha256: matching(DIGEST)(given.sha256),
+    sha256: digest(given.sha256),
     prerelease: flag(given.prerelease),
     replaces: nullable(version)(given.replaces),
-    migrations: listOf((entry) => {
-      const migration = record(entry, ["id", "sha256"]);
-      return {
-        id: matching(MIGRATION)(migration.id),
-        sha256: matching(DIGEST)(migration.sha256),
-      };
-    })(given.migrations),
+    migrations: listOf(offeredMigration)(given.migrations),
     returns: listOf(permission)(given.returns),
   };
 };
@@ -402,7 +380,7 @@ const readFinding: Read<ModuleFinding> = (value) => {
   const state = (value as { readonly state?: unknown } | null)?.state;
   if (state === "ready") {
     const given = record(value, ["state", "digest", "offer"]);
-    return { state, digest: matching(DIGEST)(given.digest), offer: readOffer(given.offer) };
+    return { state, digest: digest(given.digest), offer: readOffer(given.offer) };
   }
   if (state === "needs-platform") {
     return { state, module: readIntroduction(record(value, ["state", "module"]).module) };
@@ -413,33 +391,22 @@ const readFinding: Read<ModuleFinding> = (value) => {
   return unreadable();
 };
 
-function readDocument<T>(text: string, read: Read<T>): T | undefined {
-  try {
-    return text.length > MODULE_FINDINGS_MAX_BYTES ? undefined : read(JSON.parse(text));
-  } catch (error) {
-    if (error instanceof Unreadable || error instanceof SyntaxError) {
-      return undefined;
-    }
-    throw error;
-  }
-}
-
 /** An offer's own bytes; `undefined` when they are not a whole, valid offer. */
 export function parseModuleOffer(text: string): ModuleOffer | undefined {
-  return readDocument(text, readOffer);
+  return readDocument(text, MODULE_FINDINGS_MAX_BYTES, readOffer);
 }
 
 /** What the last look found; `undefined` when the document is not whole and valid, or names a module
  * twice. */
 export function parseModuleFindings(text: string): ModuleFindings | undefined {
-  return readDocument(text, (value) => {
+  return readDocument(text, MODULE_FINDINGS_MAX_BYTES, (value) => {
     const given = record(value, ["format", "lookedAt", "completeAt", "modules"]);
     const modules = listOf(readFinding)(given.modules);
     return new Set(modules.map(findingModuleId)).size === modules.length
       ? {
           format: readFormat(given.format),
-          lookedAt: matching(INSTANT)(given.lookedAt),
-          completeAt: nullable(matching(INSTANT))(given.completeAt),
+          lookedAt: instant(given.lookedAt),
+          completeAt: nullable(instant)(given.completeAt),
           modules,
         }
       : unreadable();
@@ -452,7 +419,7 @@ export function findingModuleId(finding: ModuleFinding): string {
 
 /** What became of one request; `undefined` when the document is not whole and valid. */
 export function parseModuleRequestStatus(text: string): ModuleRequestStatus | undefined {
-  return readDocument(text, (value) => {
+  return readDocument(text, MODULE_FINDINGS_MAX_BYTES, (value) => {
     const given = record(value, [
       "format",
       "verb",
@@ -471,7 +438,7 @@ export function parseModuleRequestStatus(text: string): ModuleRequestStatus | un
       step: nullable(oneOf(MODULE_REQUEST_STEPS))(given.step),
       reason: nullable(oneOf(MODULE_REQUEST_REASONS))(given.reason),
       blockedBy: nullable(moduleId)(given.blockedBy),
-      at: matching(INSTANT)(given.at),
+      at: instant(given.at),
     };
   });
 }

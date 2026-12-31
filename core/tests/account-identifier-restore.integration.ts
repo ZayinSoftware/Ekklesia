@@ -213,6 +213,7 @@ async function provision(cluster: Cluster): Promise<void> {
     admin(cluster),
     createDatabaseProvisioningSql({
       databaseName,
+      moduleDatabaseSecret: "0123456789abcdef".repeat(4),
       modulePrefixes: [],
       ownerPassword,
       runtimePassword,
@@ -242,6 +243,7 @@ async function migrate(cluster: Cluster, through?: string) {
       database: createPostgresMigrationDatabase(ownerUrl(cluster)),
       operatorRun: { correlationId: `cli-idrestore-${randomBytes(3).toString("hex")}` },
       privileges: {
+        databaseName,
         modulePrefixes: [],
         ownerRole: roles.owner,
         runtimeRole: roles.runtime,
@@ -569,6 +571,8 @@ describe.sequential("migration 0024 through the supported full backup and restor
       "core:0027_password_reset_stored_hashed",
       "core:0028_encryption_keys",
       "core:0029_installation_time_zone",
+      "core:0030_module_transaction_functions",
+      "core:0031_session_client_reduced",
     ]);
     await seal(source);
     expectReleasedObjects(await objects(source));
@@ -631,6 +635,8 @@ describe.sequential("migration 0024 through the supported full backup and restor
         "core:0027_password_reset_stored_hashed",
         "core:0028_encryption_keys",
         "core:0029_installation_time_zone",
+        "core:0030_module_transaction_functions",
+        "core:0031_session_client_reduced",
       ]);
       expectReleasedObjects(await objects(target));
       await seal(target);

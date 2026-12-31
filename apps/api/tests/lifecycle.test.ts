@@ -520,6 +520,16 @@ describe("Ekklesia API shutdown lifecycle", () => {
     mockSuccessfulServe();
 
     const running = await startApi(validConfig());
+    // Stored sign-ins are first cleaned up as the API starts, and then hourly (ADR 0081 §1).
+    // That pass ends here, so every query counted below is readiness's own.
+    await vi.waitFor(() =>
+      expect(query).toHaveBeenCalledWith(
+        expect.objectContaining({
+          text: expect.stringContaining("UPDATE ekklesia_core_session"),
+        }),
+        expect.anything(),
+      ),
+    );
     query.mockClear();
 
     const ready = await running.app.request(HEALTH_READY_PATH);
@@ -539,6 +549,28 @@ describe("Ekklesia API shutdown lifecycle", () => {
     expect((await running.app.request(HEALTH_LIVE_PATH)).status).toBe(200);
     expect(query).toHaveBeenCalledTimes(1);
     await shutdown;
+  });
+
+  it("looks in the audit for an update that never reached the server, only where there is one to ask (ADR 0152)", async () => {
+    const requests = await mkdtemp(path.join(tmpdir(), "ekklesia-module-requests-"));
+    temporaryDirectories.push(requests);
+    await Promise.all(["asked", "told"].map((part) => mkdir(path.join(requests, part))));
+    const query = emptyQuery();
+    poolConstructor.mockImplementation(function fakePool() {
+      return { end: vi.fn().mockResolvedValue(undefined), on: vi.fn(), query };
+    });
+    betterAuthMock.mockReturnValue({ api: { getSession: vi.fn() }, handler: vi.fn() });
+    mockSuccessfulServe();
+    const looked = () =>
+      query.mock.calls.filter((call: unknown[]) =>
+        JSON.stringify(call).includes("platform.update.request"),
+      );
+
+    await (await startApi(validConfig())).shutdown();
+    expect(looked()).toEqual([]);
+    const running = await startApi(validConfig(), { moduleRequestsDirectory: requests });
+    await vi.waitFor(() => expect(looked()).toHaveLength(1));
+    await running.shutdown();
   });
 
   it("keeps shutdown idempotent for calls made after the first has already resolved", async () => {
@@ -1376,10 +1408,11 @@ describe("Ekklesia API module runtime startup and shutdown", () => {
     }
   });
 
-  it("gives a module's HTTP handler the exact same database facade object its own start hook received", async () => {
+  it("gives a module's HTTP handler the exact same database executor its own start hook received", async () => {
     const modulesDirectory = await createTemporaryModulesDirectory();
     const refs = createReferenceRecorder();
     await createFixtureModule(modulesDirectory, "db-identity", {
+      database: { abi: 1 },
       permissions: [{ baseline: "public", description: "Ping.", id: "db-identity.ping.read" }],
     });
     await writeFile(
@@ -1387,6 +1420,7 @@ describe("Ekklesia API module runtime startup and shutdown", () => {
       `export default {
         id: "db-identity",
         version: "0.1.0",
+        database: { abi: 1 },
         register({ http }) {
           http.route({
             method: "GET",
@@ -1552,15 +1586,16 @@ describe("Ekklesia API module runtime startup and shutdown", () => {
     expect(recorder.events).toEqual(["server:close", "ordered:stop", "pool:end"]);
   });
 
-  it("gives a module's stop hook the exact same database facade object its start hook received, while the pool is still open", async () => {
+  it("gives a module's stop hook the exact same database executor its start hook received, while the pool is still open", async () => {
     const modulesDirectory = await createTemporaryModulesDirectory();
     const refs = createReferenceRecorder();
-    await createFixtureModule(modulesDirectory, "db-stop-identity");
+    await createFixtureModule(modulesDirectory, "db-stop-identity", { database: { abi: 1 } });
     await writeFile(
       path.join(modulesDirectory, "db-stop-identity", "dist/server/index.js"),
       `export default {
         id: "db-stop-identity",
         version: "0.1.0",
+        database: { abi: 1 },
         start(context) { ${refs.expression}.push(context.services.database); },
         stop(context) { ${refs.expression}.push(context.services.database); }
       };`,

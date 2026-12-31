@@ -56,6 +56,7 @@ No real values are shown here — configure per environment and never commit the
 | Variable | Requirement |
 | --- | --- |
 | `DATABASE_URL` | An absolute `postgres://` or `postgresql://` URL to an already-migrated database. It must **not** carry a TLS parameter (`sslmode`, `ssl`, `sslrootcert`, …) — see [Database transport (TLS)](#database-transport-tls). |
+| `EKKLESIA_MODULE_DATABASE_SECRET` | Exactly 64 lowercase hexadecimal digits (`openssl rand -hex 32`), required when `DATABASE_URL` is the runtime role's. Each installed module's own database password is derived from it, here and by `pnpm database:provision` ([ADR 0153](../architecture/decisions/0153-a-database-user-for-each-module.md) §2). Unused in single-role mode. See [Database roles](database-roles.md). |
 | `EKKLESIA_DATABASE_TLS_MODE` | Optional. Exactly `"verify-full"` or `"disable"`. Defaults to `verify-full` in production and `disable` in development/test. Production refuses `disable`. |
 | `EKKLESIA_DATABASE_CA` | Optional. PEM text of a private certificate authority to trust in addition to the system store, for a database using an internal CA. |
 | `EKKLESIA_API_HOST` | Optional. Listen address. Defaults to loopback (`127.0.0.1`). An explicit non-loopback address is permitted for future deployment. |
@@ -115,6 +116,7 @@ No real values are shown here — configure per environment and never commit the
 | `GET /api/v1/module-displays/<module-id>` | Ekklesia | Protected descriptor for one display page: exact artifact, module API/realtime roots, and presentation-only permission hints. Requires that display's module-owned permission. See [Module display host](#module-display-host). |
 | `GET /api/v1/module-lifecycle` | Ekklesia | Which installed modules are enabled, what this process actually did with each, and whether a restart is pending. Requires `core.modules.lifecycle.manage` (baseline `restricted`). See [Module lifecycle](#module-lifecycle). |
 | `/api/v1/module-installer` and beneath it | Ekklesia | Discover and Installed: which modules there are, and asking this server to install, update or remove one. See [Installing, updating and removing modules](#installing-updating-and-removing-modules). |
+| `/api/v1/platform-update` and beneath it | Ekklesia | Settings → System: the newer version this server has prepared, and asking it to update now, at a chosen moment, or not. A platform owner's alone. See [Updating the platform](#updating-the-platform). |
 | `PUT /api/v1/module-lifecycle/<module-id>/enabled` | Ekklesia | Enable or disable one installed module. Takes effect at the next API start. Requires `core.modules.lifecycle.manage` and a trusted `Origin`. See [Module lifecycle](#module-lifecycle). |
 | `GET /api/v1/module-configuration/<module-id>` | Ekklesia | One module's declared configuration schema, its stored values, and whether a restart is pending. Never returns a secret value. Requires `core.modules.configuration.manage` (baseline `restricted`). See [Module configuration](#module-configuration). |
 | `PUT /api/v1/module-configuration/<module-id>` | Ekklesia | Replace one module's stored configuration. Takes effect at the next API start. Requires `core.modules.configuration.manage` and a trusted `Origin`. See [Module configuration](#module-configuration). |
@@ -657,9 +659,9 @@ account.
 1. Discover every installed module's manifest exactly once and compose the one immutable platform
    permission registry (Core's own declarations plus every module's) — `prepareStartupModuleInventory`,
    `apps/api/src/platform-permissions.ts`.
-2. Construct the one shared PostgreSQL pool.
-3. Construct the module database facade and the frozen `ModuleRuntimeServices` object from that same
-   pool (see [Module database access](#module-database-access)).
+2. Construct Core's one PostgreSQL pool.
+3. Construct each module's database executor, over a pool of the module's own, and its frozen
+   `ModuleRuntimeServices` object (see [Module database access](#module-database-access)).
 4. Construct the Core identity runtime, authorization store, and evaluator.
 5. Construct the host object-storage provider from validated configuration, if this installation has
    one — building the client opens no connection, so a storage outage can never stop the platform
@@ -849,8 +851,12 @@ Each `POST` needs a trusted `Origin`, answers `202` with the request's `id`, and
 | `503 MODULE_REQUEST_FAILED` | The request could not be recorded in the audit, or left for the server. |
 
 **What `installed` and `found` say beside the module itself:**
+- `access`, of one that can be installed: what it can do, as fixed kinds the Dashboard has words for. A
+  `service` is one outside the installation, with the `name` and the `purpose` the module states in
+  `externalConnections`. Nothing checks or enforces that statement.
 - `update`: the newer version, the approval it takes (`digest`, `sha256`, `repository`, `migrations`), and
-  what the new version can do, each with `isNew`. `null` when there is none.
+  what the new version can do (`access`), each with `isNew`. A service with another name or purpose than
+  before is new. `null` when there is no newer version.
 - `accessGiven` and `accessWaits`, of an installed module: somebody besides an owner can use it now; and
   some of its access waits in Permission review.
 - `accessReturns` and `accessWaits`, of one that isn't installed: whether whoever could use it before it
@@ -865,6 +871,62 @@ by whichever API runs next, once for each request (`core/src/modules/module-requ
 `core/tests/module-requests.test.ts` and `apps/api/tests/module-installer-routes.test.ts` cover this side,
 `tests/installer-modules.test.ts` and `tests/installer-module-updates.test.ts` the server's, and
 `core/tests/module-tables.integration.ts` the copy of the modules' tables.
+
+### Updating the platform
+
+Settings → System (ADR 0152, `apps/api/src/platform-update-routes.ts`). As with modules, the API updates
+nothing: it leaves this server a request in the same folder, and reads what the server says
+([the server's side](../../deploy/README.md#updating-from-the-dashboard)). Everything here is a platform
+owner's alone, reading included.
+
+| Route | What it does |
+| --- | --- |
+| `GET /api/v1/platform-update` | What there is; see below |
+| `GET …/requests/<id>` | Where one request stands: `waiting`, `working`, `done`, or `failed` with a `reason` |
+| `POST …/look` | Looks for a newer version now |
+| `POST …/plan` | `{"digest", "at", "notice"}`: updates to exactly the offer with that digest. `at` is `null` for now, with two minutes' `notice` for whoever is working or without; or a moment within 48 hours, and then `notice` is `false` |
+| `POST …/cancel` | `{"id"}`: takes back the plan with that id, until it begins |
+
+Each `POST` needs a trusted `Origin`, answers `202` with the request's `id`, and is refused with:
+
+| Refused with | When |
+| --- | --- |
+| `400 INVALID_REQUEST` | The body is anything but that. |
+| `403 AUTHORIZATION_DENIED` | The viewer isn't a platform owner, or the request isn't the Dashboard's own. |
+| `409 OFFER_CHANGED` | Nothing is ready, or another offer by now. |
+| `409 TIME` | The moment has passed, or is more than 48 hours away. |
+| `409 UPDATE_PLANNED`, `409 NOT_PLANNED` | An update is planned already; no plan with that id is. |
+| `409 UPDATE_RUNNING` | An update is being made. |
+| `409 PLATFORM_UPDATE_UNAVAILABLE` | This server doesn't listen: a manual deployment, a development build, or one without systemd. |
+| `503 PLATFORM_UPDATE_REQUEST_FAILED` | The request could not be recorded in the audit, or left for the server. |
+
+**What `GET` answers.** `available`, `installed`, `lookedAt` and `completeAt`; `state` (`current`, `available`,
+`preparing`, `ready` or `blocked`) of the newer `version`, with what it is `blockedBy`; `offer`, the digest
+to approve and how many changes it makes to the database; `plan`; `running`, the step an update is at;
+`last`, how the last one ended or why it didn't begin; and `history`, the last updates out of the
+installation report, also those made at a terminal.
+
+**How it is recorded.** `platform.update.look` or `platform.update.request` first, then the request.
+An update always replaces the API that was asked for it, so `platform.update.result` is written by whichever
+API runs next, once for each plan (`core/src/platform-update/platform-update-results.ts`). It goes on looking
+for as long as the server hasn't taken a request, a plan hasn't ended, or an end isn't recorded. The server
+tells of every end (`ended` in `update.json`, 64 at once, the oldest first) until the API answers, with an
+empty file `<the plan's id>.platform-recorded`, that the audit has it. So neither a server that takes a request
+hours later, nor a restart, nor an audit that can't be written for a while, nor many at once loses one.
+
+Nor does an API that stops, or can't ask, after it recorded the request and before the server has it. Each `now`
+and `at` in the audit without an end is looked for when an API starts, and after a request that failed
+(`readOpenPlatformUpdates`). When the server has neither the request nor a plan of it, and nothing it has yet to
+tell, the update gets its end from what is known: that of the last update, when it was that one; `refused`,
+`not-asked`, when this very API saw that asking failed and that the server had nothing of it; and otherwise
+`failed`, `unknown`. That nothing is there any more proves nothing by itself: the server keeps a request's state for
+a week, and a restore can bring back an audit that is older than the update. It is never asked for a second time:
+whoever approved it was told that it failed, or nothing at all. An error in spite of which the server has the
+request is no failure: the answer is its `id`, as always.
+
+`core/tests/platform-update.test.ts` and `apps/api/tests/platform-update-routes.test.ts` cover this side, over
+the very words that `tests/installer-platform-update.test.ts` has the installer write;
+`tests/installer-update-copy.test.ts` and `tests/installer-update-trial.test.ts` cover the update itself.
 
 ### Recovering from a module that breaks startup
 
@@ -1322,8 +1384,8 @@ is asked or recorded again. It asks for no password, because it gives nothing ou
 
 What becomes of it is in `GET /api/v1/installation/system`: `backupNow.waitingSince` until the backup
 begins, then `backups.runningSince`, then the backup's own result. `backupNow.refused` says why none was
-made: `elsewhere` (another server is in charge of this installation), `unfinished` (something else on this
-server has to be finished first, such as an update), or `no-kit` (there is no recovery kit yet). A backup
+made: `elsewhere` (another server is in charge of this installation), `unfinished` (somebody has to
+finish something else on this server first, such as an upgrade begun at a terminal), or `no-kit` (there is no recovery kit yet). A backup
 under way changes nothing about how well the installation is protected; only its result does.
 
 `settings.backup.run` is recorded before the server is asked. The API leaves an empty file in
@@ -2090,28 +2152,26 @@ and Companion integration remain future work.
 ## Module database access
 
 `context.services.database` gives a module's `start`/`stop` lifecycle hooks and every authorized
-HTTP handler a typed Drizzle query surface over its own tables — never during `register`, which
+HTTP handler the Module Database ABI v1 (ADR 0050) for its own tables — never during `register`, which
 stays declarative and database-free. See
 [Module development](../module-development/README.md#module-database-abi-v1) for the
 module-authoring contract; this section covers only how `apps/api` composes and wires it.
 
-- **`ModuleDatabase`.** A restricted, typed view over `NodePgDatabase`
-  (`core/src/modules/database.ts`, Core's own type: no published package references Drizzle, per
-  ADR 0053), exposing exactly `select`, `selectDistinct`,
-  `selectDistinctOn`, `insert`, `update`, `delete`, `execute`, and `transaction`, each preserving
-  Drizzle's own table-aware argument and result inference. It exposes no `$client`, no internal
-  session/dialect state, no schema-bound relational `query` builder, and no connection string,
-  pool, or raw `pg` client — not merely hidden by the TypeScript type, but physically absent from
-  the constructed object at runtime (`core/src/modules/database.ts`'s `createModuleDatabaseView`
-  builds a frozen object with each operation explicitly bound, rather than handing out Drizzle's
-  own instance).
-- **One pool, one facade, one services object.** `apps/api/src/database.ts`'s `createApiDatabase`
-  wraps the one shared PostgreSQL pool in three independent typed Drizzle views — identity,
-  authorization, and now `module` (a `ModuleDatabase`). `startApi` builds one frozen
-  `ModuleRuntimeServices` object (currently just `{ database }`) from that pool and passes the
-  *same* object to every module's `start` and `stop` hook and to every module HTTP handler for the
-  lifetime of one running API — never a fresh object per hook or per request, and never a second
-  pool or facade.
+- **One executor and one services object for each module.** `composeModuleServices`
+  (`apps/api/src/module-services.ts`) builds, for every eligible module that declares
+  `database: { abi: 1 }`, one frozen object with its executor and its relationship-grant service, both
+  bound to that module's id. Its `start` and `stop` hooks and every one of its handlers receive that same
+  object for the lifetime of one running API. A module that declares no database gets an empty one, and a
+  module with tables that declares none is refused at discovery (ADR 0153 §7).
+- **Each module signs in as itself** ([ADR
+  0153](../architecture/decisions/0153-a-database-user-for-each-module.md) §3). Its executor is over a pool
+  of its own, of at most five connections, opened as the module first needs them and closed when idle.
+  PostgreSQL refuses anything but that module's tables and Core's functions for modules. Before any
+  module's code runs, the API signs in once as each eligible module. If the database refuses one, the API
+  stops and names it; it never falls back to its own role. In
+  single-role mode, where one role does everything, modules' executors use Core's pool.
+- **No driver is reachable.** An executor offers `query` and `transaction`, and no `pg` client, pool,
+  connection string, or ORM.
 - **No database access without authorization.** A handler's context — and therefore
   `services.database` — is unreachable until `requirePermission` (and, for a state-changing
   method, `requireTrustedOrigin`) has already succeeded; a denied request, a rejected-Origin
@@ -2121,17 +2181,16 @@ module-authoring contract; this section covers only how `apps/api` composes and 
   `MODULE_HANDLER_FAILED` boundary described above — there is no separate, database-specific public
   error contract. A module that deliberately catches its own database failure may still return any
   valid `Response` of its own choosing.
-- **Migrations stay explicit.** Constructing the facade performs no query and no migration.
+- **Migrations stay explicit.** Constructing an executor performs no query and no migration.
   Module schema and migration changes still follow the existing generation, validation, policy, and
   deployment flow (see [Module development](../module-development/README.md#drizzle-migrations)); nothing
   in module discovery, registration, start, or an HTTP request infers a schema or creates a table
-  automatically. See [ADR 0016](../architecture/decisions/0016-module-database-access.md) for the
-  complete design and its rejected alternatives.
+  automatically.
 
 ## Database connection limits
 
-`apps/api/src/server.ts` configures the one shared PostgreSQL pool (`createApiDatabase`,
-`apps/api/src/database.ts`, built on `createValidatedPostgresPool` from
+`apps/api/src/server.ts` configures Core's PostgreSQL pool and modules' (`createApiDatabase`,
+`apps/api/src/database.ts`, each built on `createValidatedPostgresPool` from
 `core/src/database/pool.ts`) with both a connection timeout and an operation timeout (10 seconds
 each), the same bounded, validated pattern `core/src/migrations/postgres-database.ts` already
 uses. `connectionTimeoutMillis` alone only bounds *establishing* a connection; it does nothing once
@@ -2139,10 +2198,9 @@ a query is already running on one. The operation timeout additionally sets `pg`'
 and `statement_timeout`, so a hung or unexpectedly slow query is aborted rather than holding a pool
 connection (and its caller) indefinitely. An invalid timeout (non-integer, zero, negative, or
 larger than PostgreSQL's own maximum) is rejected as configuration error before any pool is
-constructed, sanitized the same way an invalid connection string already is. The identity,
-authorization, and module domains all read from this one pool through independent typed Drizzle
-views — see [Authorization](authorization.md#shared-database-composition) for why there is exactly
-one pool, not two.
+constructed, sanitized the same way an invalid connection string already is. The identity and
+authorization domains read from Core's one pool, and each module from its own — see
+[Authorization](authorization.md#shared-database-composition).
 
 ## Database transport (TLS)
 
@@ -2229,7 +2287,7 @@ Readiness is `200` only when **both** of the following hold:
   while liveness still reports `200`. It is checked again after the database ping, in case shutdown
   began meanwhile.
 - **The database answered a trivial query within 2 seconds** (`READINESS_DATABASE_TIMEOUT_MS`).
-  The ping runs on the one shared pool as a single message,
+  The ping runs on Core's pool as a single message,
   `BEGIN READ ONLY; SET LOCAL statement_timeout = 2000; SELECT 1; COMMIT`. The transaction-local
   timeout means PostgreSQL cancels a stalled statement itself rather than leaving it running. On
   any failure the pool discards that connection instead of reusing it. The pool's own 10-second
@@ -2255,9 +2313,8 @@ exact same operation, and that operation runs exactly once no matter how many ti
 is called. In order: it refuses new realtime subscribers and closes every existing stream; then
 stops the HTTP listener from accepting new connections and lets finite in-flight requests finish,
 keeping no connection for a next one, so a proxy with an open page behind it can't hold the drain;
-then stops the module runtime in reverse dependency order; then closes storage and the one shared
-PostgreSQL pool (identity, authorization, and the module database facade all read from it — see
-[Authorization](authorization.md#shared-database-composition)). Unlike a startup-failure cleanup
+then stops the module runtime in reverse dependency order; then closes storage and the PostgreSQL pools,
+Core's and modules' (see [Authorization](authorization.md#shared-database-composition)). Unlike a startup-failure cleanup
 path (below), a module-stop failure here is not swallowed — it is a genuine result a caller should
 observe — but pool cleanup always still runs first, so a stop failure never leaves the pool open,
 and no module code can run against it afterward.
@@ -2276,10 +2333,9 @@ wiring is extracted into `installShutdownSignalHandlers(running, exit)` — the 
 composition uses, but independently testable with a fake `running`/`exit` so a test can trigger "a
 signal arrived" without sending a real process signal or invoking the real `process.exit`.
 
-A startup failure after the database pool was already created always closes that pool before the
+A startup failure after the database pools were already created always closes them before the
 failure propagates: module-services/identity/authorization construction failing (no module runtime
-was started yet — the frozen `ModuleRuntimeServices` object is built in the same step, from the
-same pool); the server failing to bind its listen address; or an app-construction failure, both of
+was started yet — the frozen `ModuleRuntimeServices` object is built in the same step); the server failing to bind its listen address; or an app-construction failure, both of
 which also stop the module runtime first, since it may have already started successfully. A module
 load/register/start failure uses Core's own rollback — the module whose `start` hook failed is
 stopped first, through its own `stop` hook, then already-started modules in reverse order, each

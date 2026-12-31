@@ -121,6 +121,12 @@ export interface HostConfiguration {
    * table.
    */
   readonly backupCredentialPresent: boolean;
+  /**
+   * `EKKLESIA_MODULE_DATABASE_SECRET`, raw and unvalidated: what each module's database password is
+   * derived from (ADR 0153 §2). `moduleDatabaseAccess` interprets it, and needs it only where the
+   * database has separate roles.
+   */
+  readonly moduleDatabaseSecret: string | undefined;
   /** The deployment's module secrets, resolvable only under names Core derives from a module's own
    * declared keys — there is no arbitrary variable lookup. */
   readonly moduleSecrets: ModuleSecretSource;
@@ -223,6 +229,7 @@ export function loadHostConfiguration(environment: HostEnvironment): HostConfigu
     },
     encryptionKeyDirectory: environment.EKKLESIA_ENCRYPTION_KEY_DIR,
     installationReportFile: environment.EKKLESIA_INSTALLATION_REPORT_FILE,
+    moduleDatabaseSecret: environment.EKKLESIA_MODULE_DATABASE_SECRET,
     // Names follow the platform's own `EKKLESIA_<DOMAIN>_<FIELD>` convention rather than a
     // provider's. Absent host means this installation sends no outbound email, which is a complete
     // deployment (ADR 0037); username and password are optional as a pair, because a relay

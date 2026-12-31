@@ -2902,6 +2902,14 @@ html:has(.ek-shell-mobile-bar) {
   font-weight: ${designToken("typography.weight-medium")};
 }
 
+/* What a service outside is for, beneath its name. */
+.ek-shell-module-can small {
+  color: ${designToken("text.secondary")};
+  display: block;
+  font-size: ${designToken("typography.size-sm")};
+  font-weight: ${designToken("typography.weight-regular")};
+}
+
 .ek-shell-module-can svg {
   color: ${designToken("accent.strong")};
   flex: none;

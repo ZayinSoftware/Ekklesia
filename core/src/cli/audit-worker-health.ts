@@ -12,7 +12,8 @@ import {
  * - `--liveness`: the process is alive (its heartbeat is less than two minutes old).
  * - default, readiness: alive, and both the sealer and the checkpoint signer finished a pass recently
  *   without stopping (`core/src/audit/worker-status.ts`). A worker that is running but whose sealing
- *   or signing has stopped is reported unhealthy, with one fixed line saying which.
+ *   or signing has stopped is reported unhealthy, with one fixed line saying which. Behind the
+ *   installer's closed door (ADR 0152 §6): alive, and it could begin.
  *
  * It reads two files in the container's own `/tmp` and nothing else: no database, no key.
  */

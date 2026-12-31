@@ -18,7 +18,7 @@ specific to one organization.
 | [`scripts/init-tls.sh`](scripts/init-tls.sh) | Creates the installation-private CA and the `postgres` and `object-storage` server certificates. |
 | [`scripts/server-certificate.sh`](scripts/server-certificate.sh) | Issues, checks and atomically replaces a server certificate from a CA the installation keeps; the installer renews through it ([Internal certificates](#internal-certificates)). |
 | [`scripts/gen-secrets.sh`](scripts/gen-secrets.sh) | Prints freshly generated secrets to paste into the env files. Writes nothing. |
-| [`scripts/provision-database.sh`](scripts/provision-database.sh) | Provisions the database's owner and runtime roles ([Database roles](#database-roles)). Idempotent; runs no migration. |
+| [`scripts/provision-database.sh`](scripts/provision-database.sh) | Provisions the database's roles, and a login for each installed module ([Database roles](#database-roles)). Idempotent; runs no migration. |
 | [`ekklesia-install`](ekklesia-install) | The installer: installs, reports on, and discards a named instance ([The installer](#the-installer)). Builds development builds only, for now. |
 | [`scripts/isolate-cluster.sh`](scripts/isolate-cluster.sh) | On a dedicated cluster only: lets the installation's roles connect to its own database and no other. The installer runs it on the clusters it creates. |
 | [`scripts/remove-superuser-password.sh`](scripts/remove-superuser-password.sh) | Removes the bootstrap superuser's network password; the socket still reaches it. |
@@ -75,6 +75,7 @@ TLS is everywhere, without any exception in Core:
 | `/etc/ekklesia/migrations.env` | `EKKLESIA_MIGRATION_DATABASE_URL` (the owner role) and the database TLS settings | `migrations`, `provision` |
 | `/etc/ekklesia/audit.env` | `EKKLESIA_SEALER_DATABASE_URL` (the sealer role, ADR 0084 P4) and the database TLS settings | `audit`, `provision` |
 | `/etc/ekklesia/backup.env` | `EKKLESIA_BACKUP_DATABASE_URL` (the read-only backup role, ADR 0102 §6). Optional for an installation made before the backup role; one made by the installer always has it | `provision` |
+| `/etc/ekklesia/module-database.env` | `EKKLESIA_MODULE_DATABASE_SECRET`: what each installed module's own database password is made from (ADR 0153). It is stored nowhere else, and losing it loses nothing: make a new one and provision again | `api`, `migrate`, `provision` |
 | `/etc/ekklesia/postgres.env` | `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB`: the cluster's bootstrap superuser | `postgres` |
 | `/etc/ekklesia/object-storage.env` | The S3 key pair | `object-storage` |
 | `/etc/ekklesia/tunnel/token` | The tunnel's connector token: root's and group 65532's, mode 0440, in a directory of the same owner and group, mode 0750 ([Cloudflare Tunnel](#cloudflare-tunnel)) | `tunnel`, through its directory |
@@ -87,8 +88,8 @@ and `EKKLESIA_TLS_DIR` in `deploy/.env` move the directories.
 
 ### Database roles
 
-The database has five identities (ADR 0084, ADR 0102 §6), and each credential reaches only what
-uses it:
+The database has five identities (ADR 0084, ADR 0102 §6), and one more for each installed module (ADR
+0153). Each credential reaches only what uses it:
 
 | Role | Credential in | Used by | Can |
 | --- | --- | --- | --- |
@@ -97,6 +98,7 @@ uses it:
 | Runtime, `<POSTGRES_DB>_runtime` | `ekklesia.env` | `api`, `migrate` | Read and write data, through exactly the privileges Core's manifest lists. No DDL, ownership, `TRUNCATE`, or server access. Appends audit records through the definer function only. |
 | Sealer, `<POSTGRES_DB>_sealer` | `audit.env` | `audit` | Seal the audit and record checkpoints: insert links, move the sealer's progress, call the re-baseline and the checkpoint functions. Reads no identity or module table. |
 | Backup, `<POSTGRES_DB>_backup` | `backup.env` | backups (slice S6); `provision` hashes its password | Read every table, through one membership of `pg_read_all_data`, which it inherits and can never `SET ROLE` to. It can change no table: it owns nothing, holds no grant but `CONNECT`, cannot create temporary objects, use a sequence, or run a privileged routine, and does not bypass row-level security. Like every role that can connect, it can still take advisory locks, send notifications, and create large objects; Doctor counts any large object it owns. It cannot read large objects, which `pg_read_all_data` does not cover: Ekklesia stores none, and Doctor fails while one exists, because `pg_dump` as this role would fail rather than leave it out. `pg_dump` works as it otherwise. The API refuses to start with its credential in its environment, so neither the API nor a module can hold it. Needs PostgreSQL 16 or later. |
+| Each module's own, `<POSTGRES_DB>_module_<module id>` | Made from the secret in `module-database.env`, by `api` when a module connects and by `provision` | that module's part of `api` | Read and write that module's own tables, and call the functions Core offers to modules in a transaction. No other module's table, none of Core's, no DDL, no ownership. At most ten connections. |
 
 - **No Ekklesia role is a superuser.** None can create a database, a role, a schema, or a temporary
   table.
@@ -148,12 +150,21 @@ key up as its own item, kept apart, and keep anchors of your own off this server
 `docker compose run --rm migrate node core/dist/cli/audit-checkpoint.js --print` on paper, or an
 export (below).
 - **Modules are not isolated from one another.** Every installed module runs in the API's process,
-  with its credentials. Install only modules you trust (ADR 0084 §3).
+  with its credentials. A module's own database login stops a mistake or an SQL injection in it at
+  its own tables. It does not stop a module written to do harm, which can read the process's
+  credentials. Install only modules you trust (ADR 0084 §3).
 
 `scripts/provision-database.sh` creates and repairs the roles. Run it after `postgres` is up, from
 this directory, with the same Compose files as every other command. It is one transaction and
 idempotent: a fresh database, an existing installation, and one provisioned before all end in the
 same state. It never alters the superuser and never runs a migration.
+
+**Run it again whenever a module is added or removed,** before the migrations (ADR 0153). It makes the
+login of each module in module storage, and closes the login of one that is no longer there: it can't
+sign in, and has no password. Only provisioning does either. `apply-migrations.js` refuses and changes
+nothing (`MIGRATION_MODULE_ROLES_MISSING`) while those logins and module storage don't agree, and the
+API does not start a module that has no login of its own. With the installer, none of this is yours to
+do.
 
 **The backup role** is provisioned when `backup.env` exists, which the provision service reads only
 if it is there: that optional `env_file` entry needs **Docker Compose 2.24 or later** (`docker
@@ -167,6 +178,7 @@ routine included.
 
 It refuses, and changes nothing, when:
 
+- `EKKLESIA_MODULE_DATABASE_SECRET` is missing, or is not 64 lowercase hexadecimal digits;
 - a role with one of the derived names exists that it did not create;
 - schema `public` holds an object that belongs to neither Core nor an installed or retained module;
 - anything grants privileges to a role Ekklesia does not manage.
@@ -531,12 +543,12 @@ secret.
 | `image` | Built from an archive of the commit in the limited builder, labelled `org.ekklesia.build=<release or development>`, its commit and, for a release, its version; tagged `ekklesia-<instance>:<release or development>-<id>` | [Building](#building) |
 | `modules` | The pinned first modules: each package's release authorization and SHA-256 (checked before anything was made), then the image's own verifier, then its identity from its own files, then installed into module storage. None pinned, nothing | [Installed modules](#installed-modules) |
 | `tls` | `init-tls.sh`, then any server certificate that is due renewed ([Internal certificates](#internal-certificates)) | First boot 2 |
-| `secrets` | `gen-secrets.sh`, run once: all six env files, `backup.env` included, written together and put in place with one rename | First boot 3–4 |
+| `secrets` | `gen-secrets.sh`, run once: all seven env files, `backup.env` included, written together and put in place with one rename. On an installation from before `module-database.env`, that file alone is made, and provisioning runs again | First boot 3–4 |
 | `audit-key` | `create-audit-key.sh`. It prints the public key line to keep off the server. | [The audit signing key](#the-audit-signing-key-and-the-audit-directory) |
 | `compose` | A copy of `compose.yaml` and `postgres/pg_hba.conf`, the instance's `compose.env`, and `resources.yaml`: the limits, and labels naming the installation | `deploy/.env` |
 | `data-services` | Starts `postgres` and `object-storage` | First boot 7 |
 | `cluster-isolation` | `isolate-cluster.sh` | (installer only, below) |
-| `provision` | `provision-database.sh`, then checks the backup role exists | First boot 7 |
+| `provision` | `provision-database.sh`, each installed module's own login included, then checks the backup role exists | First boot 7 |
 | `migrations` | Plans, shows the plan, asks, applies | First boot 7 |
 | `superuser-password` | `remove-superuser-password.sh`, then removes `POSTGRES_PASSWORD` from `postgres.env` and recreates `postgres` | (installer only, below) |
 | `services` | Starts everything | First boot 8 |
@@ -548,7 +560,7 @@ secret.
 | `backup-repositories` | With a share: the data and anchors repositories, made once and recorded by their identifiers. A repository there that this installation's key doesn't open is never touched | [The backup service](#the-backup-service) |
 | `backup-job` | With a share: what the backup job needs. Object storage's read-only backup identity (`Read` and `List`), made once and given to object storage in a file of its own, restic's binary copied out of its pinned image, and the Compose overlay that starts object storage with the identity and defines the export. With `later`, nothing, and object storage is left as it is | [The backup job](#the-backup-job) |
 | `backup-schedule` | With a share: the nightly backup's systemd timer and service, the path unit that starts the same service when an owner presses **Back up now** ([Back up now](#back-up-now)), and the off-host anchors' own pair ([Off-host anchors](#off-host-anchors)), each written once this installation's claim names them, enabled, and checked to load from its files alone; `BACKUP_TIME`, `BACKUP_WARN_HOURS`, `BACKUP_CHECK` and the retention (`BACKUP_KEEP_*`) recorded. A unit by those names that this installation did not write is never changed. With `later`, its own units removed | [The nightly backup](#the-nightly-backup) |
-| `module-requests` | What adds, updates and removes modules when the owner asks in the Dashboard: a systemd path unit, a timer and their service, written once this installation's claim names them, enabled, and checked to load from its files alone. A unit by those names that this installation did not write is never changed. On a host without systemd, nothing, and the Dashboard says modules can't be added there. With them, the pair that opens [the guided setup](#setup-in-the-browser) for an owner | [Modules from the Dashboard](#modules-from-the-dashboard) |
+| `module-requests` | What adds, updates and removes modules when the owner asks in the Dashboard: a systemd path unit, a timer and their service, written once this installation's claim names them, enabled, and checked to load from its files alone. A unit by those names that this installation did not write is never changed. On a host without systemd, nothing, and the Dashboard says modules can't be added there. With them, the pair that opens [the guided setup](#setup-in-the-browser) for an owner, and for a release the two pairs that get an update ready and make it | [Modules from the Dashboard](#modules-from-the-dashboard), [Updating from the Dashboard](#updating-from-the-dashboard) |
 | `doctor` | `doctor.js --require database.roles,database.privileges,database.owner-rights,audit.privileges,audit.worker`: each of those checks must pass | First boot 9 |
 | `owner` | `create-initial-owner.js` for `OWNER_EMAIL`, only after Doctor's checks passed, the password from the terminal or standard input. Pending, with exit status 3, when none was given | [The initial owner](#the-initial-owner) |
 | `backup-recovery` | With a share, at a terminal: the recovery kit, shown on the terminal alone and its code typed back, the recovery keys it gives, and the keys repository holding the audit signing key. Pending, with exit status 3, without a terminal; with `later`, nothing | [The recovery kit](#the-recovery-kit) |
@@ -630,7 +642,7 @@ use, with
 ```text
 <ETC_ROOT>/<instance>/        root, 700
   .ekklesia-installation      the marker: instance name and installation id
-  env/                        the six env files, root, 600
+  env/                        the seven env files, root, 600
   tls/  audit-key/            as init-tls.sh and create-audit-key.sh make them
   compose/                    the copy of compose.yaml and postgres/pg_hba.conf
   compose.env  resources.yaml Compose's settings, and the limits and labels
@@ -1308,9 +1320,10 @@ on the Overview when the last backup failed or is late (ADR 0167 §13). It is th
   and what is asked while a backup is under way is that backup.
 - **It isn't the night's.** The next night's backup runs as always.
 - **It waits its turn.** While a module is being installed, updated or removed, it waits up to 15 minutes,
-  and for any other command up to a minute. After that the next tick takes it up.
-- **It says why not.** When another server is in charge of the installation, when an update, a restore or
-  another change has to be finished first, or when there is no recovery kit yet, no backup is made, and the
+  and for any other command up to a minute. After that the next tick takes it up. After a module change or an
+  update that was cut off it waits too, because this server finishes or undoes both by itself.
+- **It says why not.** When another server is in charge of the installation, when somebody has to finish an
+  upgrade, a restore or another change first, or when there is no recovery kit yet, no backup is made, and the
   Dashboard says which of these it is.
 
 The API can ask for nothing else: no part of a request is read, only that one is there. The answer is in
@@ -1983,8 +1996,8 @@ It replaces:
 
 - **the identity secret** (`EKKLESIA_IDENTITY_SECRET`): every sign-in cookie made with the old one is
   refused, so **everyone signs in again**;
-- **the database roles' passwords** (runtime, sealer, backup and owner), provisioned again.
-  PostgreSQL starts again, which ends every session the old passwords opened;
+- **the database roles' passwords** (runtime, sealer, backup and owner), and the secret each module's
+  own password is made from, provisioned again. PostgreSQL starts again, which ends every session the old passwords opened;
 - **object storage's keys** and the backup's own storage identity, which object storage reads as it
   starts again, keeping no other;
 - with backups, **the backup service's two REST passwords**, its server started again and each
@@ -2306,8 +2319,8 @@ name (`--confirm <name>` in a script). It is how to start again after a failed i
   the report's reading of the share's transport is voided, and the voided reading is in the report
   before the unit is stopped.
 - It keeps the image. Remove it with `docker image rm` once nothing uses it.
-- It keeps the empty lock file, `<ETC_ROOT>/.<instance>.lock`. Removing it while holding its lock
-  could let two runs both believe they hold it.
+- It keeps the empty lock files, `<ETC_ROOT>/.<instance>.lock` and `.<instance>.prepare.lock`. Removing one while
+  holding its lock could let two runs both believe they hold it.
 
 #### Release compositions
 
@@ -2398,9 +2411,17 @@ ADR 0102 §5. `upgrade` upgrades the installation to a newer release. It plans t
 the plan; once you confirm it, it takes a restore point, starts the new release, applies its
 migrations and checks the installation with Doctor. `upgrade --plan` shows the plan alone, and
 changes nothing of the installation: it builds the new release's image beside the running one, and
-keeps it for the upgrade. An upgrade that stopped goes on when it is run again
-([An upgrade that stopped](#an-upgrade-that-stopped)), or is rolled back, until it has ended
-([Rolling an upgrade back](#rolling-an-upgrade-back)).
+keeps it for the upgrade.
+
+There are two kinds, and the plan says which one it is:
+- **An update that undoes itself** (ADR 0152), to a release that says it can be undone from the installed
+  one. It is tried before it stays, and whatever goes wrong until then ends with the installed release and
+  everything saved, by itself: [An update that undoes itself](#an-update-that-undoes-itself). A platform
+  owner can start the same one from Settings → System
+  ([Updating from the Dashboard](#updating-from-the-dashboard)).
+- **An attended upgrade,** to any other release. One that stopped goes on when it is run again
+  ([An upgrade that stopped](#an-upgrade-that-stopped)), or is rolled back by a person, until it has ended
+  ([Rolling an upgrade back](#rolling-an-upgrade-back)).
 
 ```sh
 sudo /path/to/its/checkout/deploy/ekklesia-install upgrade --plan --instance main      # the plan alone
@@ -2489,7 +2510,7 @@ their digest, and the new release applies them, without asking again, only if it
 made just before, shows exactly those; otherwise it applies none and stops. `CONFIRM_MIGRATIONS=no`
 refuses an upgrade that has migrations to apply.
 
-**What it does then, in order** (ADR 0102 §5 steps 4 to 8):
+**What an attended upgrade does then, in order** (ADR 0102 §5 steps 4 to 8):
 1. **Its journal,** `<STATE_ROOT>/<instance>/upgrade`, root's, mode `600`: the release it upgrades
    from and the one it upgrades to, with their commits, the migrations confirmed, when it began, the
    restore point's run, and the step it is at. While the journal is there, the upgrade is under way.
@@ -2530,10 +2551,68 @@ It exits 0 once the upgrade has ended, and 1 when it stopped. A run that leaves 
 backups' recovery step pending (both need a terminal) has not ended the upgrade: run it again at a
 terminal.
 
+##### An update that undoes itself
+
+ADR 0152. `upgrade` makes one when the new release's authorization says that it can be reached from the
+installed release and be undone, and names nothing in it that needs a person
+([releases.md](../docs/development/releases.md)). It also needs the same PostgreSQL and object storage, or
+the release's word that the old one opens what the new one writes. `upgrade --plan` says which kind it is
+and, for an attended one, why.
+
+**The installed release's installer stays in charge until it is decided.** What it does, in order:
+1. **The restore point,** as in every upgrade: everything that writes is stopped, and a complete backup is
+   made and checked. The door is closed: from here on nobody is answered.
+2. **A copy on this host.** PostgreSQL is shut down, and its whole volume is copied into a volume of its own,
+   `<project>_postgres-data-before-<number>`; the installation's configuration and records go into
+   `<STATE_ROOT>/<instance>/upgrade-copy`. Both are compared with what they were copied from, and are on the
+   disk before the journal says that the copy is good. The plan has checked that there is room for it: the
+   database's size twice, and 1 GiB.
+3. **The new release is tried.** Its installer runs as a child of the installed one's, for an hour at most: it
+   provisions, applies the approved migrations, and starts the new API and audit worker behind the closed
+   door and without a way out of this host. Every module has to start, Doctor may find nothing that it did
+   not find before, and somebody who was signed in must still be.
+4. **It is decided,** by one line of the journal. Until that line is written, an error, a kill, Ctrl-C or a power
+   cut ends with the installed release. From there on it ends with the new one: nothing entered since is
+   ever replaced by an older database.
+5. **The copy goes, and only then the door opens.** Whatever reaches outside this host (the proxy, the tunnel,
+   the backup's own parts, the timers) follows, by the new release's installer.
+
+**Undoing it** needs nobody and no recovery code. The containers of the trial are removed, the database's
+volume, the configuration and the records are put back exactly as they were copied, the installed release's own
+install run checks and starts it, and the history gets an `undone` entry with the reason. **Nothing of the copy is
+deleted before everything is put back,** so it can be cut off and begun again at any point.
+
+**A run that was cut off** goes on by itself: this host looks when it starts, and every hour. At a terminal,
+the command that `status` names does it at once, and `rollback` undoes at once what isn't decided yet; both
+ask for no recovery code. An installation that couldn't be put back stays stopped, with everything kept, and
+is tried again every hour: `status` and the Dashboard's history say so, and `logs/update.log` says why.
+
+| In the journal (`step=`) | What runs | What a run that finds it does |
+| --- | --- | --- |
+| `restore-point`, `copying` | Nothing has been changed | Removes what is unfinished, starts the installed release |
+| `trial`, `undoing` | The copy is good | Puts it back |
+| `restored` | The installed release, as it was | Checks and starts it |
+| `decided`, `finishing` | The new release | Finishes it |
+
+Its log is `<STATE_ROOT>/<instance>/logs/update.log`. The terminal it was started at may be closed. **Don't
+remove `upgrade`, `upgrade-copy` or that volume by hand** while an update is under way. A copy that is left
+without one is reported by `status` and by Doctor (`platform.update`).
+
+**What a service of a release says for itself.** The installer that makes an update is older than the release it
+goes to, so it holds no list of services. A service's labels in `deploy/compose.yaml` say it:
+- `org.ekklesia.update-start: trial`: it starts while the release is tried. One without the label starts only
+  after the decision.
+- `org.ekklesia.update-stop: "<order> <seconds>"`: it stops, and its container goes, before the database is
+  copied: the lowest order first, each given that many seconds. The API and the audit worker have stopped by
+  then.
+
+Every service that keeps running has a health check of its own: a start waits until each is healthy, and with some
+versions of Docker Compose one without fails it.
+
 ##### An upgrade that stopped
 
-An upgrade that stopped, for whatever reason (an error, a lost connection, a restart of the host),
-is still under way, and its journal says where: `ekklesia-install status` shows it (`Upgrade: UNDER
+This is about an attended upgrade: one that undoes itself goes on by itself, as said above. An upgrade that
+stopped, for whatever reason (an error, a lost connection, a restart of the host), is still under way, and its journal says where: `ekklesia-install status` shows it (`Upgrade: UNDER
 WAY`, the step, and the command that goes on with it), and every error names that command. It is
 the upgrade again, with the installation's installer:
 
@@ -2561,7 +2640,8 @@ sudo /path/to/its/checkout/deploy/ekklesia-install upgrade --instance main
 ##### Rolling an upgrade back
 
 ADR 0102 §5. `rollback` undoes an upgrade that has not ended, and returns the installation to the
-release it was upgraded from. Run it with that release's installer, the same one an upgrade that
+release it was upgraded from. For [an update that undoes itself](#an-update-that-undoes-itself) it does at once
+what this host would do by itself, until it is decided, and nothing below applies to it. Run it with that release's installer, the same one an upgrade that
 stopped goes on with (`status` names it, as `Roll back:`); any other installer is refused by its
 commit, and says which one to run:
 
@@ -2595,6 +2675,18 @@ sudo /path/to/its/checkout/deploy/ekklesia-install rollback --instance main
   rollback). The restore point's modules record becomes the installation's again. A restore that
   STOPS (its audit history does not agree with the anchors) is never continued: the installation
   stays isolated, and is investigated (ADR 0102 §15).
+- **Back to 0.2.14, with a module installed,** its installer can stop with `the services did not become
+  healthy`. It gives the database's rights while module storage is still empty, so a module that uses its
+  tables as it starts, as Signage does, stops the API. The restore point is restored by then, and nothing
+  is lost. Give the rights again with that release's own script, then run the same `rollback` again: it
+  goes on. Its `restore --mode in-place` stops the same way, and goes on the same way. Every later release
+  gives them again by itself.
+
+  ```sh
+  sudo bash /path/to/0.2.14/deploy/scripts/provision-database.sh --project-name ekklesia-main \
+    --project-directory /etc/ekklesia/main/compose --env-file /etc/ekklesia/main/compose.env \
+    --file /etc/ekklesia/main/compose/compose.yaml --file /etc/ekklesia/main/resources.yaml
+  ```
 - **The end.** The installation's history gets one `rollback` entry: when the rollback began (as its
   journal records it, so that each attempt at an upgrade has its own), from which release, to which,
   the restore point's run (`-` when it stopped before it had one) and the way (`restart` or
@@ -2753,8 +2845,9 @@ end is part of it.
 3. **The API stops,** and the Dashboard with it, for a few seconds. Paired screens keep playing.
    `scripts/module-tables.sh` copies every module's tables to `module-change/tables`, and puts them back
    once in a transaction that is rolled back, so the way back is known to work.
-   The package is put in module storage, or taken out of it. The approved migrations are applied, in one
-   transaction, and no others.
+   The package is put in module storage, or taken out of it. The database is provisioned again, which
+   makes the module's own login or closes it ([Database roles](#database-roles)). The approved
+   migrations are applied, in one transaction, and no others.
 4. **The API starts behind a closed door:** the file `closed` in `module-requests/told`. It starts every
    module, says so with the file `started` in `module-requests/asked`, and answers nobody. Doctor has to
    find nothing it did not find before.
@@ -2762,8 +2855,9 @@ end is part of it.
    door opened.
 6. **The modules record** names what is installed, and the journal goes.
 
-**Anything that fails before it is decided is undone:** module storage as it was, every module's tables as
-they were, the migration history with them, and the API started again. The tables go back in one
+**Anything that fails before it is decided is undone:** module storage as it was, the modules' database
+logins with it, every module's tables as they were, the migration history with them, and the API started
+again. The tables go back in one
 transaction, which changes nothing when something that is no module's would be lost with them.
 **Once it is decided it is only ever finished,** since people may be using it.
 
@@ -2811,6 +2905,62 @@ sudo deploy/ekklesia-install maintenance modules --instance main   # the same, a
 
 **Backups.** A run holds the modules it was made with. A restore elsewhere brings those back. A restore
 [in place](#restoring-in-place) takes only a run made with the modules installed now.
+
+#### Updating from the Dashboard
+
+A platform owner updates Ekklesia itself in the Dashboard, under **Settings → System** (ADR 0152): now, or at a
+moment within the next 48 hours. It is asked for and answered as [modules](#modules-from-the-dashboard) are, in the
+same two directories, and made with the steps of
+[an update that undoes itself](#an-update-that-undoes-itself). Only an installation of a release, on a host with
+systemd, has it. Nothing updates by itself.
+
+| Name of the request, after its own 32 hexadecimal characters | What it asks |
+| --- | --- |
+| `.platform-look` | Look for a newer release now, and get it ready |
+| `.platform-now.<SHA-256 of the offer>.<notice or at-once>` | Update to exactly that offer: in two minutes, or at once |
+| `.platform-at.<SHA-256 of the offer>.<moment>` | Update to exactly that offer at that moment, such as `20261231T090000Z` |
+| `.platform-cancel.<the plan's id>` | Don't |
+
+A fifth name asks for nothing: `<the plan's id>.platform-recorded` is the API's answer that the security audit has
+how that update ended.
+
+**Getting it ready.** Once a day and when an owner asks, `ekklesia-<instance>-<id>-prepare.service` looks at the
+newest releases there are, takes the newest that the installed one can go to by itself, and, at low priority and
+with nothing stopped:
+- verifies it, clones it, builds its image and downloads every image it names;
+- asks everything that `upgrade --plan` asks: Doctor, the modules, the migrations, the room, the backup place.
+  The last backup must be a good one;
+- writes the **offer**, `update-offer/offer.json`: both releases with their commits and manifests, every image,
+  every installed module with its package, and every migration. Its SHA-256 is what the owner approves, the
+  migrations included.
+
+Neither a backup nor a change of the modules waits for the build. What stands in the way is told as a fixed word;
+`journalctl -u 'ekklesia-*-prepare.service'` has it in full.
+
+**The plan.** An approval is written to `update-offer/plan`, with its exact moment, and
+`ekklesia-<instance>-<id>-update.timer` is set to it: it doesn't depend on the API or on an open page. Until it
+begins, an owner can cancel it. Then everything is checked again and the offer is made again: unless it is the
+same, byte for byte, nothing is stopped and it is got ready anew. A backup or a change of modules that is under
+way is waited for. After two hours, or when the host was off for as long, it doesn't begin, and it isn't moved to
+another night: the history says `missed`, and why. The time is looked at once more right before the update's
+journal is written, because the checks take time too. "Now" that the host only hears of after two hours isn't
+planned at all.
+
+**How each one ended** is kept in `update-offer/ended`, and told, until the API answers that the security audit has
+it: one that was installed, undone, missed, cancelled or refused, also when several end while the API or its
+database is away. None is given up, however many there are: the oldest 64 are told at once, and the next ones when
+the audit has those. One pass takes 64 requests; what is more stays asked, and systemd starts the next pass for it.
+
+**A release whose update was undone** isn't got ready again by itself, only when an owner asks, and at the soonest
+an hour later.
+
+**What is kept** in `<STATE_ROOT>/<instance>/update-offer`, root's: `looked`, `found`, `offer.json`, `plan`, `last`,
+`ended`, `missed` (what the history doesn't have yet) and `withdrawn`. An update that is undone doesn't touch it. The Dashboard is told of it in
+`module-requests/told/update.json`, in fixed words, versions, digests and moments. `status` has an `Update:` line,
+and the installation report has the last 20 entries of the history.
+
+**What whoever controls the API could do with it** is in the
+[security model](../docs/development/security.md#updating-the-platform-from-the-dashboard-names-an-offer-and-nothing-else).
 
 ### Networking: a proxy, host names of their own, and exposure
 
@@ -2930,7 +3080,8 @@ installations started at once cannot both take one, and discarding an installati
 3. **Generate secrets** with `sh deploy/scripts/gen-secrets.sh`, and paste each line into the file
    named above it. It prints five different database passwords: the superuser's (`postgres.env`),
    the owner role's (`migrations.env`), the runtime role's (`ekklesia.env`), the sealer role's
-   (`audit.env`), and the read-only backup role's (`backup.env`).
+   (`audit.env`), and the read-only backup role's (`backup.env`). `EKKLESIA_MODULE_DATABASE_SECRET`
+   goes in `module-database.env`, even if you install no module yet.
 4. **Write the env files** from [`env/`](env/), then install each one owned by root with mode 600:
 
    ```sh
@@ -3116,18 +3267,20 @@ sudo chmod -R a+rX,go-w /var/lib/ekklesia/modules/.incoming-<id>
 sudo mv /var/lib/ekklesia/modules/<id> /var/lib/ekklesia/modules/.previous-<id>   # update only
 sudo mv /var/lib/ekklesia/modules/.incoming-<id> /var/lib/ekklesia/modules/<id>
 docker compose run --rm migrate node core/dist/cli/validate-modules.js
+bash scripts/provision-database.sh                                         # the module's own database login
 docker compose run --rm migrations                                         # plan: review it
 docker compose run --rm migrations node core/dist/cli/apply-migrations.js  # only when the plan is right
 docker compose up -d --wait api
 ```
 
-Applying also grants the runtime role exactly the new module's tables, by its prefix: a module's
-tables are reachable only once `migrations` has run with the module installed. Back up before an
+Applying also grants the module's own login exactly its tables, by their prefix: a module's tables are
+reachable only once `migrations` has run with the module installed, and only by that login. Back up before an
 update that brings migrations: migrations are forward-only. A newly installed
 module is enabled unless an administrator disabled it before; set its configuration and grants as
 its documentation says. Keep `.previous-<id>` until the update has proven itself, then delete it.
 
-To **remove** a module, stop the API, delete (or move away) its directory, and start the API again.
+To **remove** a module, stop the API, delete (or move away) its directory, run
+`bash scripts/provision-database.sh`, which closes the module's database login, and start the API again.
 Remove first any module that *requires* it, or the API refuses to start. Removing a module's code
 deletes nothing else. Its tables and rows, its buckets and objects, its enablement, configuration,
 Dashboard placement, and grants all stay. Its applied migration history stays too, and the
@@ -3266,21 +3419,23 @@ conversion changes ownership and grants only, never data, history, or the audit.
 image, during a maintenance window:
 
 1. **Back up** ([Backups](#backups)).
-2. **Generate three new passwords** with `sh deploy/scripts/gen-secrets.sh`; use its `DATABASE_URL`,
-   `EKKLESIA_MIGRATION_DATABASE_URL`, and `EKKLESIA_SEALER_DATABASE_URL` lines, not its superuser
-   password, which is already set. Put the sealer line in `audit.env`, replacing its `DATABASE_URL`.
+2. **Generate three new passwords and the modules' secret** with `sh deploy/scripts/gen-secrets.sh`; use
+   its `DATABASE_URL`, `EKKLESIA_MIGRATION_DATABASE_URL`, `EKKLESIA_SEALER_DATABASE_URL`, and
+   `EKKLESIA_MODULE_DATABASE_SECRET` lines, not its superuser password, which is already set. Put the
+   sealer line in `audit.env`, replacing its `DATABASE_URL`, and the secret in `module-database.env`,
+   root-owned with mode 600.
 3. **Write `migrations.env`** from [`env/migrations.env.example`](env/migrations.env.example), with
    the owner URL and the TLS lines from `ekklesia.env`, and install it root-owned with mode 600.
 4. **Change `DATABASE_URL` in `ekklesia.env`** to the runtime role's URL. The running API keeps its
    old connection until it restarts.
-5. **Provision:** `bash scripts/provision-database.sh`. In one transaction it creates the three roles,
-   gives schema `public` and everything in it to the owner role, and applies the grants. If it
+5. **Provision:** `bash scripts/provision-database.sh`. In one transaction it creates the three roles
+   and each installed module's login, gives schema `public` and everything in it to the owner role, and applies the grants. If it
    refuses, nothing changed: it names the cause.
 6. **Apply migrations as the owner:** `docker compose run --rm migrations node core/dist/cli/apply-migrations.js`.
    It applies anything pending and reconciles the grants again, which changes nothing new.
 7. **Restart:** `docker compose -f compose.yaml -f compose.proxy.yaml up -d --wait`. The API now
-   connects as the runtime role.
-8. **Check:** `docker compose run --rm migrate node core/dist/cli/doctor.js` passes all three
+   connects as the runtime role, and each module as itself.
+8. **Check:** `docker compose run --rm migrate node core/dist/cli/doctor.js` passes all the
    `database.*` checks, `audit.privileges`, and `audit.worker`.
 
 **If it goes wrong.** Every step is one transaction or a file change, and the superuser is never
@@ -3321,6 +3476,35 @@ credential only: no migration, no data change. During a maintenance window:
 variable: it never runs with the API's credential. The worker checks the role it actually connected as
 before it starts either job, so a credential that reaches the owner, the runtime role or a superuser is
 refused whatever its URL says.
+
+### Upgrading an installation already on the roles to modules' own database logins (ADR 0153)
+
+The installer does this itself. By hand, during a maintenance window, in this order:
+
+1. **Back up** ([Backups](#backups)).
+2. **Write the modules' secret:** run `sh deploy/scripts/gen-secrets.sh`, take its
+   `EKKLESIA_MODULE_DATABASE_SECRET` line alone, and put it in `module-database.env`, from
+   [`env/module-database.env.example`](env/module-database.env.example), root-owned, mode 600. Use the new
+   release's `compose.yaml`, which reads it.
+3. **Change `EKKLESIA_IMAGE`** to the new release and pull it.
+4. **Stop the API:** `docker compose stop api`. The next step takes modules' tables from the role the old
+   API reads them as.
+5. **Provision:** `bash scripts/provision-database.sh`. It makes each installed module's login.
+6. **Plan, then apply:** `docker compose run --rm migrations`, then
+   `docker compose run --rm migrations node core/dist/cli/apply-migrations.js`.
+7. **Restart:** `docker compose -f compose.yaml -f compose.proxy.yaml up -d --wait`.
+8. **Check:** Doctor's `database.roles`, `database.privileges` and `database.modules` pass.
+
+Step 5 refuses, and changes nothing, when one module's id continues another's after a hyphen, as `songs`
+and `songs-import` do: nobody could say whose their tables are. A removed module counts, because its tables
+stay. No two modules we publish are like that.
+
+Without the secret, provisioning and the API refuse to run and name the variable. `apply-migrations.js`
+before step 5 refuses with `MIGRATION_MODULE_ROLES_MISSING` and changes nothing.
+
+**PostgreSQL's `max_connections`.** Each module has a small pool of its own, of up to five connections,
+which it opens only when it needs them and closes when idle. With the default of 100 that is enough for
+about a dozen modules. Doctor's `database.modules` warns before there are too few.
 
 ### Recovery mode
 
@@ -3577,6 +3761,18 @@ ADR 0102 §9).**
 - **To recover,** roll forward: nothing is applied again, and the time zone is as it was. Or restore the
   backup taken in step 2.
 
+**Rolling back past the shortened sign-ins (`core:0031_session_client_reduced`, ADR 0081 §1).**
+**Writable rollback onto the migrated database is not supported.**
+- **What the previous image does.** It runs and signs people in, and records their sign-ins as before.
+  Each new session holds the full network address and user agent again.
+- **Its sealer stops.** Its protection check fails on the client-kind function, which the migration
+  replaced, so nothing is sealed until you roll forward, and its Doctor fails `audit.capture`.
+- **It cannot migrate.** Its `migrations:apply` refuses the database and changes nothing.
+- **To recover,** restore the backup taken in step 2: upgrading again then shortens every session in it. Or
+  roll forward: nothing is applied again, sealing resumes with what waited, and this release shortens
+  what the previous image stored as soon as its API runs, also in sessions still in use. Nobody is
+  signed out.
+
 **Rolling back past the administrative Account reads (ADR 0097 §16, task 19a).** It adds no
 migration, so the previous image runs and is ready.
 - **Its audit keeps working.** It seals and verifies the chain this release wrote, the
@@ -3632,6 +3828,15 @@ other:
   lasts. Put the runtime role's `DATABASE_URL` back in `audit.env` for the previous image's worker.
 - **Return to P4:** with the new image, run provisioning or `migrations:apply`; either restores P4's
   grants exactly.
+
+**Rolling back past modules' own database logins (ADR 0153 §1).** The previous image starts, but reads
+modules' tables as the runtime role, which this release took them from: every module fails until you go
+one way or the other. The installer's rollback does all of this itself, from the upgrade's restore point.
+- **Roll forward** (preferred): put the new image back, run `bash scripts/provision-database.sh`, and
+  `up -d --wait`.
+- **Roll back deliberately:** with the previous image and the API stopped, run
+  `bash scripts/provision-database.sh`. It gives the runtime role modules' tables again. Modules' logins
+  stay, unused.
 
 ### Recovering suspended permission records
 
@@ -3776,7 +3981,8 @@ order below.
 **Restoring with the database roles (ADR 0084 §7).** `pg_dump` carries no roles. Restore in this
 order:
 
-1. Start `postgres`, and run `bash scripts/provision-database.sh`.
+1. Start `postgres`, and run `bash scripts/provision-database.sh`. No login of a module is in the dump
+   either: with the backed-up modules in module storage, provisioning makes them.
 2. Restore as the owner role, with `pg_restore --no-owner --no-privileges`, into an empty UTF-8
    database. It loads the data before it creates triggers, so existing Accounts restore whatever
    their identifiers; a data-only restore into an existing schema isn't supported.
@@ -5168,10 +5374,11 @@ deployment:
   - initial-owner sign-in and sign-out;
   - that the API's database connection is TLS 1.3, and that it, and the `migrations` service's, are
     refused by a foreign CA and by a wrong host name;
-  - the database roles (ADR 0084): provisioning, twice, before the first migration; migrations applied
+  - the database roles (ADR 0084): provisioning, twice, before the first migration and again whenever a
+    module comes or goes, without which applying is refused (ADR 0153); migrations applied
     by `migrations` as the owner, reconciling the runtime and sealer roles, while `migrate` (the
-    runtime role) is refused; every API connection is `ekklesia_runtime`, which is no superuser and
-    owns nothing; the API's environment, mounts, and container configuration hold neither the
+    runtime role) is refused; every API connection is `ekklesia_runtime`, or an installed module's own login, and
+    neither is a superuser or owns anything; the API's environment, mounts, and container configuration hold neither the
     owner's, the sealer's, nor the superuser's password, and no private key or other service's
     credential file; `migrations` holds the owner's credential and no identity, storage, runtime, or
     sealer secret; `audit` holds the sealer's credential alone, and every one of its connections is
