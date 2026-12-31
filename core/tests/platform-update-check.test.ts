@@ -25,6 +25,7 @@ const entry = (change: Record<string, unknown> = {}) => ({
 const section = (change: Record<string, unknown> = {}) => ({
   copyLeft: false,
   history: [entry()],
+  oldProxy: false,
   stuck: false,
   ...change,
 });
@@ -73,7 +74,7 @@ describe("platform.update", () => {
     }
   });
 
-  it("warns of a copy that is left, and of an update that can't be undone, and never fails", () => {
+  it("warns of a copy or a proxy that is left, and of an update that can't be undone, and never fails", () => {
     expect(platformUpdateCheck(reading(section({ copyLeft: true })))).toMatchObject({
       status: "warning",
       summary: "A copy of the database is left from an update",
@@ -81,6 +82,10 @@ describe("platform.update", () => {
     expect(platformUpdateCheck(reading(section({ copyLeft: true, stuck: true })))).toMatchObject({
       status: "warning",
       summary: "An update could not be undone",
+    });
+    expect(platformUpdateCheck(reading(section({ oldProxy: true })))).toMatchObject({
+      status: "warning",
+      summary: "The proxy is still the one from before an update",
     });
   });
 
