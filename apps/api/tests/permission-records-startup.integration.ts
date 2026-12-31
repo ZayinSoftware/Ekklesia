@@ -13,6 +13,7 @@ import { Pool } from "pg";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { createApiRuntimeConfig } from "../src/config.js";
 import { type RunningApi, startApi } from "../src/server.js";
+import { provisionInstalledModules } from "./support/installed-modules.js";
 import {
   assertRestrictedRuntime,
   createRestrictedDatabase,
@@ -20,6 +21,7 @@ import {
   migrationPrivileges,
   modulePrefixesOf,
   type RestrictedDatabase,
+  restrictedDatabaseFor,
 } from "./support/restricted-database.js";
 
 /**
@@ -93,6 +95,7 @@ describe("an API started ahead of migration 0018 (ADR 0087 §3)", () => {
         createApiRuntimeConfig(
           {
             databaseUrl: restricted.runtimeUrl,
+            moduleDatabaseSecret: restrictedDatabaseFor(restricted.runtimeUrl).moduleDatabaseSecret,
             host: "127.0.0.1",
             identity: {
               baseUrl: origin,
@@ -206,10 +209,12 @@ describe("a start whose module doesn't start, or may not stay (ADR 0143 §6)", (
     const start = async (modules: string, moduleRequestsDirectory?: string) => {
       const port = await reservePort();
       const origin = `http://127.0.0.1:${port}`;
+      await provisionInstalledModules(restricted.runtimeUrl, modules);
       return startApi(
         createApiRuntimeConfig(
           {
             databaseUrl: restricted.runtimeUrl,
+            moduleDatabaseSecret: restrictedDatabaseFor(restricted.runtimeUrl).moduleDatabaseSecret,
             host: "127.0.0.1",
             identity: {
               baseUrl: origin,

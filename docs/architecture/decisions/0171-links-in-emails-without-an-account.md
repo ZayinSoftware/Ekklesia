@@ -121,10 +121,10 @@ The link, the code, the page, the settings and the history are Core's. A module 
 - **What was decided through a link stays decided.** The list of 0167 §11 takes in an agreement that ended, a setting or a choice that became
   narrower, and the church's limit (§7) when it was lowered, each from the release that brings it. If a restore doesn't have all that was confirmed,
   everything stays off until the person has chosen again (0169 §12).
-- **After a restore staff send the roster again,** because no link works any more. If something can be missing that was never confirmed, each page
-  behind a link says for 30 days: "If you asked for something and got no confirmation, please ask again" (0177 §5). "I can't make it" is an answer to
-  those who plan, and not something that has to hold in spite of a restore: it comes back as far as the backup goes, and 0167 §11 says up to when that
-  is.
+- **After a restore staff send the roster again,** because no link works any more. Where people have to answer first (0169 §12), it goes only to those
+  who have, and no link gives anything back. If something can be missing that was never confirmed, each page behind a link says for 30 days: "If you
+  asked for something and got no confirmation, please ask again" (0177 §5). "I can't make it" is an answer to those who plan, and not something that
+  has to hold in spite of a restore: it comes back as far as the backup goes, and 0167 §11 says up to when that is.
 
 ### 5. The code
 
@@ -266,10 +266,10 @@ information. **This one use may go beyond that** *(the maintainer, 2026-12-30, 1
   and the ministries in them. It has no field for an answer, and Core refuses one. So a mistake in People can't show it. The ministries are always
   those that the office asks about, whatever she said before: one that was missing the second time would be an answer. The email that confirms has
   fixed words.
-- **Nor can anything that follows give it away:** the page's words, its speed, or what it shows later. 0177
-  ([proposed](https://github.com/ZayinSoftware/Ekklesia/pull/457)) carries out a withdrawal only once a line about it is in a place outside the
-  server, and closes everything about people while no place takes that line. If only a no did this, whoever reads this mailbox could tell it from a
-  yes. So **every answer leaves the same line, whatever it says,** also one that the office enters:
+- **Nor can anything that follows give it away:** the page's words, its speed, or what it shows later.
+  [0177](0177-a-withdrawal-outlives-the-server.md) carries out a withdrawal only once a line about it is in a place outside the server, and closes
+  everything about people while no place takes that line. If only a no did this, whoever reads this mailbox could tell it from a yes. So **every
+  answer leaves the same line, whatever it says,** also one that the office enters:
   - **It says one thing:** this agreement was answered again, so nothing from before counts any more. It has the reference of the sealed record and a
     number, and is as long as every other line. It has no answer, date of birth, ministry or name, and nothing that says whether something was taken
     back. It is neither a second answer nor a second entry: what counts is the one sealed answer in People, with its one entry (below).

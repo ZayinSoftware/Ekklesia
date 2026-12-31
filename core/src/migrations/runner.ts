@@ -1,4 +1,5 @@
 import { moduleTablePrefix } from "@ekklesia/contracts";
+import { overlappingModules } from "../database/module-roles.js";
 import type {
   DiscoveredModuleMigration,
   ModuleMigrationAggregate,
@@ -21,6 +22,8 @@ export type MigrationRunnerErrorCode =
   | "MIGRATION_HISTORY_READ_FAILED"
   | "MIGRATION_LOCK_FAILED"
   | "MIGRATION_LOCK_TIMEOUT"
+  | "MIGRATION_MODULE_IDS_OVERLAP"
+  | "MIGRATION_MODULE_ROLES_MISSING"
   | "MIGRATION_OBJECTS_NOT_ALLOWED"
   | "MIGRATION_PLAN_CHANGED"
   | "MIGRATION_PRIVILEGES_FAILED"
@@ -118,6 +121,9 @@ export interface MigrationAuditInput {
  * the role, and installed modules' table prefixes, that grants are reconciled for.
  */
 export interface MigrationPrivilegePlan {
+  /** The database, which names each installed module's login (ADR 0153 §1). Reconciliation refuses
+   * while one of them does not exist. */
+  readonly databaseName: string;
   readonly ownerRole: string;
   readonly runtimeRole: string;
   /** The audit worker's role (ADR 0084 P4). Reconciliation refuses while it does not exist. */
@@ -249,6 +255,10 @@ const errorMessages: Readonly<Record<MigrationRunnerErrorCode, string>> = Object
   MIGRATION_HISTORY_READ_FAILED: "Applied migration history could not be read.",
   MIGRATION_LOCK_FAILED: "The Ekklesia migration lock operation failed.",
   MIGRATION_LOCK_TIMEOUT: "Timed out while waiting for the Ekklesia migration lock.",
+  MIGRATION_MODULE_IDS_OVERLAP:
+    "Two modules have names from which their tables' names could not be told apart; nothing was applied. A removed module counts, because its tables stay. Take one of them out of module storage.",
+  MIGRATION_MODULE_ROLES_MISSING:
+    "An installed module has no database login of its own, so its grants cannot be reconciled; nothing was committed. Provision the database roles again (ADR 0153: the reference deployment's scripts/provision-database.sh, or pnpm database:provision), then apply migrations.",
   MIGRATION_OBJECTS_NOT_ALLOWED:
     "A module migration created an object no module may create; nothing was committed (database trust boundaries P3).",
   MIGRATION_PLAN_CHANGED:
@@ -518,6 +528,17 @@ function validateAppliedHistoryUnchecked(
       throw runnerError("MIGRATION_CHECKSUM_MISMATCH", migration.identity);
     }
     applied.add(record.identity);
+  }
+
+  // Whose an object is, its name says (ADR 0153), so it has to say so whatever is installed later.
+  const overlapping = overlappingModules(
+    [...installed].filter((moduleId) => moduleId !== CORE_MIGRATION_SOURCE_ID),
+    [...retained.keys()],
+  );
+  if (overlapping.length > 0) {
+    throw runnerError("MIGRATION_MODULE_IDS_OVERLAP", {
+      details: overlapping.map(({ shorter, longer }) => `${shorter} and ${longer}.`),
+    });
   }
 
   for (const module of aggregate.modules) {
@@ -936,10 +957,13 @@ export async function applyModuleMigrations(
         throw runnerError("MIGRATION_AUDIT_FAILED");
       }
       if (stage === "privileges") {
+        const { code } = error as { code?: unknown };
         throw runnerError(
-          (error as { code?: unknown }).code === "POSTGRES_MIGRATION_SEALER_ROLE_MISSING"
+          code === "POSTGRES_MIGRATION_SEALER_ROLE_MISSING"
             ? "MIGRATION_SEALER_ROLE_MISSING"
-            : "MIGRATION_PRIVILEGES_FAILED",
+            : code === "POSTGRES_MIGRATION_MODULE_ROLES_MISSING"
+              ? "MIGRATION_MODULE_ROLES_MISSING"
+              : "MIGRATION_PRIVILEGES_FAILED",
         );
       }
       if ((error as { code?: unknown }).code === "POSTGRES_MIGRATION_TRANSACTION_LOST") {

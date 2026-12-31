@@ -14,9 +14,11 @@
 - Tracking: issue #196, including its checkpoint 2 comment on the migration runner.
 - **Update (track M1, #400):** decided in
   [ADR 0153](decisions/0153-a-database-user-for-each-module.md), for release 0.2.15 and so earlier than
-  D8 planned. It isn't built yet. Where it differs from this document, the ADR is right: module
-  migrations keep one transaction with Core's (§7 expected not), and a module's login gets three delivery
-  functions, not one (§11, *Track M1*).
+  D8 planned. Each module has its login and its pool (§3 of that ADR); a module's migrations still run as
+  the owner role until its next part. How to use it is in
+  [Database roles](../development/database-roles.md). Where it differs from this document, the ADR is
+  right: module migrations keep one transaction with Core's (§7 expected not), and a module's login gets
+  three delivery functions, not one (§11, *Track M1*).
 - **Update (Task 12, #197):** the `audit` worker of §8 exists with the checkpoint signer only, the
   signing key mounted into it alone. It used the runtime role until P4, which moved the sealer into it
   under the sealer role (§11, *P4 as implemented*).
@@ -1382,14 +1384,16 @@ P4-provisioned database):
 
 ### Track M1 — Per-module database roles (later; not #196)
 
-> **Decided in [ADR 0153](decisions/0153-a-database-user-for-each-module.md) (#400), not built yet.** It
-> keeps this scope, except that module migrations run in the same transaction as Core's, each as its
-> module's role.
+> **Decided in [ADR 0153](decisions/0153-a-database-user-for-each-module.md) (#400), and built in parts:**
+> the login and the pool are there, migrations come next. It keeps this scope, except that module
+> migrations run in the same transaction as Core's, each as its module's role.
 
 - **Scope:**
   - one login role per module, with credentials generated and stored by Core;
   - a pool per module for ABI v1 executors;
   - module tables re-owned by their module's role;
+  - whose an object is stays the same whatever is installed, removed or restored: two modules whose
+    objects' names could be either's are refused together, a removed one included;
   - module migrations on that role's own connection;
   - appends from module roles bound to `session_user`;
   - the legacy facade removed first, since it shares Core's pool.

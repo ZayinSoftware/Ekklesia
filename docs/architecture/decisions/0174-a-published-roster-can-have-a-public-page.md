@@ -196,18 +196,19 @@ into the copy when it makes it.
 
 **After a restore, a move, or going back to an earlier moment,** the page stays closed until somebody with the permission puts the roster there again,
 and Core draws it anew. The public name itself opens again only by the owner (0161 §6). Who is named then depends on whether the restore has all that
-was confirmed (0155 §11, and 0169 §12 with [0177](https://github.com/ZayinSoftware/Ekklesia/pull/457), still proposed):
+was confirmed (0155 §11, and 0169 §12 with [0177](0177-a-withdrawal-outlives-the-server.md) §5):
 
 - **What was taken back, stays taken back:** a no since the backup, and a yes that was taken back since. Both are on the list of what is taken back
   again (0167 §11).
 - **It has,** for example after a broken disk: everybody else is named as before, and nobody is asked (the maintainer, 2026-12-31). Only a no that was
   held back and never confirmed can be missing. Whoever said it has read that, and everybody is told for 30 days to say it again (0169 §12).
 - **It hasn't: nobody is named,** not even an adult who had been told. That nobody knows of a no doesn't show that there was none. Each of them needs
-  a yes of their own to exactly this, through a new link, or in person where somebody at the church recognises them (0157 §2). A young person needs
-  the guardian's, once she counts again (0169 §12). Nobody on staff can say it for them.
-- **Then telling somebody and waiting a week isn't enough,** because somebody may have said no already, and silence can't show that. The email says
-  why it comes: "We had to restore Ekklesia, and can't know whether you said no since January 3. So your name stays off our website until you say
-  yes."
+  a yes of their own to exactly this, on the recovery's own page: with a code to a contact that has long been theirs, or recognised at the church
+  (0157 §2, 0177 §5). An ordinary link (0171) isn't enough. A young person needs the guardian's, once she counts again (0169 §12). Nobody on staff can
+  say it for them.
+- **Then telling somebody and waiting a week isn't enough,** because somebody may have said no already, and silence can't show that. That page says it
+  beside the question: "We had to restore Ekklesia, and can't know whether you said no since January 3. So your name stays off our website until you
+  say yes." The message that leads there says nothing of the website (0177 §5).
 - Whoever is new after it is told as in §3. Until 0177 is built, nobody is named wherever the history's copy can't show everything.
 
 ### 7. The box on a website

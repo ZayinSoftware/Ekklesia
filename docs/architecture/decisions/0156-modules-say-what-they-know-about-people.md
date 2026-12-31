@@ -6,6 +6,8 @@
   those about `sensitive` information, although its class would keep them for less. Contact details of adults do. Core refuses less than the
   class has.
 - Date: 2026-12-28.
+- Amended by [0157](0157-a-person-asks-once-and-every-module-answers.md) §3 (2026-12-31), once it is built: a fourth kind of subject for an Account, columns that
+  only name one, the column a period counts from, which tasks are optional, and which fields are never about somebody else too (§2, §3).
 - §2, §3, §4 and §8 amended by [0169](0169-young-people-serve-by-name.md) (2026-12-30), once it is built: `children`
   can also say `"serving"`, for young people who serve. Core then refuses every way out that has no setting of its
   own, and its search leaves out whoever isn't to be found.

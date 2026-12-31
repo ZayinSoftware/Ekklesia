@@ -195,8 +195,8 @@ whatever the cluster's locale.
     refusal keeps it from being dodged by renaming. It holds for every role and every import,
     direct SQL included; a refused insert is `ekklesia accounts: a new Account identifier must be a
     letter or digit, then up to 127 letters, digits, underscores, or hyphens`, and nothing commits.
-    No role holds `EXECUTE` on it, and the runtime role, which modules use at run time, can neither
-    disable nor replace it. The owner role can disable it, as it can any Core protection (a module's
+    No role holds `EXECUTE` on it, and neither the runtime role nor a module's login can disable or
+    replace it. The owner role can disable it, as it can any Core protection (a module's
     migration runs as the owner, but since ADR 0084 P3 the runner refuses a module migration that
     changes it): the integrity check then names it, sealing stops, and Doctor's `events.log` fails
     until it is restored.
@@ -740,8 +740,8 @@ docker compose run --rm migrations node core/dist/cli/account-status.js --deacti
 - **The host operator only.** No HTTP route changes status, and no permission does yet: an
   administrator-facing path arrives with ADR 0077's permissions (tasks 17, 19, 21). The command runs
   as the database's **owner** role (`EKKLESIA_MIGRATION_DATABASE_URL`, or `DATABASE_URL` in
-  single-role mode) and refuses the runtime role, because the runtime role, which every module shares,
-  holds only `SELECT` on the status table.
+  single-role mode) and refuses the runtime role, because the runtime role, whose credential is in the
+  process modules run in, holds only `SELECT` on the status table.
 - **Deactivation** ends every session the Account holds and refuses new ones. It keeps the Account,
   its sign-in methods, preferences, grants, role assignments, and everything modules hold.
 - **Reactivation** lets it sign in again. It restores no session and grants nothing.

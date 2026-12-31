@@ -20,7 +20,7 @@ import { type CreateIdentityConfigOptions, createIdentityConfig } from "../ident
  * count of holders, or SQL (ADR 0093 §2).
  *
  * **Only valid ids are printed.** The permission records are written by the runtime role, which
- * modules share, and nothing in the database holds their ids to the contract's grammar. A record
+ * the API runs as, and nothing in the database holds their ids to the contract's grammar. A record
  * whose permission or module id doesn't parse is counted, with no line, no command, and no link, so
  * nothing from it reaches a terminal or a command an operator pastes.
  *

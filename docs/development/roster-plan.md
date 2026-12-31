@@ -105,8 +105,8 @@ Each line waits for the ones above it:
   test (S9). The same holds for the PDF, if the page is there first.
 - **What somebody takes back stays taken back after a restore.** Each step that brings such a thing puts it on the list of 0167 §11, in the same
   release, or with 0.2.20, which brings that list: agreements that ended and settings made narrower (4, 6, 14, 15), the church's limit for an email
-  (10), and a no to the website (16, 17). How much a restore can show, and who is asked again, comes with 0177 (#457), before real people's
-  information. Until then the strictest row of 0169 §12 holds.
+  (10), and a no to the website (16, 17). How much a restore can show, and who is asked again, comes with 0177, before real people's information.
+  Until then the strictest row of 0169 §12 holds.
 - **Changes to shared contracts have one owner each:** the manifest and the protection calls (1), messages (7), the email blocks (8), and links with
   the public name (12). The others wait for the release, and copy nothing.
 - **Not part of this:** the native app, an Account for a volunteer (31 to 33 bring that with 0.2.23 by themselves), lists that take turns by
@@ -114,9 +114,8 @@ Each line waits for the ones above it:
 
 ## 4. Before anything is built
 
-1. ADRs 0169 to 0172 (pull request #452) and 0174 (#454) are accepted by the maintainer. They wait until 0157 and 0177 (#457) have merged, because
-   0169 §12, 0171 §4 and 0174 §6 say what a restore means here. 0148 and 0150 are on `main` as proposed, and steps 7, 10 and 12 begin only when they
-   are accepted.
+1. ADRs 0169 to 0172 (pull request #452) and 0174 (#454) are accepted by the maintainer. What a restore means here (0169 §12, 0171 §4 and 0174 §6)
+   rests on 0157 and 0177, which are accepted. 0148 and 0150 are on `main` as proposed, and steps 7, 10 and 12 begin only when they are accepted.
 2. The repositories for People and Roster exist, made from the module template, with the same rules as the others. **Done.**
 3. The tracking issue for this plan exists, with the steps of §3 as its list (Stage 2 plan, §9). Each step is then a pull request of its own, or a
    few.

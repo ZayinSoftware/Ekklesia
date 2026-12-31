@@ -1,3 +1,7 @@
+import {
+  assertModuleDatabaseSecret,
+  MODULE_DATABASE_SECRET_VARIABLE,
+} from "../database/module-roles.js";
 import { assertProvisionablePassword, databaseRoleNames } from "../database/roles.js";
 import type { HostEnvironment } from "../host/index.js";
 import {
@@ -7,8 +11,8 @@ import {
 import { SEALER_DATABASE_URL_VARIABLE } from "./sealer-connection.js";
 
 /**
- * The three connection URLs provisioning reads (ADR 0084, phases P1a and P4), validated against each
- * other and against D2's role names. Kept apart from the executable so it can be tested without
+ * What provisioning reads: the three connection URLs (ADR 0084, phases P1a and P4), validated against
+ * each other and against D2's role names, and the secret for modules' logins (ADR 0153 §2). Kept apart from the executable so it can be tested without
  * running it.
  */
 
@@ -71,6 +75,20 @@ export interface ProvisioningEnvironment {
   readonly sealerPassword: string;
   /** Present only when `EKKLESIA_BACKUP_DATABASE_URL` is set. */
   readonly backupPassword?: string;
+  /** Modules' logins get their passwords from it (ADR 0153 §2). */
+  readonly moduleDatabaseSecret: string;
+}
+
+function readModuleDatabaseSecret(environment: HostEnvironment): string {
+  const secret = environment[MODULE_DATABASE_SECRET_VARIABLE];
+  if (secret === undefined || secret.trim() === "") {
+    invalid(`${MODULE_DATABASE_SECRET_VARIABLE} is not set.`);
+  }
+  try {
+    return assertModuleDatabaseSecret(secret);
+  } catch {
+    invalid(`${MODULE_DATABASE_SECRET_VARIABLE} must be 64 lowercase hexadecimal digits.`);
+  }
 }
 
 /** Validates the three URLs against each other and against D2's names, and returns what provisioning
@@ -146,6 +164,7 @@ export function readProvisioningEnvironment(environment: HostEnvironment): Provi
   }
   return {
     databaseName: runtime.database,
+    moduleDatabaseSecret: readModuleDatabaseSecret(environment),
     ownerPassword: owner.password,
     runtimePassword: runtime.password,
     sealerPassword: sealer.password,

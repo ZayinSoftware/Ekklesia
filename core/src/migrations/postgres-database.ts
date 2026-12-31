@@ -5,7 +5,16 @@ import {
   summarizeSecurityAuditIntegrityProblem,
 } from "../audit/integrity.js";
 import { appendSecurityAuditRecordWith } from "../audit/writer.js";
-import { CORE_TRIGGER_MANIFEST, createPrivilegeReconciliationSql } from "../database/privileges.js";
+import {
+  moduleIdOfTablePrefix,
+  moduleLoginRoleMarker,
+  moduleLoginRoleName,
+} from "../database/module-roles.js";
+import {
+  CORE_TRIGGER_MANIFEST,
+  createPrivilegeReconciliationSql,
+  normalizeModulePrefixes,
+} from "../database/privileges.js";
 import { readDatabaseRoleDiagnosisOn } from "../database/role-diagnosis.js";
 import {
   type DatabaseTransportPolicy,
@@ -188,6 +197,7 @@ export type PostgresMigrationDatabaseErrorCode =
   | "POSTGRES_MIGRATION_HISTORY_WRITE_FAILED"
   | "POSTGRES_MIGRATION_LOCK_FAILED"
   | "POSTGRES_MIGRATION_PRIVILEGES_FAILED"
+  | "POSTGRES_MIGRATION_MODULE_ROLES_MISSING"
   | "POSTGRES_MIGRATION_SEALER_ROLE_MISSING"
   | "POSTGRES_MIGRATION_ROLE_INVALID"
   | "POSTGRES_MIGRATION_SESSION_CLOSE_FAILED"
@@ -924,15 +934,28 @@ class PostgresMigrationDatabaseSession implements MigrationDatabaseSession {
 
   async #reconcilePrivileges(plan: MigrationPrivilegePlan): Promise<void> {
     this.#assertTransactionActive("POSTGRES_MIGRATION_PRIVILEGES_FAILED");
-    // Named on its own: an installation converted before ADR 0084 P4 has no sealer role until it is
-    // provisioned again, and reconciliation would otherwise fail with a message that names nothing.
+    // Named on their own: an installation converted before ADR 0084 P4 has no sealer role until it is
+    // provisioned again, nor has a module installed since a login (ADR 0153 §6), and reconciliation
+    // would otherwise fail with a message that names nothing.
+    const modules = normalizeModulePrefixes(plan.modulePrefixes).map(moduleIdOfTablePrefix);
     let sealerExists: boolean;
+    let modulesHaveLogins: boolean;
     try {
-      const result = await this.#client.query<{ exists: boolean }>(
-        "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = $1) AS exists",
-        [plan.sealerRole],
+      const result = await this.#client.query<{ sealer: boolean; modules: boolean }>(
+        `SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = $1) AS sealer,
+                NOT EXISTS (SELECT 1 FROM unnest($2::text[], $3::text[]) AS m(login, marker)
+                             WHERE NOT EXISTS (
+                               SELECT 1 FROM pg_catalog.pg_roles AS r
+                                WHERE r.rolname = m.login
+                                  AND pg_catalog.shobj_description(r.oid, 'pg_authid') = m.marker)) AS modules`,
+        [
+          plan.sealerRole,
+          modules.map((id) => moduleLoginRoleName(plan.databaseName, id)),
+          modules.map((id) => moduleLoginRoleMarker(plan.databaseName, id)),
+        ],
       );
-      sealerExists = result.rows[0]?.exists === true;
+      sealerExists = result.rows[0]?.sealer === true;
+      modulesHaveLogins = result.rows[0]?.modules === true;
     } catch {
       throw databaseError(
         "POSTGRES_MIGRATION_PRIVILEGES_FAILED",
@@ -945,9 +968,16 @@ class PostgresMigrationDatabaseSession implements MigrationDatabaseSession {
         "The audit worker's sealer role does not exist. Provision the database roles again (ADR 0084 P4), then apply migrations; nothing was changed.",
       );
     }
+    if (!modulesHaveLogins) {
+      throw databaseError(
+        "POSTGRES_MIGRATION_MODULE_ROLES_MISSING",
+        "An installed module has no database login of its own. Provision the database roles again (ADR 0153), then apply migrations; nothing was changed.",
+      );
+    }
     try {
       await this.#client.query(
         createPrivilegeReconciliationSql({
+          databaseName: plan.databaseName,
           modulePrefixes: plan.modulePrefixes,
           runtimeRole: plan.runtimeRole,
           sealerRole: plan.sealerRole,
