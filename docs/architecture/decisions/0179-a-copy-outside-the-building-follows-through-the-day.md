@@ -175,7 +175,9 @@ the login is, it has these four properties, or it isn't used:
     a stranger to the church's Workspace.
   If neither has all four, this section goes back to the maintainer. A shared app of Ekklesia's makers isn't a third way.
 - **Setting it up and ending it** is for the platform's owner, asks for the sign-in again (0165), and is recorded in the
-  audit.
+  audit. Once [0162](0162-governance-protects-the-church.md) is built, setting it up is adding a backup place. Ending it
+  takes two keyholders where the backup storage is in the same machine, because then it is the end of the last backup
+  that survives (0162 §2).
 - **The login is in no backup and in no log.** After a restore somebody signs in anew, and ends the old one (§12).
 - **Not a protection against an intruder.** Whoever controls the server has the login too. They can move everything to
   the trash, where a person can bring it back for 30 days, and a Workspace administrator for up to 25 more. **They can
@@ -242,17 +244,18 @@ the login is, it has these four properties, or it isn't used:
 - **How long it takes** is mostly the download: 200 GB on a line of 100 Mbit/s are four and a half hours. The page says
   so, and never calls it minutes. The database is fetched first.
 - **People's information after a fire.** This copy can't show whether somebody took something back in the last minutes.
-  So it opens nothing by itself: ADR 0177 decides what may be opened and when, and wants a place beside every backup.
-  **A church that has only this copy gets its data back, and its pages about people stay closed** as 0177 has it.
-  Setting it up says that as soon as the installation holds real people's information.
+  So it opens nothing by itself. 0162 §10 and ADR 0177 decide what may be opened and when, and 0162 wants a place for the
+  history of openings outside the building too, if a backup is there. **A church that has only this copy outside gets its
+  data back, and its pages about people stay closed.** Setting it up says that as soon as the installation holds real
+  people's information, and the Overview and Doctor name the missing place, as 0162 §10 has it.
 
 ### 12. One server in charge
 
 - **A cloud drive can't decide who is in charge.** Two files there can have the same name, so nobody can be first (0136 §1
   depends on that). The claims on the backup storage decide, as today.
 - **Is that storage gone,** its claims are fetched with everything else, and the restore takes the next number. Whether the
-  old server is really off can't be shown by a drive. That is asked and waited for as ADR 0162 has it (not accepted
-  yet). The page helps: "The old server last wrote here at 14:07."
+  old server is really off can't be shown by a drive. A person confirms it as 0136 §8 has it, and what is about people
+  waits for two keyholders and the old server's 72 hours (0162 §10). The page helps: "The old server last wrote here at 14:07."
 - **The restore's last step ends the old login at Google.** After that the old server can send nothing.
 - **Two servers never write into each other's files:** each claim has its own stream (0167 §5), and a repository's files
   are named after their content. A sender that finds a newer claim outside stops, says so, and sends the owner an

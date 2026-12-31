@@ -6,6 +6,8 @@
   - it is approved as a whole;
   - once a release fixes a finding, an installation that hasn't updated keeps its public address for up to
     72 hours, with the exceptions in §4. This changes 0160 §3, where the address closes at once.
+- §1, §6 and §7 amended by [0162](0162-governance-protects-the-church.md) (2026-12-30), once it is built: a second public name, for the
+  keyholders' page alone. It follows the Dashboard's entry in the list of names, and has entrances, a list of routes and limits of its own.
 - Amended by [0179](0179-a-copy-outside-the-building-follows-through-the-day.md) §2 (2026-12-31), once it is built: §3, a backup storage in the
   same machine isn't off the server, and neither is one of which nobody knows it. A copy outside the building that was
   fetched and restored is.

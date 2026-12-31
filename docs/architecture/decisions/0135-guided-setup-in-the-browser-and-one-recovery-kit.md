@@ -25,6 +25,8 @@
   - **Amended by [0179](0179-a-copy-outside-the-building-follows-through-the-day.md) (2026-12-31), once it is
     built:** setup asks whether the backup storage is a separate device, a seventh state says when it is in the same
     machine (§9), and a restore can begin with the copy outside the building (§10).
+- §7 and §8 amended by [0162](0162-governance-protects-the-church.md) (2026-12-30), once it is built: a new recovery kit takes the old kit's code, or
+  two keyholders. An owner's password alone no longer makes one.
 - Date: 2026-12-25
 - **Amends:**
   - [0102](0102-stage-2-5a-installation-and-operational-setup.md) **§3** (a terminal or an answers

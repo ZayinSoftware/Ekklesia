@@ -22,7 +22,7 @@ Nothing else waits for the copy outside. If its first step fails, only §7 of th
 | The continuous copy and its card are published | The sender takes its times, ends and hashes from the copier, and the line is on that card | 0.2.16 |
 | Files are copied as they come | Otherwise the line for files would always say "last night" | 0.2.17 |
 | An hour of the maintainer's, with a Google Workspace | O-1 below. A drive for trying, with invented data only | Before O-2 |
-| ADRs 0162 and 0177 are accepted | What a restore after a fire asks about the old server, and what it may open | Before O-6 |
+| ADR 0177 is accepted, and what it and 0162 §10 say about a restore is built | Whether the old server is off, and what may open after a fire | Before O-6 |
 
 ## 3. The pull requests
 
@@ -104,7 +104,7 @@ has to fail there. Google itself is never part of P or N: a test that needs some
 | B3 | The download is cut off | It goes on where it was | P |
 | B4 | The old server still runs, with its storage, and still sends | Neither writes into the other's files. The page shows when it last wrote. After its login ended, nothing comes any more | N |
 | B5 | A key was destroyed before the fire | It stays destroyed, by 0167 §10's rules | P |
-| B6 | The church has no place beside the backup (ADR 0177) | The page says what stays closed before the restore begins | P |
+| B6 | The church has no place for the history outside (0162 §10, ADR 0177) | The page says what stays closed before the restore begins | P |
 | B7 | The weekly check fetches a section that doesn't restore | The line says so and isn't up to date. That section is sent again | P ✗ |
 
 **What people see**
@@ -112,7 +112,7 @@ has to fail there. Google itself is never part of P or N: a test that needs some
 | | What happens | What must be true | |
 | --- | --- | --- | --- |
 | S1 | Every state of the line, on the card, the Overview and in Doctor | The three agree, and nobody can read the database's line as the files' | P |
-| S2 | Somebody who isn't the platform's owner, or hasn't signed in again, sets it up or ends it | Refused | P |
+| S2 | Somebody who isn't the platform's owner, or hasn't signed in again, sets it up or ends it. With keyholders, one person ends it while the backup storage is in the same machine | Refused | P |
 | S3 | It is ended | Nothing is sent any more. The page says what still lies there, and the inventory counts it | P |
 | S4 | Real people's information is in the installation, and there is no place beside this copy | Setting up says what stays closed after a fire | P |
 

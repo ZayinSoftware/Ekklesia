@@ -1,6 +1,9 @@
 # 0081: Encryption, keys, deletion, retention, and legal hold
 
 - Status: Accepted
+- Amended by [0162](0162-governance-protects-the-church.md) (2026-12-30), once it is built: §5, two keyholders agree to storing information readable. §8,
+  they agree to end a hold that nobody else can confirm, to a shorter period for what exists, and to deleting a module's data or more
+  people than a limit that grows with the church. A person's own request never waits.
 - Amended by [0155](0155-every-opening-is-recorded-and-people-can-see-it.md) (2026-12-28), once it is built:
   §5, §9, §10 and §12: opening a value names a task and a person and is recorded, a drill brings entries back,
   nobody disposes of `safeguarding` records alone, and Core itself may search a declared field.
