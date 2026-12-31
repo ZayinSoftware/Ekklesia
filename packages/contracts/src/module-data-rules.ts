@@ -24,6 +24,7 @@ export const MODULE_DATA_ISSUE_CODES = Object.freeze([
   "MANIFEST_DATA_COLUMN_SHARED",
   "MANIFEST_KIND_PERMISSION_NOT_FOR_READING",
   "MANIFEST_KIND_PERMISSION_TOO_LOW",
+  "MANIFEST_KIND_RECORDED_LIKE",
   "MANIFEST_KIND_STANDS_NOWHERE",
   "MANIFEST_KIND_OF_ANOTHER_RECORD_CLASS",
   "MANIFEST_KIND_MODULE_NOT_A_DEPENDENCY",
@@ -239,6 +240,16 @@ export function refineModuleData(manifest: ManifestWithData, report: ReportDataI
         "MANIFEST_KIND_PERMISSION_TOO_LOW",
         `${kind.dataClass} information needs a reading permission of at least ${minimum} protection, and ${permission.id} is ${permission.protection}.`,
         [...at, "readPermission"],
+      );
+    }
+    if (
+      kind.recordedLike !== undefined &&
+      informationClassRank(kind.recordedLike) <= informationClassRank(kind.dataClass)
+    ) {
+      report(
+        "MANIFEST_KIND_RECORDED_LIKE",
+        `${kind.id} is ${kind.dataClass}, and its history is kept like that already. recordedLike only names a higher class.`,
+        [...at, "recordedLike"],
       );
     }
     if (!recordClasses.has(kind.recordClass)) {

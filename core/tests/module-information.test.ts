@@ -207,6 +207,13 @@ describe("what an update can't do quietly (ADR 0156 §8)", () => {
       ["kinds team period"],
     ],
     [
+      "a history that is kept longer",
+      ({ data }) => {
+        data.kinds[0].recordedLike = "sensitive";
+      },
+      ["kinds team history"],
+    ],
+    [
       "a period without an end",
       (draft) => {
         retention(draft).defaultDays = null;

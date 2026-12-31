@@ -100,7 +100,7 @@ const CLASSES = Object.freeze({
 });
 
 function kindLine(kind: KnownKind, updates: boolean): PeopleLine {
-  const { changes, copyOf, dataClass, days, purpose } = kind;
+  const { changes, copyOf, dataClass, days, purpose, recordedLike } = kind;
   const now = (change: string) => changes.includes(change);
   const kept =
     days === null
@@ -120,6 +120,11 @@ function kindLine(kind: KnownKind, updates: boolean): PeopleLine {
       `${now("period") ? "Now kept" : "Kept"} ${kept}`,
       from === null ? undefined : now("copy") ? `Now c${from}` : `C${from}`,
     ),
+    recordedLike === null
+      ? now("history")
+        ? "Now shorter: how long who opens it stays on record."
+        : undefined
+      : `${now("history") ? "New: who" : "Who"} opens it stays on record longer.`,
     now("required") ? "People can’t leave it out any more." : undefined,
     updates && (now("new") || now("permission")) ? whoSees(kind.readBy) : undefined,
   );

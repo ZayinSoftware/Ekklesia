@@ -1,7 +1,9 @@
 import {
+  type InformationClass,
   informationClassRank,
   type ModuleDataDeclaration,
   parseKindReference,
+  recordedClassOf,
 } from "@ekklesia/contracts";
 
 /**
@@ -13,7 +15,7 @@ import {
 export type ForeignKindIssueCode =
   /** The other module is there, and has no such kind. */
   | "MODULE_KIND_MISSING"
-  /** A stored copy has a lower class than what it is a copy of. */
+  /** A stored copy has a lower class than what it is a copy of, or its history is kept like a lower one's. */
   | "MODULE_KIND_INCOMPATIBLE";
 
 export interface ForeignKindIssue {
@@ -30,6 +32,7 @@ export interface KindOwner {
 }
 
 type Declared = Pick<ModuleDataDeclaration, "kinds" | "passesOn">;
+type DeclaredKind = Declared["kinds"][number];
 
 const declaredBy = (manifest: KindOwner): Declared =>
   (manifest as { readonly data?: Declared }).data ?? { kinds: [], passesOn: [] };
@@ -70,18 +73,27 @@ export function foreignKindIssues(
         },
       ];
     }
-    if (
-      copy === undefined ||
-      informationClassRank(copy.dataClass) >= informationClassRank(original.dataClass)
-    ) {
-      return [];
+    if (copy === undefined) return [];
+    const lower = (of: (kind: DeclaredKind) => InformationClass) =>
+      informationClassRank(of(copy)) < informationClassRank(of(original));
+    if (lower(({ dataClass }) => dataClass)) {
+      return [
+        {
+          code: "MODULE_KIND_INCOMPATIBLE",
+          message: `${manifest.id} ${manifest.version} stores ${reference} as ${copy.dataClass}, and in ${owner.id} ${owner.version} it is ${original.dataClass}. A copy never has a lower class.`,
+          path,
+        },
+      ];
     }
-    return [
-      {
-        code: "MODULE_KIND_INCOMPATIBLE",
-        message: `${manifest.id} ${manifest.version} stores ${reference} as ${copy.dataClass}, and in ${owner.id} ${owner.version} it is ${original.dataClass}. A copy never has a lower class.`,
-        path,
-      },
-    ];
+    // Moving to another kind shortens no history either (ADR 0162 §3).
+    return lower(recordedClassOf)
+      ? [
+          {
+            code: "MODULE_KIND_INCOMPATIBLE",
+            message: `${manifest.id} ${manifest.version} stores ${reference}, whose history ${owner.id} ${owner.version} keeps like that of ${recordedClassOf(original)} information. A copy has to say recordedLike too.`,
+            path,
+          },
+        ]
+      : [];
   });
 }

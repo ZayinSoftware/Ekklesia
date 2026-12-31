@@ -28,6 +28,7 @@ export const PEOPLE = {
       optional: true,
       purpose: "So that everyone knows who serves",
       readBy: null,
+      recordedLike: null,
     },
     {
       changes: ["new"],
@@ -39,6 +40,7 @@ export const PEOPLE = {
       optional: false,
       purpose: "So that leaders can help",
       readBy: null,
+      recordedLike: null,
     },
   ],
   noticeChanges: true,

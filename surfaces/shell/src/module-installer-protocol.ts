@@ -59,6 +59,8 @@ export interface KnownKind extends Said {
   readonly optional: boolean;
   /** For how many days it is kept; `null` until somebody deletes it. */
   readonly days: number | null;
+  /** Whose history is kept as long, and shown to as few, as this higher class's. */
+  readonly recordedLike: "sensitive" | null;
   readonly copyOf: NamedKind | null;
   /** Who can read it now, besides the owners; `null` when nobody has that permission yet. */
   readonly readBy: { readonly everyone: boolean; readonly people: number } | null;
@@ -361,17 +363,21 @@ function parsePeople(value: unknown): ModulePeople {
       given.ended,
     ),
     kinds: list(
-      said(["copyOf", "dataClass", "days", "optional", "purpose", "readBy"], (kind) => ({
-        copyOf: orNull(parseKind, kind.copyOf),
-        dataClass: oneOf(["personal", "sensitive", "safeguarding"] as const, kind.dataClass),
-        days: orNull(count, kind.days),
-        optional: flag(kind.optional),
-        purpose: text(kind.purpose),
-        readBy: orNull((holders) => {
-          const { everyone, people } = exact(holders, ["everyone", "people"]);
-          return Object.freeze({ everyone: flag(everyone), people: count(people) });
-        }, kind.readBy),
-      })),
+      said(
+        ["copyOf", "dataClass", "days", "optional", "purpose", "readBy", "recordedLike"],
+        (kind) => ({
+          copyOf: orNull(parseKind, kind.copyOf),
+          dataClass: oneOf(["personal", "sensitive", "safeguarding"] as const, kind.dataClass),
+          days: orNull(count, kind.days),
+          optional: flag(kind.optional),
+          purpose: text(kind.purpose),
+          readBy: orNull((holders) => {
+            const { everyone, people } = exact(holders, ["everyone", "people"]);
+            return Object.freeze({ everyone: flag(everyone), people: count(people) });
+          }, kind.readBy),
+          recordedLike: orNull((value) => oneOf(["sensitive"] as const, value), kind.recordedLike),
+        }),
+      ),
       given.kinds,
     ),
     noticeChanges: flag(given.noticeChanges),

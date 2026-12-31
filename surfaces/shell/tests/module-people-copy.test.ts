@@ -152,6 +152,18 @@ describe("before an update", () => {
       `It knows about people: [Changed] ${team} | Now sensitive · Now kept for 400 days`,
     ],
     [
+      "a longer history",
+      "kinds",
+      { changes: ["history"], recordedLike: "sensitive" },
+      `It knows about people: [Changed] ${team} | Kept for 3 years | New: who opens it stays on record longer.`,
+    ],
+    [
+      "a shorter history",
+      "kinds",
+      { changes: ["history"] },
+      `It knows about people: [Changed] ${team} | Kept for 3 years | Now shorter: how long who opens it stays on record.`,
+    ],
+    [
       "a class that says less",
       "kinds",
       { changes: ["class"] },

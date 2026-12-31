@@ -33,12 +33,13 @@ export function modulePeopleStatement(
 
 export const INFORMATION_CHANGES = Object.freeze([
   "new",
-  /** Kinds: another class, another purpose, another permission for reading, a longer period, no longer up to
-   * the person, and a copy of another module's. */
+  /** Kinds: another class, another purpose, another permission for reading, a longer period, a history kept
+   * like another class's, no longer up to the person, and a copy of another module's. */
   "class",
   "purpose",
   "permission",
   "period",
+  "history",
   "required",
   "copy",
   /** Tasks: another effect, and more kinds in one, as a search hit can say more too. */
@@ -69,6 +70,8 @@ export interface ReviewedKind extends Reviewed {
   readonly permission: string;
   /** For how many days it is kept; `null` until somebody deletes it. */
   readonly days: number | null;
+  /** Its history is kept, and shown, like that of this higher class (ADR 0162 §3). */
+  readonly recordedLike?: InformationClass;
   readonly copyOf?: string;
 }
 
@@ -268,12 +271,23 @@ export function reviewModulePeople(
   const searchedBefore = byId(searchedOf(installed.data));
 
   const kinds = kindsOf(next.data).map((kind): ReviewedKind => {
-    const { copyOf, dataClass, days, id, minimumDays, name, optional, purpose, readPermission } =
-      kind;
+    const {
+      copyOf,
+      dataClass,
+      days,
+      id,
+      minimumDays,
+      name,
+      optional,
+      purpose,
+      readPermission,
+      recordedLike,
+    } = kind;
     return {
       changes: changesOf(kindsBefore.get(id), {
         class: (before) => before.dataClass !== dataClass,
         copy: (before) => copyOf !== undefined && before.copyOf !== copyOf,
+        history: (before) => before.recordedLike !== recordedLike,
         period: (before) => longer(days, before.days) || minimumDays > before.minimumDays,
         permission: (before) => before.readPermission !== readPermission,
         purpose: (before) => before.purpose !== purpose,
@@ -287,6 +301,7 @@ export function reviewModulePeople(
       optional,
       permission: readPermission,
       purpose,
+      ...(recordedLike === undefined ? {} : { recordedLike }),
     };
   });
   const services = next.externalConnections.map((service): ReviewedService => {

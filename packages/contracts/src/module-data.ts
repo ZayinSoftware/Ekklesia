@@ -108,6 +108,12 @@ export const moduleInformationKindSchema = z
     /** What the person reads. */
     name: visibleTextSchema(KIND_NAME_MAX_LENGTH),
     dataClass: informationClassSchema,
+    /**
+     * The history of who opened it is kept as long, and shown to as few, as for `sensitive` information (ADR
+     * 0162 §3). The information itself stays what its class says. For what would otherwise lose years of
+     * history by being `personal`, such as contact details.
+     */
+    recordedLike: z.literal("sensitive").optional(),
     /** Why the church keeps it, as the person reads it. */
     purpose: visibleTextSchema(PURPOSE_MAX_LENGTH),
     /** Whether the person may leave it out. */
@@ -120,6 +126,15 @@ export const moduleInformationKindSchema = z
     copyOf: foreignKindReferenceSchema.optional(),
   })
   .strict();
+
+/** The class by which the history of a kind is kept and shown: its own, or the higher one it names. */
+export const recordedClassOf = ({
+  dataClass,
+  recordedLike,
+}: {
+  readonly dataClass: InformationClass;
+  readonly recordedLike?: InformationClass | undefined;
+}): InformationClass => recordedLike ?? dataClass;
 
 /** What a task does with what it opens (ADR 0156 §2). A service is an entry of `externalConnections`. */
 export const INFORMATION_EFFECTS = Object.freeze([

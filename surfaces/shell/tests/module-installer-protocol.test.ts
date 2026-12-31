@@ -76,6 +76,8 @@ describe("reading", () => {
       parseModuleInstaller({ ...VIEW, found: [{ ...OFFER, people }] }).found[0];
     expect(read(PEOPLE)).toMatchObject({ people: PEOPLE });
     expect(read(null)).toMatchObject({ people: null });
+    const marked = { ...PEOPLE.kinds[0], recordedLike: "sensitive" };
+    expect(read({ ...PEOPLE, kinds: [marked] })).toMatchObject({ people: { kinds: [marked] } });
     const [kind] = PEOPLE.kinds;
     const [mail] = PEOPLE.services;
     const unknown = { ...PEOPLE, services: [{ ...mail, countries: "unknown" }] };
@@ -100,6 +102,8 @@ describe("reading", () => {
       { ...PEOPLE, ended: [{ ...gone, part: "purposes" }] },
       { ...PEOPLE, kinds: [{ ...kind, dataClass: "harmless" }] },
       { ...PEOPLE, kinds: [{ ...kind, days: -1 }] },
+      { ...PEOPLE, kinds: [{ ...kind, recordedLike: "personal" }] },
+      { ...PEOPLE, kinds: [{ ...kind, recordedLike: undefined }] },
       { ...PEOPLE, kinds: [{ ...kind, permission: "teams.view" }] },
       { ...PEOPLE, kinds: [{ ...kind, readBy: { everyone: false } }] },
       { ...PEOPLE, services: [{ ...mail, countries: ["Switzerland"] }] },

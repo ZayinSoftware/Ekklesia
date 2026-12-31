@@ -688,6 +688,7 @@ describe("what a module says about people (ADR 0156 §8)", () => {
           optional: true,
           purpose: "So that everyone knows who serves",
           readBy: null,
+          recordedLike: null,
         },
       ],
       noticeChanges: true,

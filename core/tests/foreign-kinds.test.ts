@@ -15,7 +15,12 @@ const PROTECTION = Object.freeze({
 /** An invented module that knows one kind about people, whose table is `<id>_member`. */
 function moduleWith(
   id: string,
-  kind: { readonly id: string; readonly copyOf?: string; readonly dataClass?: InformationClass },
+  kind: {
+    readonly id: string;
+    readonly copyOf?: string;
+    readonly dataClass?: InformationClass;
+    readonly recordedLike?: "sensitive";
+  },
   more: Readonly<Record<string, unknown>> = {},
   passesOn: readonly string[] = [],
 ) {
@@ -202,6 +207,32 @@ describe("kinds of other modules are held against what those declare (ADR 0156 ย
           ]
         : [],
     );
+  });
+
+  it("refuses a copy whose history would be shorter than the original's (ADR 0162 ยง3)", async () => {
+    const people = moduleWith("people", { id: "phone", recordedLike: "sensitive" });
+    const teams = (kind: Partial<Parameters<typeof moduleWith>[1]>) =>
+      moduleWith("teams", { copyOf: "people:phone", id: "reach", ...kind }, worksWith("optional"));
+    expect(await together(people, teams({}))).toEqual([
+      {
+        code: "MODULE_KIND_INCOMPATIBLE",
+        message:
+          "teams 1.2.0 stores people:phone, whose history people 1.2.0 keeps like that of sensitive information. A copy has to say recordedLike too.",
+        moduleDirectory: "teams",
+        moduleId: "teams",
+        path: "data.kinds.0.copyOf",
+      },
+    ]);
+    expect(await together(people, teams({ recordedLike: "sensitive" }))).toEqual([]);
+    expect(await together(people, teams({ dataClass: "sensitive" }))).toEqual([]);
+    // More than the original is no harm.
+    const plain = moduleWith("people", { id: "phone" });
+    expect(await together(plain, teams({ recordedLike: "sensitive" }))).toEqual([]);
+    // It makes a personal copy of nothing that is sensitive itself.
+    const health = moduleWith("people", { dataClass: "sensitive", id: "phone" });
+    expect(await together(health, teams({ recordedLike: "sensitive" }))).toMatchObject([
+      { message: expect.stringContaining("A copy never has a lower class.") },
+    ]);
   });
 
   it("compares an optional module as soon as it is there, and only in a version that suits", async () => {

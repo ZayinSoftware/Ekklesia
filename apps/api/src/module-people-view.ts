@@ -28,7 +28,8 @@ export interface ModulePeopleView {
    * module may have known it for long. */
   readonly compared: boolean;
   /** Empty: the module says that it keeps no records about people. */
-  readonly kinds: readonly (Omit<ReviewedKind, "copyOf" | "permission"> & {
+  readonly kinds: readonly (Omit<ReviewedKind, "copyOf" | "permission" | "recordedLike"> & {
+    readonly recordedLike: NonNullable<ReviewedKind["recordedLike"]> | null;
     readonly copyOf: NamedKindView | null;
     /** Who can read it as things are; `null` when the permission itself is new, and nobody has it yet. */
     readonly readBy: PermissionHolders | null;
@@ -101,8 +102,9 @@ export function modulePeopleView(
       ...gone,
       ...(gone.part === "passesOn" ? kind(gone.id) : { module: null, name: gone.name }),
     })),
-    kinds: review.kinds.map(({ copyOf, permission, ...rest }) => ({
+    kinds: review.kinds.map(({ copyOf, permission, recordedLike = null, ...rest }) => ({
       ...rest,
+      recordedLike,
       copyOf: copyOf === undefined ? null : kind(copyOf),
       readBy: holders.get(permission) ?? null,
     })),

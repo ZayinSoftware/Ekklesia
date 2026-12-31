@@ -860,6 +860,8 @@ Each `POST` needs a trusted `Origin`, answers `202` with the request's `id`, and
   - `ended` lists what the installed version says in any of these parts (`part`) and this one doesn't.
   - Each thing has `changes`: what is new beside the installed version. `compared` is `false` when that
     version doesn't say it either, or there is none; then everything is `new`.
+  - `recordedLike`, of a kind: `sensitive` when its history is kept, and shown, like that of `sensitive`
+    information though it is `personal` (ADR 0162 §3), and `null` otherwise.
   - `readBy`, of a kind in an update: who has its permission now, besides the owners. `null` when nobody can,
     because the permission comes with the update.
   - `noticeChanges`: a kind or a purpose is new, a kind is gone, or what an outside service gets isn't as it

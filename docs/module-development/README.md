@@ -770,6 +770,9 @@ ranges at `0.2.17`, and add `content`. If your module keeps a record about a per
   history, and what decides the period. It needn't be a field: who is on a team is a kind too. What needs another
   permission, class, or period is another kind. **Its id, its class and its record class stay for good** once something
   was stored or recorded: another class is another kind, with an upgrade step that moves the values.
+  **`"recordedLike": "sensitive"`** on a `personal` kind keeps the history of who opened it as long as for `sensitive`
+  information, and redacted for whoever reads the audit. It changes nothing else. Contact details of adults, and who
+  serves, need it (ADR 0162 §3). It stays for good too, and a copy of such a kind has it as well.
 - **A task** is what you open it for, with exactly one `effect`: `show` to somebody, `use` inside the software, give to
   another `module`, `export`, `print`, or send to a `{ "service": "<externalConnections id>" }`. It gives no
   permission. `device` is refused until its design is accepted.

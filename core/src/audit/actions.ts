@@ -1225,6 +1225,7 @@ export const CORE_SECURITY_AUDIT_ACTIONS = Object.freeze({
           "purpose",
           "permission",
           "period",
+          "history",
           "required",
           "copy",
           "effect",

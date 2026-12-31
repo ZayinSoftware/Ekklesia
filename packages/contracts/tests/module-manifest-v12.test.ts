@@ -7,6 +7,7 @@ import {
   moduleManifestIssueCode,
   parseModuleManifest,
   parseModuleManifestV12,
+  recordedClassOf,
   safeParseModuleManifest,
   safeParseModuleManifestV12,
 } from "../src/index.js";
@@ -284,6 +285,13 @@ const rules: readonly [string, (manifest: Draft, data: Draft) => void, readonly 
       data.kinds[3].readPermission = "people.contact.view";
     },
     ["KIND_PERMISSION_TOO_LOW data.kinds.3.readPermission"],
+  ],
+  [
+    "a kind recorded like the class that it has",
+    (_, data) => {
+      data.kinds[3].recordedLike = "sensitive";
+    },
+    ["KIND_RECORDED_LIKE data.kinds.3.recordedLike"],
   ],
   [
     "a kind that stands nowhere",
@@ -904,6 +912,24 @@ describe("manifest version 12 (ADR 0156)", () => {
       for (const issue of safeParseModuleManifestV12(manifest).error?.issues ?? []) {
         expect(issue.message.length, name).toBeGreaterThan(20);
       }
+    }
+  });
+
+  it("lets a personal kind ask for the history of a sensitive one, and for no other (ADR 0162 §3)", () => {
+    const like = (recordedLike: unknown) => (_: Draft, data: Draft) => {
+      data.kinds[0].recordedLike = recordedLike;
+    };
+    const marked = complete();
+    like("sensitive")(marked, marked.data);
+    const [before] = parseModuleManifestV12(complete()).data.kinds;
+    const [after] = parseModuleManifestV12(marked).data.kinds;
+    expect(after).toEqual({ ...before, recordedLike: "sensitive" });
+    expect([before, after].map((kind) => kind && recordedClassOf(kind))).toEqual([
+      "personal",
+      "sensitive",
+    ]);
+    for (const other of ["personal", "safeguarding", true, null, 3650]) {
+      expect(broken(like(other)), String(other)).toEqual(["shape data.kinds.0.recordedLike"]);
     }
   });
 
