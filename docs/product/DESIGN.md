@@ -2466,7 +2466,7 @@ One setting is the church's ordinary choice rather than a protection: whether mi
 A change is judged by its direction:
 
 - **Raising a protection** takes one person with authority over the church's safeguarding settings (§20A.10). It takes effect at once and is recorded.
-- **Lowering a protection** takes two people, through the two-person authorization of Governance & Recovery (ROADMAP §6). Until that authorization exists, no protection can be lowered. One person requests the change and a second, different person approves it before it takes effect. The approver is never the requester's spouse or a member of the requester's household, so that one household cannot act as both people. The approval is bound to that exact change and follows governance's rules for fresh, time-limited approvals.
+- **Lowering a protection** takes two people. Who the second person may be is still open (§27), and until that is decided and built, no protection can be lowered. One person requests the change and a second, different person approves it before it takes effect. The approver is never the requester's spouse or a member of the requester's household, so that one household cannot act as both people. The approval is bound to that exact change, fresh, and time-limited.
 - **Every lowering is announced** when it is requested and again when it takes effect, to everyone on the safeguarding team and to the church's governance keyholders.
 - **Settings → Safeguarding keeps a visible timeline** of every change: what changed, who requested it, who approved it, and when it took effect. Turning a protection back on does not remove the record that it was off. A lowering may be given an end date, after which the protection returns by itself; no failure, including the security record being unavailable, extends it (ADR 0119 §2). Restoring it sooner is a raise, and takes one person.
 
@@ -2483,7 +2483,7 @@ Whatever a church chooses, the product enforces it. A setting changes what is en
 
 The church's settings also do not reach decisions made elsewhere: ADR 0078's rules for reaching safeguarding information (no emergency access, a recorded purpose, and requested access lasting 24 hours by default and seven days at most), the security audit (ADR 0080), and Parent Call never appearing on a livestream output (§20.5). Changing any of those needs its own explicit decision.
 
-Ekklesia makes no legal determinations. The church is responsible for the law where it is, including any duty to report abuse. The product shows the church's own procedures at the moments they matter.
+Ekklesia makes no legal determinations. The church is responsible for the law where it is, including any duty to report abuse. The product shows the church's own procedures at the moments they matter. Before a church uses a module for safeguarding information or for children, somebody who knows the law of its place looks first, and the church confirms it (ADR 0166 §3).
 
 ## 20A.2 Children and minor accounts
 
@@ -2555,7 +2555,7 @@ Children's information is held in tiers, which map to ADR 0078's protection leve
 | Photos | A photo of the child | Kept only if a guardian opts in for that child; then seen as Basic |
 
 - **Safety information is never hidden from the people caring for the child.** Allergies, medical alerts, pickup restrictions, and "staff check-out required" are shown to the check-in staff for the child's room while the child is checked in, even though the full record stays restricted. They see what keeps the child safe, not the whole file.
-- **Guardians can see, correct, and ask to delete** their child's information. Deletion follows ADR 0081, so a record the church must keep, such as an incident, is kept under its own retention.
+- **Guardians can see, correct, and ask to delete** their child's information, as far as their recorded authority goes (§20A.4), through the one request every module answers (ADR 0157). Deletion follows ADR 0081 and ADR 0157, so a record the church must keep, such as an incident, is kept under its own retention.
 - **Children's information expires.** The church sets how long it is kept after a child stops attending. After that it is deleted, unless something requires it to be kept (ADR 0081's retention and legal hold).
 - **A module that stores children's information says so** in its data declaration (§20A.11), and the installer shows that prominently when an administrator approves the module (§12.4).
 
@@ -2600,7 +2600,7 @@ Safeguarding incidents are part of the People module.
 
 - **An incident is safeguarding information** (ADR 0078): only the church's safeguarding team can see it, and every view is recorded.
 - **Anyone the church allows can file one.** Filing an incident does not let someone read other incidents.
-- **An incident links to the people involved** and may hold notes, documents, and photos under the same protection. It is kept under ADR 0081's safeguarding retention: until a reviewed decision to dispose of it, never automatically.
+- **An incident links to the people involved** and may hold notes, documents, and photos under the same protection. It is kept for the period in days that its record class states. At the end of it, the people who oversee safeguarding records decide whether to delete it or keep it to a later date, with the reason. It is never deleted automatically, and never kept "for ever" (ADR 0157). The period is open (§27).
 - **An adult in a conversation can open an incident from it.** What goes into the incident is what that adult chooses to include from their own device. The conversation is never copied in automatically.
 - **Camera footage (optional).** An integration module for the church's video security system, such as UniFi Protect, could attach footage from an incident's time and place to the incident. Footage receives the incident's protection and retention. Whether a particular system's interface allows this is checked when the module is designed.
 
@@ -2619,7 +2619,7 @@ This adds to §20.
 - **A child is checked out only to someone with pickup authority**, a guardian who holds it or an authorized pickup person (§20A.4), matched with the security identifier issued at check-in.
 - **Pickup restrictions and custody questions are enforced everywhere a child can be checked out**: kiosk, phone, and staff.
 - **Losing the internet never weakens these rules.** Check-In keeps on site what it needs to enforce them.
-- **Staff verify; they never override.** When Check-In cannot confirm a check-out itself, because it is offline, a custody question is open, or its on-site copy is missing or out of date, a staff member confirms both that the person collecting the child is authorized and what the child's current restrictions are. They use Check-In's on-site copy or the church's own authorized fallback. If either is still uncertain, the child is not checked out: they stay in the church's care while staff follow the church's procedure, such as reaching a guardian on record. No one can release a child past a restriction.
+- **Staff verify; they never override.** When Check-In cannot confirm a check-out itself, because it is offline, a custody question is open, its on-site copy is missing or out of date, or after a restore its guardians and pickup lists are not yet confirmed again (ADR 0177), a staff member confirms both that the person collecting the child is authorized and what the child's current restrictions are. They use Check-In's on-site copy or the church's own authorized fallback. If either is still uncertain, the child is not checked out: they stay in the church's care while staff follow the church's procedure, such as reaching a guardian on record. No one can release a child past a restriction.
 - **Every check-in and check-out is recorded**, including who verified it and how.
 
 ## 20A.10 The safeguarding team
@@ -2634,7 +2634,7 @@ Ekklesia gives each church plain-language templates for a privacy policy and ter
 
 **The privacy policy is assembled from what is actually installed.**
 
-- **Core and every module declare their use of personal information** in their manifests: what they hold, why, how long it is kept, which third parties receive it (their **Direct external connections**, §12.4), and whether it includes children's information. The declarations build on ADR 0081's data classes. Their exact contract needs its own ADR.
+- **Core and every module declare their use of personal information** in their manifests: what they hold, why, how long it is kept, which third parties receive it (their **Direct external connections**, §12.4), and whether it includes children's information. The declarations build on ADR 0081's data classes, and their contract is ADR 0156.
 - **The policy combines those declarations** with the church's details (its name and contact information, from Settings) and its actual safeguarding settings, such as whether minors may message each other.
 - **The same declarations appear on the installer's approval screen**, so an administrator sees how a module will use personal information before approving it (§12.4).
 - **A change prepares a draft, never a publication.** When installing, updating, or removing a module, or changing a setting, alters how personal information is used, Ekklesia prepares a draft of the updated policy for an administrator to review and publish. It is never published automatically (§2.8). The published policy shows when it was last updated, and earlier versions are kept.
@@ -2651,13 +2651,13 @@ This section schedules nothing. No part of it starts before Stage 2.5a is comple
 | Data declarations, the approval screen, and the privacy policy draft | The Dashboard module installer (ROADMAP §5, the Stage 1 completion milestone). Adding them to that milestone is a roadmap decision. |
 | The link between an Account and a Person, identity verification, the verified age band, guardian authorities, and contact restrictions | People (Stage 4), which owns the link and Person data under ADR 0074 |
 | Sign-in methods, recovery, sessions, and the one shared authorization decision | Core (ADR 0074, ADR 0076, ADR 0088) |
-| Two-person lowering of a protection | Governance & Recovery (ROADMAP §6; its design is task 21a's ADR), under ADR 0119 |
+| Two-person lowering of a protection | Governance (ADR 0162) or authorization, as §27 decides, under ADR 0119 |
 | Minor accounts, guardianship, children's information, background-check status, and incidents | People (Stage 4) |
 | Messaging rules and reporting | Chat and Groups (Stage 8) |
 | Check-out rules | Check-In and Parent Call (Stage 10A) |
 | Camera footage | An optional integration module, once incidents exist |
 
-A part that needs a platform contract gets its ADR before it is implemented. Examples are the manifest's data declarations, and how Core and modules learn an Account's verification, age band, messaging eligibility, and contact restrictions from People without Core storing Person data (ADR 0074). Every module enforces those decisions on the server, at the operation itself: membership changes, sends, reads, recovery, and anything that shows a child's whereabouts or information indirectly. The design reuses ADRs 0074 to 0081 and Governance & Recovery rather than adding new mechanisms.
+A part that needs a platform contract gets its ADR before it is implemented. An example is how Core and modules learn an Account's verification, age band, messaging eligibility, and contact restrictions from People without Core storing Person data (ADR 0074). Every module enforces those decisions on the server, at the operation itself: membership changes, sends, reads, recovery, and anything that shows a child's whereabouts or information indirectly. The design reuses ADRs 0074 to 0081, the privacy decisions from ADR 0154 on, and governance (ADR 0162) rather than adding new mechanisms.
 
 When identity checks and contact restrictions are built, they are done only when: guardian consent alone cannot give an unverified or impersonated minor's Account messaging with other minors; a verified guardian cannot activate or recover a minor's messaging identity; an unknown or self-edited age cannot make an Account eligible as a minor; an active contact restriction overrides an otherwise allowed shared conversation or access to information; existing conversations are checked again when someone loses eligibility; a second Account of the same person never counts as another person; and a child can still reach confidential help without gaining access to other minors or exposing their existing help conversations to a guardian or a suspected impersonator.
 
@@ -2862,12 +2862,14 @@ These items remain intentionally unresolved and should be settled through protot
 - Exact “Find display” mechanism.
 - Exact wayfinding design.
 - Exact chat/group behavior for rare non-chat group use cases.
-- Who may be the second person who approves lowering a safeguarding protection: another member of the safeguarding team, a governance keyholder, or either (§20A.1; task 21a's ADR).
+- Who may be the second person who approves lowering a safeguarding protection: another member of the safeguarding team, a governance keyholder, or either (§20A.1). ADR 0162 decided governance but does not list this among its protected changes, so a decision either adds it there, where two keyholders agree (ADR 0162 §2, §4), or keeps it with authorization, where a keyholder is offered only when a church has nobody else (ADR 0162 §3a).
 - Whether a conversation between a minor and only their own guardians needs another adult (§20A.6).
 - The default number of messages a report sends, and how the reporting team receives them under end-to-end encryption (§20A.6).
 - Which fields fall into the basic and sensitive tiers of children's information, and how long it is kept by default (§20A.5).
 - Which church roles may verify identity and activate a minor's messaging, and the minimum in-person procedure (§20A.3).
 - How a team or group that both a child and a restricted person belong to keeps working, such as its rosters and schedules, once the restricted person is removed from its conversations (§20A.4).
+- How long safeguarding records such as incidents are kept: a period in days, never "for ever", at whose end the people who oversee them decide (ADR 0157; §20A.8).
+- How a young person asks for their own information to be copied, corrected, or deleted, and who may see the history of who opened a child's information. ADRs 0155 and 0157 leave both to this design. Until it decides, a child's history is shown only to those who may read the audit (§20A.5).
 - Exact app home canvas/builder model.
 - Parent Call acknowledgment/timeout behavior.
 - Exact approval workflow for website publishing.

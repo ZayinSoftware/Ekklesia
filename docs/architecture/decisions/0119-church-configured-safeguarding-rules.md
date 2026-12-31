@@ -19,8 +19,8 @@
   - [0080](0080-security-audit.md): the security audit;
   - [0081](0081-encryption-keys-deletion-and-retention.md): safeguarding information is always
     encrypted;
-  - ROADMAP §6, Governance & Recovery: two-person authorization, designed by the Stage 2
-    implementation plan's task 21a and its ADR, not yet written.
+  - ROADMAP §6, Governance & Recovery: designed by the Stage 2 implementation plan's task 21a, whose
+    ADR is [0162](0162-governance-protects-the-church.md).
 - Product design: DESIGN §20A and PRINCIPLES §17.
 - Implementation: **not started.** Nothing here is scheduled.
 
@@ -75,15 +75,17 @@ and that Core's protection levels decide who may see records.
 Every safeguarding setting is declared with its protective default and with which direction lowers
 it. The contract for that declaration is left to the implementation, through Core's module contracts.
 
-- **Lowering a protection** takes the two-person authorization of Governance & Recovery. One person,
+- **Lowering a protection** takes two people. One person,
   who holds the authority to manage safeguarding settings, requests the exact change. A second,
   different person approves it before it takes effect. The approval is bound to that change, fresh,
   time-limited, and verified again when the change is applied. The approver is never the
   requester's spouse or a member of the requester's household, so that one household, or one person
   holding a family member's phone, cannot act as both people. Both are verified, different people:
   an unverified Account, or a second Account of the same person, never counts as the second person
-  (DESIGN §20A.3). Who else may approve is for task 21a's ADR to decide.
-- **Until that two-person authorization exists, nothing can be lowered.** Every setting stays at its
+  (DESIGN §20A.3). Who the second person may be is still open. 0162, task 21a's decision, does not list this
+  among governance's protected changes (0162 §2), so a later decision either adds it there, where two
+  keyholders agree (0162 §4), or keeps it with authorization (0162 §3a) (DESIGN §27).
+- **Until that is decided and built, nothing can be lowered.** Every setting stays at its
   default. Nothing in this ADR allows one person to lower a protection in the meantime.
 - **Raising a protection** takes one person with that authority, and takes effect at once.
 - **A lowering may have an end time**, set when it is requested and approved. At that time the
@@ -138,5 +140,5 @@ contact restriction. Changing any of these needs its own decision.
   §20A.3), so a second Account of the same person never counts. No software can prove who is holding
   a device, so the announcements and the timeline still exist to make misuse visible.
 - A church that lowers a rule is responsible for that choice. Ekklesia makes no legal determination.
-- Implementation depends on Governance & Recovery's two-person authorization. Until then the
+- Implementation depends on the two-person approval of §2 being decided and built. Until then the
   defaults are fixed in practice, which is the safe state.
