@@ -5,8 +5,10 @@ import {
   isProtectedLevel,
   type PermissionBaseline,
   type PermissionDeclaration,
+  type PlacedPermissionDeclaration,
   type ProtectionLevel,
   permissionDeclarationSchema,
+  placedPermissionDeclarationSchema,
   protectionLevelRank,
   protectionLevelSchema,
 } from "./authorization.js";
@@ -46,6 +48,7 @@ import {
   moduleNavigationDeclarationSchema,
 } from "./module-navigation.js";
 import {
+  MODULE_DEVELOPMENT_VERSION,
   isVersionBelow,
   lowestAdmittedVersion,
   semanticVersionRangeSchema,
@@ -193,23 +196,28 @@ function reportDuplicates(
  * from the platform release that includes Stage 2 implementation plan task 5. A version 8 or 9
  * module keeps loading exactly as before: its permissions are **unclassified** (ADR 0078 §1).
  *
+ * Version 11 says where each permission sits in the matrix a role is edited as (ADR 0128), which
+ * outside services the module talks to, and which earlier versions can go on with its data (ADR 0143)
+ * (`moduleManifestV11Schema`, below).
+ *
  * Every other version fails validation: there is no conversion and no guessing. Version 7 and
  * earlier must be rebuilt.
  */
-export const SUPPORTED_MODULE_MANIFEST_VERSIONS = Object.freeze([8, 9, 10] as const);
+export const SUPPORTED_MODULE_MANIFEST_VERSIONS = Object.freeze([8, 9, 10, 11] as const);
 
 /** The newest manifest version: what a new module declares, and what the template uses. */
-export const MODULE_MANIFEST_VERSION = 10;
+export const MODULE_MANIFEST_VERSION = 11;
 
 /**
  * The first platform release that reads each manifest version. A module's `compatibility.platform`
  * must never admit a platform older than this, because that platform refuses the manifest outright
  * (and a refused module stops the platform from starting). Version 10 is read from 0.2.10, the first
  * release after 0.2.9 that includes Stage 2 task 5: 0.2.9 published its contracts but refuses it.
+ * Version 11 is read from 0.2.15.
  */
 export const MODULE_MANIFEST_FIRST_PLATFORM_VERSIONS: Readonly<
   Record<(typeof SUPPORTED_MODULE_MANIFEST_VERSIONS)[number], string>
-> = Object.freeze({ 8: "0.2.0", 9: "0.2.6", 10: "0.2.10" });
+> = Object.freeze({ 8: "0.2.0", 9: "0.2.6", 10: "0.2.10", 11: "0.2.15" });
 
 /**
  * When a declared platform range admits a platform too old to read the manifest's version: the lowest
@@ -472,10 +480,10 @@ const moduleManifestV9Schema = z
   });
 
 /**
- * The stable codes manifest version 10 attaches to each rule of ADRs 0076 and 0078 it enforces, so
- * that tools, tests, and later Core diagnostics can name a failure without matching its message.
- * Each issue also carries a message that says what to change. Shape errors (a missing required
- * field, a wrong type) keep Zod's own issue code and path.
+ * The stable codes manifest versions 10 and 11 attach to each rule they enforce beyond version 9's
+ * (ADRs 0076, 0078, 0128, and 0143), so that tools, tests, and later Core diagnostics can name a
+ * failure without matching its message. Each issue also carries a message that says what to change.
+ * Shape errors (a missing required field, a wrong type) keep Zod's own issue code and path.
  */
 export const MODULE_MANIFEST_ISSUE_CODES = Object.freeze([
   "MANIFEST_PERMISSION_PROTECTED_BASELINE_NOT_RESTRICTED",
@@ -513,13 +521,18 @@ export const MODULE_MANIFEST_ISSUE_CODES = Object.freeze([
   "MANIFEST_AUDIT_METADATA_VALUES_NOT_ENUM",
   "MANIFEST_AUDIT_METADATA_ENUM_VALUE_DUPLICATED",
   "MANIFEST_COMPATIBILITY_PLATFORM_PRECEDES_MANIFEST_VERSION",
+  "MANIFEST_PERMISSION_ROW_DUPLICATED",
+  "MANIFEST_PERMISSION_ROW_WRITE_MUST_IMPLY_READ",
+  "MANIFEST_EXTERNAL_CONNECTION_DUPLICATED",
+  "MANIFEST_DATA_READABLE_BY_DUPLICATED",
+  "MANIFEST_DATA_READABLE_BY_NOT_EARLIER",
 ] as const);
 
 export type ModuleManifestIssueCode = (typeof MODULE_MANIFEST_ISSUE_CODES)[number];
 
 const moduleManifestIssueCodes: ReadonlySet<string> = new Set(MODULE_MANIFEST_ISSUE_CODES);
 
-/** The stable code of a manifest validation issue, when one of version 10's rules raised it. */
+/** The stable code of a manifest validation issue, when a rule of version 10 or 11 raised it. */
 export function moduleManifestIssueCode(issue: object): ModuleManifestIssueCode | undefined {
   const params = (issue as { readonly params?: unknown }).params;
   if (typeof params !== "object" || params === null) {
@@ -1064,6 +1077,54 @@ function refineAccountAndAuditDeclarations(
   });
 }
 
+/** What versions 10 and 11 share beyond version 9: classified buckets, scope types, role templates,
+ * and the account and audit declarations. Version 11 replaces `permissions` alone. */
+const classifiedManifestFields = {
+  ...manifestFields,
+  permissions: z.array(classifiedPermissionDeclarationSchema).default(() => []),
+  storage: moduleClassifiedStorageSchema,
+  navigation: moduleNavigationDeclarationSchema.optional(),
+  scopeTypes: z.array(moduleScopeTypeDeclarationSchema).default(() => []),
+  roleTemplates: z.array(moduleRoleTemplateDeclarationSchema).default(() => []),
+  account: moduleAccountDeclarationSchema,
+  audit: moduleAuditDeclarationSchema,
+};
+
+const classifiedManifestFieldsObject = z.object(classifiedManifestFields);
+
+/** Every rule of version 10, which version 11 keeps unchanged. */
+function refineManifestV10(
+  manifest: z.output<typeof classifiedManifestFieldsObject> & {
+    readonly manifestVersion: 10 | 11;
+  },
+  context: z.RefinementCtx,
+): void {
+  refineManifest(manifest, context);
+  if (manifest.navigation !== undefined && manifest.entrypoints.ui === undefined) {
+    context.addIssue({
+      code: "custom",
+      message: "Navigation can only be declared by a module with a primary UI (entrypoints.ui).",
+      path: ["navigation"],
+    });
+  }
+  refineClassifiedManifest(manifest, context);
+  refineAccountAndAuditDeclarations(manifest, context);
+  // A version 10 or later module must not claim a platform that cannot read its manifest. Versions 8
+  // and 9 are not refused for this (modules made from earlier templates declared `^0.2.0`, and
+  // refusing them would stop installations that run them today); diagnostics report them instead.
+  const precedes = manifestPlatformRangePrecedesManifestVersion(manifest);
+  if (precedes !== undefined) {
+    addCodedIssue(
+      context,
+      "MANIFEST_COMPATIBILITY_PLATFORM_PRECEDES_MANIFEST_VERSION",
+      precedes.lowestAdmitted === undefined
+        ? `compatibility.platform admits no platform version. Declare a range starting at ${precedes.firstPlatform} or later, such as ">=${precedes.firstPlatform} <0.3.0".`
+        : `compatibility.platform admits ${precedes.lowestAdmitted}, but manifest version ${manifest.manifestVersion} is read only from ${precedes.firstPlatform}. Declare a range starting at ${precedes.firstPlatform} or later, such as ">=${precedes.firstPlatform} <0.3.0".`,
+      ["compatibility", "platform"],
+    );
+  }
+}
+
 /**
  * **Manifest version 10**, as a contract only. It carries version 9's fields, with permissions and
  * buckets classified, plus:
@@ -1088,41 +1149,152 @@ function refineAccountAndAuditDeclarations(
 export const moduleManifestV10Schema = z
   .object({
     manifestVersion: z.literal(10),
-    ...manifestFields,
-    permissions: z.array(classifiedPermissionDeclarationSchema).default(() => []),
-    storage: moduleClassifiedStorageSchema,
-    navigation: moduleNavigationDeclarationSchema.optional(),
-    scopeTypes: z.array(moduleScopeTypeDeclarationSchema).default(() => []),
-    roleTemplates: z.array(moduleRoleTemplateDeclarationSchema).default(() => []),
-    account: moduleAccountDeclarationSchema,
-    audit: moduleAuditDeclarationSchema,
+    ...classifiedManifestFields,
+  })
+  .strict()
+  .superRefine(refineManifestV10);
+
+export const EXTERNAL_CONNECTION_NAME_MAX_LENGTH = 40;
+export const EXTERNAL_CONNECTION_PURPOSE_MAX_LENGTH = 80;
+
+/** One line of text a person reads before they approve a module. */
+const approvalTextSchema = (maximum: number) =>
+  z
+    .string()
+    .trim()
+    .min(1)
+    .max(maximum)
+    .regex(/^[^\p{C}\p{Zl}\p{Zp}]+$/u, { message: "This must be one line of visible text." });
+
+/**
+ * An outside service a module talks to (ROADMAP §3.5, ADR 0143): what it is, and what it is for, as
+ * the owner reads it before installing the module. It is the module's own statement: it neither
+ * allows nor stops anything.
+ */
+export const moduleExternalConnectionDeclarationSchema = z
+  .object({
+    id: z
+      .string()
+      .max(64)
+      .regex(/^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/u),
+    name: approvalTextSchema(EXTERNAL_CONNECTION_NAME_MAX_LENGTH),
+    purpose: approvalTextSchema(EXTERNAL_CONNECTION_PURPOSE_MAX_LENGTH),
+  })
+  .strict();
+
+/**
+ * The row rule of ADR 0128 §2. A module's permissions with one label are one row of the role matrix:
+ * at most one read box and one write box, and a write that stands beside a read implies it directly,
+ * so that "Write includes Read" is what the evaluator decides and not only what the page shows.
+ */
+function refinePermissionRows(
+  permissions: readonly PlacedPermissionDeclaration[],
+  context: z.RefinementCtx,
+): void {
+  const rows = new Map<string, Partial<Record<"read" | "write", PlacedPermissionDeclaration>>>();
+  permissions.forEach((permission, index) => {
+    const row = rows.get(permission.label) ?? {};
+    rows.set(permission.label, row);
+    const taken = row[permission.access];
+    if (taken !== undefined) {
+      addCodedIssue(
+        context,
+        "MANIFEST_PERMISSION_ROW_DUPLICATED",
+        `${taken.id} is already the ${permission.access} permission of "${permission.label}". Give one ` +
+          "of them another label.",
+        ["permissions", index, "access"],
+      );
+      return;
+    }
+    row[permission.access] = permission;
+  });
+  permissions.forEach((permission, index) => {
+    const { read, write } = rows.get(permission.label) ?? {};
+    if (permission !== write || read === undefined || write.implies.includes(read.id)) return;
+    addCodedIssue(
+      context,
+      "MANIFEST_PERMISSION_ROW_WRITE_MUST_IMPLY_READ",
+      `Write includes Read in "${permission.label}", so this permission must imply ${read.id}.`,
+      ["permissions", index, "implies"],
+    );
+  });
+}
+
+/**
+ * The rules of `dataReadableBy` (ADR 0143): exact versions, each named once and lower than the
+ * module's own. A module's `main` states `0.0.0-development`, which is lower than every release, so
+ * the order is not checked there: the release commit states the real version and is checked again.
+ */
+function refineDataReadableBy(
+  manifest: { readonly version: string; readonly dataReadableBy: readonly string[] },
+  context: z.RefinementCtx,
+): void {
+  const seen = new Set<string>();
+  manifest.dataReadableBy.forEach((version, index) => {
+    if (seen.has(version)) {
+      addCodedIssue(
+        context,
+        "MANIFEST_DATA_READABLE_BY_DUPLICATED",
+        `${version} is listed more than once.`,
+        ["dataReadableBy", index],
+      );
+    }
+    seen.add(version);
+    // An entry that is no exact version is refused as that, not also as a later one.
+    if (
+      manifest.version !== MODULE_DEVELOPMENT_VERSION &&
+      semanticVersionSchema.safeParse(version).success &&
+      !isVersionBelow(version, manifest.version)
+    ) {
+      addCodedIssue(
+        context,
+        "MANIFEST_DATA_READABLE_BY_NOT_EARLIER",
+        `${version} is not earlier than this version, ${manifest.version}. Only a version that came ` +
+          "before this one can be gone back to.",
+        ["dataReadableBy", index],
+      );
+    }
+  });
+}
+
+/**
+ * **Manifest version 11**: version 10, with three additions, each required so that a module's author
+ * has decided it. Nothing else about version 10 changes.
+ *
+ * - `permissions[].label` and `permissions[].access` (ADR 0128 §2): the row and the box each
+ *   permission fills in the matrix a role is edited as.
+ * - `externalConnections` (ADR 0143): the outside services the module talks to, for the owner to read
+ *   before installing it. Empty when it talks to none.
+ * - `dataReadableBy` (ADR 0143): the exact earlier versions of this module that can read, and go on
+ *   working with, everything this version may have stored. Empty when none is proven to.
+ *
+ * As in version 10, declaring grants nothing.
+ */
+export const moduleManifestV11Schema = z
+  .object({
+    manifestVersion: z.literal(11),
+    ...classifiedManifestFields,
+    permissions: z.array(placedPermissionDeclarationSchema).default(() => []),
+    externalConnections: z.array(moduleExternalConnectionDeclarationSchema),
+    dataReadableBy: z.array(semanticVersionSchema),
   })
   .strict()
   .superRefine((manifest, context) => {
-    refineManifest(manifest, context);
-    if (manifest.navigation !== undefined && manifest.entrypoints.ui === undefined) {
-      context.addIssue({
-        code: "custom",
-        message: "Navigation can only be declared by a module with a primary UI (entrypoints.ui).",
-        path: ["navigation"],
-      });
-    }
-    refineClassifiedManifest(manifest, context);
-    refineAccountAndAuditDeclarations(manifest, context);
-    // A version 10 module must not claim a platform that cannot read version 10. Versions 8 and 9 are
-    // not refused for this (modules made from earlier templates declared `^0.2.0`, and refusing them
-    // would stop installations that run them today); diagnostics report them instead.
-    const precedes = manifestPlatformRangePrecedesManifestVersion(manifest);
-    if (precedes !== undefined) {
-      addCodedIssue(
-        context,
-        "MANIFEST_COMPATIBILITY_PLATFORM_PRECEDES_MANIFEST_VERSION",
-        precedes.lowestAdmitted === undefined
-          ? `compatibility.platform admits no platform version. Declare a range starting at ${precedes.firstPlatform} or later, such as ">=${precedes.firstPlatform} <0.3.0".`
-          : `compatibility.platform admits ${precedes.lowestAdmitted}, but manifest version 10 is read only from ${precedes.firstPlatform}. Declare a range starting at ${precedes.firstPlatform} or later, such as ">=${precedes.firstPlatform} <0.3.0".`,
-        ["compatibility", "platform"],
-      );
-    }
+    refineManifestV10(manifest, context);
+    refinePermissionRows(manifest.permissions, context);
+    const connections = new Set<string>();
+    manifest.externalConnections.forEach((connection, index) => {
+      if (connections.has(connection.id)) {
+        addCodedIssue(
+          context,
+          "MANIFEST_EXTERNAL_CONNECTION_DUPLICATED",
+          `${connection.id} is declared more than once.`,
+          ["externalConnections", index, "id"],
+        );
+      }
+      connections.add(connection.id);
+    });
+    refineDataReadableBy(manifest, context);
   });
 
 /** Every manifest version Core loads, discriminated by `manifestVersion`. */
@@ -1130,6 +1302,7 @@ export const moduleManifestSchema = z.discriminatedUnion("manifestVersion", [
   moduleManifestV8Schema,
   moduleManifestV9Schema,
   moduleManifestV10Schema,
+  moduleManifestV11Schema,
 ]);
 
 export function parseModuleManifestV10(input: unknown): ModuleManifestV10 {
@@ -1138,6 +1311,25 @@ export function parseModuleManifestV10(input: unknown): ModuleManifestV10 {
 
 export function safeParseModuleManifestV10(input: unknown) {
   return moduleManifestV10Schema.safeParse(input);
+}
+
+export function parseModuleManifestV11(input: unknown): ModuleManifestV11 {
+  return moduleManifestV11Schema.parse(input);
+}
+
+export function safeParseModuleManifestV11(input: unknown) {
+  return moduleManifestV11Schema.safeParse(input);
+}
+
+/**
+ * Whether a manifest classifies its permissions and buckets and may declare scope types, account
+ * contracts, and audit actions: version 10 and every later one. Ask this rather than comparing the
+ * version, so a later version never silently loses what version 10 brought.
+ */
+export function isClassifiedManifest<Manifest extends { readonly manifestVersion: number }>(
+  manifest: Manifest,
+): manifest is Extract<Manifest, { readonly manifestVersion: 10 | 11 }> {
+  return manifest.manifestVersion >= 10;
 }
 
 /**
@@ -1168,6 +1360,11 @@ export type ModuleManifestV8 = z.output<typeof moduleManifestV8Schema>;
 export type ModuleManifestV9 = z.output<typeof moduleManifestV9Schema>;
 export type ModuleManifestV10Input = z.input<typeof moduleManifestV10Schema>;
 export type ModuleManifestV10 = z.output<typeof moduleManifestV10Schema>;
+export type ModuleManifestV11Input = z.input<typeof moduleManifestV11Schema>;
+export type ModuleManifestV11 = z.output<typeof moduleManifestV11Schema>;
+export type ModuleExternalConnectionDeclaration = z.output<
+  typeof moduleExternalConnectionDeclarationSchema
+>;
 export type ModuleScopeTypeDeclaration = z.output<typeof moduleScopeTypeDeclarationSchema>;
 export type ModuleRoleTemplateDeclaration = z.output<typeof moduleRoleTemplateDeclarationSchema>;
 export type ModuleClassifiedBucketDeclaration = z.output<

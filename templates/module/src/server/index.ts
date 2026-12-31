@@ -28,9 +28,8 @@ export default defineModuleRuntime({
     capabilities.provide("example.records", recordsCapability);
 
     // Account events (ADR 0075 §3; ADR 0085 §6), declared in `ekklesia.module.json`. The registrar
-    // is present because of that declaration: `compatibility.platform` starts at 0.2.12, the first
-    // release that delivers account events (it is optional in the type for a module that declares
-    // none). Delivery is at least once and in order per Account, and a handler's database effects
+    // is present because of that declaration: every platform in `compatibility.platform` delivers
+    // account events (it is optional in the type for a module that declares none). Delivery is at least once and in order per Account, and a handler's database effects
     // commit together with the delivery's acknowledgement.
     accounts?.handle("core.account.created", async (event, transaction, context) => {
       await handleOnce(transaction, event.id, async () => {
@@ -142,9 +141,9 @@ export default defineModuleRuntime({
       },
     });
 
-    // Scoped authorization (ADR 0076 §7; ADR 0094), declared in `ekklesia.module.json`. Route scopes
-    // and `context.authorization` arrived in Core 0.2.12, where `compatibility.platform` starts: an
-    // older Core refuses a route's `scope`, and with it this whole module.
+    // Scoped authorization (ADR 0076 §7; ADR 0094), declared in `ekklesia.module.json`. Every
+    // platform in `compatibility.platform` has route scopes and `context.authorization`; a Core before
+    // 0.2.12 refuses a route's `scope`, and with it the whole module.
     //
     // `example.notes.read` accepts the scope type `example.board`, so an administrator can let someone
     // read one board's notes and not the others. Three ways a route narrows access:

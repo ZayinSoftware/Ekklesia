@@ -3,6 +3,7 @@ import { readdir, readFile, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import {
   describeCompatibilityVersion,
+  isClassifiedManifest,
   isProtectedLevel,
   isVersionCompatible,
   type ModuleCapabilityDeclaration,
@@ -562,11 +563,11 @@ export function hasUndeclaredDatabase(manifest: ModuleManifest): boolean {
 }
 
 /**
- * Refuses every protected level (`sensitive`, `safeguarding`) a version 10 manifest declares while
- * this platform cannot protect it (ADR 0078 implementation step 1, Stage 2 plan decision D5): on a
- * permission, a storage bucket, or an audit action. Each is named with its path, so the author can
- * see exactly what to change, and nothing else about the module is accepted in the meantime: like
- * every discovery issue, this refuses the module as a whole.
+ * Refuses every protected level (`sensitive`, `safeguarding`) a manifest of version 10 or later
+ * declares while this platform cannot protect it (ADR 0078 implementation step 1, Stage 2 plan
+ * decision D5): on a permission, a storage bucket, or an audit action. Each is named with its path,
+ * so the author can see exactly what to change, and nothing else about the module is accepted in the
+ * meantime: like every discovery issue, this refuses the module as a whole.
  *
  * Versions 8 and 9 declare no levels, so they are never refused here; their permissions are
  * unclassified, which ADR 0078 already treats as `sensitive` wherever access would widen.
@@ -577,7 +578,7 @@ function refuseProtectedLevels(
   reason: ProtectedLevelRefusalReason,
   issues: ModuleDiscoveryIssue[],
 ): void {
-  if (manifest.manifestVersion !== 10) return;
+  if (!isClassifiedManifest(manifest)) return;
   const declared: { path: string; name: string; level: Parameters<typeof isProtectedLevel>[0] }[] =
     [
       ...manifest.permissions.map((permission, index) => ({

@@ -4,6 +4,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import {
   EMPTY_MODULE_SECRET_SOURCE,
+  isClassifiedManifest,
   type ModuleSecretSource,
   moduleIdSchema,
 } from "@ekklesia/contracts";
@@ -937,7 +938,7 @@ export async function startApi(
           eligibility.eligibleModules
             .filter(
               (module) =>
-                module.manifest.manifestVersion === 10 && module.manifest.account.displayNames,
+                isClassifiedManifest(module.manifest) && module.manifest.account.displayNames,
             )
             .map((module) => module.manifest.id),
         ),
