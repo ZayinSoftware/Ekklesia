@@ -168,8 +168,9 @@ kinds isn't `personal`, or if the kind that holds the names doesn't say which se
 - **When openings have stopped** (0155 §11), there is no new copy. **The page that is there stays only if the entry for exactly this copy is among
   those that were copied elsewhere and checked.** Otherwise it goes with everything else, and comes back when openings do. Core looks at this for each
   visit, as 0155 asks for every release. It is the same where openings stop earlier than after 72 hours, because somebody took something back while
-  nothing outside the server answered (0177 §4). The reason for the stop is that openings pile up whose entries could die with the server. Here
-  nothing piles up: the one opening is the publication, and its entry is safe. The page can still be taken down, and then it stays away.
+  nothing outside the server answered (0177 §4), **but only for a copy with nobody on it who took anything back.** Any other goes, and stays away
+  until that is confirmed (§6). The reason for the stop is that openings pile up whose entries could die with the server. Here nothing piles up: the
+  one opening is the publication, and its entry is safe. The page can still be taken down, and then it stays away.
 
 ### 6. Taking a name off
 
@@ -177,9 +178,15 @@ kinds isn't `personal`, or if the kind that holds the names doesn't say which se
 limit, a changed name, a merge, an erasure or a restriction (0157), a month that is withdrawn, and a ministry that is taken off the website:
 
 1. **The copy can no longer be shown.** That commits together with the change itself, or neither does. No module has to remember it: Core does it
-   whenever a name on the copy changes, or a setting that `onlyIf` names (§4).
-2. Core makes a new copy, normally within seconds.
+   whenever a name on the copy changes, or a setting that `onlyIf` names (§4). **What somebody takes back counts from the moment it is held back
+   here** (0177 §3), in that same transaction, and not only when a place outside the server has its line or when it is carried out. For a young person
+   every answer of the guardian counts like this, a yes too (0171 §7a).
+2. Core makes a new copy, normally within seconds, once what was taken back is carried out.
 3. If it can't, **the page stays away.** It says "There is no roster here right now", and whoever has the permission is told.
+
+**If no place outside takes the line, the page stays away for as long as that lasts,** also after the server has started again: what is held back is
+in the database, and Core looks at it for each visit. No time that passes brings the old copy back, and nobody can. It is destroyed when the new one
+is there. If whoever took something back isn't on the copy, it stays, as in §5.
 
 A new roster is different: the copy that is there stays until the new one is ready.
 
@@ -285,11 +292,16 @@ Before anything is built on it, with an empty test page:
   all.
 - **What is on it:** the page is searched for everything else that Roster and People hold about these people. None of it is there, nor in its source.
 - **Taking a name off:** at each step of §6 the process is ended, the database refuses, and openings are stopped. Once the change is saved, the name
-  is never shown again. The same when two change something at once, and while a new copy is being made.
+  is never shown again. The same when two change something at once, and while a new copy is being made. What is taken back is saved when it is held
+  back: the server is stopped right after that, before the line leaves, after a place has it, and before it is carried out, and at none of these is
+  the old copy there again.
 - **The entry can't be written:** no copy is shown. If it is written, it lists everybody on the page and nobody else. A copy that Core made by itself
   names nobody as having acted, also when whoever published last has lost the permission since.
 - **Openings have stopped,** once with the page's entry copied and checked, and once without: the first page stays, the second is gone at the next
   visit. Neither gets a new copy. A no takes the first one away, and it stays away.
+- **Something is taken back and no place outside answers,** once by somebody who is on the page and once by somebody who isn't. The first time the
+  page is gone at the very next visit. It stays away after a restart, after a day, and if the line is never confirmed. When a place answers again, it
+  comes back without the name. The second time it stays, if its own entry is safe. While it waits, a guardian's yes and no look the same.
 - **The module** is removed, switched off, and not started because of a finding: the page is gone. While it is updated, the page stays.
 - **A restore, a move, an earlier moment:** the page is closed. Put there again, it doesn't have a name that was taken off after the backup.
 - **Where the restore can show that nothing else was taken back,** nobody gets an email about it, and everybody else is named as before.
