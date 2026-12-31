@@ -2616,7 +2616,7 @@ Safeguarding incidents are part of the People module.
 
 This adds to §20.
 
-- **A child is checked out only to someone with pickup authority**, a guardian who holds it or an authorized pickup person (§20A.4), matched with the security identifier issued at check-in.
+- **A child is checked out only to someone with pickup authority**, a guardian who holds it or an authorized pickup person (§20A.4). How that person is recognised, such as with a code issued at check-in, is the church's choice. Check-In's own design sets out the ways a church can choose from (§20).
 - **Pickup restrictions and custody questions are enforced everywhere a child can be checked out**: kiosk, phone, and staff.
 - **Losing the internet never weakens these rules.** Check-In keeps on site what it needs to enforce them.
 - **Staff verify; they never override.** When Check-In cannot confirm a check-out itself, because it is offline, a custody question is open, its on-site copy is missing or out of date, or after a restore its guardians and pickup lists are not yet confirmed again (ADR 0177), a staff member confirms both that the person collecting the child is authorized and what the child's current restrictions are. They use Check-In's on-site copy or the church's own authorized fallback. If either is still uncertain, the child is not checked out: they stay in the church's care while staff follow the church's procedure, such as reaching a guardian on record. No one can release a child past a restriction.
