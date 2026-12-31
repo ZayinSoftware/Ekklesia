@@ -221,11 +221,14 @@ lab_answers() { lab_ssh "$1" 5 true </dev/null 2>/dev/null; }
 # lab_run <server> <command>: as its administrator would, at its own screen.
 lab_run() { lab_ssh "$1" 30 "$2"; }
 
-# lab_records <server> <command>: as its administrator would, at a terminal, when the installer of a release
-# before the recovery kit shows its two recovery records: both are written down twice, and each value is
-# typed back from each copy. What the terminal shows is kept nowhere, since it is those values.
-lab_records() {
-  local LC_ALL=C from to screen said="" part status typed=0 values=() number='[A-Z0-9]{5}(-[A-Z0-9]{1,5})+'
+# lab_terminal <server> <command>: as its administrator would, at a terminal. They write down what it shows, type
+# it back, and type it again whenever it is asked for: the recovery kit's code, or with a release before the kit
+# both values of two recovery records, from each of two copies. They confirm what replaces the installation's
+# data by its name. It prints what the terminal showed, but no line with one of those values or the storage's
+# password.
+lab_terminal() {
+  local LC_ALL=C from to screen said="" shown="" part status typed=0 values=()
+  local number='\b[A-Z0-9]{5}(-[A-Z0-9]{1,5})+' code='([A-Z2-7]{4}-){7}[A-Z2-7]{4}'
   coproc lab_screen { lab_ssh "$1" 30 "$2" -tt 2>&1; }
   # shellcheck disable=SC2154 # Set by coproc.
   screen="$lab_screen_PID"
@@ -233,8 +236,21 @@ lab_records() {
   while true; do
     status=0 part=""
     IFS= read -r -d "" -t 1 -u "$from" part || status=$?
-    said+="$part"
+    said+="$part" shown+="$part"
     case "$said" in
+    *"type the code back from your copy. ")
+      grep -oE "$code" <<<"$said" >"$lab/kit-code" || lab_fail "the recovery kit doesn't show its code."
+      said=""
+      echo >&"$to"
+      ;;
+    *"(8 groups of 4): ")
+      said=""
+      cat -- "$lab/kit-code" >&"$to"
+      ;;
+    *"Type the instance's name, main, to "*": ")
+      said=""
+      echo main >&"$to"
+      ;;
     *"type each value back from each copy. ")
       mapfile -t values < <(grep -oE "${number} +check code" <<<"$said" | grep -oE "^${number}")
       ((${#values[@]} == 2)) || lab_fail "a recovery record doesn't show its two values."
@@ -253,7 +269,7 @@ lab_records() {
   exec {from}<&- {to}>&-
   status=0
   wait "$screen" || status=$?
-  ((status == 0)) || grep -vE "$number" <<<"$said" | tail -n 20 >&2 || true
+  tr -d '\r' <<<"$shown" | grep -vE "${number}|${code}" | grep -vF -- "$lab_password" || true
   return "$status"
 }
 
@@ -405,6 +421,15 @@ lab_person() {
     --password "$lab_owner_password" --storage-password "$lab_password" "$@" \
     --pages /pages --device "/devices/${device}" --minutes "$((30 * lab_patience))" 2>&1 | tee -a "${lab_evidence}/${device}.log"
   return "${PIPESTATUS[0]}"
+}
+
+# lab_modules <name of the Dashboard> <certificate> <what to add> [what is there already ...]: what a person keeps
+# in the modules (setup-lab-modules.mjs), on a device that was given the certificate.
+lab_modules() {
+  docker run --rm --init --network host --user 1000:1000 --label "${EKKLESIA_CI_LABEL}=${lab_project}" \
+    --add-host "$1:$(lab_find "$1")" --env "NODE_EXTRA_CA_CERTS=$2" --env "LAB_OWNER_PASSWORD=${lab_owner_password}" \
+    --volume "${lab_repository}:${lab_repository}:ro" --volume "$lab/devices:/devices:ro" \
+    "$lab_browser" node "${lab_repository}/scripts/lib/setup-lab-modules.mjs" "https://$1" "${@:3}"
 }
 
 # lab_wait <minutes> <what for> <command ...>: until it is so. While somebody is at a phone beside this

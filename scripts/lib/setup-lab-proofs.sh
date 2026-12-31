@@ -4,7 +4,8 @@
 # asked, or a look that ended early, is never "nothing was found". tests/setup-servers.test.ts asks each of
 # these the wrong way, too.
 #
-# scripts/lib/setup-lab.sh has lab_run, lab_wait, lab_fail and lab_password.
+# scripts/lib/setup-lab.sh has lab_run, lab_wait, lab_fail and lab_password, and scripts/test-setup-servers.sh has
+# database.
 
 # ask <server> <question> [argument ...]: scripts/lib/setup-lab-server.sh, there. Its last line has to be the
 # question's own word. What was said is kept for whoever waits for it to change, in lab_said.
@@ -88,6 +89,53 @@ same_objects() {
   [[ -s "$2" && -s "$3" ]] || lab_fail "$1: there are no files to compare."
   diff "$2" "$3" >&2 || lab_fail "$1: the files are not as they were."
   pass "$1: all $(wc -l <"$2") files are as they were, and there are no others"
+}
+
+# logins <server> <shared | own | left> <when>: which database logins the modules have, what each reaches, and
+# whether it can sign in with its password (ADR 0153 §1, §6): none, for the platform uses every table; its own, for
+# its own tables alone, which the platform doesn't reach; or one that is left over, and reaches nothing.
+logins() {
+  local said="${lab_evidence}/$1-logins.log" what id told platform expected=""
+  case "$2" in
+  shared) platform=all what="no login" ;;
+  own) platform=none what="signs in, connects to ekklesia, all of its own tables, none of the others, 0 objects, 0 memberships" ;;
+  left) platform=all what="signs in, connects to nothing, none of its own tables, none of the others, 0 objects, 0 memberships" ;;
+  esac
+  for id in calendar signage; do expected+="${id}: ${what}"$'\n'; done
+  expected+="platform: ${platform} of the modules' tables"
+  told="$({ printf '%s\n' "\\set modules 'calendar,signage'" && cat "${BASH_SOURCE[0]%/*}/setup-lab-logins.sql"; } | database "$1")" ||
+    lab_fail "$3: the database doesn't say which logins there are."
+  printf '%s\n%s\n' "==> $3" "$told" | tee -a "$said"
+  [[ "$(LC_ALL=C sort <<<"$told")" == "$(LC_ALL=C sort <<<"$expected")" ]] || lab_fail "$3: the logins are not as they should be."
+  if [[ "$2" != shared ]]; then
+    for id in calendar signage; do
+      for told in ekklesia postgres; do
+        what=refused
+        [[ "$2 ${told}" != "own ekklesia" ]] || what="signed in"
+        signs_in "$1" "$id" "$told" "$what" | tee -a "$said" ||
+          lab_fail "$3: ${id}'s login was not ${what} at the database ${told}."
+      done
+    done
+  fi
+  pass "$3: every module's login, and what it reaches, is as it should be"
+}
+
+# signs_in <server> <module> <database> <signed in | refused>: a try over the network, with the password that Core
+# derives for it (ADR 0153 §2). Refused is what PostgreSQL says of the right to connect, not of the password.
+signs_in() {
+  local said
+  said="$(lab_run "$1" "secret=\"\$(sed -n 's/^EKKLESIA_MODULE_DATABASE_SECRET=//p' /etc/ekklesia/main/env/module-database.env)\"
+    PGPASSWORD=\"\$(printf 'ekklesia module database login v1\\0ekklesia\\0$2' |
+      openssl dgst -sha256 -mac HMAC -macopt \"hexkey:\${secret}\" | sed 's/.* //')\"
+    export PGPASSWORD
+    docker exec --env PGPASSWORD \"\$(docker ps --format '{{.Names}}' | grep '^ekklesia-main.*-postgres-1\$')\" psql -XqAt \
+      'host=postgres sslmode=require dbname=$3 user=ekklesia_module_$2' --command 'select current_user' 2>&1" </dev/null)" || true
+  printf '%s, at the database %s: %s\n' "$2" "$3" "${said//$'\n'/ }"
+  if [[ "$4" == refused ]]; then
+    [[ "$said" == *"permission denied for database \"$3\""* ]]
+  else
+    [[ "$said" == "ekklesia_module_$2" ]]
+  fi
 }
 
 # expected_release <file>: what the setup line has to choose, from GitHub's own list of the releases (its

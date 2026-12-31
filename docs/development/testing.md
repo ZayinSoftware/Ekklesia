@@ -2003,17 +2003,23 @@ These need Docker and build images locally; nothing is pushed or published.
   `deploy/scripts/cloudflare-endpoint.mjs` name `scripts/lib/cloudflare-fake-server.mjs`, and
   `deploy/acme-endpoint.conf` and `deploy/public-check.conf` a Pebble and a DNS server of your own, as
   `scripts/test-installer.sh` does for its managed parts.
-- `sudo bash scripts/test-setup-servers.sh replace` and `… move` are the guided setup's acceptance runs
+- `sudo bash scripts/test-setup-servers.sh replace`, `… move`, `… upgrade` and `… back` are the guided setup's acceptance runs
   (ADR 0135, ADR 0136): virtual servers with Ubuntu's own image, a storage machine, and a phone-sized
   browser that answers the real pages as a person would. `replace` sets a church up, cuts its power
   twice, destroys it, brings it back on a new server from the kit, and switches the old server on again.
   `move` sets backups up later, from the Dashboard, makes a new kit, changes the backup place, moves,
   cancels, moves again, and restores at another web address. What a page says is then compared with
-  every row of the database, what runs, and what the network answers.
+  every row of the database, what runs, and what the network answers. `upgrade` and `back` begin at a
+  published release, with the published modules, both from GitHub itself. `upgrade` takes 0.2.13 to the commit
+  through two power cuts. `back` proves modules' own database logins (ADR 0153 §10): from 0.2.14 to the commit,
+  back with 0.2.14's own installer after a power cut, and forward again, then an older backup restored in place
+  and a module's removal undone. After each, the modules are used, and the database says which logins there are
+  and what each reaches; each login is also tried with its password (`first-logins.log` among what is kept).
 
-  They need a computer that can run virtual machines (KVM), root, and about half an hour, so no other
-  pull request waits for them: `.github/workflows/setup-servers.yml` runs them on `main` every night, by hand
-  on any branch, and when they change themselves, and keeps the screenshots and the servers' journals. Build the page first
+  They need a computer that can run virtual machines (KVM), root, and about half an hour, or an hour and a half
+  for the last two, so no other pull request waits for them: `.github/workflows/setup-servers.yml` runs them on
+  `main` every night, by hand on any branch, all or one alone, and when they change themselves, and keeps the
+  screenshots and the servers' journals. Build the page first
   (`pnpm --filter "@ekklesia/setup..." run build`). The servers build the commit that is checked out, so
   what is not committed is not tested. `replace` reaches setup in its development mode. `move` starts from
   a release of the commit, as a church does, with a stand-in for GitHub that signs it as an early version,

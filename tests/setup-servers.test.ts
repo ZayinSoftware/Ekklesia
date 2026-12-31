@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { parse } from "yaml";
+import { moduleDatabasePassword } from "../core/src/database/module-roles.ts";
 import { repositoryRoot } from "./release-test-support.ts";
 
 /**
@@ -19,10 +20,12 @@ interface Workflow {
     {
       permissions: Record<string, string>;
       steps: { if?: string; name?: string; run?: string; uses?: string }[];
-      strategy: { matrix: { run: string[] } };
+      strategy: { matrix: { run: string } };
     }
   >;
-  on: Record<string, unknown>;
+  on: Record<string, unknown> & {
+    workflow_dispatch: { inputs: { run: { default: string; options: string[] } } };
+  };
   permissions: Record<string, string>;
 }
 const workflow = async (): Promise<Workflow> =>
@@ -32,14 +35,22 @@ describe("the guided setup's acceptance runs", () => {
   it("go through every run that the script knows", async () => {
     const script = await read("scripts/test-setup-servers.sh");
     const known = /^case "\$\{1:-\}" in\n([a-z |]+)\) scenario=/mu.exec(script)?.[1];
-    expect((await workflow()).jobs.servers?.strategy.matrix.run).toEqual(known?.split(" | "));
+    const { jobs, on } = await workflow();
+    // Every night and for a pull request all of them, and by hand one alone, if one is asked for.
+    const [, all] =
+      /\|\| '(\[[^']+\])'\) \}\}$/u.exec(jobs.servers?.strategy.matrix.run ?? "") ?? [];
+    expect(JSON.parse(all ?? "null")).toEqual(known?.split(" | "));
+    expect(on.workflow_dispatch.inputs.run).toMatchObject({
+      default: "all",
+      options: ["all", ...(known?.split(" | ") ?? [])],
+    });
     const told = spawnSync("bash", ["scripts/test-setup-servers.sh", "something-else"], {
       cwd: repositoryRoot,
       encoding: "utf8",
     });
     expect(told).toMatchObject({
       status: 2,
-      stderr: expect.stringContaining("replace | move | upgrade"),
+      stderr: expect.stringContaining("replace | move | upgrade | back"),
     });
   });
 
@@ -98,7 +109,7 @@ describe("the guided setup's acceptance runs", () => {
       /^FROM ubuntu:24\.04@sha256:[0-9a-f]{64}$/mu,
     );
     const made = [...lab.matchAll(/docker (?:run|build|network create) (?:[^\n]*\\\n)*[^\n]*/gu)];
-    expect(made).toHaveLength(8);
+    expect(made).toHaveLength(9);
     for (const [command] of made) {
       expect(command).toContain('--label "${EKKLESIA_CI_LABEL}=${lab_project}"');
     }
@@ -598,6 +609,83 @@ ${readFileSync(file, "utf8")}`,
     expect(await read("core/src/cli/migration-report.ts")).toContain(
       "`- [${entry.status}] ${entry.identity} sha256=${entry.checksum}`",
     );
+  });
+
+  it("takes modules' logins for what the database says of them, and tries each one", () => {
+    const secret = "5e".repeat(32);
+    put("etc/ekklesia/main/env/module-database.env", `EKKLESIA_MODULE_DATABASE_SECRET=${secret}\n`);
+    const refusal = (database: string): string =>
+      `FATAL:  permission denied for database "${database}"\nDETAIL:  No CONNECT privilege.`;
+    const own =
+      "signs in, connects to ekklesia, all of its own tables, none of the others, 0 objects, 0 memberships";
+    const left =
+      "signs in, connects to nothing, none of its own tables, none of the others, 0 objects, 0 memberships";
+    /** `opens`: the databases that let every module in with the password that Core derives for it. */
+    const proven = (
+      state: "left" | "own" | "shared",
+      [calendar, signage, platform]: readonly [string, string, string],
+      opens: readonly string[],
+      refused = refusal,
+    ): string => {
+      put(
+        "told",
+        `platform: ${platform} of the modules' tables\nsignage: ${signage}\ncalendar: ${calendar}\n`,
+      );
+      const tries = ["calendar", "signage"].flatMap((id) =>
+        opens.map(
+          (database) =>
+            `"${moduleDatabasePassword(secret, "ekklesia", id)} "*" dbname=${database} user=ekklesia_module_${id} "*) echo ekklesia_module_${id} ;;`,
+        ),
+      );
+      program(
+        "docker",
+        [
+          'case "${PGPASSWORD-} $*" in',
+          '*" ps --format "*) echo ekklesia-main-postgres-1 ;;',
+          ...tries,
+          `*" dbname=ekklesia "*) printf '%s\\n' '${refused("ekklesia")}'; exit 2 ;;`,
+          `*" dbname=postgres "*) printf '%s\\n' '${refused("postgres")}'; exit 2 ;;`,
+          "*) exit 99 ;;",
+          "esac",
+        ].join("\n"),
+      );
+      return prove(
+        [
+          'lab_evidence="$LAB_ROOT"',
+          'database() { grep -q "^with module" && cat "$LAB_ROOT/told"; }',
+          `lab_run() { PATH="$LAB_ROOT/bin:$PATH" bash -c "\${2//\\/etc\\/ekklesia/$LAB_ROOT/etc/ekklesia}"; }`,
+          `logins first ${state} now`,
+        ].join("\n"),
+      )
+        .output.trim()
+        .split("\n")
+        .at(-1) as string;
+    };
+    const right = "PASS: now: every module's login, and what it reaches, is as it should be";
+    const wrong = "FAIL: now: the logins are not as they should be.";
+    expect(proven("shared", ["no login", "no login", "all"], [])).toBe(right);
+    expect(proven("own", [own, own, "none"], ["ekklesia"])).toBe(right);
+    expect(proven("left", [left, left, "all"], [])).toBe(right);
+
+    expect(proven("shared", ["no login", left, "all"], [])).toBe(wrong);
+    expect(proven("own", [own, own, "some"], ["ekklesia"])).toBe(wrong);
+    expect(proven("own", [own, own.replace("none", "some"), "none"], ["ekklesia"])).toBe(wrong);
+    expect(proven("left", [left, own, "all"], [])).toBe(wrong);
+
+    // What the database says of a login is one thing, and what it does with it another.
+    expect(proven("own", [own, own, "none"], [])).toBe(
+      "FAIL: now: calendar's login was not signed in at the database ekklesia.",
+    );
+    expect(proven("own", [own, own, "none"], ["ekklesia", "postgres"])).toBe(
+      "FAIL: now: calendar's login was not refused at the database postgres.",
+    );
+    expect(proven("left", [left, left, "all"], ["ekklesia"])).toBe(
+      "FAIL: now: calendar's login was not refused at the database ekklesia.",
+    );
+    // A password that is not the login's shows nothing about what the login reaches.
+    expect(
+      proven("left", [left, left, "all"], [], () => "FATAL:  password authentication failed"),
+    ).toBe("FAIL: now: calendar's login was not refused at the database ekklesia.");
   });
 
   it("knows which release the setup line has to choose, from GitHub's list alone", () => {
