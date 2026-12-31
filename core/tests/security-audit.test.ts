@@ -75,7 +75,12 @@ const migrations = async () =>
   (await readFile(path.join(coreRoot, "drizzle", "0023_relationship_grants.sql"), "utf8")) +
   // Migration 0027 creates the reset-row capture trigger again, recognizing both stored forms
   // (ADR 0121).
-  (await readFile(path.join(coreRoot, "drizzle", "0027_password_reset_stored_hashed.sql"), "utf8"));
+  (await readFile(
+    path.join(coreRoot, "drizzle", "0027_password_reset_stored_hashed.sql"),
+    "utf8",
+  )) +
+  // Migration 0031 replaces 0012's client-kind function: a kind describes itself (ADR 0081 §1).
+  (await readFile(path.join(coreRoot, "drizzle", "0031_session_client_reduced.sql"), "utf8"));
 /**
  * Triggers a later migration dropped and did not create again: created once, and expected no more.
  * One dropped and then created again is expected, as its newest definition.

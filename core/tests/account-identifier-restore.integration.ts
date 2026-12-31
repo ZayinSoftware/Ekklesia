@@ -572,6 +572,7 @@ describe.sequential("migration 0024 through the supported full backup and restor
       "core:0028_encryption_keys",
       "core:0029_installation_time_zone",
       "core:0030_module_transaction_functions",
+      "core:0031_session_client_reduced",
     ]);
     await seal(source);
     expectReleasedObjects(await objects(source));
@@ -635,6 +636,7 @@ describe.sequential("migration 0024 through the supported full backup and restor
         "core:0028_encryption_keys",
         "core:0029_installation_time_zone",
         "core:0030_module_transaction_functions",
+        "core:0031_session_client_reduced",
       ]);
       expectReleasedObjects(await objects(target));
       await seal(target);
