@@ -4,6 +4,8 @@
   before that.
   It records the maintainer's decision of 2026-12-29, 12:38 UTC: ask again before something is installed or
   updated, always, whether or not the Dashboard has a public address.
+- More actions that ask, for computers and what runs on them, and a passkey bound to one restore, added by:
+  [0178](0178-one-devices-install-for-every-managed-computer.md) §7 and §14, once it is built
 - Date: 2026-12-29
 - It is the first part of Stage 2's task 26a ([0160](0160-people-and-roster-come-first-on-the-way-to-0-3-0.md)
   §8). The strict form that emergency access and approvals need (0078 §5) is the rest of 26a and comes later (§5).

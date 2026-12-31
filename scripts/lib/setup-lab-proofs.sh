@@ -41,7 +41,7 @@ same_data() {
   if [[ -n "${4-}" ]]; then
     planned_migrations "$4" >"$work/planned" || lab_fail "$1: its plan doesn't say which migrations it has."
     after="$work/after"
-    without_additions "$work/planned" "$3" | LC_ALL=C sort >"$after"
+    without_additions "$work/planned" "$3" "$2" | LC_ALL=C sort >"$after"
   fi
   LC_ALL=C comm -23 "$2" "$after" >"$work/missing"
   LC_ALL=C comm -13 "$2" "$after" >"$work/new"
@@ -60,10 +60,12 @@ same_data() {
   pass "$1: all $(wc -l <"$2") rows are there, ${others}"
 }
 
-# without_additions <planned migrations> <rows>: the rows without what those migrations add, besides their own
-# records, to an installation that was there before them. One that adds something has to say it here, exactly.
+# without_additions <planned migrations> <rows> <rows before>: the rows without what those migrations add, besides
+# their own records, to an installation that was there before them, and with what they change as it was. One that
+# adds or changes something has to say it here, exactly.
 without_additions() {
   local sealed='^ekklesia_core_security_audit_function {"name":"' names there without=(-e '')
+  local kind='ekklesia_core_security_audit_client_kind(text)' expected was
   # The church's time zone, beside its name: none was chosen.
   ! grep -q '^core:0029_installation_time_zone ' "$1" ||
     without+=(-e '/^ekklesia_core_installation_identity /s/,"time_zone":null,"time_zone_revision":0}$/}/')
@@ -73,6 +75,12 @@ without_additions() {
       sed "s/^('//; s/')\$//" | LC_ALL=C sort)"
     there="$(sed -n "s/${sealed}\\(ekklesia_core_module_[^\"]*\\)\".*/\\1/p" "$2" | LC_ALL=C sort)"
     [[ -z "$names" || "$there" != "$names" ]] || without+=(-e "/${sealed}ekklesia_core_module_/d")
+  fi
+  # What one function of the audit has to be, for that migration replaces it: what this release checks it against.
+  if grep -q '^core:0031_session_client_reduced ' "$1"; then
+    expected="$(sed -n "/^ *\"${kind}\",\$/{n;s/^ *\"\([0-9a-f]\{64\}\)\",\$/\1/p}" "${BASH_SOURCE[0]%/*}/../../core/src/audit/integrity.ts")"
+    was="$(grep "${sealed}${kind}\"" "$3" || true)"
+    [[ -z "$expected" || -z "$was" ]] || without+=(-e "/${sealed}${kind}\",\"definition_sha256\":\"${expected}\"/c\\${was}")
   fi
   sed "${without[@]}" "$2"
 }

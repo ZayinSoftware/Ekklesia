@@ -52,6 +52,7 @@ import {
   type PasswordBreachChecker,
   PasswordBreachCheckSettingError,
   passwordListStatus,
+  startIdentityExpirySweep,
   switchOffIdentityTelemetry,
 } from "@ekklesia/core/identity";
 import { createInstallationStore, readInstallationName } from "@ekklesia/core/installation";
@@ -1137,6 +1138,11 @@ export async function startApi(
     subscriptions: moduleRuntime.accountEventSubscriptions,
   });
 
+  // Now and then hourly, expired sessions and verification rows are deleted, and what an earlier
+  // release stored about a client is reduced (ADR 0081 §1). No request depends on it: an expired row
+  // is refused whether or not it is still stored.
+  const identityExpirySweep = startIdentityExpirySweep({ db: databaseHandle.identity });
+
   // Memoizes one shared promise rather than a boolean flag: a boolean only prevents a *second*
   // cleanup from starting, but a caller that arrives while the first cleanup is still in flight
   // would previously get an already-resolved `undefined` immediately, before the listener had
@@ -1186,6 +1192,7 @@ export async function startApi(
         await moduleRequestResults.stop();
         await platformUpdateResults.stop();
         await permissionRecordReconciliation.stop().catch(() => undefined);
+        await identityExpirySweep.stop();
         await securityAuditSealer?.stop().catch(() => undefined);
         await safeCloseDatabase(databaseHandle);
         // Every stage above ran regardless of what the earlier ones did, so a drain timeout or a
