@@ -244,8 +244,8 @@ Modules own their domain data and domain behavior.
 | Module | Owns |
 |---|---|
 | Signage | Channels, timelines, signage assignments, playback rules |
-| People | Person records, contact/profile data, multiple emails/primary email, households, relationships, imports, account linking, duplicate/merge state |
-| Scheduling | Teams, positions, availability, assignments, roster presentation |
+| People | Person records, contact/profile data, multiple emails/primary email, households, relationships, teams and who is on them, imports, account linking, duplicate/merge state |
+| Scheduling | Positions, availability, assignments, roster presentation, for the teams that People keeps |
 | Media | Sermons, episodes, metadata, audio/video media records |
 | Calendar / Events | Events, recurrence, registrations |
 | Groups | Groups, memberships, leadership |
@@ -563,6 +563,8 @@ Automatic updates are deferred until update/rollback behavior is proven.
 This deferral covers **modules** and the **platform**: a planned update is one update the owner approved, not permission for the next. Software on **managed devices** (classroom computers, players, and other on-site agents) keeps a channel-based automatic update model (#297, decision 4), as Classroom already uses, subject to: independently signed releases, whose release-authoring signing key neither the on-site node nor Ekklesia holds; Preview and Stable channels; installation outside services and active device use; verified rollback; administrator approval of new access requirements; and no arbitrary remote command execution. These are requirements for a future implementation, not a scheduled task.
 
 *Owner's addition, 2026-11-29 (#303):* administrators can adjust updates **per computer**: the update timing (days and times), still never during services or active use; the channel, **Stable or Preview** (release or pre-release); and **rollback** to the previously installed version, which stays installed for that purpose, as one deliberate action. Each computer shows its version, channel, update timing, and last result. Also, confirmed by the owner: room or group defaults; holding updates until a date, or pinning the current version; and an update history on each computer. **Switching back to Stable:** a computer that went onto Preview by mistake can be switched to Stable and return to Stable's version, even when that is older, but only behind a safeguard. Each release declares the oldest version a computer may safely return to from it: a small fix that leaves stored data and settings readable allows it; a release that changes too much, such as Classroom 0.3.0, does not. When a return is not safe, the computer stays where it is, says why, and waits for a Stable release that supersedes it (a fix forward). The same rule protects rollback. The exact safeguard is for the device-updates design.
+
+*Updated 2026-12-31 ([ADR 0178](../architecture/decisions/0178-one-devices-install-for-every-managed-computer.md)):* that design is decided, and keeps everything above. **One install, Devices, goes on every managed computer,** whatever the computer does. Each release is checked on the computer before any of it runs, the first install included, with the same signed proof as Ekklesia's own releases. A new version goes to one room first, then to a few computers, then to the rest, and one failure stops it. Apps by others, such as Companion or Home Assistant, are tried and approved centrally, and each church decides whether and when it gets a version. A church can also let Devices update Docker containers it already runs, once somebody allows that on the computer itself.
 
 ## 5.7 No full API shutdown for normal module installation
 
@@ -1064,6 +1066,15 @@ The Player and Controller work summarized on #297 (its 2026-11-29 status comment
 
 Extend Core's global device management (§5.4) to computers and the on-site node. Core owns device identity, pairing and approval, credentials and revocation, rooms and naming, health and reported capabilities, desired and applied settings, and software-update infrastructure when implemented. Modules own their domain role behaviour and settings. Production reaches devices through an approved platform service, never through unrestricted device-control authority. **A new accepted ADR is required before implementation:** Core ADR 0138. Uploads over 32 MiB, which Production needs, are Core ADR 0139.
 
+*Updated 2026-12-31 ([ADR 0178](../architecture/decisions/0178-one-devices-install-for-every-managed-computer.md)):* a person installs **Devices** on a computer, scans its code, and chooses its room and what it does. A computer that dies is replaced by installing Devices on another one and choosing what to restore. It comes in four phases, each a release of its own and each started by the maintainer:
+
+1. **Devices itself:** installing, the site node, adding and replacing computers, programs and their updates. Target: Core 0.2.25.
+2. **Classroom,** with Ekklesia or on its own, and the move of today's classrooms.
+3. **Production's programs:** the video player, the audio router and the booth's controls.
+4. **Apps by others,** with their encrypted copies: Companion and Home Assistant first, then packages and containers a church already runs.
+
+Phases 2 to 4 don't wait for each other. None of the four holds up People, Roster or 0.3.0.
+
 ### D. Production's first operational release
 
 - Video slots and uploads; playback, looping, pause, and stop.
@@ -1100,7 +1111,9 @@ Recorded in the Stage 2 implementation plan; summarized here:
 
 ## Explicitly deferred beyond Stage 2.6
 
-Unless separately approved: universal agent-based software installation; automatic computer rebuilding; Classroom's conversion to the agent and the retirement of its updater; Parent Call transport replacement; complete Recorder integration; broader building automation; and the complete public API and webhook ecosystem. The Classroom scope issue remains required.
+Unless separately approved: the retirement of Classroom's own updater; Parent Call transport replacement; complete Recorder integration; broader building automation; and the complete public API and webhook ecosystem. The Classroom scope issue remains required.
+
+*Updated 2026-12-31:* installing programs through the agent, restoring a computer onto new hardware and Classroom's move to the agent were on this list too. The maintainer approved their design, and [ADR 0178](../architecture/decisions/0178-one-devices-install-for-every-managed-computer.md) has it. They aren't part of Stage 2.6's exit criteria.
 
 ## Exit criteria
 
@@ -1211,6 +1224,7 @@ People owns:
 - Verification state for contact methods where appropriate.
 - Households.
 - Relationships.
+- Teams, and who is on them *(2026-12-31, [ADR 0169](../architecture/decisions/0169-young-people-serve-by-name.md) §8)*.
 - Profile management.
 - Archive/deletion workflow.
 - Permissions and audit.
@@ -1339,7 +1353,7 @@ A volunteer does not need a login account to be scheduled. If a Person has an em
 
 *Decided 2026-12-27:* the first version of the Communications module (§3.3) is developed beside Roster, and its first complete workflow is the monthly schedule email. Roster's release doesn't wait for the email designer, and this stage's exit criteria are unchanged: without Communications, Roster can send a plain message through the platform itself.
 
-*Decided 2026-12-30* ([ADR 0169](../architecture/decisions/0169-young-people-serve-by-name.md)): young people who serve can be on the roster by name once a guardian has agreed, and no roster, email, or page says who is young. This doesn't wait for the safeguarding design, and changes nothing else about children. A roster on the church's website and in its app has a decision of its own (ADR 0174, below), and people don't lose the one they have when Roster is first used.
+*Decided 2026-12-30* ([ADR 0169](../architecture/decisions/0169-young-people-serve-by-name.md)): young people who serve can be on the roster by name once a guardian has agreed, and no roster, email, or page says who is young. This doesn't wait for the safeguarding design, and changes nothing else about children. A roster on the church's website and in its app has a decision of its own (ADR 0174, below), and people don't lose the one they have when Roster is first used. Teams, and who is on them, belong to People *(2026-12-31)*, so that other modules can use them too. Roster keeps the positions, the turns, and the months.
 
 *Decided 2026-12-30* ([ADR 0170](../architecture/decisions/0170-core-draws-the-churchs-emails.md)): the platform draws the church's emails, with one look set in Branding. So Roster's first email looks like the church's and waits for no other module.
 
@@ -1894,7 +1908,7 @@ Design requirements already locked by the platform rules:
 - Classroom-specific settings belong in the module; shared device/account/display settings belong in platform Settings.
 - Classroom must use platform-owned identities and shared resources rather than creating duplicate device/person concepts.
 - Classroom integrations with Parent Call, Check-In, local building services, displays/projectors, media playback, and the on-site node must use explicit public contracts.
-- Classroom installation and updates must use the same repository-based module installer as every other first-party module.
+- Classroom installation and updates must use the same repository-based module installer as every other first-party module. *Updated 2026-12-31 ([ADR 0178](../architecture/decisions/0178-one-devices-install-for-every-managed-computer.md)):* that is its part in Ekklesia. What runs in the classroom comes through Devices, with Ekklesia or on its own. Support for today's standalone Classroom doesn't end without a separate decision.
 - Any classroom-facing appliance/kiosk experience should be designed for unattended recovery and simple non-technical operation.
 
 Before assigning Classroom a numbered roadmap stage, create a dedicated scope issue that records the **current** intended Classroom responsibilities and dependencies.
@@ -2033,7 +2047,7 @@ Stage numbers give **scope**; they no longer give **execution order**. Task numb
      4. Calendar
      5. Announcements
      6. Communications: its first version is developed beside Roster (§3.3, decided 2026-12-27), and neither's release waits for the other
-     7. Site Node and Fleet Agent
+     7. Site Node and Fleet Agent: the first phase of Devices (§7A.C, ADR 0178)
      8. Production
 4. Stages not named in either track keep their place in the canonical order above, after Stage 3. When they start relative to Track B is decided later.
 

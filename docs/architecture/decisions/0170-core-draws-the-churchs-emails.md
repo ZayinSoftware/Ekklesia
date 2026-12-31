@@ -132,7 +132,7 @@ Blocks and a look go in, HTML and plain text come out. There is one such functio
 
 Gmail [hides the end of an email over about 102 KB](https://docs.bird.com/applications/content/email-templates/concepts/gmail-clipping-of-emails).
 Core refuses to draw one over 90 KB of HTML, already at the preview, and tells the module so. What to leave out only the module can know. Roster then
-offers the volunteer's ministries instead of the whole roster, and says so before anything is sent. If two parts for one address are only too large
+offers the volunteer's teams instead of the whole roster, and says so before anything is sent. If two parts for one address are only too large
 together, they go as two emails (0148 §6). The examples had 8 to 35 KB.
 
 ### 8. Whom people can answer

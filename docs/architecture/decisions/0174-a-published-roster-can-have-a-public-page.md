@@ -53,7 +53,7 @@ The people in the examples are made up: Karen Lund; Theo Fields, who is 13; and 
 | On it | Not on it |
 | --- | --- |
 | Dates, with the event's name and the time that the church announces | A person's own time, a room, a note |
-| Ministries, positions, and names in a short form (§2) | A phone number, an address, a picture, a way to write to somebody |
+| Teams, positions, and names in a short form (§2) | A phone number, an address, a picture, a way to write to somebody |
 | When it was last changed | Drafts, spots that are still open, who can't come, who planned it |
 
 - **One date, or the whole month.** On a phone the reader chooses. A wide screen has the month.
@@ -71,13 +71,13 @@ The people in the examples are made up: Karen Lund; Theo Fields, who is 13; and 
 - **Somebody with one name** has that one. Which part is the family name, People says, not Core.
 - **"Covered"** stands for whoever isn't named (§3). It is one word for every reason: said no, wasn't told yet, or has a limit.
 
-**What a ministry and a position are called there is decided for the website.** "Junior helper" says "young" beside any name. Ekklesia can't recognise
+**What a team and a position are called there is decided for the website.** "Junior helper" says "young" beside any name. Ekklesia can't recognise
 that, so it never puts such a name there by itself:
 
-- **Whoever puts a ministry on the website (§4) sets how it and each of its positions read there,** such as "Helper" for "Junior helper". Beside it
-  stands the question: "Does one of these say how old somebody is? Then call it something else here."
-- **A position that nobody has looked at isn't shown,** also a new one, and one that was renamed since. The line then has the ministry and the name. A
-  ministry that nobody has looked at isn't on the page.
+- **Whoever puts a team on the website (§4) sets how it and each of its positions read there,** such as "Helper" for "Junior helper". Beside it stands
+  the question: "Does one of these say how old somebody is? Then call it something else here."
+- **A position that nobody has looked at isn't shown,** also a new one, and one that was renamed since. The line then has the team and the name. A
+  team that nobody has looked at isn't on the page.
 - The PDF for the website (§9) uses the same words. Whoever puts a roster there sees it first as it will read, and a guardian sees the very line (§3).
 
 ### 3. Who is named
@@ -118,8 +118,8 @@ the exception in 0171 §7a, and no use of its own:
 
 - The website is one place of three, by itself, and starts at no. It is there once the owner has turned the page on. If that happens later, a new
   email asks about it.
-- **Naomi sees the line as it would stand there,** with date, ministry, position and "Theo F.", and reads: "Anybody can read this." Her yes counts
-  after seven days, like an adult's silence. So whoever reads the email that confirms it can still call.
+- **Naomi sees the line as it would stand there,** with date, team, position and "Theo F.", and reads: "Anybody can read this." Her yes counts after
+  seven days, like an adult's silence. So whoever reads the email that confirms it can still call.
 - **If somebody shouldn't learn when Theo serves** (0169 §5), it stays at no. The page behind the link doesn't say so. When she is asked in person,
   the office's page doesn't offer the website, says that this is because of that answer, and asks the office not to explain it at the desk: whoever
   stands there may be the very person.
@@ -134,13 +134,13 @@ exactly this".*
 - **It is off until the platform owner turns it on,** in Settings, *On the website*. Once 0077's administrators have taken the owner's place, they do,
   as in 0161 §3. It asks for the sign-in again (0165). Whoever does it confirms that the church's volunteers know about it, and that the church's
   privacy notice names the website. That is shown as *confirmed by you*, never as checked.
-- **A permission of its own,** apart from publishing in the Dashboard, sending and printing. It can be given for one ministry (0095), and nobody gives
-  it to themselves (0154 §5).
-- **Each ministry can stay off the website.** A new one starts off. Whoever has the permission for one ministry changes that ministry's part, and the
-  others stay as they are.
+- **A permission of its own,** apart from publishing in the Dashboard, sending and printing. It can be given for one team (0095), and nobody gives it
+  to themselves (0154 §5).
+- **Each team can stay off the website.** A new one starts off. Whoever has the permission for one team changes that team's part, and the others stay
+  as they are.
 - **From then on it belongs to publishing.** Whoever publishes a month and has the permission finds "On the website too" already chosen. If somebody
   without it publishes, the page keeps what it has, and whoever has the permission reads that there is something newer.
-- **If nobody has the permission for a ministry any more,** its part stays as it is, and an administrator is told.
+- **If nobody has the permission for a team any more,** its part stays as it is, and an administrator is told.
 - **Whoever has the permission reads how many are "Covered", and not why.**
 
 A module declares this as a task with the effect `public` (0156 §2). **Core refuses the task,** already when the module is installed, if one of its
@@ -149,17 +149,17 @@ kinds isn't `personal`, or if the kind that holds the names doesn't say which se
 
 ### 5. How the page is made
 
-- **Core makes a finished copy.** The module says what stands where: dates, ministries, positions, and the ids of people. Core opens the names
-  together with their setting, leaves out whoever's isn't "yes", shortens them, and draws the page in the church's look (0170). No code of a module
-  runs in the page.
+- **Core makes a finished copy.** The module says what stands where: dates, teams, positions, and the ids of people. Core opens the names together
+  with their setting, leaves out whoever's isn't "yes", shortens them, and draws the page in the church's look (0170). No code of a module runs in the
+  page.
 - **The entry comes first, with everybody on it** (0155 §7): "Your name and the dates you serve were put on the church's website, until January 31".
   It is on disk before the copy can be seen. If it can't be saved, or openings have stopped (0155 §11), there is no new copy.
 - **A copy is made whole, never edited.** A new one is made when a month is published there, when somebody's seven days are over, and after §6. Each
   has an entry of its own, and the one before is destroyed. In a person's history they are folded into one line: "On the church's website from January
   3 to 31". Taking it down is an entry too.
 - **When nobody acted, the entry names nobody.** If Core makes a copy because somebody's seven days are over, or because somebody said no at night, it
-  says "Ekklesia" and what set it off (0155 §5), and never the one who published last. What allows it is that the ministry's part is on, not a
-  permission that this person may have lost.
+  says "Ekklesia" and what set it off (0155 §5), and never the one who published last. What allows it is that the team's part is on, not a permission
+  that this person may have lost.
 - **It is stored sealed,** under a key of its own, with the references of those on it. For as long as it can be seen, it is public. Afterwards it is
   `personal` again, and it also stands in backups. It is on Core's own list of what is about whom, so a request to erase finds it (0157).
 - **A visitor's request opens nothing new.** Core answers it from the copy, and asks neither the module nor People.
@@ -175,7 +175,7 @@ kinds isn't `personal`, or if the kind that holds the names doesn't say which se
 ### 6. Taking a name off
 
 **First the page goes, then it comes back without the name.** That is the order for a no, a guardian who takes it back, an agreement that ended, a new
-limit, a changed name, a merge, an erasure or a restriction (0157), a month that is withdrawn, and a ministry that is taken off the website:
+limit, a changed name, a merge, an erasure or a restriction (0157), a month that is withdrawn, and a team that is taken off the website:
 
 1. **The copy can no longer be shown.** That commits together with the change itself, or neither does. No module has to remember it: Core does it
    whenever a name on the copy changes, or a setting that `onlyIf` names (§4). **What somebody takes back counts from the moment it is held back

@@ -218,6 +218,13 @@
       "when": 1798422646567,
       "tag": "0030_module_transaction_functions",
       "breakpoints": true
+    },
+    {
+      "idx": 31,
+      "version": "7",
+      "when": 1798712184979,
+      "tag": "0031_session_client_reduced",
+      "breakpoints": true
     }
   ]
 }

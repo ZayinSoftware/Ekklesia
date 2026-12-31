@@ -14,7 +14,8 @@
 
 ## 1. What the maintainer approved
 
-All on 2026-12-30, times in UTC. This is the design. The decisions are accepted with the maintainer's approval of their pull requests.
+All on 2026-12-30 where no other day stands, times in UTC. This is the design. The decisions are accepted with the maintainer's approval of their pull
+requests.
 
 | Approved | When | Written in |
 | --- | --- | --- |
@@ -22,7 +23,7 @@ All on 2026-12-30, times in UTC. This is the design. The decisions are accepted 
 | Which safeguarding conditions hold for that case, and which one 0169 stands in for | 07:00 | 0169 §11, gate D |
 | Real use from 0.2.23 on, after the independent security test | 07:00 | 0169 §11 |
 | Entries that name people on a roster stay ten years, for everybody | 07:00 | 0169 §10 |
-| Only whoever may change ministries searches the whole church | 07:00 | 0169 §7, and Roster's own permissions |
+| Only whoever may change teams searches the whole church | 07:00 | 0169 §7 and §8 |
 | One look for every email of the church, set in Branding. A test goes only to whoever asks for it | 07:00 | 0170 |
 | The church's name and logos for modules (#377) | 07:00 | Release 0.2.19 |
 | Links in emails without an Account, for every module, at a public name that shows only these pages, with 0.2.20 | 07:00 | 0171 |
@@ -34,7 +35,8 @@ All on 2026-12-30, times in UTC. This is the design. The decisions are accepted 
 | **A volunteer's choice stays inside what the church allows** | 14:06 | 0171 §7 |
 | **The public page stays optional** for other churches when the app is there. Roster doesn't wait for the app | 14:06 | 0174 §10 |
 | **The page may stay on the website while openings have stopped,** if its own entry is safe away from the server: the one exception to 0155 §11 | 14:41 | 0174 §5 |
-| **The email with a guardian's questions names the young person's first name and the ministry,** before the code, as in the approved picture | 14:41 | 0169 §5 |
+| **The email with a guardian's questions names the young person's first name and the team,** before the code, as in the approved picture | 14:41 | 0169 §5 |
+| **Teams, and who is on them, belong to People,** so that other modules can use them. Roster keeps positions, turns and months, and its pages stay as approved | 2026-12-31, with #452 | 0169 §8 |
 
 ## 2. What is tried first
 
@@ -60,19 +62,19 @@ the Core release it names. Everything is built and shown with made-up people.
 | | Where | What | Needs | Core release |
 | --- | --- | --- | --- | --- |
 | **1** | Core | Calls for protected information, the entry for every opening, manifest with kinds and tasks (53a to 53d). With them `"children": "serving"`, a setting for each way out, and what Core refuses (0169 §6) | 50, 51, 52 | 0.2.17 |
-| **2** | Core | A place in which people serve, named without knowing the module (0169 §8) | 1 | 0.2.17 |
-| **3** | Calendar | Published events, dates and times for other modules, and what is canceled or moved. Nothing says that a draft exists | — | 0.2.17 |
-| **4** | People | People and households, **the settings that everybody has** (0169 §3), and the four answers for a module that plans (0169 §4) | 1, 2 | 0.2.17 |
-| **5** | Core, People | Search in the whole church, without whoever isn't to be found (53e, 0169 §7) | 1, 4 | 0.2.18 |
-| **6** | People | *Young volunteers:* what the office records, and a guardian's agreement **in person** (0169 §5, §12) | 4, 5 | 0.2.19 |
-| **7** | Core, People | Messages from modules, handles, one email for a shared address, the church's contact (0148, 0150, 0169 §9) | 4 | 0.2.19 |
+| **2** | Calendar | Published events, dates and times for other modules, and what is canceled or moved. Nothing says that a draft exists | — | 0.2.17 |
+| **3** | People | People and households, **the settings that everybody has** (0169 §3), and the answers for a module that plans (0169 §4), both but for teams | 1 | 0.2.17 |
+| **4** | Core, People | Search in the whole church, without whoever isn't to be found (53e, 0169 §7) | 1, 3 | 0.2.18 |
+| **5** | People | **Teams:** who is on them, on which somebody may serve, the permissions for one or all, and what other modules may ask (0169 §8) | 3, 4 | 0.2.18 |
+| **6** | People | *Young volunteers:* what the office records, and a guardian's agreement **in person** (0169 §5, §12) | 5 | 0.2.19 |
+| **7** | Core, People | Messages from modules, handles, one email for a shared address, the church's contact (0148, 0150, 0169 §9) | 3 | 0.2.19 |
 | **8** | Core | How the church's emails look, set in Branding (0170), and the church's name and logos for modules (#377) | 7 | 0.2.19 |
-| **9** | Roster | Ministries, positions, the month as a draft, regular turns, warnings, publishing, one volunteer's month, days away | 2, 3, 4, 5 | 0.2.19 |
+| **9** | Roster | Positions of the teams, the month as a draft, regular turns, warnings, publishing, one volunteer's month, days away | 2, 5 | 0.2.19 |
 | **10** | Roster | The email, as blocks, with **the most that it may hold** (0171 §7) | 7, 8, 9 | 0.2.19 |
 | **11** | Roster | The printed page | 8, 9 | 0.2.19 |
 | **12** | Core | **Links:** the public name, the secret, the code, the page, the limits, how links end, and Settings (0171 §2 to §6, §8 to §12). Public events may bring the public name earlier (0.2.17) | 7, 8, 0161 built, T1 to T3, T8 | 0.2.20 |
 | **13** | Core, Roster | **Answers:** the ticket, the answer with its entry, and "I can't make it", for one task, a date or several, with the spots marked and those told who plan (0171 §7) | 10, 12 | 0.2.20 |
-| **14** | People | **One's own choices** through a link, inside what the church allows (0171 §7) | 4, 13 | 0.2.20 |
+| **14** | People | **One's own choices** through a link, inside what the church allows (0171 §7) | 3, 13 | 0.2.20 |
 | **15** | Core, People | **A guardian's answers** through a link: the one exception, with its own switch (0171 §7a, 0169 §5) | 6, 14 | 0.2.21 |
 | **16** | Core, People, Roster | **What both ways to a public roster need:** the setting *on the website*, telling people a week before, the guardian's question about it, the permission, and the words for positions (0174 §2 to §4) | 14, 15 | 0.2.21 |
 | **17** | Core, Roster | **The public page** and the box, taking a name off, and what happens after a restore (0174) | 12, 16, T5, T6 | 0.2.21 |
@@ -83,8 +85,8 @@ the Core release it names. Everything is built and shown with made-up people.
 Each line waits for the ones above it:
 
 ```text
-0.2.17   1 ─► 2 ─► 4        3
-0.2.18             └─► 5
+0.2.17   1 ─► 3        2
+0.2.18        └─► 4 ─► 5
 0.2.19   6        7 ─► 8        9 ─► 10, 11
 0.2.20   12 ─► 13 ─► 14
 0.2.21   15 ─► 16 ─► 17
@@ -94,9 +96,9 @@ Each line waits for the ones above it:
 
 - **In-person agreement comes first, the link later.** So Roster never waits for the guardian's link, and a church that switches it off loses nothing
   it needs.
-- **0.2.17 has the least room.** `"children": "serving"` (in 1), step 2, and what step 4 says about a place can come with 0.2.18, and nothing waits
-  for them: step 6 needs them in 0.2.19. Until then Core goes on refusing every record about children. The People of 0.2.17 then runs on unchanged
-  (0175), and its next version, which uses them, says that it needs 0.2.18.
+- **0.2.17 has the least room.** `"children": "serving"` (in 1) can come with 0.2.18, and nothing waits for it before step 5. Until then Core goes on
+  refusing every record about children. The People of 0.2.17 then runs on unchanged (0175), and its next version, which uses it, says that it needs
+  0.2.18.
 - **If a later release is too full,** this gives way, in this order: 14 to 16 from 0.2.20 or 0.2.21 to the next one, then 12 and 13 to 0.2.21, then
   Roster itself (9 to 11, with 7 and 8) to 0.2.20. All of it is there by 0.2.22, so that the independent test has it. If the page (17) can't be, the
   PDF for the website (18) is enough for real use (0169 §11).
@@ -104,7 +106,7 @@ Each line waits for the ones above it:
   brings its own share with it before anybody real is on it: its part of requests and erasure (19), its tests of §5, and the look of the independent
   test (S9). The same holds for the PDF, if the page is there first.
 - **What somebody takes back stays taken back after a restore.** Each step that brings such a thing puts it on the list of 0167 §11, in the same
-  release, or with 0.2.20, which brings that list: agreements that ended and settings made narrower (4, 6, 14, 15), the church's limit for an email
+  release, or with 0.2.20, which brings that list: agreements that ended and settings made narrower (3, 5, 6, 14, 15), the church's limit for an email
   (10), and a no to the website (16, 17). How much a restore can show, and who is asked again, comes with 0177, before real people's information.
   Until then the strictest row of 0169 §12 holds.
 - **Changes to shared contracts have one owner each:** the manifest and the protection calls (1), messages (7), the email blocks (8), and links with
@@ -131,7 +133,7 @@ page comes.
 
 | | Shown | Step | Where |
 | --- | --- | --- | --- |
-| **F1** | A month is filled, published, changed on a phone, emailed and printed, by somebody who may do it for one ministry only | 9 to 11 | Real |
+| **F1** | A month is filled, published, changed on a phone, emailed and printed, by somebody who may do it for one team only | 9 to 11 | Real |
 | **F2** | A stand-in never changes a regular turn, checked against a plain list with random changes. A service moved or canceled in Calendar keeps or frees its people | 9 | Module |
 | **F3** | The email holds what was approved, for somebody in three groups, two at one address, somebody who can't be reached, and after a pause | 10 | Core, module |
 | **F4** | A volunteer without an Account opens the link, says no to one task, takes it back, and only those who plan it are told | 13 | Real |
@@ -158,16 +160,17 @@ page comes.
 
 | | Shown | Step | Where |
 | --- | --- | --- | --- |
-| **P1** | Two people with the same settings, one of them young: Roster's calls and tables, every entry of an opening, error, email, page and printout are the same but for the name | 4, 6, 10, 13 | Core, module, real |
+| **P1** | Two people with the same settings, one of them young: Roster's calls and tables, every entry of an opening, error, email, page and printout are the same but for the name | 3, 5, 6, 10, 13 | Core, module, real |
 | **P2** | **What a guardian answered comes back nowhere:** not on the page, in an email, an error or a log. After a yes to the safety question (0169 §5), no link makes the name appear, whatever was answered about serving | 15 | Core, module |
 | **P3** | **Nothing without its entry:** agreeing, not agreeing, changing, taking back, ending, a choice, a no to the website, and also the email with a guardian's questions and the page that asks them. The entry is refused at each step, and nothing is saved, sent or asked | 13 to 17 | Core |
 | **P4** | **A choice gives nothing more:** every combination of what the church allows, what the sender may send, what was chosen, and each name's setting, against a plain list. Somebody the sender adds by name gets no more than the setting's second line, and a group is never a name. A request for more that the page never makes is refused | 10, 14 | Core, module |
-| **P5** | What staff limited, no link widens. An update, an import, a merge and a restore widen nothing either | 4, 14 | Module |
+| **P5** | What staff limited, no link widens. An update, an import, a merge and a restore widen nothing either | 3, 14 | Module |
 | **P6** | An agreement is taken back: the name is gone from every roster, page and new email at the next tap, past months included, also while no storage outside answers (0177 §3). The same when the guardian leaves People, and after a restore, for each row of 0169 §12's table. A deletion that is called off brings neither the agreement nor a name on the website back. If a PDF for a website names him, whoever may put it there is asked to replace it | 6, 15, 17 or 18 | Real |
 | **P7** | Without a yes, everything the office recorded is gone after 30 days, and after 90 at the latest | 6 | Module |
 | **P8** | On the website nobody is named who wasn't told seven days before, who said no, or who has a limit without a yes of their own, neither on the page nor in the PDF | 16, 17 or 18 | Core, module |
 | **P9** | A copy of the database tells nobody who is young, who is whose guardian, who has a limit, or who shares an address. Nor does the audit tell it to an administrator without the permission for protected entries, also not by who acted | 6, 7, 12, 15 | Core, module |
 | **P10** | What a guardian agreed to can be asked for, corrected and erased | 19 | Real |
+| **P11** | Whoever leads one team can't read or change another, also not through Roster's page. A module that doesn't plan people is never told who is on a team | 5, 9 | Module, real |
 
 ## 6. Before a church uses it with real people
 
@@ -182,7 +185,7 @@ page comes.
 | **5** | One way to a public roster is there: the page or the PDF for a website. The maintainer has seen that one on the church's real website and in its app, the page in its box (T5) or the PDF. Whether a church uses it is its own choice | The maintainer |
 | **6** | Gate C: volunteers and staff were told, the privacy notice is published and names the website if it is used, and somebody handles requests | The church, *confirmed by you* |
 | **7** | The church's mail leaves links alone, tried with a test email (0148 §4). The contact for answers is confirmed. The church has looked at how much of the roster an email may hold | The owner, in Settings |
-| **8** | The office has recorded who each guardian is and confirmed the address, and each young person was asked. Each ministry's words for the website have been looked at | The office, on the pages that ask for it |
+| **8** | The office has recorded who each guardian is and confirmed the address, and each young person was asked. Each team's words for the website have been looked at | The office, on the pages that ask for it |
 
 **The first month,** then: the choices email goes out at least a week before the first month is on the website. The old way of making the roster goes
 on beside Roster for that month, so nobody is without one if something has to be closed.

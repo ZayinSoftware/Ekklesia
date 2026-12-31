@@ -485,14 +485,14 @@ security fixes from the maintainer's private register.
 | **0.2.15** | 50, 51, 56a | The platform's update from the Dashboard (ADR 0152); manifest 11; a database user for each module (ADR 0153); *Back up now* (ADR 0167) | — |
 | **0.2.16** | First parts of 26a and 26d | The new look (ADRs 0145 to 0147); the conditions for a public address (ADR 0161); signed-in devices (#310); the whole database copied to the backup storage within seconds (ADR 0167) | — |
 | **0.2.17** | 20–24, 46, 52, 53a–53d | Public events for a church's website; files copied to the backup storage as they come (ADR 0167) | **People** is built, with invented people only. A module can say that what was saved is backed up |
-| **0.2.18** | 25, 26, rest of 26a, 29, 30, 43, 47, 53e, and the administrator's removal of a second step (26d) | A one-time link for staff Accounts; signing somebody out everywhere (#311) | People's search |
+| **0.2.18** | 25, 26, rest of 26a, 29, 30, 43, 47, 53e, and the administrator's removal of a second step (26d) | A one-time link for staff Accounts; signing somebody out everywhere (#311) | People's search, and its teams (ADR 0169 §8) |
 | **0.2.19** | 26b, passkeys (rest of 26d) | Messages from modules, and whom people can answer (ADRs 0148, 0150); one look for the church's emails (ADR 0170); the church's name and logos for modules (#377); rooms and Devices (ADR 0138); ADR 0157 | **Roster** is built, with invented people only |
 | **0.2.20** | 26c, 27a (**R2a**), 37, 38 | Stage 2.5b's recovery kit, key-set backup, inventory, drill, and the history's copy with its warnings; repeating what was taken back after a restore, and going back to an earlier moment (ADR 0167 §11); links in emails without an Account (ADR 0171) | — |
 | **0.2.21** | 27b (**R2b**), 39, 40, 44 | Stage 2.5b's activation command, and separate readiness (ADR 0164); a public page for a published roster (ADR 0174) | A rehearsal of everything, with invented people. By then people who serve choose for themselves through a link in an email, and a guardian for a young person (ADR 0169 §5, ADR 0171 §7) |
 | **0.2.22** | 45, 48, 48a, 55, 57, first part of 56b | A printout as an open PDF, with task 55 (ADR 0172), and one for a church's website (ADR 0174) | **The earliest use by staff with real people's information,** in People. Roster waits for 0.2.23 |
 | **0.2.23** | 31–33, 41, 42, first part of 35 | Fixes from the independent security test | **The release to plan with.** Volunteers sign in. **Roster** can be used with real people's information, young people who serve included, with the page or the PDF for the church's website there by then (ADRs 0169 §6 and 0174) |
 | **0.2.24** | 34, rest of 35, 36 | — | Members sign up |
-| **0.2.25** | 54, rest of 56b | Uploads over 32 MiB (ADR 0139); the Fleet Agent and Site Node, if ready | Photos and attachments |
+| **0.2.25** | 54, rest of 56b | Uploads over 32 MiB (ADR 0139); the first phase of Devices with the Site Node (ADR 0178), if ready | Photos and attachments |
 | **0.3.0** | 58, 59 | An independent security review of the whole platform. Nothing new | — |
 
 - **A release opens nothing by itself** (ADR 0160 §2). Before real people's information goes in, §5's
@@ -2112,7 +2112,8 @@ People module. Task 49 is done (ADR 0083). Each still ships dormant. *Updated 20
 - **Objective:** ADR 0081 slice 10, in two pull requests:
   - **56a**, which needs no encryption and may be pulled forward to any milestone: reduce session
     client data to network and client kind through Better Auth's session-creation hook, and sweep
-    expired sessions and verification rows daily.
+    expired sessions and verification rows daily. **Built** (migration
+    `core:0031_session_client_reduced`; [identity.md](identity.md#what-a-session-keeps-and-for-how-long-adr-0081-1)).
   - **56b**: the register of Core's plaintext personal fields in Settings → Data and `pnpm doctor`, and
     the test that every plaintext personal column in Core's schema is in it. Invitation and
     registration addresses are already sealed by tasks 31 and 34.
