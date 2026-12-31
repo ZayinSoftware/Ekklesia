@@ -491,6 +491,26 @@ describe("restore in place: setting the installation's data aside", () => {
   });
 });
 
+describe("restore in place: the run's module storage", () => {
+  it("is there when the roles are provisioned once more, for each module's login and what its tables need", async () => {
+    // Found on a real server: the roles were provisioned while module storage was empty and never again, so
+    // the restored modules reached none of their tables, and the API didn't start.
+    const installation = await Installation.create();
+    await record(installation, "in-progress");
+    const outcome = await installation.run(
+      [
+        SETUP,
+        'act_provision() { call "PROVISION $(ls "$state_directory/modules")"; }',
+        "modules_record_problem() { :; }; module_storage_problem() { :; }",
+        'mkdir -p "$(restore_staged modules)/signage" "$state_directory/modules/half"',
+        'act_in_place_modules && verify_in_place_modules && call "VERIFIED"',
+      ].join("\n"),
+    );
+    expect(outcome.code, outcome.output).toBe(0);
+    expect(await installation.lines("calls")).toEqual(["PROVISION signage", "VERIFIED"]);
+  });
+});
+
 describe("restore in place: the check reads the host's own checkpoint file", () => {
   it("gives the copy kept as the services stopped to the check, beside the anchors copies, only in place", async () => {
     const installation = await Installation.create();
@@ -667,6 +687,23 @@ describe("restore in place: --put-back", () => {
     expect(await installation.exists("state-root/.restore/main.files")).toBe(false);
     expect(await installation.lines("state/in-place/record")).toContain("result=put-back");
     expect(outcome.output).toContain(`Put back: run ${RUN}`);
+  });
+
+  it("has the install run provision the roles again, with the modules that are back", async () => {
+    // The restore closed their logins: it provisions while no module is there.
+    const installation = await Installation.create();
+    await setAside(installation, "verified");
+    const outcome = await installation.run(
+      [
+        SETUP,
+        'printf "inputs=made\\n" >"$state_directory/steps/provision"',
+        'install_run() { call "INSTALL-RUN provisioned=$(step_recorded_inputs provision 2>/dev/null) $(ls "$state_directory/modules")"; }',
+        "confirm_name=main; composition_description() { echo 'release 0.9.30'; }",
+        "in_place_put_back",
+      ].join("\n"),
+    );
+    expect(outcome.code, outcome.output).toBe(0);
+    expect((await installation.lines("calls")).at(-1)).toBe("INSTALL-RUN provisioned= signage");
   });
 
   it("starts the installation with the Compose files it is set up with: its proxy's overlay again, never the isolation it removed", async () => {

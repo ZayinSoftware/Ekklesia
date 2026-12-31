@@ -30,7 +30,12 @@ import {
   safeParseModulePackageMetadata,
   safeParseModulePackageRuntimePackage,
 } from "@ekklesia/contracts/module-package";
-import { discoverModules, MODULE_MANIFEST_FILENAME, ModuleDiscoveryError } from "./discovery.js";
+import {
+  discoverModules,
+  hasUndeclaredDatabase,
+  MODULE_MANIFEST_FILENAME,
+  ModuleDiscoveryError,
+} from "./discovery.js";
 import {
   currentModulePackageHost,
   MODULE_PACKAGE_NATIVE_TARGETS,
@@ -69,8 +74,8 @@ import { discoverModuleSchemas, ModuleSchemaDiscoveryError } from "./schema-disc
 
 export type ModulePackageVerificationErrorCode =
   | ModulePackageArchiveErrorCode
-  | "MODULE_PACKAGE_DATABASE_RUNTIME_INCOMPATIBLE"
   | "MODULE_PACKAGE_DATABASE_RUNTIME_UNEXPECTED"
+  | "MODULE_PACKAGE_DATABASE_UNDECLARED"
   | "MODULE_PACKAGE_DIGEST_MISMATCH"
   | "MODULE_PACKAGE_ENTRYPOINT_LOAD_FAILED"
   | "MODULE_PACKAGE_EXTRACTION_FAILED"
@@ -97,10 +102,10 @@ export type ModulePackageVerificationErrorCode =
   | "MODULE_PACKAGE_VERIFIER_SCRATCH_UNAVAILABLE";
 
 const messages: Readonly<Record<ModulePackageVerificationErrorCode, string>> = Object.freeze({
-  MODULE_PACKAGE_DATABASE_RUNTIME_INCOMPATIBLE:
-    "The package's bundled database runtime does not match this platform's (a transitional constraint).",
   MODULE_PACKAGE_DATABASE_RUNTIME_UNEXPECTED:
     "A Module Database ABI package must not carry a transitional database runtime.",
+  MODULE_PACKAGE_DATABASE_UNDECLARED:
+    'The module has database tables but does not declare "database": { "abi": 1 }.',
   MODULE_PACKAGE_DIGEST_MISMATCH: "The archive does not match the SHA-256 it was given.",
   MODULE_PACKAGE_ENTRYPOINT_LOAD_FAILED:
     "A backend entrypoint could not be loaded from the package alone.",
@@ -168,8 +173,6 @@ export class ModulePackageVerificationError extends Error {
 export interface ModulePackagePlatform {
   readonly platformVersion: string;
   readonly moduleSdkVersion: string;
-  /** The transitional database runtime facts this platform requires a package to agree with. */
-  readonly databaseRuntime: Readonly<Record<string, string>>;
   /** Defaults to the running process's Node.js version. */
   readonly nodeVersion?: string;
   /** Defaults to this process's own host (`currentModulePackageHost`). */
@@ -336,19 +339,13 @@ function checkCompatibility(
   if (sdk !== undefined && !isVersionCompatible(sdk, manifest.compatibility.moduleSdk)) {
     fail("MODULE_PACKAGE_SDK_INCOMPATIBLE");
   }
-  if (manifest.database?.abi === 1) {
-    if (metadata.transitional?.databaseRuntime !== undefined) {
-      fail("MODULE_PACKAGE_DATABASE_RUNTIME_UNEXPECTED");
-    }
-    return;
+  if (hasUndeclaredDatabase(manifest)) {
+    fail("MODULE_PACKAGE_DATABASE_UNDECLARED");
   }
-  // Transitional legacy-v8 path (ADR 0049): Core queries the module's Drizzle tables with its own
-  // Drizzle instance, so a recorded module runtime must match. ABI-v1 packages return above: their
-  // bundled ORM is a private implementation detail and is never compared with Core's.
-  for (const [runtime, version] of Object.entries(metadata.transitional?.databaseRuntime ?? {})) {
-    if (platform.databaseRuntime[runtime] !== version) {
-      fail("MODULE_PACKAGE_DATABASE_RUNTIME_INCOMPATIBLE");
-    }
+  // A module's own query library is its private matter: Core never runs it (ADR 0050), so its version is
+  // no fact of a package that declares its database.
+  if (manifest.database !== undefined && metadata.transitional?.databaseRuntime !== undefined) {
+    fail("MODULE_PACKAGE_DATABASE_RUNTIME_UNEXPECTED");
   }
 }
 
@@ -524,7 +521,7 @@ async function loadEntrypoints(
         probeEntrypointPath(),
         [
           JSON.stringify({
-            ...(manifest.database?.abi === 1 ? { databaseAbi: 1 } : {}),
+            ...(manifest.database === undefined ? {} : { databaseAbi: 1 }),
             entrypoints,
             moduleId: manifest.id,
             version: manifest.version,

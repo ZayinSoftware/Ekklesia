@@ -496,8 +496,9 @@ A definer runs with its owner's privileges for whoever may call it, so each of t
 can do as the owner. Restore the release's grants with `pnpm migrations:apply`, which reconciles
 them, or with provisioning.
 
-The API, every module, and the operator commands share **one runtime role** (ADR 0084), or in
-single-role mode one superuser. The audit worker has a role of its own, the **sealer role** (P4). With
+The API and the operator commands share **one runtime role** (ADR 0084), or in single-role mode one
+superuser. Each module has a login of its own (ADR 0153), which may call no audit function and read no
+audit table. The audit worker has a role of its own, the **sealer role** (P4). With
 the roles separated (ADR 0084 P2, migration 0016, and P4):
 - **Records.** The runtime role appends **only** through the `SECURITY DEFINER` append function,
   with a fixed search path. It cannot insert a record directly (`42501`, the function's validation
@@ -1122,8 +1123,8 @@ every audited change, sign-ins included, because restore detection cannot run.
   scope types that installed modules declare, which the API writes when it starts, and fourteen
   functions, Core's part of a module's transaction, with their digests
   (`EXPECTED_MODULE_FUNCTIONS`). A relationship grant is written and recorded by them instead of by
-  SQL from the API; the records are the same. The runtime role may execute three, the forms that take a
-  module's id. No role may execute the forms for modules' own logins yet.
+  SQL from the API; the records are the same. Modules' logins may execute the five forms for them. The
+  three that take a module's id serve single-role mode, and no other role may execute them.
   - **Apply it before starting this release:** an image started before it runs, but its startup
     comparison fails, logs, and retries until the migration is applied. Until then modules can't give
     or take back access, and an event handler that asks for an Account's state fails and is retried.
@@ -1327,8 +1328,8 @@ every audited change, sign-ins included, because restore detection cannot run.
 
 Stated plainly, as ADR 0080 §6 and §11 and ADR 0084 require:
 
-- **The shared runtime role.** Anything holding it (any in-process module, an injection in one, a
-  holder of `DATABASE_URL`) can append a forged record through the append function, which is sealed
+- **The runtime role.** Anything holding it (module code that takes the API's credential from the process
+  they share, a holder of `DATABASE_URL`) can append a forged record through the append function, which is sealed
   and signed as genuine; P2 removed the direct insert that skipped validation, and P4 every write to
   links, the sealer's progress, and checkpoints. It can still take the sealer's or the worker's
   advisory lock, which needs no privilege, and hold it to stall sealing or signing; it cannot seal or

@@ -26,8 +26,7 @@ import {
   type DiscoveredModule,
   discoverModules,
   EMPTY_MODULE_REALTIME_REGISTRY,
-  type LegacyModuleRuntimeServices,
-  type ModuleDatabase,
+  type ModuleServicesWithoutDatabase,
 } from "@ekklesia/core/modules";
 import type { Hono } from "hono";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -203,9 +202,7 @@ async function install(options: InstallOptions): Promise<Installation> {
     revokeGrant: vi.fn(),
     revokePlatformOwner: vi.fn(),
   } as unknown as AuthorizationStore;
-  const services: LegacyModuleRuntimeServices = Object.freeze({
-    database: Object.freeze({}) as unknown as ModuleDatabase,
-  });
+  const services: ModuleServicesWithoutDatabase = Object.freeze({});
   const permissionRegistry = composePlatformPermissionRegistry(modules);
 
   const app = createApiApp({

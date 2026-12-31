@@ -36,6 +36,7 @@ export default defineConfig({
       "core/tests/permission-recovery.integration.ts",
       "core/tests/relationship-grants.integration.ts",
       "core/tests/module-transaction-functions.integration.ts",
+      "core/tests/module-logins.integration.ts",
       "core/tests/earlier-release-0017.integration.ts",
       "core/tests/earlier-release-0018.integration.ts",
       "core/tests/earlier-release-0019.integration.ts",

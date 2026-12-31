@@ -29,8 +29,7 @@ import {
   composePlatformPermissionRegistry,
   createModuleUiPublicationRegistry,
   EMPTY_MODULE_REALTIME_REGISTRY,
-  type LegacyModuleRuntimeServices,
-  type ModuleDatabase,
+  type ModuleServicesWithoutDatabase,
 } from "@ekklesia/core/modules";
 import { changesFrom, saveInstallationName } from "@ekklesia/shell";
 import { Hono } from "hono";
@@ -1217,9 +1216,7 @@ describe("in the composed app, across origins", () => {
       },
       moduleRealtime: EMPTY_MODULE_REALTIME_REGISTRY,
       moduleRoutes: Object.freeze([]),
-      moduleServices: Object.freeze({
-        database: Object.freeze({}) as unknown as ModuleDatabase,
-      }) as LegacyModuleRuntimeServices,
+      moduleServices: Object.freeze({}) as ModuleServicesWithoutDatabase,
       moduleStorage: emptyModuleStorage(),
       moduleUi: createModuleUiPublicationRegistry([]),
       runtime: fakeRuntime().runtime,

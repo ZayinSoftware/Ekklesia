@@ -1,5 +1,5 @@
-import { z } from "zod";
 import parseSpdxExpression from "spdx-expression-parse";
+import { z } from "zod";
 import { moduleIdSchema } from "./identifiers.js";
 import { semanticVersionRangeSchema, semanticVersionSchema } from "./versions.js";
 
@@ -107,10 +107,10 @@ const ekklesiaPackageNameSchema = z
  * (ADR 0049). Strict at every level: a reader that finds a fact it does not understand must refuse
  * the package rather than ignore it.
  *
- * For a manifest-v8 module that omits `database`, `databaseRuntime` records the Drizzle version
- * bundled with the module's backend because Core runs that legacy module's queries through its own
- * Drizzle instance over the module's table objects. ABI-v1 packages must omit this fact: their ORM
- * stays module-side and Core receives only the stable SQL ABI.
+ * `databaseRuntime` records the Drizzle version bundled with a module that omits `database`. Core once
+ * ran such a module's queries itself. It no longer does (ADR 0153 §7), and refuses such a module when it
+ * has tables. ABI-v1 packages must omit this fact: their ORM stays module-side and Core receives only the
+ * stable SQL ABI.
  */
 const modulePackageTransitionalSchema = z.strictObject({
   databaseRuntime: z

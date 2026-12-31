@@ -1,14 +1,16 @@
 #!/usr/bin/env bash
 #
-# Provisions the development database's owner, runtime, and sealer roles (ADR 0084, phases P1a and P4).
+# Provisions the development database's owner, runtime, and sealer roles (ADR 0084, phases P1a and P4),
+# and a login for each installed module (ADR 0153).
 #
-# `core/dist/cli/provision-database.js` prints the provisioning SQL from the three URLs in .env,
-# .env.migrations, and .env.audit; psql runs it inside the postgres container, as its bootstrap superuser, over the
-# container's own socket. No Ekklesia process ever holds the superuser's password, and the SQL
-# carries SCRAM verifiers, never a password.
+# `core/dist/cli/provision-database.js` prints the provisioning SQL from the three URLs and the module
+# secret in .env, .env.migrations, and .env.audit; psql runs it inside the postgres container, as its
+# bootstrap superuser, over the container's own socket. No Ekklesia process ever holds the superuser's
+# password, and the SQL carries SCRAM verifiers, never a password.
 #
 # Idempotent: run it on a fresh volume, on an existing single-role database (it converts it), or
-# again at any time. `pnpm infrastructure:up` runs it after the containers are healthy.
+# again at any time, and after installing or removing a module. `pnpm infrastructure:up` runs it after
+# the containers are healthy.
 
 set -Eeuo pipefail
 
@@ -28,6 +30,12 @@ fi
 if [[ ! -f .env.audit ]]; then
   echo "No .env.audit, so the audit worker's sealer role cannot be provisioned (ADR 0084 P4)." >&2
   echo "Copy .env.audit.example to .env.audit and run pnpm database:provision again." >&2
+  exit 1
+fi
+
+if ! grep -q '^EKKLESIA_MODULE_DATABASE_SECRET=.' .env; then
+  echo "No EKKLESIA_MODULE_DATABASE_SECRET in .env, so modules' logins cannot be provisioned (ADR 0153)." >&2
+  echo "Copy that line from .env.example to .env and run pnpm database:provision again." >&2
   exit 1
 fi
 
