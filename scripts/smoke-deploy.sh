@@ -45,6 +45,14 @@
 #
 #   EKKLESIA_SMOKE_SCENARIO=upgrade bash scripts/smoke-deploy.sh
 #
+# Split topology only: EKKLESIA_SMOKE_SCENARIO=released runs the modules that were really published (ADR
+# 0175) instead of the template: every one in .github/released-modules.json, fetched from its own release
+# page and unchanged, all together on one installation. It installs and migrates them, opens every page
+# each one declares in a real browser, restarts, turns them off and on, and shows that what is in their
+# tables is the same before and after.
+#
+#   EKKLESIA_SMOKE_TOPOLOGY=split EKKLESIA_SMOKE_SCENARIO=released bash scripts/smoke-deploy.sh
+#
 # Opt-in, split topology only: EKKLESIA_SMOKE_DISPLAY_DEVICE=1 adds the display-device scenarios in
 # scripts/lib/deploy-smoke-display.mjs (pairing a kiosk browser with a persistent profile, a clean
 # restart, two pages, injected network failures, revocation), each with its own time budget.
@@ -110,9 +118,9 @@ esac
 #   lifecycle  disabling and re-enabling the module, then removing and reinstalling it
 scenario="${EKKLESIA_SMOKE_SCENARIO:-all}"
 case "$scenario" in
-all | restarts | lifecycle | upgrade) ;;
+all | restarts | lifecycle | upgrade | released) ;;
 *)
-  echo "smoke-deploy: EKKLESIA_SMOKE_SCENARIO must be all, restarts, lifecycle, or upgrade." >&2
+  echo "smoke-deploy: EKKLESIA_SMOKE_SCENARIO must be all, restarts, lifecycle, upgrade, or released." >&2
   exit 1
   ;;
 esac
@@ -137,6 +145,8 @@ if [[ "$scenario" != all && -n "${EKKLESIA_SMOKE_DISPLAY_DEVICE:-}" ]]; then
   echo "smoke-deploy: EKKLESIA_SMOKE_DISPLAY_DEVICE runs the whole lifecycle; use EKKLESIA_SMOKE_SCENARIO=all." >&2
   exit 1
 fi
+# The published module releases this commit has to keep working (released only, ADR 0175).
+released_modules_file=".github/released-modules.json"
 # runs_scenario <half>: whether this run proves that half.
 runs_scenario() { [[ "$scenario" == all || "$scenario" == "$1" ]]; }
 
@@ -372,7 +382,7 @@ if [[ -z "$image" ]]; then
   image="$built_image"
 fi
 
-if [[ "$topology" == split ]]; then
+if [[ "$topology" == split && "$scenario" != released ]]; then
   # Never a second platform image: the package is installed into module storage below, after the
   # generic image verifies it. The default keeps Core's own template smoke self-contained; downstream
   # module CI hands this harness the exact release pair it built instead.
@@ -399,6 +409,30 @@ if [[ "$topology" == split ]]; then
       fail "the packager produced an unexpected archive name."
   fi
   echo "ok   packaged ${package_archive} ($(wc -c <"$work/package/$package_archive") bytes, sha256 $(cut -d' ' -f1 "$work/package/${package_archive}.sha256"))"
+fi
+
+# The published modules this run installs, one `<id> <version> <archive> <sha256> <url>` each (released only).
+released_modules=()
+if [[ "$scenario" == released ]]; then
+  step "Fetching the published modules in ${released_modules_file}, from their own release pages"
+  mkdir -p "$work/package"
+  mapfile -t released_modules < <(
+    docker run --rm --network none --entrypoint node \
+      -v "$repository_root/scripts/lib/released-modules.mjs:/list/released-modules.mjs:ro" \
+      -v "$repository_root/${released_modules_file}:/list/released-modules.json:ro" \
+      "$image" /list/released-modules.mjs /list/released-modules.json
+  )
+  ((${#released_modules[@]} > 0)) || fail "${released_modules_file} could not be read, or lists no module."
+  for released in "${released_modules[@]}"; do
+    read -r _ _ package_archive package_sha256 package_url <<<"$released"
+    curl -fsSL --retry 5 --retry-all-errors -o "$work/package/${package_archive}" "$package_url" ||
+      fail "${package_archive} could not be downloaded from its release."
+    # Pinned in this repository, not taken from the release page: these bytes were reviewed.
+    echo "${package_sha256}  ${package_archive}" >"$work/package/${package_archive}.sha256"
+    (cd "$work/package" && sha256sum -c --quiet "${package_archive}.sha256") ||
+      fail "${package_archive} is not the package the list names."
+    echo "ok   ${package_archive} is the published package (sha256 ${package_sha256})"
+  done
 fi
 
 if [[ "$scenario" == upgrade ]]; then
@@ -483,6 +517,11 @@ db_sealer_password="${BASH_REMATCH[1]}"
 [[ "$backup_url" =~ ^postgresql://ekklesia_backup:([0-9a-f]+)@postgres:5432/ekklesia$ ]] ||
   fail "gen-secrets.sh did not print the backup role's EKKLESIA_BACKUP_DATABASE_URL."
 db_backup_password="${BASH_REMATCH[1]}"
+# What each installed module's own database password is made from (ADR 0153): only in
+# module-database.env, which the API, `migrate`, and provisioning read.
+module_database_secret="$(secret EKKLESIA_MODULE_DATABASE_SECRET)"
+[[ "$module_database_secret" =~ ^[0-9a-f]{64}$ ]] ||
+  fail "gen-secrets.sh did not print EKKLESIA_MODULE_DATABASE_SECRET."
 [[ "$(printf '%s\n' "$postgres_password" "$db_runtime_password" "$db_owner_password" "$db_sealer_password" \
   "$db_backup_password" | sort -u | wc -l)" == 5 ]] || fail "gen-secrets.sh reused a database password."
 s3_access_key="$(secret S3_ACCESS_KEY)"
@@ -496,7 +535,7 @@ if [[ "$scenario" == upgrade ]]; then
 fi
 # Masked in any diagnostics below, along with anything else that looks like a credential.
 COMPOSE_DIAGNOSTICS_SECRETS=("$postgres_password" "$db_runtime_password" "$db_owner_password" "$db_sealer_password"
-  "$db_backup_password" "$s3_access_key" "$s3_secret_key" "$identity_secret")
+  "$db_backup_password" "$module_database_secret" "$s3_access_key" "$s3_secret_key" "$identity_secret")
 
 mkdir -p "$work/env"
 # set_env <file> <key> <value>: replaces an uncommented KEY= line, keeping the value byte-exact.
@@ -509,7 +548,7 @@ set_env() {
   ' "$1" >"$1.next"
   mv "$1.next" "$1"
 }
-for name in ekklesia audit backup migrations postgres object-storage; do
+for name in ekklesia audit backup migrations module-database postgres object-storage; do
   cp "deploy/env/${name}.env.example" "$work/env/${name}.env"
 done
 ekklesia_env="$work/env/ekklesia.env"
@@ -521,6 +560,7 @@ set_env "$work/env/audit.env" EKKLESIA_DATABASE_CA "${database_ca_line#EKKLESIA_
 # The read-only backup role's connection, as an installation made by the installer always has
 # (ADR 0102 §6); provisioning reads it, and nothing else does yet.
 set_env "$work/env/backup.env" EKKLESIA_BACKUP_DATABASE_URL "$backup_url"
+set_env "$work/env/module-database.env" EKKLESIA_MODULE_DATABASE_SECRET "$module_database_secret"
 set_env "$work/env/migrations.env" EKKLESIA_MIGRATION_DATABASE_URL "$owner_url"
 set_env "$work/env/migrations.env" EKKLESIA_DATABASE_CA "${database_ca_line#EKKLESIA_DATABASE_CA=}"
 set_env "$ekklesia_env" EKKLESIA_IDENTITY_BASE_URL "https://${hostname}"
@@ -823,10 +863,14 @@ if [[ "$scenario" == upgrade ]]; then
   if [[ -n "$rollback_image" ]]; then
     step "Rollback rehearsal: the previous image against the upgraded database"
     set_env "$work/compose.env" EKKLESIA_IMAGE "$rollback_image"
+    # A release from before ADR 0153 reaches modules' tables as the runtime role, which this release
+    # took them from. Its own provisioning gives them back, as deploy/README.md says.
+    provision_roles || fail "the previous image's provisioning failed on the upgraded database."
     recreate_api
     upgrade_checks || fail "upgrade checks failed on the previous image after the upgrade."
     step "Rolling forward again to this image"
     set_env "$work/compose.env" EKKLESIA_IMAGE "$image"
+    provision_roles || fail "provisioning after rolling forward again failed."
     recreate_api
     upgrade_checks || fail "upgrade checks failed after rolling forward again."
   fi
@@ -978,6 +1022,155 @@ plan_output() {
   "${compose[@]}" run --rm --no-deps migrations 2>&1 || fail "migration planning failed."
 }
 
+# module_logins <condition>: the module's own database login where <condition> holds, or nothing. Read
+# from pg_authid by what provisioning wrote on the role, never by a name made here (ADR 0153).
+module_logins() {
+  psql_as_superuser "SELECT coalesce(string_agg(rolname, ','), '') FROM pg_authid WHERE shobj_description(oid, 'pg_authid') LIKE '%purpose=module; module=${module_id}; database=ekklesia' AND ($1)"
+}
+
+# expect_module_login_open: provisioning made the installed module's login, which can sign in with its
+# password and holds no privileged attribute, no membership, and nothing it owns.
+expect_module_login_open() {
+  local login
+  login="$(module_logins "rolcanlogin AND rolpassword IS NOT NULL AND NOT (rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls)")"
+  [[ -n "$login" && "$login" != *,* ]] || fail "the installed module has no database login of its own."
+  [[ "$(psql_as_superuser "SELECT (SELECT count(*) FROM pg_auth_members WHERE member = '${login}'::regrole OR roleid = '${login}'::regrole) + (SELECT count(*) FROM pg_class WHERE relowner = '${login}'::regrole)")" == 0 ]] ||
+    fail "the module's database login has a membership, or owns something."
+}
+
+# expect_module_login_closed: the login of a module that is not installed can't sign in, and has no
+# password.
+expect_module_login_closed() {
+  [[ -n "$(module_logins "NOT rolcanlogin AND rolpassword IS NULL")" && -z "$(module_logins "rolcanlogin")" ]] ||
+    fail "the removed module's database login is still open."
+}
+
+# prepare_browser: what a headless Chromium needs before its first start, once the proxy is up.
+prepare_browser() {
+  # Chromium trusts this run's proxy through the public-key hash of Caddy's internal intermediate CA,
+  # which signs every certificate the test proxy serves: no CA is installed anywhere, and nothing but
+  # this run's certificates is accepted.
+  "${compose[@]}" exec -T proxy cat /data/caddy/pki/authorities/local/intermediate.crt \
+    >"$work/caddy-intermediate.crt" || fail "the test proxy's intermediate CA is unavailable."
+  spki="$(openssl x509 -in "$work/caddy-intermediate.crt" -pubkey -noout |
+    openssl pkey -pubin -outform der | openssl dgst -sha256 -binary | openssl base64 -A)"
+  browser_container="${project}-browser"
+  cp scripts/lib/deploy-smoke-browser.mjs "$work/browser.mjs"
+  stage browser.mjs
+}
+
+# start_owner_browser: a fresh browser, with no session of an earlier one.
+start_owner_browser() {
+  docker rm --force "$browser_container" >/dev/null 2>&1 || true
+  # The image's entry script passes its arguments on unquoted, so none may contain a space: the
+  # hostnames reach Chromium through /etc/hosts, which it reads, rather than a resolver rule.
+  # Docker's default 64 MiB /dev/shm is too small for one tab that loads the Dashboard, a module,
+  # and its live streams dozens of times: Chromium then fails requests with
+  # ERR_INSUFFICIENT_RESOURCES partway through. A real desktop has far more.
+  docker run --detach --rm --name "$browser_container" --label "${EKKLESIA_CI_LABEL}=${project}" \
+    --cap-drop ALL --security-opt no-new-privileges --tmpfs /tmp --shm-size 512m \
+    --network "$edge_network" --ip "$browser_address" "${host_mappings[@]}" \
+    "$browser_image" \
+    "--ignore-certificate-errors-spki-list=${spki}" \
+    --user-data-dir=/tmp/profile >/dev/null || fail "the headless browser did not start."
+}
+
+# run_browser_checks [<docker run arguments>...]: the browser assertions, on a fresh browser.
+run_browser_checks() {
+  start_owner_browser
+  docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges \
+    --label "${EKKLESIA_CI_LABEL}=${project}" \
+    --network "$edge_network" \
+    -e SMOKE_CDP_ADDRESS="${browser_address}:9222" \
+    -e SMOKE_HOSTNAME="$hostname" -e SMOKE_DASHBOARD_HOSTNAME="$dashboard_hostname" \
+    -e SMOKE_OWNER_EMAIL="$owner_email" -e SMOKE_OWNER_PASSWORD="$owner_password" \
+    -v "$daemon_work/browser.mjs:/smoke/browser.mjs:ro" "$@" \
+    --entrypoint node "$image" /smoke/browser.mjs
+}
+
+if [[ "$scenario" == released ]]; then
+  install_released_modules() {
+    local released plan
+    for released in "${released_modules[@]}"; do
+      read -r module_id _ package_archive _ <<<"$released"
+      install_test_module
+    done
+    provision_roles || fail "provisioning the published modules' database logins failed."
+    each_released_module expect_module_login_open
+    "${compose[@]}" run --rm --no-deps migrations node core/dist/cli/apply-migrations.js >/dev/null ||
+      fail "applying the published modules' migrations failed."
+    plan="$(plan_output)"
+    grep -q '0 pending, 0 approval-blocked' <<<"$plan" ||
+      fail "a published module's migrations are not all applied."
+  }
+  # each_released_module <command...>: the command once for each module, with module_id set to it.
+  each_released_module() {
+    local released
+    for released in "${released_modules[@]}"; do
+      read -r module_id _ <<<"$released"
+      "$@"
+    done
+  }
+  expect_running() { module_check present || fail "the published ${module_id} did not run."; }
+  expect_switched_off() {
+    module_check absent served || fail "the published ${module_id} still runs after being disabled."
+  }
+  set_released_module() {
+    "${compose[@]}" run --rm --no-deps migrate node core/dist/cli/set-module-enabled.js "$1" \
+      --module "$module_id" >/dev/null || fail "${module_id} could not be changed with ${1}."
+  }
+  # released_data: a digest of every row in the current module's own tables. Prints nothing else, and
+  # fails for a module that has stored nothing, which would make "unchanged" worth nothing.
+  released_data() {
+    local rows
+    rows="$("${compose[@]}" exec -T postgres pg_dump -U ekklesia -d ekklesia --data-only --inserts \
+      --table="${module_id//-/_}_*" | grep '^INSERT INTO')" || fail "${module_id} has stored nothing."
+    echo "${module_id} $(LC_ALL=C sort <<<"$rows" | sha256sum | cut -d' ' -f1)"
+  }
+
+  step "Installing the published modules together, unchanged, migrating explicitly, and restarting the API"
+  restart_api install_released_modules
+  each_released_module expect_running
+
+  step "Opening every page of every published module in a real browser, and storing something in each"
+  prepare_browser
+  # What has to be there is read from the packages, whose bytes are the pinned ones, and not from Core,
+  # which could have lost it.
+  mkdir "$work/released"
+  cp "$released_modules_file" scripts/lib/released-modules.mjs "$work/released/"
+  for released in "${released_modules[@]}"; do
+    read -r module_id _ package_archive _ <<<"$released"
+    tar -xzOf "$work/package/${package_archive}" "${module_id}/ekklesia.module.json" \
+      >"$work/released/${module_id}.json" || fail "${package_archive} has no manifest."
+  done
+  stage released
+  released_browser=(-v "$daemon_work/released:/smoke/released:ro"
+    -e SMOKE_RELEASED_MODULES=/smoke/released)
+  run_browser_checks "${released_browser[@]}" -e SMOKE_RELEASED_STORE=1 ||
+    fail "a published module does not work in the browser."
+  stored="$(each_released_module released_data)" || fail "the published modules' data could not be read."
+
+  step "Disabling the published modules, and enabling them again"
+  restart_api each_released_module set_released_module --disable
+  each_released_module expect_switched_off
+  restart_api each_released_module set_released_module --enable
+
+  step "Recreating the API's container: the published modules come back with what was stored"
+  recreate_api
+  each_released_module expect_running
+  [[ "$(each_released_module released_data)" == "$stored" ]] ||
+    fail "what a published module had stored changed."
+  echo "ok   what each published module had stored is the same, row for row"
+  run_browser_checks "${released_browser[@]}" ||
+    fail "a published module does not work in the browser after it came back."
+
+  echo "Published modules smoke test passed: $(for released in "${released_modules[@]}"; do
+    read -r module_id module_version _ <<<"$released"
+    printf '%s %s ' "$module_id" "$module_version"
+  done)"
+  exit 0
+fi
+
 if [[ "$topology" == split ]]; then
   step "Booting the generic image with empty module storage"
   module_check absent || fail "the image without modules did not run module-free."
@@ -985,13 +1178,23 @@ if [[ "$topology" == split ]]; then
   step "Rejecting an invalid package before installation"
   reject_invalid_package
 
-  step "Installing the test module into module storage, migrating explicitly, and restarting the API"
+  step "Installing the test module into module storage, provisioning its database login, migrating explicitly, and restarting the API"
   install_module_and_migrate() {
     install_test_module
-    local plan
+    local plan refused
     plan="$(plan_output)"
     grep -q "^- \\[pending\\] ${module_id}:" <<<"$plan" ||
       fail "the plan does not list the installed module's migration as pending."
+    # A module's login comes first (ADR 0153): without it nothing is migrated.
+    if refused="$("${compose[@]}" run --rm --no-deps migrations node core/dist/cli/apply-migrations.js 2>&1)"; then
+      fail "migrations were applied for a module that has no database login yet."
+    fi
+    grep -q '^\[MIGRATION_MODULE_ROLES_MISSING\]' <<<"$refused" ||
+      fail "applying without the module's database login failed for another reason."
+    grep -q "^- \\[pending\\] ${module_id}:" <<<"$(plan_output)" ||
+      fail "a refused apply changed the module's migrations."
+    provision_roles || fail "provisioning the installed module's database login failed."
+    expect_module_login_open
     "${compose[@]}" run --rm --no-deps migrations node core/dist/cli/apply-migrations.js >/dev/null ||
       fail "applying the installed module's migration failed."
     plan="$(plan_output)"
@@ -1014,41 +1217,7 @@ if [[ "$topology" == split ]]; then
   fi
 
   step "Driving a real browser through the split Dashboard, a module, its display, and sign-out"
-  # Chromium trusts this run's proxy through the public-key hash of Caddy's internal intermediate CA,
-  # which signs every certificate the test proxy serves: no CA is installed anywhere, and nothing but
-  # this run's certificates is accepted.
-  "${compose[@]}" exec -T proxy cat /data/caddy/pki/authorities/local/intermediate.crt \
-    >"$work/caddy-intermediate.crt" || fail "the test proxy's intermediate CA is unavailable."
-  spki="$(openssl x509 -in "$work/caddy-intermediate.crt" -pubkey -noout |
-    openssl pkey -pubin -outform der | openssl dgst -sha256 -binary | openssl base64 -A)"
-  browser_container="${project}-browser"
-  start_owner_browser() {
-    docker rm --force "$browser_container" >/dev/null 2>&1 || true
-    # The image's entry script passes its arguments on unquoted, so none may contain a space: the
-    # hostnames reach Chromium through /etc/hosts, which it reads, rather than a resolver rule.
-    # Docker's default 64 MiB /dev/shm is too small for one tab that loads the Dashboard, a module,
-    # and its live streams dozens of times: Chromium then fails requests with
-    # ERR_INSUFFICIENT_RESOURCES partway through. A real desktop has far more.
-    docker run --detach --rm --name "$browser_container" --label "${EKKLESIA_CI_LABEL}=${project}" \
-      --cap-drop ALL --security-opt no-new-privileges --tmpfs /tmp --shm-size 512m \
-      --network "$edge_network" --ip "$browser_address" "${host_mappings[@]}" \
-      "$browser_image" \
-      "--ignore-certificate-errors-spki-list=${spki}" \
-      --user-data-dir=/tmp/profile >/dev/null || fail "the headless browser did not start."
-  }
-  cp scripts/lib/deploy-smoke-browser.mjs "$work/browser.mjs"
-  stage browser.mjs
-  run_browser_checks() {
-    start_owner_browser
-    docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges \
-      --label "${EKKLESIA_CI_LABEL}=${project}" \
-      --network "$edge_network" \
-      -e SMOKE_CDP_ADDRESS="${browser_address}:9222" \
-      -e SMOKE_HOSTNAME="$hostname" -e SMOKE_DASHBOARD_HOSTNAME="$dashboard_hostname" \
-      -e SMOKE_OWNER_EMAIL="$owner_email" -e SMOKE_OWNER_PASSWORD="$owner_password" \
-      -v "$daemon_work/browser.mjs:/smoke/browser.mjs:ro" \
-      --entrypoint node "$image" /smoke/browser.mjs
-  }
+  prepare_browser
   if runs_scenario restarts; then
     run_browser_checks || fail "browser checks failed."
   fi
@@ -1186,7 +1355,13 @@ if [[ "$topology" == split ]]; then
     run_browser_checks || fail "the re-enabled module UI did not return."
 
     step "Removing the module from module storage and restarting: Core runs, its data stays"
-    restart_api module_storage "rm -rf /modules/${module_id}"
+    # As documented: remove, provision, then apply. Provisioning closes the module's own login.
+    remove_module() {
+      module_storage "rm -rf /modules/${module_id}"
+      provision_roles || fail "provisioning without the removed module failed."
+      expect_module_login_closed
+    }
+    restart_api remove_module
     module_check absent || fail "the removed module is still running."
     plan="$(plan_output)"
     grep -q "^- \\[retained\\] ${module_id}: .*applied migration.*kept; the module is not installed$" \
@@ -1207,11 +1382,13 @@ if [[ "$topology" == split ]]; then
     echo "ok   the module is gone, Core runs, its history is retained, and its data survives"
 
     step "Reinstalling the exact same package and restarting: the module returns with its previous data"
-    # As documented: install, then apply. Applying with the module absent revoked the runtime role's
-    # grants on its tables (only installed modules are granted, ADR 0084); applying with it
-    # installed grants them again, with nothing to migrate.
+    # As documented: install, provision, then apply. Provisioning with the module absent closed its
+    # login and took back its grants on its tables (ADR 0153); with it installed again it opens the
+    # login and grants them again, with nothing to migrate.
     reinstall_and_reconcile() {
       install_test_module
+      provision_roles || fail "provisioning after reinstalling the module failed."
+      expect_module_login_open
       "${compose[@]}" run --rm --no-deps migrations node core/dist/cli/apply-migrations.js >/dev/null ||
         fail "applying after reinstalling the module failed."
     }
@@ -1352,13 +1529,21 @@ step "Proving the API's database identity is the restricted runtime role, and wh
 touch_api_database
 api_roles="$(psql_as_superuser "SELECT string_agg(DISTINCT usename, ',') FROM pg_stat_activity WHERE client_addr = '${api_data_address}'")"
 [[ -n "$api_roles" ]] || fail "the API holds no database connection to inspect."
-[[ "$api_roles" == "ekklesia_runtime" ]] ||
-  fail "the API connects as something other than the runtime role alone (roles: ${api_roles})."
+# Core's work is the runtime role's, and each installed module's its own login's (ADR 0153). A module's
+# connections end when idle, so its login may be missing here; anything else may not be there.
+module_login=""
+if [[ "$topology" == split || "$scenario" == upgrade ]]; then
+  module_login="$(module_logins rolcanlogin)"
+  [[ -n "$module_login" ]] || fail "the installed module has no database login of its own."
+fi
+[[ "$api_roles" == "ekklesia_runtime" ||
+  (-n "$module_login" && "$api_roles" == "${module_login},ekklesia_runtime") ]] ||
+  fail "the API connects as something other than the runtime role and the installed module's login (roles: ${api_roles})."
 [[ "$(psql_as_superuser "SELECT rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls FROM pg_roles WHERE rolname = 'ekklesia_runtime'")" == "f" ]] ||
   fail "the runtime role holds a privileged attribute."
 [[ "$(psql_as_superuser "SELECT count(*) FROM pg_class WHERE relowner = 'ekklesia_runtime'::regrole")" == "0" ]] ||
   fail "the runtime role owns objects."
-echo "ok   every API connection is ekklesia_runtime: no superuser, no attribute, owns nothing"
+echo "ok   every API connection is the runtime role's or an installed module's own (${api_roles}); the runtime role is no superuser, holds no attribute, and owns nothing"
 
 # What the API's own process can see. Its environment and file system are what any installed module
 # can read too (ADR 0084 §3): neither the owner role's nor the superuser's credential may be there.
@@ -1391,24 +1576,27 @@ echo "ok   the API's environment, mounts, and configuration hold neither the own
 migrations_view="$("${compose[@]}" run --rm --no-deps migrations node -e '
   const keys = Object.keys(process.env);
   process.stdout.write(["EKKLESIA_MIGRATION_DATABASE_URL", "DATABASE_URL", "EKKLESIA_SEALER_DATABASE_URL",
+    "EKKLESIA_MODULE_DATABASE_SECRET",
     "EKKLESIA_IDENTITY_SECRET", "S3_SECRET_KEY", "S3_ACCESS_KEY", "POSTGRES_PASSWORD"].filter((k) => keys.includes(k)).join(","));' 2>/dev/null)" ||
   fail "could not inspect the migrations service."
 [[ "$migrations_view" == "EKKLESIA_MIGRATION_DATABASE_URL" ]] ||
   fail "the migrations service holds more than the owner role's credential (${migrations_view})."
-echo "ok   the migrations service holds the owner role's credential, and no identity, storage, runtime, or sealer secret"
+echo "ok   the migrations service holds the owner role's credential, and no identity, storage, runtime, module, or sealer secret"
 
 # The audit worker holds the sealer role's credential and nothing else (ADR 0084 P4): not the API's
 # runtime credential, not the owner's, not the superuser's, and no identity or storage secret.
 audit_view="$("${compose[@]}" exec -T audit node -e '
   const keys = Object.keys(process.env);
   process.stdout.write(["EKKLESIA_SEALER_DATABASE_URL", "DATABASE_URL", "EKKLESIA_MIGRATION_DATABASE_URL",
+    "EKKLESIA_MODULE_DATABASE_SECRET",
     "EKKLESIA_IDENTITY_SECRET", "S3_SECRET_KEY", "S3_ACCESS_KEY", "POSTGRES_PASSWORD"].filter((k) => keys.includes(k)).join(","));' 2>/dev/null)" ||
   fail "could not inspect the audit worker."
 [[ "$audit_view" == "EKKLESIA_SEALER_DATABASE_URL" ]] ||
   fail "the audit worker holds more than the sealer role's credential (${audit_view})."
 audit_env_dump="$("${compose[@]}" exec -T audit node -e 'process.stdout.write(JSON.stringify(process.env))')" ||
   fail "could not inspect the audit worker's environment."
-for value in "$db_runtime_password" "$db_owner_password" "$postgres_password" "$s3_secret_key" "$identity_secret"; do
+for value in "$db_runtime_password" "$db_owner_password" "$postgres_password" "$module_database_secret" "$s3_secret_key" \
+  "$identity_secret"; do
   if grep -qF -- "$value" <<<"$audit_env_dump"; then
     fail "the audit worker's environment carries another service's secret."
   fi
@@ -1693,7 +1881,15 @@ for line in '✓ Owner, runtime, sealer, and backup roles separated' '✓ Databa
   'Audit worker separated (ADR 0084 §6, P4): only ekklesia_sealer'; do
   grep -qF -- "$line" <<<"$doctor_output" || fail "Doctor did not report: ${line}"
 done
-for value in "$postgres_password" "$db_runtime_password" "$db_owner_password" "$db_sealer_password" "$s3_secret_key" "$identity_secret"; do
+# Each installed module's own login (ADR 0153): there, able to sign in, and holding exactly its grants.
+if [[ -n "$module_login" ]]; then
+  modules_line='✓ Each module has a database login of its own'
+else
+  modules_line='✓ No module needs a database login'
+fi
+grep -qF -- "$modules_line" <<<"$doctor_output" || fail "Doctor did not report: ${modules_line}"
+for value in "$postgres_password" "$db_runtime_password" "$db_owner_password" "$db_sealer_password" "$module_database_secret" \
+  "$s3_secret_key" "$identity_secret"; do
   if grep -qF -- "$value" <<<"$doctor_output"; then
     fail "Doctor output contains a secret."
   fi
@@ -1754,7 +1950,7 @@ api_logs="$("${compose[@]}" logs --no-color api 2>&1)"
 if grep -q 'security audit sealing stopped' <<<"$api_logs"; then
   fail "the API's audit sealer stopped."
 fi
-for value in "$postgres_password" "$db_runtime_password" "$db_owner_password" "$s3_secret_key" "$identity_secret" \
+for value in "$postgres_password" "$db_runtime_password" "$db_owner_password" "$module_database_secret" "$s3_secret_key" "$identity_secret" \
   "$owner_password"; do
   if grep -qF -- "$value" <<<"$api_logs"; then
     fail "the API's logs contain a secret."

@@ -2221,7 +2221,7 @@ done
 cmp -s "$work/share-rotated.credentials" "$taken_etc/backup/share.credentials" || fail "C's copy of the share's credentials is not the new one."
 [[ -n "$(findmnt -rn -t cifs -o TARGET | grep -Fx -- "$taken_root/state/.backup/taken" || true)" ]] ||
   fail "C's share is not mounted after the rotation."
-for file in env/ekklesia.env env/audit.env env/backup.env env/migrations.env env/object-storage.env \
+for file in env/ekklesia.env env/audit.env env/backup.env env/migrations.env env/module-database.env env/object-storage.env \
   credentials/storage/credentials credentials/data/repository credentials/anchors/repository; do
   case "$file" in
   env/*) now="$taken_etc/$file" ;;
@@ -2389,7 +2389,8 @@ recovered_password="$(instance_sql "$recovered_root" recovered "SELECT password 
 # D's own accepted, and D's database certificate verifies only against D's CA.
 for credential in "ekklesia DATABASE_URL" "ekklesia EKKLESIA_IDENTITY_SECRET" "ekklesia S3_ACCESS_KEY" \
   "ekklesia S3_SECRET_KEY" "audit EKKLESIA_SEALER_DATABASE_URL" "backup EKKLESIA_BACKUP_DATABASE_URL" \
-  "migrations EKKLESIA_MIGRATION_DATABASE_URL" "object-storage AWS_ACCESS_KEY_ID" "object-storage AWS_SECRET_ACCESS_KEY"; do
+  "migrations EKKLESIA_MIGRATION_DATABASE_URL" "module-database EKKLESIA_MODULE_DATABASE_SECRET" \
+  "object-storage AWS_ACCESS_KEY_ID" "object-storage AWS_SECRET_ACCESS_KEY"; do
   read -r file key <<<"$credential"
   old_value="$(sed -n "s/^${key}=//p" "$taken_etc/env/${file}.env")"
   new_value="$(sed -n "s/^${key}=//p" "$recovered_etc/env/${file}.env")"

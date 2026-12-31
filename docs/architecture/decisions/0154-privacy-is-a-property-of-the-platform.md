@@ -2,6 +2,10 @@
 
 - Status: Accepted on the maintainer's approval of the pull request that accepts it, after two rounds of independent review of
   its text (#413) and a third of what that pull request adds to §5. Not built.
+- §5 amended by [0162](0162-governance-protects-the-church.md) (2026-12-30), once it is built: who may agree to somebody's access is somebody with the right
+  to give it, not everybody who has it, and not somebody who got that right from the one who asks. The 72 hours never get easier by that.
+  And an administrator may help anybody but administrators and protected accounts with a lost sign-in. What that Account can open, give or agree
+  to then rests, until it is shown to be the same person (0162 §3c).
 - Date: 2026-12-28. Fourth version. The maintainer approved its direction at 21:40 UTC, with conditions that are in §5.
 - Records the maintainer's direction of 2026-12-28 for a platform-wide privacy foundation, and the answer of 02:43 UTC on
   who may give access to people's information (§5).
@@ -26,7 +30,7 @@
 - **Everything else it leaves to others.** Where a rule below goes further than an accepted decision, that
   decision stays in force until the ADR named beside the rule amends it:
   [0155](0155-every-opening-is-recorded-and-people-can-see-it.md) (accepted with this one),
-  [0156](0156-modules-say-what-they-know-about-people.md), and 0157 and 0158, which are reserved and outlined in the
+  [0156](0156-modules-say-what-they-know-about-people.md), [0157](0157-a-person-asks-once-and-every-module-answers.md), and 0158, which is reserved and outlined in the
   [design report](../privacy/design-and-threat-model.md).
 - Supporting documents, in [`docs/architecture/privacy/`](../privacy/README.md): what exists today, the
   threat model and design, the Swiss requirements, the plan, and the maintainer's decisions. They explain
@@ -337,7 +341,7 @@ testing with invented people needs none of this.
   | --- | --- | --- |
   | [0155](0155-every-opening-is-recorded-and-people-can-see-it.md) | What is recorded, in which order, and what a person can see | Accepted |
   | [0156](0156-modules-say-what-they-know-about-people.md) | What a module declares about personal information, and what Core checks | Accepted |
-  | 0157 | Requests, erasure across modules, and what a restore replays | Outlined |
+  | [0157](0157-a-person-asks-once-and-every-module-answers.md) | Requests, erasure across modules, and what a restore replays | Accepted |
   | 0158 | Keys and operators when Ekklesia hosts | Outlined, research first |
 
 - **Ekklesia Lite** has no Accounts, so it can't know who opened something. It offers no history and no requests, says

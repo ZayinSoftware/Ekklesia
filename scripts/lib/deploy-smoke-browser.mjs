@@ -268,6 +268,86 @@ check(
   "the session cookie is host-only on the API hostname, and the Dashboard hostname holds none",
 );
 
+// --- The published modules, and nothing else (EKKLESIA_SMOKE_SCENARIO=released, ADR 0175) ---------
+// SMOKE_RELEASED_MODULES is a directory: the list, each module's own manifest as `<module id>.json`, and
+// released-modules.mjs, which says what has to be there. This is only its hands in the browser.
+if (process.env.SMOKE_RELEASED_MODULES) {
+  const { readFile } = await import("node:fs/promises");
+  const directory = process.env.SMOKE_RELEASED_MODULES;
+  const readText = (file) => readFile(`${directory}/${file}`, "utf8");
+  const released = await import(`${directory}/released-modules.mjs`);
+  const modules = released.parseReleasedModules(await readText("released-modules.json"));
+  const manifests = {};
+  for (const { module: moduleId } of modules) {
+    manifests[moduleId] = JSON.parse(await readText(`${moduleId}.json`));
+  }
+  /** What the page threw and nobody caught. Only the first line, which names what was missing. */
+  const thrown = [];
+  cdp.on((message) => {
+    if (message.sessionId === sessionId && message.method === "Runtime.exceptionThrown") {
+      const { exception, text } = message.params.exceptionDetails;
+      thrown.push(
+        String(exception?.description ?? text)
+          .split("\n")[0]
+          .slice(0, 200),
+      );
+    }
+  });
+  const request = (url, init = {}) =>
+    evaluate(`fetch(${JSON.stringify(url)}, ${JSON.stringify({ ...init, credentials: "include" })})
+      .then(async (response) => ({
+        body: await response.json().catch(() => null),
+        status: response.status,
+      }))`);
+  /** Opens one address, and says whether the module is there and works as far as a page can show it. */
+  const open = async (moduleId, { id, kind, path }) => {
+    responses.length = 0;
+    failed.length = 0;
+    thrown.length = 0;
+    await navigate(`${kind === "display" ? apiOrigin : dashboardOrigin}${path}`);
+    const shown = await waitFor(
+      kind === "display"
+        ? `${selector("display-module-container")}?.childElementCount > 0 && !${selector("display-error")}`
+        : `${selector("module-container")}?.childElementCount > 0 && !${selector("module-loading")} && !${selector("module-error")} && ${selector(`select-${moduleId}${id === null ? "" : `-${id}`}`)}?.getAttribute("aria-current") === "page"`,
+      `${moduleId} at ${path}`,
+    );
+    // The module's first requests come after it is on the page.
+    await new Promise((resolve) => setTimeout(resolve, 1_000));
+    const refused = responses.filter(
+      ({ status, url: address }) =>
+        status >= 400 &&
+        (address.includes(`/modules/${moduleId}/`) || address.includes(`/module-ui/${moduleId}/`)),
+    );
+    for (const { status, url: address } of refused) {
+      console.log(`info ${status} ${new URL(address).pathname}`);
+    }
+    for (const line of thrown) {
+      console.log(`info ${line}`);
+    }
+    // A request the page itself gave up on, as when it moves on, is not a failure.
+    const broken = failed.filter((failure) => !failure.canceled);
+    return shown && refused.length === 0 && broken.length === 0 && thrown.length === 0;
+  };
+  await released.checkReleasedModules({
+    ask: (moduleId, method, path, body) =>
+      request(`${apiOrigin}/api/v1/modules/${moduleId}${path}`, {
+        method,
+        ...(body === undefined
+          ? {}
+          : { body: JSON.stringify(body), headers: { "content-type": "application/json" } }),
+      }),
+    check,
+    manifests,
+    modules,
+    navigation: (await request(`${apiOrigin}/api/v1/dashboard/navigation`)).body,
+    open,
+    store: Boolean(process.env.SMOKE_RELEASED_STORE),
+  });
+  await cdp.send("Target.closeTarget", { targetId });
+  cdp.close();
+  process.exit(failures > 0 ? 1 : 0);
+}
+
 // --- A module UI, imported from the API's origin -------------------------------------------------
 // The first module link — never the Overview, which is the Dashboard's own landing page (ADR 0057).
 const moduleButton =

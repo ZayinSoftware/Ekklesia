@@ -5,6 +5,7 @@ export * from "./evaluator.js";
 export * from "./facts.js";
 export * from "./initial-owner.js";
 export * from "./inspection.js";
+export { recordInstalledScopeTypes } from "./installed-scope-types.js";
 export * from "./management-restoration.js";
 export type { ModuleHolders, ReturningHolders, ReturningModule } from "./module-holders.js";
 export * from "./permission-catalog.js";

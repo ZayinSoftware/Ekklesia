@@ -163,6 +163,16 @@ and writes its own tables, needs no change.
 
 No migration.
 
+## Modules you have keep working until 0.3.0 (ADR 0175)
+
+**For platform owners:** a module that runs on this release runs on every later 0.2 release too. Ekklesia can be
+updated without waiting for a new version of a module. Nothing to do.
+
+**For module authors:** your released package stays good until 0.3.0. Every change to Ekklesia is now tried with
+the published Signage and Calendar as they are.
+
+No migration, and no API, permission, or module contract changes.
+
 ## The first backup always starts when the installer says so (#394)
 
 **For operators:** when backups are set up, the installer starts the first one as it ends. When another of
@@ -313,6 +323,20 @@ one* in `docs/module-development/releasing.md`. Without it, a release stops befo
 
 No migration, and no API, permission, or module contract changes.
 
+## Module manifest version 11: a row for each permission, outside services, and going back (ADR 0128, ADR 0143)
+
+**For module authors:** a new module declares manifest version 11. It is version 10 with four required
+fields: each permission's `label` and `access`, its row and box when someone edits a role;
+`externalConnections`, the outside services the module talks to; and `dataReadableBy`, the earlier
+versions that can go on with its data. The module's platform range starts at this release. Modules on
+versions 8 to 10 load as before. The module development guide has the steps, under "Manifest version 11".
+
+**For platform owners:** before a module is installed or updated, the window names the outside services the
+module says it connects to, and what each is for. The pages that use the other fields come in later
+releases.
+
+No migration, and no API or permission changes.
+
 ## A move can be cancelled on a release that is an early version
 
 **For operators:** on an installation of 0.2.14, which was published as an early version, *Cancel the
@@ -355,3 +379,58 @@ set", and each module keeps using what it uses today.
 the UI context, both optional members. Once the church's time zone is set, it wins over a `timezone`
 setting of a module's own. No manifest or ABI version changes. See "The church's time zone" in the module
 development guide.
+
+## Each module has its own database login (ADR 0153)
+
+Each module now signs in to the database as itself, and can read and change only its own tables. Before,
+every module could reach every table the API can, Core's included. A mistake in one module, or an SQL
+injection, no longer reaches another module's information. This isn't a sandbox: modules still run inside
+the API, so install only modules you trust.
+
+**For operators:**
+
+- **With the installer, there is nothing to do.** An upgrade makes the new secret, the logins, and starts
+  the API with them. Adding or removing a module does the same.
+- **Without the installer,** follow [Upgrading an installation already on the roles to modules' own
+  database logins](../../deploy/README.md#upgrading-an-installation-already-on-the-roles-to-modules-own-database-logins-adr-0153)
+  before you start this release: one new env file, then provisioning before migrating. From now on, run
+  provisioning again whenever a module is added or removed. The migration step refuses, and says so, when
+  you forget.
+- **Two modules whose ids begin alike** can't be used together when one continues the other after a
+  hyphen, as `songs` and `songs-import` do. Nobody could say whose their tables are. Ekklesia refuses the
+  second one and changes nothing. A removed module counts, because its tables stay. No two modules we
+  publish are like that.
+- **Room for connections:** each module may use up to five, beside 30 for everything else. PostgreSQL's
+  usual limit of 100 has room for 13 modules. Doctor says when there isn't enough.
+- **Going back a release:** run that release's own provisioning once before you start its API
+  ([how](../../deploy/README.md#rolling-back)). The installer does it, but not 0.2.14's, when a module is
+  installed: next point.
+- **0.2.14's installer can stop when it goes back, or restores in place, with a module installed:** "the
+  services did not become healthy". Nothing is lost. It gave the database's rights before it put the modules
+  back. Run one command, then the same one again
+  ([how](../../deploy/README.md#rolling-an-upgrade-back)). From this release on, the installer does it
+  right by itself.
+- Migration `core:0030_module_transaction_functions` adds one small table and fourteen database functions,
+  and changes no row.
+
+**For development:** with separate roles, copy the `EKKLESIA_MODULE_DATABASE_SECRET` line from
+`.env.example` to `.env`, then run `pnpm database:provision`. Run it again after you add a module to
+`modules/`.
+
+**For module authors:** don't choose an id that continues another module's after a hyphen
+([why](../module-development/README.md)). SQL on any table that isn't your module's fails with SQLSTATE
+`42501`. Use a capability to get another module's information. Your module has at most five connections,
+and a transaction holds one until it ends
+([Using it well](../module-development/README.md#using-it-well)).
+Nothing changes in the manifest or in the SDK.
+
+## The old database connection for modules is gone (ADR 0153 §7)
+
+**For operators:** a module that brings database tables but doesn't declare `database: { abi: 1 }` is
+refused, by name, when the API starts and when its package is checked. No module we publish is like that:
+Signage, Announcements and Calendar all declare it. If a module of your own is refused, ask its author
+for a release that declares it, before you install this one.
+
+**For module authors:** `services.database` is the Module Database ABI v1 executor, or it isn't there.
+The older Drizzle database object, which a module got when it had tables and declared nothing, is removed
+([Using it well](../module-development/README.md#using-it-well)).
