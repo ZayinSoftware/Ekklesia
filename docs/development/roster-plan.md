@@ -36,7 +36,9 @@ requests.
 | **The public page stays optional** for other churches when the app is there. Roster doesn't wait for the app | 14:06 | 0174 §10 |
 | **The page may stay on the website while openings have stopped,** if its own entry is safe away from the server: the one exception to 0155 §11 | 14:41 | 0174 §5 |
 | **The email with a guardian's questions names the young person's first name and the team,** before the code, as in the approved picture | 14:41 | 0169 §5 |
-| **Teams, and who is on them, belong to People,** so that other modules can use them. Roster keeps positions, turns and months, and its pages stay as approved | 2026-12-31, with #452 | 0169 §8 |
+
+**Proposed, and not confirmed yet:** teams, and who is on them, belong to People, so that other modules can use them (0169 §8). Roster keeps
+positions, turns and months, and its pages stay as approved. Steps 5, 6, 9 and 16 are written for that.
 
 ## 2. What is tried first
 
@@ -106,9 +108,9 @@ Each line waits for the ones above it:
   brings its own share with it before anybody real is on it: its part of requests and erasure (19), its tests of §5, and the look of the independent
   test (S9). The same holds for the PDF, if the page is there first.
 - **What somebody takes back stays taken back after a restore.** Each step that brings such a thing puts it on the list of 0167 §11, in the same
-  release, or with 0.2.20, which brings that list: agreements that ended and settings made narrower (3, 5, 6, 14, 15), the church's limit for an email
-  (10), and a no to the website (16, 17). How much a restore can show, and who is asked again, comes with 0177, before real people's information.
-  Until then the strictest row of 0169 §12 holds.
+  release, or with 0.2.20, which brings that list: agreements that ended and settings made narrower (3, 6, 14, 15), whoever was taken off a team, or
+  was on one that is no longer used or was deleted (5), the church's limit for an email (10), and a no to the website (16, 17). How much a restore can
+  show, and who is asked again, comes with 0177, before real people's information. Until then the strictest row of 0169 §12 holds.
 - **Changes to shared contracts have one owner each:** the manifest and the protection calls (1), messages (7), the email blocks (8), and links with
   the public name (12). The others wait for the release, and copy nothing.
 - **Not part of this:** the native app, an Account for a volunteer (31 to 33 bring that with 0.2.23 by themselves), lists that take turns by
@@ -171,6 +173,7 @@ page comes.
 | **P9** | A copy of the database tells nobody who is young, who is whose guardian, who has a limit, or who shares an address. Nor does the audit tell it to an administrator without the permission for protected entries, also not by who acted | 6, 7, 12, 15 | Core, module |
 | **P10** | What a guardian agreed to can be asked for, corrected and erased | 19 | Real |
 | **P11** | Whoever leads one team can't read or change another, also not through Roster's page. A module that doesn't plan people is never told who is on a team | 5, 9 | Module, real |
+| **P12** | **A change in People counts before Roster has cleaned up.** With Roster's jobs stopped, somebody is taken off a team, a team is no longer used, one is deleted, and a guardian takes an agreement back. At once nobody can plan them, no prepared email with such a date leaves, the page behind a link shows an open spot, and the public page is gone. Its new copy, made from a Roster that still has the old turns, has them on no date to come. A young person whose agreement ended, and a deleted team, are on no past date either. A team with a new name stays off until somebody has looked at it. Whoever put a PDF for a website there is asked to replace it | 5, 9, 10, 13, 17 or 18 | Core, module, real |
 
 ## 6. Before a church uses it with real people
 

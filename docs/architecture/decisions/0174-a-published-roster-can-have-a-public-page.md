@@ -77,7 +77,8 @@ that, so it never puts such a name there by itself:
 - **Whoever puts a team on the website (§4) sets how it and each of its positions read there,** such as "Helper" for "Junior helper". Beside it stands
   the question: "Does one of these say how old somebody is? Then call it something else here."
 - **A position that nobody has looked at isn't shown,** also a new one, and one that was renamed since. The line then has the team and the name. A
-  team that nobody has looked at isn't on the page.
+  team that nobody has looked at isn't on the page, and neither is one that got another name since: Core compares it with People's each time it makes
+  a copy (§6).
 - The PDF for the website (§9) uses the same words. Whoever puts a roster there sees it first as it will read, and a guardian sees the very line (§3).
 
 ### 3. Who is named
@@ -150,8 +151,8 @@ kinds isn't `personal`, or if the kind that holds the names doesn't say which se
 ### 5. How the page is made
 
 - **Core makes a finished copy.** The module says what stands where: dates, teams, positions, and the ids of people. Core opens the names together
-  with their setting, leaves out whoever's isn't "yes", shortens them, and draws the page in the church's look (0170). No code of a module runs in the
-  page.
+  with their setting, leaves out whoever's isn't "yes" and whoever isn't on the team any more (§6), shortens the names, and draws the page in the
+  church's look (0170). No code of a module runs in the page.
 - **The entry comes first, with everybody on it** (0155 §7): "Your name and the dates you serve were put on the church's website, until January 31".
   It is on disk before the copy can be seen. If it can't be saved, or openings have stopped (0155 §11), there is no new copy.
 - **A copy is made whole, never edited.** A new one is made when a month is published there, when somebody's seven days are over, and after §6. Each
@@ -175,12 +176,13 @@ kinds isn't `personal`, or if the kind that holds the names doesn't say which se
 ### 6. Taking a name off
 
 **First the page goes, then it comes back without the name.** That is the order for a no, a guardian who takes it back, an agreement that ended, a new
-limit, a changed name, a merge, an erasure or a restriction (0157), a month that is withdrawn, and a team that is taken off the website:
+limit, a changed name, a merge, an erasure or a restriction (0157), somebody who leaves a team, a team that is no longer used or is deleted (0169 §8),
+a month that is withdrawn, and a team that is taken off the website:
 
 1. **The copy can no longer be shown.** That commits together with the change itself, or neither does. No module has to remember it: Core does it
-   whenever a name on the copy changes, or a setting that `onlyIf` names (§4). **What somebody takes back counts from the moment it is held back
-   here** (0177 §3), in that same transaction, and not only when a place outside the server has its line or when it is carried out. For a young person
-   every answer of the guardian counts like this, a yes too (0171 §7a).
+   whenever a name on the copy changes, a setting that `onlyIf` names (§4), or who is on a team. **What somebody takes back counts from the moment it
+   is held back here** (0177 §3), in that same transaction, and not only when a place outside the server has its line or when it is carried out. For a
+   young person every answer of the guardian counts like this, a yes too (0171 §7a).
 2. Core makes a new copy, normally within seconds, once what was taken back is carried out.
 3. If it can't, **the page stays away.** It says "There is no roster here right now", and whoever has the permission is told.
 
@@ -189,6 +191,20 @@ in the database, and Core looks at it for each visit. No time that passes brings
 is there. If whoever took something back isn't on the copy, it stays, as in §5.
 
 A new roster is different: the copy that is there stays until the new one is ready.
+
+**None of this waits until Roster has cleaned up.** Who is on a team is People's, and Roster can hold an old turn for up to a day (0169 §8). That
+counts neither when the page goes nor when it comes back:
+
+- **The page goes with People's own change.** Its entry names whoever left the team, and everybody who was on it if the team is no longer used or is
+  deleted (0156 §5). In that same transaction Core takes down each copy that has one of them on it.
+- **For the new copy Core asks People about everything that Roster names:** whether each person is still on that team, for a date to come; what their
+  setting says, for every date; and whether the team is in use and still has the name that somebody looked at (§2). What Roster holds only says what
+  to ask about. If People doesn't answer, there is no new copy.
+- **Whoever just left is on no date to come,** and stays on the dates that are over, like everybody who has left. A team that is no longer used is the
+  same.
+- **Whoever isn't to be named is on no date at all,** those that are over included: after a no, a new limit, or when a guardian takes the agreement
+  back or it ends. There it says "Covered".
+- **A deleted team is on no date at all,** for everybody, so nobody can tell whose agreement ended with it.
 
 **The module.** If Roster is removed or switched off, or if Core doesn't start it because of an open finding (0161), the page goes and stays away.
 While Roster is only being updated the page stays, because the copy is Core's. The month ends without the module: Core puts the day and the time zone
@@ -199,7 +215,7 @@ and Core draws it anew. The public name itself opens again only by the owner (01
 was confirmed (0155 §11, and 0169 §12 with [0177](0177-a-withdrawal-outlives-the-server.md) §5):
 
 - **What was taken back, stays taken back:** a no since the backup, and a yes that was taken back since. Both are on the list of what is taken back
-  again (0167 §11).
+  again (0167 §11), and so is who has left a team, or was on one that is no longer used or was deleted (0169 §12).
 - **It has,** for example after a broken disk: everybody else is named as before, and nobody is asked (the maintainer, 2026-12-31). Only a no that was
   held back and never confirmed can be missing. Whoever said it has read that, and everybody is told for 30 days to say it again (0169 §12).
 - **It hasn't: nobody is named,** not even an adult who had been told. That nobody knows of a no doesn't show that there was none. Each of them needs
@@ -250,8 +266,9 @@ For a church without a public address, and in case a website or an app doesn't t
 
 - **It is a printout by 0172,** with the names, the words for positions, the setting and the permission of this decision, and an entry of its own. It
   has the whole month, and says until when it holds.
-- **Nobody can take it back.** So Core remembers, until that month ends, whom such a file names. If one of them is no longer to be named, whoever has
-  the permission reads: "Somebody in the file of January 3 doesn't want to be there any more. Please replace it." It doesn't say who.
+- **Nobody can take it back.** So Core remembers, until that month ends, whom such a file names. If one of them is no longer to be named, or has left
+  a team on which the file has them for a date to come, whoever has the permission reads: "The file of January 3 isn't right any more. Please replace
+  it." It doesn't say who, or why.
 - **The team's printout says at the bottom that it isn't for the website,** on paper and as a PDF. A guardian who agreed to paper didn't agree to this
   (0169 §6).
 
@@ -297,6 +314,11 @@ Before anything is built on it, with an empty test page:
   is never shown again. The same when two change something at once, and while a new copy is being made. What is taken back is saved when it is held
   back: the server is stopped right after that, before the line leaves, after a place has it, and before it is carried out, and at none of these is
   the old copy there again.
+- **Roster hasn't cleaned up yet,** because its jobs are stopped: an adult is taken off a team, a second team is no longer used, a third is deleted,
+  and a guardian takes an agreement back. Each time the page is gone at the next visit. The new copy, made from a Roster that still has every old
+  turn, has none of these people on a date to come. The dates that are over still have the adult and the second team, and have neither the third team
+  nor the young person's name. The same with People stopped in between: the page stays away until it answers.
+- **A team gets another name,** "Junior team": the next copy doesn't have it, in its source either, until somebody has looked at how it reads there.
 - **The entry can't be written:** no copy is shown. If it is written, it lists everybody on the page and nobody else. A copy that Core made by itself
   names nobody as having acted, also when whoever published last has lost the permission since.
 - **Openings have stopped,** once with the page's entry copied and checked, and once without: the first page stays, the second is gone at the next
