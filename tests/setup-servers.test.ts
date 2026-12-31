@@ -611,6 +611,76 @@ ${readFileSync(file, "utf8")}`,
     );
   });
 
+  it("lets a planned migration add to what was there, and only what it does", async () => {
+    const row = (table: string, more: object): string => `${table} ${JSON.stringify(more)}`;
+    const church = { singleton: "singleton", display_name: "Hope", revision: 3 };
+    const zone = { time_zone: null, time_zone_revision: 0 };
+    const identity = (more: object): string =>
+      row("ekklesia_core_installation_identity", { ...church, ...more });
+    const sealed = (name: string): string =>
+      row("ekklesia_core_security_audit_function", { name, definition_sha256: "ab" });
+    // As the migration itself names them.
+    const migration = await read("core/drizzle/0030_module_transaction_functions.sql");
+    const names = [...migration.matchAll(/\('(ekklesia_core_module_\w+\([^']*\))'\)/gu)].map(
+      ([, name = ""]) => name,
+    );
+    expect(names).toHaveLength(14);
+    const before = [identity({}), sealed("ekklesia_core_security_audit_append(text)")];
+    const compare = (
+      planned: readonly string[],
+      after: readonly string[],
+    ): { output: string; status: number | null } => {
+      put("before", `${[...before].sort().join("\n")}\n`);
+      const records = planned.map((name) =>
+        row("ekklesia_core_migrations", { identity: `core:${name}`, checksum: "bb" }),
+      );
+      put("after", `${[...after, ...records].sort().join("\n")}\n`);
+      put(
+        "plan",
+        `  ✓ Release 0.2.15's migration plan for the database: ${
+          planned.length === 0
+            ? "nothing to apply."
+            : `${String(planned.length)} migration(s) to apply, which you confirm with the upgrade:`
+        }\n${planned.map((name) => `      - [pending] core:${name} sha256=bb\n`).join("")}`,
+      );
+      return prove('same_data it "$LAB_ROOT/before" "$LAB_ROOT/after" "$LAB_ROOT/plan"');
+    };
+    const [, seal = ""] = before;
+    const time = "0029_installation_time_zone";
+    const functions = "0030_module_transaction_functions";
+    const upgraded = [identity(zone), seal, ...names.map(sealed)];
+    expect(compare([time, functions], upgraded)).toEqual({
+      output:
+        "PASS: it: all 2 rows are there, 0 that the audit wrote about it, 2 planned migrations, and no others\n",
+      status: 0,
+    });
+    for (const [planned, after] of [
+      // Not in the plan, or without the other one's.
+      [[], upgraded],
+      [[time], upgraded],
+      [[functions], upgraded],
+      // A time zone that nobody chose, or a church's name that isn't what it was.
+      [[time], [identity({ ...zone, time_zone: "Europe/Oslo" }), seal]],
+      [[time], [identity({ ...zone, display_name: "Another" }), seal]],
+      // One function too few, one too many, and another of the platform's own.
+      [[time, functions], upgraded.slice(0, -1)],
+      [
+        [time, functions],
+        [...upgraded, sealed("ekklesia_core_module_more()")],
+      ],
+      [
+        [time, functions],
+        [...upgraded, sealed("ekklesia_core_other()")],
+      ],
+      [
+        [time, functions],
+        [identity(zone), ...names.map(sealed)],
+      ],
+    ] as const) {
+      expect(compare(planned, after)).toMatchObject({ status: 1 });
+    }
+  });
+
   it("takes modules' logins for what the database says of them, and tries each one", () => {
     // The secret and Signage's password of core/tests/module-roles.test.ts, so that the login which the
     // proof tries is the one that Core made.

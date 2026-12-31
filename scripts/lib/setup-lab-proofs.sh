@@ -32,18 +32,22 @@ own_rows='^ekklesia_core_security_audit(_link|_checkpoint)? '
 
 # same_data <what> <rows before> <rows after> [<plan>]: the same rows are there, and no others but the audit's.
 # After an upgrade, whose plan that is (`upgrade --plan`), so is the record of each migration that the plan named,
-# by its checksum, and nothing else: what a migration may add besides has to be said here first. It says which rows
-# aren't as they should be, never what is in them.
+# by its checksum, and nothing else but what without_additions names. It says which rows aren't as they should be,
+# never what is in them.
 same_data() {
-  local work="$2.compared" others="and no others"
+  local work="$2.compared" after="$3" others="and no others"
   [[ -s "$2" && -s "$3" ]] || lab_fail "$1: there are no rows to compare."
   mkdir -p "$work"
-  LC_ALL=C comm -23 "$2" "$3" >"$work/missing"
-  LC_ALL=C comm -13 "$2" "$3" >"$work/new"
+  if [[ -n "${4-}" ]]; then
+    planned_migrations "$4" >"$work/planned" || lab_fail "$1: its plan doesn't say which migrations it has."
+    after="$work/after"
+    without_additions "$work/planned" "$3" | LC_ALL=C sort >"$after"
+  fi
+  LC_ALL=C comm -23 "$2" "$after" >"$work/missing"
+  LC_ALL=C comm -13 "$2" "$after" >"$work/new"
   grep -vE "$own_rows" "$work/new" >"$work/extra" || true
   [[ ! -s "$work/new" ]] || others="$(wc -l <"$work/new") that the audit wrote about it, and no others"
   if [[ -n "${4-}" ]]; then
-    planned_migrations "$4" >"$work/planned" || lab_fail "$1: its plan doesn't say which migrations it has."
     sed -n 's/^ekklesia_core_migrations //p' "$work/extra" | jq -r '"\(.identity) \(.checksum)"' | LC_ALL=C sort >"$work/recorded"
     diff "$work/planned" "$work/recorded" >&2 || lab_fail "$1: the migrations it recorded are not the ones of its plan."
     sed -i '/^ekklesia_core_migrations /d' "$work/extra"
@@ -54,6 +58,19 @@ same_data() {
     lab_fail "$1: $(wc -l <"$work/missing") rows are missing or not as they were, and $(wc -l <"$work/extra") are there that were not."
   }
   pass "$1: all $(wc -l <"$2") rows are there, ${others}"
+}
+
+# without_additions <planned migrations> <rows>: the rows without what those migrations add, besides their own
+# records, to an installation that was there before them. One that adds something has to say it here, exactly.
+without_additions() {
+  local functions='^ekklesia_core_security_audit_function {"name":"ekklesia_core_module_' without=(-e '')
+  # The church's time zone, beside its name: none was chosen.
+  ! grep -q '^core:0029_installation_time_zone ' "$1" ||
+    without+=(-e '/^ekklesia_core_installation_identity /s/,"time_zone":null,"time_zone_revision":0}$/}/')
+  # What Core's 14 functions for modules have to be.
+  ! grep -q '^core:0030_module_transaction_functions ' "$1" || (($(grep -c "$functions" "$2") != 14)) ||
+    without+=(-e "/${functions}/d")
+  sed "${without[@]}" "$2"
 }
 
 # planned_migrations <plan>: name and checksum of each one that is pending, as the installer's plan says them
