@@ -30,11 +30,11 @@ Nothing else waits for the copy outside. If its first step fails, only §7 of th
 | # | What | Owns | Proof beside the usual |
 | --- | --- | --- | --- |
 | **W-1** (0.2.16) | **The same machine:** the look, the question in setup and on the card, the seventh state, the condition for a public address, Doctor | `deploy/ekklesia-install` (the backup destination and its report), `core/src/diagnostics/backup-state.ts`, `surfaces/shell/src/browser/system-copy.ts`, the setup page | W1 to W6. At the terminal it is one answer in the file, and left out it is *Not known*. A picture for the maintainer before it is built |
-| **O-1** | **Try Google for real, with throwaway code:** both logins, the role, a file up, its hash, a second one with the same reserved name, one that was cut off, the trash, the list, 5,000 small files, speed, whether the end of one login can be seen by the other, and whether Google copies a folder within the drive, so that a new generation needn't be sent again. The results go into the ADR | Documents only | The five properties of the ADR's §7, each shown or not |
+| **O-1** | **Try Google for real, with throwaway code:** both logins, the role, a file up, its hash, a second one with the same reserved name, one that was cut off, the trash, the list, 5,000 small files, speed, **two that make a file under one number at the same moment, 10,000 times, also with one in the trash,** whether the end of one login can be seen by the other, and whether Google copies a folder within the drive, so that a new generation needn't be sent again. The results go into the ADR | Documents only | The five properties of the ADR's §7 and what §12 rests on, each shown or not |
 | **O-2** | **The four calls,** with Google behind them and a stand-in for tests that is slow, breaks off, answers twice, says a wrong hash, is full, or no longer accepts the login | `core/src/backup/outside/provider*` | G1 to G4 |
 | **O-3** | **The sender:** the order, the proof, its state. The copier's state says how far each file counts, with the hash | `core/src/backup/outside/sender*`, `core/src/backup/changes/copier-state.ts`, `deploy/compose.yaml` | T1 to T9, T11 to T13 |
 | **O-4** | **The server's part:** the service, its orders, the login's file, the generation's number, the names of the key's files, what a prune removed | `deploy/ekklesia-install` | T10, K1 to K3, L1, L6 |
-| **O-5** | **What goes, and when,** and its place in the inventory | `core/src/backup/outside/`, `deploy/ekklesia-install` | K4 to K9, L2 to L5 |
+| **O-5** | **What goes, and when,** and its place in the inventory | `core/src/backup/outside/`, `deploy/ekklesia-install` | K4 to K10, L2 to L5, L7 to L9 |
 | **O-6** | **The way back,** from the page and the terminal, the weekly check that uses it, and the proof of a whole run | `deploy/ekklesia-install`, the setup page | B1 to B7, W7, W8 |
 | **O-7** | **The page:** setting up, the line on the card, ending it, the audit | `apps/api`, `surfaces/shell` | S1 to S4. Pictures on a phone and a computer, for the maintainer, before it is built |
 | **O-8** | **The whole of it,** with a real drive, a slow line and a week's run. Turns the line on | `scripts/test-outside-copy*.sh` | All |
@@ -76,7 +76,7 @@ has to fail there. Google itself is never part of P or N: a test that needs some
 | T1 | People save without a pause. The sender is cut off at 1,000 random moments, and what is outside is restored each time | It comes back at least up to the time that was said | N ✗ (a time read after the amount) |
 | T2 | The storage loses its power while the sender reads, and the copier goes on in a new file | Only confirmed bytes are outside, and the chain can be restored | N ✗ (sending as much as the file has) |
 | T3 | A byte is damaged on the storage before it is sent | It isn't sent as good, and the page says it | P ✗ (without comparing hashes) |
-| T4 | The sender loses its state | It finds what is outside again, and sends nothing twice | P |
+| T4 | The sender loses its state | It finds what is outside again from the book, says there that it begins again, and sends nothing twice | P |
 | T5 | A new starting point is half outside | The older section counts, with the same time | P |
 | T6 | A nightly run is half outside | It isn't called outside | P ✗ (the snapshot first) |
 | T7 | The storage hangs, or is away | The sender can be stopped within seconds, an update isn't held up, the time stands still | P |
@@ -96,7 +96,8 @@ has to fail there. Google itself is never part of P or N: a test that needs some
 | K3 | The login is looked for in backups, logs and the kit | It is nowhere | P |
 | K4 | A week goes by (with the clock set) | Exactly what is too old goes. What stays can be restored, each section | N |
 | K5 | A new section is outside but damaged there | The older one stays | P ✗ |
-| K6 | A server that isn't in charge, or a clone, wants to remove | It removes nothing | P ✗ |
+| K6 | **Every row of the ADR's §8,** each held before and after each of its four steps, while another server with the same number, login and memory writes the next entry, asks for the same section, places a hold, or gives one up | Only the one whose entry stands removes, a day later, and only what nobody in the book needs. What the other relies on, and every hold, is still there | P ✗ (a look at the newest entry; without the day; without the marks) |
+| K10 | A server that isn't in charge wants to remove | It removes nothing | P ✗ |
 | K7 | Somebody needs a section: a restore, a check, a hold | It stays | P |
 | K8 | Other files lie in the drive | They are never touched | P |
 | K9 | Something is erased | *Pending* until the copy outside has ended as declared, also if the trash's time isn't known | P ✗ |
@@ -108,7 +109,10 @@ has to fail there. Google itself is never part of P or N: a test that needs some
 | L1 | Two restores from the same copy onto two new storages, at the same time, with the same claim number. Both go on and send | Two folders. Neither changes or removes anything of the other or of the old one, and each can be restored | P ✗ (folders by claim number) |
 | L2 | The old sender is held before each of its calls. Meanwhile somebody restores. It goes on at once, and weeks later | It adds only to its own folder. What the restore read, and the new folder, are as they were | P ✗ |
 | L3 | The same with a removal that was decided before the restore | It removes only what its own folder has a newer whole section for. The restore ends with everything it had listed, or with the section before, and says which | P ✗ |
-| L4 | A server and its storage are copied as whole machines, and both run. Each is held before each of its calls | At least one stops and says so. No file is changed or removed by the other's decision, and both lines can be restored | P ✗ (names alone) |
+| L4 | A server and its storage are copied as whole machines, at each step and with their memory, and both run. **One is held between being allowed to do something and doing it,** while the other writes entries, needs or gives up a section, or removes one | One goes on, the other stops within an hour, and both say so. Nothing goes from then on until a person has chosen. What either had called outside can still be restored, and what either had kept is there | P ✗ (as K6) |
+| L7 | The model of all orders (ADR, *What was tried*), with the real calls' names | None wrong, and each wrong version is found | P ✗ |
+| L8 | A copied server was without internet for longer than a day | It stops at its first try, its time goes back to what is still whole, and it names what isn't there | P |
+| L9 | The provider makes two files under one number | It is noticed, and nothing is removed by itself any more | P ✗ |
 | L5 | Somebody asks to remove the earlier folder: before the new one is whole, before its proof, while the old login works, when its end can't be seen | Refused each time, with the reason | P ✗ (a person's word) |
 | L6 | A nightly run is searched, and restored on another machine | No generation number and no login in it. The machine sends nothing until somebody sets it up | P |
 
@@ -119,7 +123,7 @@ has to fail there. Google itself is never part of P or N: a test that needs some
 | B1 | A new server, a new storage, only the drive and the kit | Everything up to the time that the card had shown, with modules and files | N, and H once with a real drive |
 | B2 | Slices are missing in the middle, at the end, or were swapped | It ends before the first gap and says so. A nightly run is one tap away | P |
 | B3 | The download is cut off | It goes on where it was | P |
-| B4 | The old server still runs, with its storage, and still sends | L1 to L3, through the real page. It shows when the old one last wrote. After its login ended, nothing comes any more, and the page has seen it | N |
+| B4 | The old server still runs, with its storage, and still sends | L1 to L3, through the real page. It shows when the old one last wrote. After the restore has closed the old book, nothing that the old server does there counts any more, whether its login has ended or not | N |
 | B5 | A key was destroyed before the fire | It stays destroyed, by 0167 §10's rules | P |
 | B6 | The church has no place for the history outside (0162 §10, ADR 0177) | The page says what stays closed before the restore begins | P |
 | B7 | The weekly check fetches a section that doesn't restore | The line says so and isn't up to date. That section is sent again | P ✗ |
