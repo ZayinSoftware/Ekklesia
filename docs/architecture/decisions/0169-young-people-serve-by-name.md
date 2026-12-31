@@ -310,14 +310,15 @@ words, with his first name and the ministry and nothing else about him, and with
   years, and as `personal` three. A lower class never shortens the history without the maintainer's own yes (0162 §3), and a longer period only for
   young people would say who is young.
 - **Nor does the lower class open the audit wider** (0162 §3). As `sensitive` these entries would have been redacted for administrators without the
-  permission for protected ones (0080 §9), and so they are, for everybody. Such a reader sees that something was opened, when, by whom and with which
-  permission. They don't see who was on it, nor which roster it was. In their own history people read about themselves as before (0155 §8).
+  permission for protected ones (0080 §9), and so they are, for everybody. Such a reader sees that something was opened, when, by whom and how it
+  ended. They don't see who was on it, which roster it was, nor with which permission. In their own history people read about themselves as before
+  (0155 §8).
 - **How:** Roster's kinds for who serves, and People's kind for the settings of §3, each say that their entries are treated like those about
   `sensitive` information. That is one mark for both, the ten years and the redaction (0162 §3, §13). Whenever People gives out names for a roster it
   also says whether each may appear, so a kind with the mark is always there, for everybody.
 - **An entry has one period** (0157 §12). If the same step opens something that is kept for three years, that is an entry of its own, and the one of
-  ten years still names everybody who was on the roster. **The shorter one is redacted as well.** Otherwise it would show for three years what the
-  other hides.
+  ten years still names everybody who was on the roster. **Every entry of a task that may open a kind with the mark is redacted,** whatever it opened
+  this time (0157 §12), so the shorter one too. Otherwise it would show for three years what the other hides.
 - **What stands in the sealed class** has ten years anyway.
 - **Nobody gets a young person's history by themselves,** a guardian neither (0155 §8). In the audit the entries about their dates look like
   everybody's. Those that say who a guardian is are protected (0171 §8).
@@ -421,8 +422,8 @@ church, and are recognised as everybody is who asks for their own. They don't ge
 - Theo is entered a second time: the check says that somebody may be there, and nothing in it differs from an adult who can't be found.
 - The clock passes the 18th birthday: the next email doesn't go to the guardian, and nothing else shows the name in more places.
 - An administrator without the permission for protected entries looks in the audit at a roster with Theo on it and at one with adults only. Both read
-  the same: no name, no month, no ministry, neither in the entry of ten years nor in one of three that the same step made. A search for any of these
-  people finds neither entry.
+  the same: no name, no month, no ministry, neither in the entry of ten years nor in one of three from the same opening. Both count as one there. A
+  search for any of these people finds neither entry.
 - A copy of the database, with 0156's test that follows every equal value: it finds nobody who is young, no guardian of anybody, and nobody who has a
   limit. No entry, error or explanation of access names `people.limited.plan` beside a person.
 - The guardian, somebody of the guardian's household, and an Account without a link to a person try to begin an agreement, to send the link, and to
