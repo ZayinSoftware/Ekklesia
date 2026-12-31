@@ -511,7 +511,7 @@ A third dedicated suite (`apps/api/tests/module-database.integration.ts`, includ
 installed test module (`core/tests/fixtures/module-database-integration/db-facade/` — never the
 repository's live `modules/` directory, and invisible to normal discovery/Doctor/`modules:validate`
 unless a test explicitly points discovery at it): the module's own table does not exist until its
-migration is explicitly applied, and constructing the pool or facade never creates it; `start`,
+migration is explicitly applied, and constructing the pool or an executor never creates it; `start`,
 `stop`, and an authorized HTTP handler all receive the identical `ModuleRuntimeServices` object,
 proven by reference equality; a real authorized mutation persists and a later read observes it,
 gated by the same permission/trusted-Origin enforcement every other module route uses; a real
@@ -1126,9 +1126,25 @@ suites that share `core/tests/support/event-installation.ts`:
 `core/tests/account-event-registration.test.ts` run in `pnpm verify`. What it guarantees is in
 [event-delivery.md](event-delivery.md).
 
+Each module's own database login (ADR 0153) is proven in the same run by
+`core/tests/module-logins.integration.ts`, on databases provisioned as an installation's is:
+- the login is a bounded role without attributes, memberships, or anything it owns;
+- it reads and writes its own tables, no other module's, one whose name begins the same included, and none
+  of Core's, and may execute only Core's functions for a module's transaction;
+- the runtime role reaches no module's table;
+- another module's password, and one session more than its bound, are refused;
+- provisioning again closes a removed module's login, opens it when the module is back, repairs one that
+  somebody changed, and changes every password with a new secret;
+- a role that has a login's name without its marker is never taken over, and no migration is applied for a
+  module without a login.
+
+`apps/api/tests/module-start-failure.integration.ts` shows that the API stops, naming the module, before
+any module's code runs when a login is missing or refused. `core/tests/module-roles.test.ts` and
+`tests/installer-module-logins.test.ts` cover the names, the secret, and the installer's part in `pnpm
+verify`.
+
 Core's part of a module's transaction (ADR 0153 §4, migration 0030) is proven in the same run by
-`core/tests/module-transaction-functions.integration.ts`, on logins of the kind modules will have
-(`core/tests/support/module-login.ts`):
+`core/tests/module-transaction-functions.integration.ts`, on such logins:
 - the functions work there with the module's own change, together or not at all, though the login can
   read none of Core's tables;
 - they act as the module the login's marker names, and refuse every other session, a superuser's too;
@@ -1987,17 +2003,23 @@ These need Docker and build images locally; nothing is pushed or published.
   `deploy/scripts/cloudflare-endpoint.mjs` name `scripts/lib/cloudflare-fake-server.mjs`, and
   `deploy/acme-endpoint.conf` and `deploy/public-check.conf` a Pebble and a DNS server of your own, as
   `scripts/test-installer.sh` does for its managed parts.
-- `sudo bash scripts/test-setup-servers.sh replace` and `… move` are the guided setup's acceptance runs
+- `sudo bash scripts/test-setup-servers.sh replace`, `… move`, `… upgrade` and `… back` are the guided setup's acceptance runs
   (ADR 0135, ADR 0136): virtual servers with Ubuntu's own image, a storage machine, and a phone-sized
   browser that answers the real pages as a person would. `replace` sets a church up, cuts its power
   twice, destroys it, brings it back on a new server from the kit, and switches the old server on again.
   `move` sets backups up later, from the Dashboard, makes a new kit, changes the backup place, moves,
   cancels, moves again, and restores at another web address. What a page says is then compared with
-  every row of the database, what runs, and what the network answers.
+  every row of the database, what runs, and what the network answers. `upgrade` and `back` begin at a
+  published release, with the published modules, both from GitHub itself. `upgrade` takes 0.2.13 to the commit
+  through two power cuts. `back` proves modules' own database logins (ADR 0153 §10): from 0.2.14 to the commit,
+  back with 0.2.14's own installer after a power cut, and forward again, then a restore in place cut off and put
+  back, an older backup restored in place, and a module's removal undone. After each, the modules are used, and the database says which logins there are
+  and what each reaches; each login is also tried with its password (`first-logins.log` among what is kept).
 
-  They need a computer that can run virtual machines (KVM), root, and about half an hour, so no other
-  pull request waits for them: `.github/workflows/setup-servers.yml` runs them on `main` every night, by hand
-  on any branch, and when they change themselves, and keeps the screenshots and the servers' journals. Build the page first
+  They need a computer that can run virtual machines (KVM), root, and about half an hour, or an hour and a half
+  for the last two, so no other pull request waits for them: `.github/workflows/setup-servers.yml` runs them on
+  `main` every night, by hand on any branch, all or one alone, and when they change themselves, and keeps the
+  screenshots and the servers' journals. Build the page first
   (`pnpm --filter "@ekklesia/setup..." run build`). The servers build the commit that is checked out, so
   what is not committed is not tested. `replace` reaches setup in its development mode. `move` starts from
   a release of the commit, as a church does, with a stand-in for GitHub that signs it as an early version,
@@ -2290,7 +2312,7 @@ Two layers, both in CI, neither a job of its own:
 | PostgreSQL, directly | No 0.2.8 table, column, constraint, or index dropped or changed, but a change listed with its rollback stance (`EXPECTED_CHANGES_SINCE_0_2_8`: since migration 0023, the grant table's two actor checks, widened to admit a module). Every 0.2.8 row unchanged, over 0.2.8's own columns, so an added column is not a change. The migration history only grows. The Better Auth duplicate sign-in method check passes. | The restore succeeds, once the database itself answers over TCP, not merely a healthy container (issue #177). The Better Auth duplicate check passes |
 | Authorization | Every 0.2.8 decision, recomputed by the current evaluator over the upgraded rows, is identical but those the test lists with why: an escalation or a lost permission is named. Four are listed: a scoped grant of a permission that accepts no scope type (ADR 0090 §2), and the fixture's relationship grant, of a permission not approved for them (ADR 0096 §7, three decisions) | An explicit Signage grant opens Signage, and a grant scoped elsewhere does not |
 | Through the API | Every account signs in with its 0.2.8 password; live sessions stay signed in as their owner; each account sees exactly 0.2.8's Settings, the owner all of them; a Core grant reaches its route; the display is still itself and the revoked one is not; preferences are kept | The same sign-ins and sessions over HTTPS; Settings including module settings; the Dashboard group; the paired display reads its Signage channel and the revoked one cannot; the initial-owner command refuses; Doctor `READY` |
-| Rollback | Every schema change since 0.2.8 is additive or a listed widening, so the previous image runs against the upgraded database | With `EKKLESIA_SMOKE_ROLLBACK_IMAGE`, it runs that image against the upgraded database and checks everything again, then rolls forward and checks again |
+| Rollback | Every schema change since 0.2.8 is additive or a listed widening, so the previous image runs against the upgraded database | With `EKKLESIA_SMOKE_ROLLBACK_IMAGE`, it runs that image's provisioning, which gives the runtime role modules' tables again (ADR 0153), then that image against the upgraded database, and checks everything again; then it rolls forward and checks again |
 
 **Harness authority versus Core's.** Restoring the fixture, comparing schemas and rows, and reviving
 sessions use the disposable cluster's superuser: they build and inspect the historical installation.

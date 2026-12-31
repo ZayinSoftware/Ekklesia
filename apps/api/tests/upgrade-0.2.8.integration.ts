@@ -44,6 +44,7 @@ import {
   modulePrefixesOf,
   provisionDatabaseRoles,
   type RestrictedDatabase,
+  restrictedDatabaseFor,
 } from "./support/restricted-database.js";
 import {
   compareSchemas,
@@ -273,6 +274,7 @@ beforeAll(async () => {
     createApiRuntimeConfig(
       {
         databaseUrl: url,
+        moduleDatabaseSecret: restrictedDatabaseFor(url).moduleDatabaseSecret,
         host: "127.0.0.1",
         identity: {
           baseUrl: origin,

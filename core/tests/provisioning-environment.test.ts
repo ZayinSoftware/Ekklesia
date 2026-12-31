@@ -14,6 +14,7 @@ import type { ModuleMigrationAggregate } from "../src/modules/index.js";
 const runtime = "postgresql://ekklesia_runtime:runtime-password-012345@127.0.0.1:5432/ekklesia";
 const owner = "postgresql://ekklesia_owner:owner-password-0123456789@127.0.0.1:5432/ekklesia";
 const sealer = "postgresql://ekklesia_sealer:sealer-password-0123456789@127.0.0.1:5432/ekklesia";
+const moduleSecret = "0123456789abcdef".repeat(4);
 
 function failure(environment: Record<string, string | undefined>): string {
   try {
@@ -29,15 +30,17 @@ function failure(environment: Record<string, string | undefined>): string {
 }
 
 describe("provisioning configuration (ADR 0084, P1a and P4)", () => {
-  it("takes every value from the three URLs", () => {
+  it("takes every value from the three URLs and the secret for modules' logins", () => {
     expect(
       readProvisioningEnvironment({
         DATABASE_URL: runtime,
         EKKLESIA_MIGRATION_DATABASE_URL: owner,
+        EKKLESIA_MODULE_DATABASE_SECRET: moduleSecret,
         EKKLESIA_SEALER_DATABASE_URL: sealer,
       }),
     ).toEqual({
       databaseName: "ekklesia",
+      moduleDatabaseSecret: moduleSecret,
       ownerPassword: "owner-password-0123456789",
       runtimePassword: "runtime-password-012345",
       sealerPassword: "sealer-password-0123456789",
@@ -103,12 +106,37 @@ describe("provisioning configuration (ADR 0084, P1a and P4)", () => {
       }),
     ).toBe("The password in DATABASE_URL must be 16 to 1024 printable ASCII characters.");
   });
+
+  it("refuses a missing or malformed secret for modules' logins, without repeating it (ADR 0153)", () => {
+    const three = {
+      DATABASE_URL: runtime,
+      EKKLESIA_MIGRATION_DATABASE_URL: owner,
+      EKKLESIA_SEALER_DATABASE_URL: sealer,
+    };
+    for (const missing of [undefined, "", "  "]) {
+      expect(failure({ ...three, EKKLESIA_MODULE_DATABASE_SECRET: missing })).toBe(
+        "EKKLESIA_MODULE_DATABASE_SECRET is not set.",
+      );
+    }
+    for (const malformed of [
+      moduleSecret.toUpperCase(),
+      moduleSecret.slice(1),
+      `${moduleSecret}0`,
+      ` ${moduleSecret}`,
+      "a password somebody chose",
+    ]) {
+      expect(failure({ ...three, EKKLESIA_MODULE_DATABASE_SECRET: malformed })).toBe(
+        "EKKLESIA_MODULE_DATABASE_SECRET must be 64 lowercase hexadecimal digits.",
+      );
+    }
+  });
 });
 
 describe("the backup role's credential (ADR 0102 §6, slice S1a)", () => {
   const three = {
     DATABASE_URL: runtime,
     EKKLESIA_MIGRATION_DATABASE_URL: owner,
+    EKKLESIA_MODULE_DATABASE_SECRET: moduleSecret,
     EKKLESIA_SEALER_DATABASE_URL: sealer,
   };
   const backup = "postgresql://ekklesia_backup:backup-password-0123456789@127.0.0.1:5432/ekklesia";
@@ -172,6 +200,7 @@ describe("which connection the migration commands use", () => {
     ).toEqual({
       databaseUrl: owner,
       privileges: {
+        databaseName: "ekklesia",
         modulePrefixes: ["signage_"],
         ownerRole: "ekklesia_owner",
         runtimeRole: "ekklesia_runtime",

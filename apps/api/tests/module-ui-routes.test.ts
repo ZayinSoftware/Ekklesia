@@ -17,8 +17,7 @@ import {
   type DiscoveredModule,
   discoverModules,
   EMPTY_MODULE_REALTIME_REGISTRY,
-  type LegacyModuleRuntimeServices,
-  type ModuleDatabase,
+  type ModuleServicesWithoutDatabase,
 } from "@ekklesia/core/modules";
 import { loadModuleUi } from "@ekklesia/module-ui-host";
 import { MODULE_UI_ABI_VERSION, NO_MODULE_UI_CONTRIBUTIONS } from "@ekklesia/module-ui-sdk";
@@ -220,8 +219,7 @@ async function install(
       ? modules
       : modules.filter((module) => publicationModuleIds.includes(module.manifest.id));
 
-  const database = Object.freeze({}) as unknown as ModuleDatabase;
-  const services: LegacyModuleRuntimeServices = Object.freeze({ database });
+  const services: ModuleServicesWithoutDatabase = Object.freeze({});
   const runtime: EkklesiaIdentityRuntime = {
     handleAuthRequest: vi.fn().mockResolvedValue(new Response(null, { status: 200 })),
     // Anonymous, and every authorization decision denied: whatever this route does, it does it

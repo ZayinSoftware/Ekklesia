@@ -6,6 +6,7 @@ import type {
   PermissionId,
 } from "@ekklesia/contracts";
 import { parseGrantId } from "@ekklesia/contracts";
+import type { ModuleAccessKind } from "../database/module-roles.js";
 import { PERMISSION_RECORD_LOCK_TIMEOUT_MS } from "./suspension.js";
 
 /**
@@ -16,8 +17,8 @@ import { PERMISSION_RECORD_LOCK_TIMEOUT_MS } from "./suspension.js";
  * throws, and the caller's savepoint undoes whatever was done, the locks it took included.
  *
  * **Each write is one database function** (ADR 0153 §4; migration 0030): every lock, check, write, and
- * record is in it, so the connection needs no right to Core's tables. These are the forms that take the
- * module's id, for modules that share one database role.
+ * record is in it, so the connection needs no right to Core's tables. A module's own login says which
+ * module it is; where modules share one database role, the function is told.
  *
  * Never reachable from the generic grants API (ADR 0013): `createGrant` refuses the relationship
  * source kind, and every relationship row here is the module's own, by its namespaced source
@@ -87,6 +88,8 @@ export interface RelationshipGrantRevoke {
 }
 
 export interface RelationshipGrantWriterOptions {
+  /** How modules reach the database (`moduleDatabaseAccess`). */
+  readonly access: ModuleAccessKind;
   /** How long any one wait may last before the write is `unavailable`. Defaults to the record
    * table's bound (`PERMISSION_RECORD_LOCK_TIMEOUT_MS`), which is also the longest the database
    * accepts; set only by tests. */
@@ -117,7 +120,7 @@ export function relationshipSourceRef(moduleId: ModuleId, sourceRef: string): st
 }
 
 export function createRelationshipGrantWriter(
-  options: RelationshipGrantWriterOptions = {},
+  options: RelationshipGrantWriterOptions,
 ): RelationshipGrantWriter {
   const lockTimeoutMs = options.lockTimeoutMs ?? PERMISSION_RECORD_LOCK_TIMEOUT_MS;
   if (
@@ -127,20 +130,27 @@ export function createRelationshipGrantWriter(
   ) {
     throw new TypeError("A relationship-grant writer needs a lock timeout within Core's bound.");
   }
+  const ownLogin = options.access === "logins";
   const writer: RelationshipGrantWriter = {
     grant: async (session, moduleId, input) => {
-      const result = await session.query(
-        `SELECT outcome, grant_id FROM public.ekklesia_core_module_grant_create_as(
-           $1::text, $2::text, $3::text, $4::text, $5::text, $6::integer)`,
-        [
-          moduleId,
-          input.account,
-          input.permission,
-          input.scope ?? null,
-          input.sourceRef,
-          lockTimeoutMs,
-        ],
-      );
+      const values = [
+        input.account,
+        input.permission,
+        input.scope ?? null,
+        input.sourceRef,
+        lockTimeoutMs,
+      ];
+      const result = ownLogin
+        ? await session.query(
+            `SELECT outcome, grant_id FROM public.ekklesia_core_module_grant_create(
+               $1::text, $2::text, $3::text, $4::text, $5::integer)`,
+            values,
+          )
+        : await session.query(
+            `SELECT outcome, grant_id FROM public.ekklesia_core_module_grant_create_as(
+               $1::text, $2::text, $3::text, $4::text, $5::text, $6::integer)`,
+            [moduleId, ...values],
+          );
       const outcome = result.rows[0]?.outcome;
       if (typeof outcome === "string" && REFUSALS.has(outcome)) {
         throw new RelationshipGrantRefused(outcome as RelationshipGrantRefusalReason);
@@ -155,11 +165,18 @@ export function createRelationshipGrantWriter(
     },
 
     revoke: async (session, moduleId, input) => {
-      const result = await session.query(
-        `SELECT public.ekklesia_core_module_grant_revoke_as(
-           $1::text, $2::text, $3::text, $4::integer) AS revoked`,
-        [moduleId, input.sourceRef, input.permission ?? null, lockTimeoutMs],
-      );
+      const values = [input.sourceRef, input.permission ?? null, lockTimeoutMs];
+      const result = ownLogin
+        ? await session.query(
+            `SELECT public.ekklesia_core_module_grant_revoke(
+               $1::text, $2::text, $3::integer) AS revoked`,
+            values,
+          )
+        : await session.query(
+            `SELECT public.ekklesia_core_module_grant_revoke_as(
+               $1::text, $2::text, $3::text, $4::integer) AS revoked`,
+            [moduleId, ...values],
+          );
       const revoked = result.rows[0]?.revoked;
       if (typeof revoked !== "number") {
         throw new Error("The number of revoked relationship grants could not be read.");

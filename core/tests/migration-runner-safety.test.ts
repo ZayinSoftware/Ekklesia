@@ -188,6 +188,7 @@ class ScriptedDatabase implements MigrationDatabase {
 }
 
 const privileges: MigrationPrivilegePlan = Object.freeze({
+  databaseName: "ekklesia",
   modulePrefixes: Object.freeze(["calendar_", "signage_"]),
   ownerRole: "ekklesia_owner",
   runtimeRole: "ekklesia_runtime",

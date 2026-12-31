@@ -341,6 +341,26 @@ describe("module discovery", () => {
     }
   });
 
+  it("refuses two modules whose tables' names could not be told apart (ADR 0153)", async () => {
+    const modulesDirectory = await createModulesDirectory();
+    for (const id of ["songs", "songs-import", "songster"]) {
+      await createModule(modulesDirectory, id);
+    }
+
+    const error = await discoveryError(modulesDirectory);
+
+    expect(error.issues).toEqual([
+      {
+        code: "MODULE_ID_OVERLAP",
+        message:
+          "Module ID songs-import begins with songs, which is installed too, so their tables' names could not be told apart. Install only one of them.",
+        moduleDirectory: "songs-import",
+        moduleId: "songs-import",
+        path: "id",
+      },
+    ]);
+  });
+
   it("refuses an id whose table prefix overlaps Core's database namespace", async () => {
     // `ekklesia` has the prefix `ekklesia_`, which contains every Core table; the others sit inside
     // `ekklesia_core_` itself (#213).
@@ -634,6 +654,7 @@ describe("module discovery", () => {
     await createModule(modulesDirectory, "compiled-schema", {
       manifest: {
         ...manifestFor("compiled-schema"),
+        database: { abi: 1 },
         entrypoints: {
           server: "./dist/server/index.js",
           schema: "./dist/schema/index.mjs",
@@ -650,6 +671,37 @@ describe("module discovery", () => {
       platformVersion: "0.1.0",
     });
     expect(modules[0]?.entrypoints.schema).toBe(path.join(schemaDirectory, "index.mjs"));
+  });
+
+  it("refuses a module that brings tables or migrations without declaring a database (ADR 0153 §7)", async () => {
+    const modulesDirectory = await createModulesDirectory();
+    for (const [id, entrypoint] of [
+      ["with-schema", { schema: "./dist/schema/index.js" }],
+      ["with-migrations", { migrations: "./drizzle" }],
+      ["with-neither", {}],
+    ] as const) {
+      await createModule(modulesDirectory, id, {
+        manifest: {
+          ...manifestFor(id),
+          entrypoints: { server: "./dist/server/index.js", ...entrypoint },
+        },
+      });
+      const moduleDirectory = path.join(modulesDirectory, id);
+      await mkdir(path.join(moduleDirectory, "drizzle"), { recursive: true });
+      await mkdir(path.join(moduleDirectory, "dist/schema"), { recursive: true });
+      await writeFile(path.join(moduleDirectory, "dist/schema/index.js"), "export default {};\n");
+    }
+
+    await expect(
+      discoverModules({ moduleSdkVersion: "0.1.0", modulesDirectory, platformVersion: "0.1.0" }),
+    ).rejects.toMatchObject({
+      issues: ["with-migrations", "with-schema"].map((moduleId) => ({
+        code: "MODULE_DATABASE_UNDECLARED",
+        message: `Module ${moduleId} has database tables but does not declare "database": { "abi": 1 }. Update it to a version that does.`,
+        moduleId,
+        path: "database",
+      })),
+    });
   });
 
   it("requires executable entrypoints to be files and migrations to be a directory", async () => {

@@ -87,6 +87,8 @@ export interface PackageFixtureOptions {
   readonly version?: string;
   readonly serverSource?: string;
   readonly schemaSource?: string;
+  /** `false`: a module without tables, which declares no database. */
+  readonly migrations?: false;
   readonly manifest?: (manifest: Record<string, unknown>) => Record<string, unknown>;
   readonly runtimePackage?: Record<string, unknown>;
   readonly metadata?: (metadata: Record<string, unknown>) => Record<string, unknown>;
@@ -129,9 +131,10 @@ export async function modulePackageFixture(
   try {
     const created = await createMigrationModule(scratch, id, {
       ...(options.schemaSource === undefined ? {} : { schemaSource: options.schemaSource }),
+      ...(options.migrations === undefined ? {} : { migrations: options.migrations }),
       serverSource:
         options.serverSource ??
-        `export default { id: ${JSON.stringify(id)}, version: ${JSON.stringify(version)}, register() {} };\n`,
+        `export default { id: ${JSON.stringify(id)}, version: ${JSON.stringify(version)}, ${options.migrations === false ? "" : "database: { abi: 1 }, "}register() {} };\n`,
     });
     files = await readTree(created.moduleDirectory);
   } finally {

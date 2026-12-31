@@ -18,6 +18,7 @@ import {
   adminDatabaseUrl,
   assertRestrictedRuntime,
   dropRestrictedDatabase,
+  moduleUrlFor,
   provisionDatabaseRoles,
   type RestrictedDatabase,
 } from "./support/restricted-database.js";
@@ -74,7 +75,7 @@ async function withAdministrativeClient<T>(
 
 /**
  * A provisioned database (ADR 0084) with hostile session defaults. The executor under test runs as
- * the runtime role, exactly as a module's does; the example tables are created by the owner role,
+ * the module's own login, exactly as in the API (ADR 0153); the example tables are created by the owner role,
  * as a module migration would, and granted by the same reconciliation `pnpm migrations:apply` runs.
  */
 async function createDisposableDatabase(): Promise<RestrictedDatabase> {
@@ -106,7 +107,8 @@ let database: ModuleDatabaseExecutor;
 
 beforeAll(async () => {
   restricted = await createDisposableDatabase();
-  databaseUrl = restricted.runtimeUrl;
+  // The module's own login, as the API connects for it (ADR 0153).
+  databaseUrl = moduleUrlFor(restricted.runtimeUrl, "example");
   await withAdministrativeClient(restricted.ownerUrl, async (owner) => {
     await owner.query("BEGIN");
     await owner.query(
@@ -117,6 +119,7 @@ beforeAll(async () => {
     );
     await owner.query(
       createPrivilegeReconciliationSql({
+        databaseName: restricted.name,
         modulePrefixes: [moduleTablePrefix("example")],
         runtimeRole: restricted.roles.runtime,
         sealerRole: restricted.roles.sealer,
@@ -124,7 +127,7 @@ beforeAll(async () => {
     );
     await owner.query("COMMIT");
   });
-  await assertRestrictedRuntime(databaseUrl);
+  await assertRestrictedRuntime(restricted.runtimeUrl);
   // The production pool: validated, with Core's own per-statement bounds.
   ({ close: closePool, pool } = createValidatedPostgresPool(databaseUrl, {
     connectionTimeoutMs: 10_000,

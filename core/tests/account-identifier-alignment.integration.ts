@@ -997,7 +997,7 @@ describe.each(
     expect(meetsAccountIdCreationRule(generated)).toBe(true);
   });
 
-  it("can't be avoided through the runtime role, which modules share, nor by a direct-SQL import as the owner; disabling it as the owner is detected", async () => {
+  it("can't be avoided through the runtime role, nor by a direct-SQL import as the owner; disabling it as the owner is detected", async () => {
     const owner = ownerUrlFor(url);
     const refusal = {
       code: "P0001",
