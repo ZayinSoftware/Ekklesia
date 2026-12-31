@@ -35,9 +35,8 @@
   The maintainer approved an order that brings People and Roster into use first. Which release carries
   which task is in [the releases up to 0.3.0](#the-releases-up-to-030). No requirement of this plan is
   removed or weakened. The privacy work of ADRs 0154 to 0157 is part of this plan: task 53 has five
-  slices, and task 48a is new. 0156 is accepted. 0157 is proposed, and so is
-  [0177](../architecture/decisions/0177-a-withdrawal-outlives-the-server.md), which goes with it: what follows
-  them here applies once they are accepted.
+  slices, and task 48a is new.
+  [0177](../architecture/decisions/0177-a-withdrawal-outlives-the-server.md) goes with 0157.
 - **Changes reach the backup within seconds, 2026-12-30 ([ADR 0167](../architecture/decisions/0167-changes-reach-the-backup-within-seconds.md)).**
   At the maintainer's direction, four releases get a part of it, beside this plan's tasks. Its own steps and
   tests are in the [continuous backup plan](continuous-backup-plan.md). §5 gets one more requirement: what was
@@ -1920,7 +1919,7 @@ Each ships separately. Their database changes are additive, and rollback is supp
 **Added 2026-12-28, with ADR 0155:**
 
 - **43 and 47 are released together.** Entries end by whole months, a hold keeps an entry, and an entry that
-  ended can be told from one that is missing. *(2026-12-30, once ADR 0157 is accepted:)* what happened stays, in a
+  ended can be told from one that is missing. *(2026-12-31, ADR 0157:)* what happened stays, in a
   sealed list of its month, and the names end. No church sets a period (its §12). Every entry gets one period of its own,
   and each action says what its line keeps, in a slice of its own (**43a**) before 53c.
 - **44** also gives a person the entries about them, handed out by the church before there is a page for it.
@@ -1989,7 +1988,7 @@ People module. Task 49 is done (ADR 0083). Each still ships dormant. *Updated 20
   whose trials with real and virtual machines and slices 1, 2, 3 and 5 belong to Stage 2.5b: a withdrawal
   is carried out only when a storage outside the server has it, and a restore shows by itself whether
   anything that was confirmed is missing.
-- **Needs:** tasks 47, 48, 53 and 55, and ADRs 0157 and 0177 accepted.
+- **Needs:** tasks 47, 48, 53 and 55.
 - **Tests:** ADR 0157's list. At least: a person made up for the test is exported, corrected and erased in
   two modules, and stays erased after an older backup is restored; a module without export or erasure isn't
   ready for real people's information. ADR 0177's Saturday evening, in every column.
@@ -2044,7 +2043,7 @@ People module. Task 49 is done (ADR 0083). Each still ships dormant. *Updated 20
   | --- | --- |
   | **53a** | The declaration in the manifest: kinds of information, tasks and purposes, and what a module gives out (ADR 0156) |
   | **53b** | The work inside Core. Nothing a module can call |
-  | **53c** | References to people, and the entry for every opening, saved before anything is given out. Once ADR 0157 is accepted, 43a comes before it |
+  | **53c** | References to people, and the entry for every opening, saved before anything is given out. 43a comes before it (ADR 0157) |
   | **53d** | The calls for modules, and the test kit that fails a module which breaks the rules |
   | **53e** | Core's own search over encrypted fields, with each hit recorded |
 

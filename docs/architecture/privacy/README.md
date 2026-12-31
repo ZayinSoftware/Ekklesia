@@ -4,10 +4,10 @@ This is the design work behind [ADR 0154](../decisions/0154-privacy-is-a-propert
 every part of Ekklesia owes a person) and
 [ADR 0155](../decisions/0155-every-opening-is-recorded-and-people-can-see-it.md) (every opening of protected
 information is recorded, and people can see theirs). [ADR 0156](../decisions/0156-modules-say-what-they-know-about-people.md) says
-what modules declare for it. All three are accepted.
-[ADR 0157](../decisions/0157-a-person-asks-once-and-every-module-answers.md) proposes how somebody gets, corrects or erases what the
+what modules declare for it.
+[ADR 0157](../decisions/0157-a-person-asks-once-and-every-module-answers.md) says how somebody gets, corrects or erases what the
 church has about them, and [ADR 0177](../decisions/0177-a-withdrawal-outlives-the-server.md) how what they took back survives the loss of
-the server. Nothing here is built.
+the server. All five are accepted, and nothing here is built yet.
 
 **Ekklesia makes no statement about any law.** Each church checks which law applies to it
 ([ADR 0166](../decisions/0166-ekklesia-names-no-law-as-its-measure.md)).

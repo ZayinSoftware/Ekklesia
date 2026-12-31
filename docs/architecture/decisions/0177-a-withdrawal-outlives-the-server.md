@@ -1,9 +1,8 @@
 # 0177: A withdrawal outlives the server
 
-- Status: Proposed. This is the fourth version. On 2026-12-30 (23:51 UTC) the maintainer approved the direction, "subject to these final refinements".
-  They are in here, and so is the one choice that was left, decided on 2026-12-31 (03:04 UTC). [What was decided](#for-the-maintainer). Nothing is
-  built, and nothing is switched on for real people before the trials with real machines and storages.
-- Date: 2026-12-30, this version 2026-12-31.
+- Status: Accepted on the maintainer's approval of the pull request that adds it. Not built, and nothing is switched on for real
+  people before the trials with real machines and storages.
+- Date: 2026-12-30, the fourth version 2026-12-31.
 - Why now: the maintainer reviewed [0157](0157-a-person-asks-once-and-every-module-answers.md) and asked for a recovery in which "congregation-wide
   manual reverification should be the last resort, not the ordinary recovery experience", and in which nothing comes back "based solely on the absence
   of evidence" that it changed.

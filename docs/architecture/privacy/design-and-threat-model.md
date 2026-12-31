@@ -38,7 +38,7 @@ replace either.
  │                │ keys in memory                                                 │
  │  PostgreSQL  (encrypted fields, readable links)     audit worker (signing key)  │
  └───────────┬──────────────────────────────────────────────┬──────────────────────┘
-             │ encrypted backups                            │ hashes, and the encrypted entries (proposed)
+             │ encrypted backups                            │ hashes, and the encrypted entries (decided)
       [ backup place ]                    [ a place the server can add to, and not delete from ]
              │
    recovery kit, on paper, with the church
@@ -60,7 +60,7 @@ replace either.
 
 **P** prevented by the software. **R** made harder by permissions or limits. **D** can be found out afterwards.
 **O** outside what the software can control today. **F** needs work that isn't designed yet. "Then" assumes
-that everything decided and proposed is built.
+that everything decided is built.
 
 | # | Threat | Today | Then | What remains |
 | --- | --- | --- | --- | --- |
@@ -224,7 +224,7 @@ An author never touches a key. Where there is no `open`, one call to `disclose` 
 
 ## 7. A person's requests
 
-[ADR 0157](../decisions/0157-a-person-asks-once-and-every-module-answers.md) proposes it. In short:
+[ADR 0157](../decisions/0157-a-person-asks-once-and-every-module-answers.md) decides it. In short:
 
 ```text
 opened ─► recognised ─► every module answers ─► looked over ─► handed over, or done
@@ -244,7 +244,7 @@ opened ─► recognised ─► every module answers ─► looked over ─► h
 - **After a restore, erasures are repeated from the history itself.** No list of erased people exists anywhere, and no hashes of them. A list that is brought in
   is looked at before anything in it is used.
 
-**When a server is lost** ([ADR 0177](../decisions/0177-a-withdrawal-outlives-the-server.md), proposed). What somebody takes back is held back at once on every way out. It is carried out only when a storage outside the server has it, and the person is told where it is kept. If no storage takes it, everything about people closes. A
+**When a server is lost** ([ADR 0177](../decisions/0177-a-withdrawal-outlives-the-server.md)). What somebody takes back is held back at once on every way out. It is carried out only when a storage outside the server has it, and the person is told where it is kept. If no storage takes it, everything about people closes. A
 restore works out by itself how much can be shown, and **nothing comes back because nothing speaks against it:**
 
 | | |

@@ -337,7 +337,7 @@ testing with invented people needs none of this.
   | --- | --- | --- |
   | [0155](0155-every-opening-is-recorded-and-people-can-see-it.md) | What is recorded, in which order, and what a person can see | Accepted |
   | [0156](0156-modules-say-what-they-know-about-people.md) | What a module declares about personal information, and what Core checks | Accepted |
-  | [0157](0157-a-person-asks-once-and-every-module-answers.md) | Requests, erasure across modules, and what a restore replays | Proposed |
+  | [0157](0157-a-person-asks-once-and-every-module-answers.md) | Requests, erasure across modules, and what a restore replays | Accepted |
   | 0158 | Keys and operators when Ekklesia hosts | Outlined, research first |
 
 - **Ekklesia Lite** has no Accounts, so it can't know who opened something. It offers no history and no requests, says

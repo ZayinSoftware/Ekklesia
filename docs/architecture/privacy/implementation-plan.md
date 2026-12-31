@@ -93,8 +93,7 @@ gate below gets easier because of that.
 - the keys for the copy are ordinary keys in Core's key table (task 51), and a data backup has to hold them before anything is copied
   under them;
 - so the first copy comes after the root key, the recovery kit and the first data backup, and **before** activation;
-- each place for the copy is set up, tried and watched on its own. One is required, one in the building and one outside are recommended. Proposed in ADR 0177:
-  wherever a backup is kept, a place is kept beside it. Nothing in the server itself counts as one, and a virtual server needs nothing passed through to it;
+- each place for the copy is set up, tried and watched on its own. One is required, one in the building and one outside are recommended. With ADR 0177: wherever a backup is kept, a place is kept beside it. Nothing in the server itself counts as one, and a virtual server needs nothing passed through to it;
 - the restore drill brings back a backup, reads the newer entries from the copy, repeats the erasures they name, takes over the newest directories, in
   this order (0157 §9), and only then lets anything be opened;
 - after a restore, every group gets second keys, and a data backup follows at once (0155 §11).
@@ -216,6 +215,6 @@ server dies.
 | 0.2, 0.3 | Approved. Under way |
 | 0.4 to 0.6, 2.6 | 0154. **Accepted** |
 | 1, 2.3 | 0155, and 0156 for 1.2 and 1.5. **Both accepted** |
-| 2.1, 2.4, 2.7, 2.8 | 0157, and 0177 for 2.3 and 2.4. Proposed |
+| 2.1, 2.4, 2.7, 2.8 | 0157, and 0177 for 2.3 and 2.4. **Both accepted** |
 | 4.1 | #202 |
 | 5.3 on | 0158 |

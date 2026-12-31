@@ -1,7 +1,7 @@
 # How names end and events stay
 
 The exact form behind [ADR 0157 §12](../decisions/0157-a-person-asks-once-and-every-module-answers.md#12-the-history-entries-stay-names-end), for slices
-43a and 43. **Proposed with that ADR. Nothing of it is built.** It builds on the months' statements that
+43a and 43. **Accepted with that ADR. Nothing of it is built.** It builds on the months' statements that
 [0155 §10](../decisions/0155-every-opening-is-recorded-and-people-can-see-it.md) already has, and on the form of an entry as Core writes it today. What an entry's
 line keeps can still change while 43a is built. After the first month was closed it can't: each form that was ever used has to be verifiable for good.
 

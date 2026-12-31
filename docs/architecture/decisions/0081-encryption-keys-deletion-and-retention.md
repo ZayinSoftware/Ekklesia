@@ -7,6 +7,10 @@
 - Amended by [0156](0156-modules-say-what-they-know-about-people.md) (2026-12-28), once it is built: §1, §3, §5, §6 and §8: a
   field names its kind of information, which has the class and the permission, a record class says whom its records and files are about, and a
   link that is `sensitive` or `safeguarding` by itself no longer stands readable.
+- Amended by [0157](0157-a-person-asks-once-and-every-module-answers.md) (2026-12-31), once it is built: §8, whoever erases a person, Core asks every module, for a whole person
+  the time to think again is always 30 days, and a record class with the basis `legal` or `safeguarding` states its period in days; §9, what was
+  stored readable is erased again after a restore, and counts as erased on the same proof as a key; §10, the person has the passphrase of their own
+  copy.
 - Amended by [0167](0167-changes-reach-the-backup-within-seconds.md) (2026-12-30), once it is built: §9, a
   copy of the database's files counts as free of a destroyed key only when the key tables were written anew before it; when the
   ledger inside a restored database counts; and a legal hold keeps a backup only if it names it.

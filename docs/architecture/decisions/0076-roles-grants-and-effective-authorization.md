@@ -2,6 +2,8 @@
 
 - Status: Accepted
 - Date: 2026-11-08
+- Amended by [0157](0157-a-person-asks-once-and-every-module-answers.md) §12 (2026-12-31), once it is built: a permission or role that was taken back goes
+  when the names of the history's entry that says the same have ended.
 - Extends: [0013](0013-core-authorization-and-owner-bootstrap.md),
   [0014](0014-module-permission-declarations-and-platform-registry.md),
   [0019](0019-durable-authorization-history-and-grant-management.md),

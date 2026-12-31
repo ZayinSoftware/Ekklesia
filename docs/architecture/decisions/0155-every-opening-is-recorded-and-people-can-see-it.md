@@ -19,6 +19,13 @@
     takes over from another only by what it verifiably has (§11).
 - Amended by [0166](0166-ekklesia-names-no-law-as-its-measure.md) (2026-12-30): §9's wording and §10's periods no longer wait for a
   lawyer, and the sign ⚖ asks for nothing any more. The articles named there are reasons and examples, not a measure.
+- Amended by [0157](0157-a-person-asks-once-and-every-module-answers.md) (2026-12-31), once it is built: §4, an Account can be whom an entry is about, and the
+  way to a person goes with the last record about them; §11, after a restore erasures are repeated first, and then the newest directories are taken over.
+- Amended by [0177](0177-a-withdrawal-outlives-the-server.md) (2026-12-31), once it is built: §7, what is printed about who may collect a child ends by itself; §11, a
+  place has a withdrawal before it is carried out, and whoever makes one is told where it is kept; wherever a backup is kept, a place is kept too; when no place
+  answers, the first withdrawal closes what is about people; after a restore what waits is one single thing, once a person has answered.
+- Amended by [0157](0157-a-person-asks-once-and-every-module-answers.md) §12 (2026-12-31), once it is built: §10, what happened stays for good, in a list that is sealed when its month closes, and the names end with the entry when its period is over.
+  An entry has one period.
 - Carries out [0154](0154-privacy-is-a-property-of-the-platform.md) §4 to §7 and §11.
 - **Amends,** each once the part of §14 that it belongs to is built:
 

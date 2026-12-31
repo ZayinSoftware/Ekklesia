@@ -1,8 +1,6 @@
 # 0157: A person asks once, and every module answers
 
-- Status: Proposed. The maintainer approved its direction on 2026-12-30 (20:54 UTC), most of the revised version at 22:42 UTC, and the revised
-  direction as a whole at 23:51 UTC, "subject to these final refinements". What was asked for with it is in here. [What was decided, and what is still
-  to be looked at](#for-the-maintainer). Nothing is built.
+- Status: Accepted on the maintainer's approval of the pull request that adds it. Not built.
 - Date: 2026-12-30.
 - Goes with [0177](0177-a-withdrawal-outlives-the-server.md), in which a withdrawal is carried out only when a storage outside the server has it, and
   in which nothing comes back after a loss because nothing speaks against it. After an ordinary failure nobody has to confirm what they had.
@@ -657,7 +655,7 @@ removed one, but a schedule would have.
   which is no better than without any of the other entries. So what stays says how sensitive it was: `personal` or `sensitive`.
 
 **The exact form** is in [a document of its own](../privacy/history-form.md): what stays in a line, the lists, the statements, the keys, and what the
-verifier says. It is proposed with this decision, because it can't be changed for months that are closed.
+verifier says. It belongs to this decision, because it can't be changed for months that are closed.
 
 **Gone means gone from the disk and from the copies too.** The entries stand in one part of a table for each period. Core deletes what is due, and at
 night it writes that one part anew, as it does with the tables of keys (0167 §10). Until then the names count as *pending*, like an erasure (§8).
@@ -712,7 +710,7 @@ On 2026-12-30, at 20:54 UTC about the first version, and at 21:37 UTC about the 
 | **The history** (21:37 UTC) | Entries stay for good, names end. By itself under a fixed rule of the platform, never for one entry; a legal hold stops it; the event stays verifiable | §12 |
 | **7. Without trustworthy evidence** | People's information stays closed, and nobody can override it. All else goes on | §9 |
 | **8. No list of erased people** | Yes, no hashes either. Lists are looked at before they act | §10 |
-| **9. After losing a server** | Not like the first version. Redesigned: nothing is carried out before a storage outside has it, so an ordinary failure asks nobody anything. After a fire nothing about a person opens before they have answered | 0177, §9 |
+| **9. After losing a server** | Not like the first version. Redesigned: nothing is carried out before a storage outside has it, so after an ordinary failure nobody has to confirm what they had. After a dead disk whatever was confirmed opens, and Ekklesia says what can be missing (31 December, 03:04 UTC). After a fire nothing about a person opens before they have answered | 0177, §9 |
 | **One member of staff and a code** (22:42 UTC) | Yes, to a contact of at least 90 days. Two people where a contact is missing, shared or no longer safe | §2 |
 | **60 days as the longest extension** (22:42 UTC) | Yes, once. The person is told the reason and the new date before the first one is over | §1 |
 | **The rules for lists** (22:42 UTC) | Yes. An import never brings back a consent, a public name, a subscription or any authority | §10 |
@@ -720,7 +718,9 @@ On 2026-12-30, at 20:54 UTC about the first version, and at 21:37 UTC about the 
 | **What stays of an event** (23:51 UTC) | What happened, its month, its kind and how it ended, for good, and that it can be verified. The exact time, the task and whatever else leads to somebody may end with the names | §12 |
 | **The revised direction** (23:51 UTC) | Approved, "subject to these final refinements" | here and 0177 |
 
-### New here, to be looked at
+### What came after these answers
+
+Both are accepted with the approval of the pull request that adds this decision:
 
 - **The line of an event has neither the module nor the exact kind of information any more** when it is about people's information (§12). It had both
   in the version of 22:42 UTC. The further tests that were asked for at 23:51 UTC showed that each of them gives a name away together with the entries
