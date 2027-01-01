@@ -803,7 +803,7 @@ ${readFileSync(file, "utf8")}`,
     }
   });
 
-  it("takes modules' logins for what the database says of them, and tries each one", () => {
+  it("takes modules' database roles for what the database says of them, and tries each login", () => {
     // The secret and Signage's password of core/tests/module-roles.test.ts, so that the login which the
     // proof tries is the one that Core made.
     const secret = "0123456789abcdef".repeat(4);
@@ -821,18 +821,34 @@ ${readFileSync(file, "utf8")}`,
       "signs in, connects to ekklesia, all of its own tables, none of the others, 0 objects, 0 memberships";
     const left =
       "signs in, connects to nothing, none of its own tables, none of the others, 0 objects, 0 memberships";
+    const whose = (state: "left" | "own" | "shared", id: string): string =>
+      ({
+        shared: "of ekklesia_owner, no role of its own",
+        own: `of ekklesia_tables_${id}; its role does not sign in, connects to nothing, all of its own tables, none of the others, owns something, 0 memberships, given to ekklesia_owner`,
+        left: "of ekklesia_owner; its role does not sign in, connects to nothing, none of its own tables, none of the others, owns nothing, 0 memberships, given to nobody",
+      })[state];
     /** `opens`: the databases that let every module in with the password that it has from Core. */
     const proven = (
       state: "left" | "own" | "shared",
-      [calendar, signage, platform]: readonly [string, string, string],
+      [other, signage, platform]: readonly [string, string, string],
       opens: readonly string[],
       refused = refusal,
+      tables = whose(state, "signage"),
     ): string => {
       put(
         "told",
-        `platform: ${platform} of the modules' tables\nsignage: ${signage}\ncalendar: ${calendar}\n`,
+        [
+          `platform: ${platform} of the modules' tables`,
+          `signage: ${signage}`,
+          `signage's tables: ${tables}`,
+          ...["announcements", "calendar"].flatMap((id) => [
+            `${id}: ${other}`,
+            `${id}'s tables: ${whose(state, id)}`,
+          ]),
+          "",
+        ].join("\n"),
       );
-      const tries = ["calendar", "signage"].flatMap((id) =>
+      const tries = ["announcements", "calendar", "signage"].flatMap((id) =>
         opens.map(
           (database) =>
             `"${password(id)} "*" dbname=${database} user=ekklesia_module_${id} "*) echo ekklesia_module_${id} ;;`,
@@ -853,7 +869,7 @@ ${readFileSync(file, "utf8")}`,
       return prove(
         [
           'lab_evidence="$LAB_ROOT"',
-          'database() { grep -q "^with module" && cat "$LAB_ROOT/told"; }',
+          'database() { grep -q "^with role" && cat "$LAB_ROOT/told"; }',
           `lab_run() { PATH="$LAB_ROOT/bin:$PATH" bash -c "\${2//\\/etc\\/ekklesia/$LAB_ROOT/etc/ekklesia}"; }`,
           `logins first ${state} now`,
         ].join("\n"),
@@ -862,8 +878,9 @@ ${readFileSync(file, "utf8")}`,
         .split("\n")
         .at(-1) as string;
     };
-    const right = "PASS: now: every module's login, and what it reaches, is as it should be";
-    const wrong = "FAIL: now: the logins are not as they should be.";
+    const right =
+      "PASS: now: every module's database roles, what they reach, and whose its tables are, is as it should be";
+    const wrong = "FAIL: now: the modules' database roles are not as they should be.";
     expect(proven("shared", ["no login", "no login", "all"], [])).toBe(right);
     expect(proven("own", [own, own, "none"], ["ekklesia"])).toBe(right);
     expect(proven("left", [left, left, "all"], [])).toBe(right);
@@ -873,20 +890,38 @@ ${readFileSync(file, "utf8")}`,
     expect(proven("own", [own, own.replace("none", "some"), "none"], ["ekklesia"])).toBe(wrong);
     expect(proven("left", [left, own, "all"], [])).toBe(wrong);
 
+    // Tables that aren't their module's, a role for them that is left where none was, or one that somebody may use.
+    for (const [state, told, opens] of [
+      ["shared", ["no login", "no login", "all"], []],
+      ["own", [own, own, "none"], ["ekklesia"]],
+      ["left", [left, left, "all"], []],
+    ] as const) {
+      for (const other of ["shared", "own", "left"] as const) {
+        if (other === state) continue;
+        expect(
+          proven(state, told, opens, refusal, whose(other, "signage")),
+          `${state}, ${other}`,
+        ).toBe(wrong);
+      }
+    }
+    expect(proven("own", [own, own, "none"], ["ekklesia"], refusal, whose("own", "calendar"))).toBe(
+      wrong,
+    );
+
     // What the database says of a login is one thing, and what it does with it another.
     expect(proven("own", [own, own, "none"], [])).toBe(
-      "FAIL: now: calendar's login was not signed in at the database ekklesia.",
+      "FAIL: now: announcements's login was not signed in at the database ekklesia.",
     );
     expect(proven("own", [own, own, "none"], ["ekklesia", "postgres"])).toBe(
-      "FAIL: now: calendar's login was not refused at the database postgres.",
+      "FAIL: now: announcements's login was not refused at the database postgres.",
     );
     expect(proven("left", [left, left, "all"], ["ekklesia"])).toBe(
-      "FAIL: now: calendar's login was not refused at the database ekklesia.",
+      "FAIL: now: announcements's login was not refused at the database ekklesia.",
     );
     // A password that is not the login's shows nothing about what the login reaches.
     expect(
       proven("left", [left, left, "all"], [], () => "FATAL:  password authentication failed"),
-    ).toBe("FAIL: now: calendar's login was not refused at the database ekklesia.");
+    ).toBe("FAIL: now: announcements's login was not refused at the database ekklesia.");
   });
 
   it("knows which release the setup line has to choose, from GitHub's list alone", () => {

@@ -1651,7 +1651,7 @@ describe.sequential("live PostgreSQL migration command hardening", () => {
         `$$ LANGUAGE plpgsql;`,
         marker,
         `/* block comment with ${marker} */`,
-        `CREATE TABLE "odd${marker}name" ("id" integer);`,
+        `CREATE TABLE "people_odd${marker}name" ("id" integer);`,
       ].join("\n");
       const intact = migration("people", 0, { sql, tag: "0000_intact" });
 
@@ -1679,9 +1679,9 @@ describe.sequential("live PostgreSQL migration command hardening", () => {
       const relations = await safeQuery<{ table_name: string }>(
         database.client,
         `select table_name from information_schema.tables
-         where table_schema = 'public' and table_name like 'odd%'`,
+         where table_schema = 'public' and table_name like 'people\\_odd%'`,
       );
-      expect(relations.rows.map((row) => row.table_name)).toEqual([`odd${marker}name`]);
+      expect(relations.rows.map((row) => row.table_name)).toEqual([`people_odd${marker}name`]);
     });
   });
 

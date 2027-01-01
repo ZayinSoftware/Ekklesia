@@ -4575,6 +4575,18 @@ if hrun curl -s --noproxy '*' -o /dev/null --max-time 5 "https://${w_ip}/"; then
 fi
 code="$(hrun curl -s --noproxy '*' -o /dev/null -w '%{http_code}' --max-time 5 "http://${w_ip}:8443/" || true)"
 [[ "$code" == 400 ]] || fail "W's storage port answered plain HTTP with ${code}."
+# As an update asks the new release's proxy before it is decided (ADR 0152 §4): at its own address on the
+# ingress network, from where nothing reaches W's address.
+w_ingress="$(docker inspect --format "{{(index .NetworkSettings.Networks \"ekklesia-${w}_ingress\").IPAddress}}" "$w_routing")"
+w_asked="$(docker run --rm --network "ekklesia-${w}_ingress" --read-only --cap-drop ALL "${label[@]}" \
+  -v "${stage}/src/deploy/scripts/ingress-check.mjs:/check/ingress-check.mjs:ro" -v "${stage}/w-site-ca.crt:/check/ca.crt:ro" \
+  -e "CHECK_API_ORIGIN=https://${w_ip}" -e "CHECK_DASHBOARD_ORIGIN=https://${w_ip}" \
+  -e "CHECK_ADDRESS=${w_ingress}" -e CHECK_CA_FILE=/check/ca.crt \
+  --entrypoint node "$(image_of "$w")" /check/ingress-check.mjs 2>&1)" || {
+  printf '%s\n' "$w_asked" >&2
+  fail "W's proxy, asked at its own address on the ingress network, does not answer as W."
+}
+pass "W's proxy answers at its own address on the ingress network too, with the certificate of W's address, as an update asks it"
 # TEST-ONLY: Core's own storage provider, as the API composes it, but reaching object storage through
 # W's storage port, as a browser reaches it; Node trusts the exported site CA alone besides its own.
 cat <<'SCRIPT' | put "${stage}/w-storage.mjs"
@@ -5490,13 +5502,18 @@ m_waits_unanswered() { # m_waits_unanswered <when>: every module has started, an
 m_running() {
   [[ "$(docker ps --filter "label=com.docker.compose.project=ekklesia-${m}" --filter "label=com.docker.compose.service=api" --format '{{.Status}}')" == *"(healthy)"* ]]
 }
-# The module's own database login (ADR 0153): open while the module is installed, otherwise closed.
+# The module's own database login (ADR 0153): open while the module is installed, otherwise closed. Its
+# tables belong to a role of their own all along, though every undoing puts them back as Core's owner role.
 expect_login() { # expect_login <open or closed> <when>
   local login
   login="$(m_database "SELECT CASE WHEN rolcanlogin AND rolpassword IS NOT NULL THEN 'open'
       WHEN NOT rolcanlogin AND rolpassword IS NULL THEN 'closed' ELSE 'neither' END
     FROM pg_authid WHERE shobj_description(oid, 'pg_authid') LIKE '%purpose=module; module=example; database=%'")"
   [[ "$login" == "$1" ]] || fail "the module's database login is ${login:-missing}, not $1, $2."
+  [[ "$(m_database "SELECT count(*) > 0 AND bool_and(shobj_description(relowner, 'pg_authid') IS NOT DISTINCT FROM
+        'ekklesia database role v1; purpose=module-tables; module=example; database=' || current_database())
+      FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relkind = 'r' AND starts_with(relname, 'example_')")" == t ]] ||
+    fail "the module's tables do not belong to the module, $2."
 }
 expect_login open "once its installation was made"
 none_told='"step":null,"reason":null,"blockedBy":null'

@@ -3,8 +3,8 @@
 ADR 0084 separates the database identity Ekklesia uses into roles: a **runtime** role that the API,
 Doctor, and the operator commands use, an **owner** role that only migrations use, and a **sealer**
 role that only the audit worker uses (phase P4). [ADR
-0153](../architecture/decisions/0153-a-database-user-for-each-module.md) adds a login for each installed
-module. Phase P1a
+0153](../architecture/decisions/0153-a-database-user-for-each-module.md) gives each module
+two more: a login, and the owner of its tables. Phase P1a
 applied that to development and CI, described here; phase P1b to the reference deployment, where
 `deploy/README.md` ([Database roles](../../deploy/README.md#database-roles)) is the operator's guide,
 including converting an existing installation and recovery mode.
@@ -17,13 +17,16 @@ The design, the reasons, and the later phases are in
 
 | Role | Name | Used by | Can |
 | --- | --- | --- | --- |
-| Owner | `<database>_owner` | `pnpm migrations:apply`, `pnpm migrations:plan` | Own schema `public` and everything in it; run DDL; grant |
+| Owner | `<database>_owner` | `pnpm migrations:apply`, `pnpm migrations:plan` | Own schema `public` and everything of Core's in it; run DDL; grant; act as the owner of a module's tables |
 | Runtime | `<database>_runtime` | The API, Doctor, every other command | Exactly Core's privilege manifest: no DDL, no ownership, no `TRUNCATE`, no `TEMPORARY`; reads the audit and appends through its definer function only |
 | Sealer | `<database>_sealer` | `pnpm audit:worker`, `pnpm audit:acknowledge-gap`, `pnpm audit:suspect-key` | The audit worker's grants alone: read the audit, insert links, move the sealer's progress, call the re-baseline and the checkpoint functions; nothing on any other table |
 | Backup | `<database>_backup` | Backups (slice S6); provisioned from `.env.backup` | Read every table, through one membership of `pg_read_all_data` that it inherits and can never `SET ROLE` to; it changes no table: no grant but `CONNECT`, nothing owned, no temporary object, no sequence, no privileged routine, no bypass of row-level security. Like every role that can connect, it can still take advisory locks, send notifications, and create large objects (Doctor counts any it owns). It cannot read large objects (`pg_read_all_data` does not cover them), so Doctor fails while one exists: `pg_dump` as it would fail rather than leave it out. `pg_dump` works as it otherwise. PostgreSQL 16 or later. |
 | A module's login, one each | `<database>_module_<module id>` | The API, for that module's `services.database` | Read and write that module's own tables, and call the functions Core offers in a module's transaction (`ekklesia_core_module_*`). Nothing of Core's tables, no other module's, no DDL, no ownership, at most ten sessions |
+| The owner of a module's tables, one each | `<database>_tables_<module id>` | `pnpm migrations:apply`, for that module's migrations | Own that module's tables, sequences, functions and types. It can't sign in, and only the owner role may act as it. It may create in schema `public` only while that module's migrations run |
 
-**A module's login is made by provisioning only,** for each module in the installed-modules directory. It
+**A module's roles are made by provisioning only,** for each module in the installed-modules directory. It
+gives the module everything that carries its name, too: a module's tables never belong to Core's owner role.
+One that was removed keeps the owner of its tables for as long as they are there. Provisioning
 closes the login of a module that is no longer there: no sign-in, no password. The password is an
 HMAC-SHA-256 of the database's name and the module's id, keyed with `EKKLESIA_MODULE_DATABASE_SECRET`, so
 nothing stores it. The API and provisioning each work it out. A comment on the role, which only a
@@ -92,15 +95,16 @@ it. To convert:
 
 1. Copy the new `DATABASE_URL` and `EKKLESIA_MODULE_DATABASE_SECRET` from `.env.example` into `.env`, and copy `.env.migrations.example` to
    `.env.migrations` and `.env.audit.example` to `.env.audit`.
-2. Run `pnpm database:provision`. It creates the roles, gives schema `public` and every object in it to
-   the owner role, and applies the grants. Your data is not touched.
+2. Run `pnpm database:provision`. It creates the roles, gives schema `public` and Core's objects to the
+   owner role and each module's to the owner of its tables, and applies the grants. Your data is not
+   touched.
 3. Run `pnpm migrations:apply`, start `pnpm audit:worker`, then run `pnpm doctor`.
 
 A database converted before P4 has no sealer role: copy `.env.audit.example` to `.env.audit` and run
 `pnpm database:provision` again. Until then `pnpm migrations:apply` refuses with
 `MIGRATION_SEALER_ROLE_MISSING` and changes nothing.
 
-A database converted before ADR 0153 has no logins for modules: copy `EKKLESIA_MODULE_DATABASE_SECRET`
+A database converted before ADR 0153 has no roles for modules: copy `EKKLESIA_MODULE_DATABASE_SECRET`
 from `.env.example` into `.env`, run `pnpm database:provision`, then `pnpm migrations:apply`. In
 **single-role mode** there are no logins, and modules use the one role, as before.
 
@@ -112,16 +116,20 @@ from `.env.example` into `.env`, run `pnpm database:provision`, then `pnpm migra
   to it; provisioning again removes it), or `EKKLESIA_MIGRATION_DATABASE_URL` is in `.env`.
 - **`database.privileges` fails**: grants differ from the manifest. `pnpm migrations:apply` reconciles
   grants even when nothing is pending; `pnpm database:provision` also repairs ownership and settings.
-- **`database.modules` fails**: an installed module has no login, or can't sign in with it, or a login is
-  open for a module that isn't installed. Run `pnpm database:provision`. It warns when PostgreSQL's
-  `max_connections` is too low for the installed modules.
+- **`database.modules` fails**: an installed module has no login, or can't sign in with it; a login is
+  open for a module that isn't installed; or the owner of a module's tables is missing, or isn't as
+  provisioning makes it. Run `pnpm database:provision`. It warns when PostgreSQL's `max_connections` is too
+  low for the installed modules.
 - **`migrations:apply` refuses** with `MIGRATION_MODULE_ROLES_MISSING`, or the API stops at start because
-  a module can't sign in: the installed modules changed since the last provisioning. Run
-  `pnpm database:provision`. Nothing falls back to the runtime role.
+  a module can't sign in: the installed modules changed since the last provisioning, or a module's tables
+  belong to somebody else, as after a restore. It also refuses to run a module's migrations while the owner
+  of its tables may do anything beyond them, and names what. Run `pnpm database:provision`. A right on
+  something that isn't Ekklesia's, such as a server parameter, is for whoever gave it to take back. Nothing
+  falls back to the runtime role, or to Core's owner role.
 - **Two modules' tables can't be told apart** (`MODULE_ID_OVERLAP`, `MIGRATION_MODULE_IDS_OVERLAP`,
   `database.modules`, or provisioning's own message): one module's id continues another's after a hyphen.
   Take the one you added last out of `modules/`. Nothing was changed.
-- **`database.owner-rights` fails**: an object runs code with the owner's privileges (D10). See below.
+- **`database.owner-rights` fails**: an object runs code with its owner's privileges (D10). See below.
 - **Recovery mode** (ADR 0084 §7): to run against the superuser on purpose, point `DATABASE_URL` at it
   and move `.env.migrations` away. On a converted database Doctor's `database.roles` **fails**
   throughout; it only warns on a database that was never converted. Nothing ever falls back to the
@@ -154,10 +162,12 @@ from `.env.example` into `.env`, run `pnpm database:provision`, then `pnpm migra
   fail. Its passing result also names what is still transitional (below).
 - **`database.modules`** (ADR 0153): each installed module's login is there with its marker, and Doctor can
   sign in as it. No login is open for a module that isn't installed, and no table could be another
-  module's by its name. The server has room for every
-  module's connections: five each, beside 30 for everything else.
-- **`database.owner-rights`**: decision D10. It fails on any object through which code runs with the
-  owner's privileges whoever triggers it:
+  module's by its name. The owner of each module's tables, a removed module's included, can't sign in, and
+  only the owner role may act as it, without inheriting anything. The server has room for every module's
+  connections: five each, beside 30 for everything else.
+- **`database.owner-rights`**: decision D10. It fails on any object through which code runs with its
+  owner's privileges whoever triggers it: for a module's, those of the owner of its tables, and for
+  anything else, those of Core's owner role:
   - `SECURITY DEFINER` functions (trigger functions included) and functions that switch role;
   - rules;
   - views without `security_invoker`, and materialized views;
@@ -182,6 +192,17 @@ from `.env.example` into `.env`, run `pnpm database:provision`, then `pnpm migra
   its prefix are granted to that module's own login automatically, and to no other role. Nothing else is.
 - Neither the runtime role nor a module's login can create temporary tables. A module that relied on them will fail with
   SQLSTATE `42501`. In a provisioned database, nor can the owner role, so neither can a migration.
+- **A module's migrations run as the owner of that module's tables** (ADR 0153 §5). They make, change and
+  drop what is the module's. PostgreSQL refuses them every other module's tables and all of Core's, its
+  functions included (`MIGRATION_EXECUTION_FAILED`): reading them, changing them, or a foreign key to one. Each migration's text
+  runs inside a function of its own, which that role owns and the runner drops afterwards, so `SET ROLE` and
+  `RESET ROLE` are refused too. Before any of it runs, the runner checks that the role is as provisioning
+  makes it and has no right on anything but the module's own (`MIGRATION_MODULE_ROLES_MISSING`). Settings a
+  migration makes end with that module's migrations. Core's own
+  migrations run as the owner role.
+- **Two things differ in single-role mode,** where one role does everything: PostgreSQL refuses none of
+  that, and the runner's own rules below are what is left. So try a migration with the separate roles
+  before you release it.
 - **What the runner refuses** (ADR 0084 P3). Each refusal rolls back the whole run and names the
   module; the error never contains SQL.
   - **Transaction control:** `COMMIT`, `ROLLBACK`, `BEGIN`, `SAVEPOINT`, `PREPARE TRANSACTION`, and
@@ -196,9 +217,12 @@ from `.env.example` into `.env`, run `pnpm database:provision`, then `pnpm migra
     privileges, and role or database settings.
   - **An object Doctor's `database.owner-rights` fails** (the list above), when the run added it
     (`MIGRATION_OBJECTS_NOT_ALLOWED`, naming up to three).
+  - **A name without the module's own prefix,** for a table, view, sequence, function or type that a
+    module's migrations add (`MIGRATION_OBJECTS_NOT_ALLOWED`). Another installed module's prefix is
+    refused too: whose something is, and who may use it, follow its name.
   - **Broken protections before commit:** the audit's integrity check, and the privilege comparison
     (`MIGRATION_PROTECTIONS_FAILED`). Run `pnpm doctor` for the cause.
-- Changes to data are not checked: a module's migrations stay trusted SQL, reviewed before release
+- What a module's migrations do to the module's own data is not checked. They stay reviewed before release
   (ADR 0084 §4).
 
 ## Tests
@@ -206,7 +230,8 @@ from `.env.example` into `.env`, run `pnpm database:provision`, then `pnpm migra
 Every PostgreSQL integration suite runs as these roles: migrations as the owner, everything else as
 the runtime role. `core/tests/support/restricted-database.ts` (and its API copy) provisions each
 suite database with the same SQL `pnpm database:provision` emits, and a suite that uses a module names it
-so that it gets its login. The cluster superuser's URL,
+so that it gets its two roles. `asTablesOwner` there does what a module's migration could, without the
+runner's checks. The cluster superuser's URL,
 `EKKLESIA_TEST_POSTGRES_ADMIN_URL`, is used only to create, provision, and drop databases, and by the
 few suites `tests/integration-roles.test.ts` names with their reasons. A test that needs DDL as a
 fixture (a broken trigger, a revoked privilege) does it as the owner, never through the runtime
