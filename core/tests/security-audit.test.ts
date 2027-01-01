@@ -264,6 +264,8 @@ describe("Core's action schemas", () => {
       "settings.mail.test.result": ["attemptId:identifier", "result:enum", "code:enum"],
       // ADR 0135 §8: an owner had this server open the guided setup.
       "settings.setup.open": [],
+      // ADR 0167 §13: an owner asked this server for a backup.
+      "settings.backup.run": [],
       "access.inspect": ["view:enum"],
       "account.deactivated": [],
       "account.reactivated": [],

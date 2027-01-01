@@ -1131,6 +1131,40 @@ export const SHELL_STYLESHEET = `
   padding: 0;
 }
 
+/* "Back up now", and what became of it (ADR 0167 §13). */
+.ek-shell-backup-now {
+  display: grid;
+  justify-items: start;
+}
+
+.ek-shell-notice .ek-shell-backup-now {
+  margin-block: ${designToken("spacing.xs")};
+}
+
+.ek-shell-backup-now__words {
+  align-items: center;
+  color: ${designToken("text.secondary")};
+  display: flex;
+  font-size: ${designToken("typography.size-sm")};
+  gap: ${designToken("spacing.xs")};
+  margin: 0;
+  outline: none;
+}
+
+.ek-button + .ek-shell-backup-now__words:not(:empty) {
+  margin-block-start: ${designToken("spacing.sm")};
+}
+
+/* In the button's place, as high as the button, so nothing on the page moves. */
+.ek-shell-backup-now__words:only-child {
+  min-height: ${designToken("control.height-md")};
+}
+
+.ek-shell-backup-now__words svg {
+  color: ${designToken("accent.strong")};
+  flex: none;
+}
+
 .ek-shell-setup__open {
   text-decoration: none;
 }

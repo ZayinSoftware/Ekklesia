@@ -478,3 +478,20 @@ for a release that declares it, before you install this one.
 **For module authors:** `services.database` is the Module Database ABI v1 executor, or it isn't there.
 The older Drizzle database object, which a module got when it had tables and declared nothing, is removed
 ([Using it well](../module-development/README.md#using-it-well)).
+
+## Back up now (ADR 0167 §13, #429)
+
+**For platform owners:** a backup no longer has to wait for the night. **Settings → System** has **Back up
+now** on its Backups card, and the Overview has **Try again** when the last backup failed or is late. The
+page says that the backup waits, that it is running, and, when this server can't make one, why. The
+night's backup runs as always.
+
+**For operators:** the next run of the installer sets it up, for an installation that has a place for its
+backups: two directories, `backup-requests/asked` and `told`, and one systemd path unit beside the nightly
+backup's timer. The API is started once more for it. A backup that a power cut stopped is now recorded as
+failed by the next tick ([Back up now](../../deploy/README.md#back-up-now)).
+
+**For API clients:** `GET /api/v1/installation/system` has a new field, `backupNow`, and
+`backups.runningSince` while a backup is under way. `POST /api/v1/installation/backup` is new.
+
+No migration, and no permission or module contract changes.

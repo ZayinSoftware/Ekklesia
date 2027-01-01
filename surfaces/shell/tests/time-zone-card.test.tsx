@@ -54,6 +54,7 @@ async function settle(): Promise<void> {
 }
 
 const SYSTEM = {
+  backupNow: { offered: false },
   backups: { state: "not-set-up" },
   certificates: { state: "not-reported" },
   channel: "release",

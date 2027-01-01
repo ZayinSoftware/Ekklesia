@@ -559,7 +559,7 @@ secret.
 | `backup-service` | With a share: the backup service, restic's REST server in its own Compose project, append-only, TLS from its own CA, no published port, storing on the share; its credentials made once. Never started unless the share is mounted encrypted | [The backup service](#the-backup-service) |
 | `backup-repositories` | With a share: the data and anchors repositories, made once and recorded by their identifiers. A repository there that this installation's key doesn't open is never touched | [The backup service](#the-backup-service) |
 | `backup-job` | With a share: what the backup job needs. Object storage's read-only backup identity (`Read` and `List`), made once and given to object storage in a file of its own, restic's binary copied out of its pinned image, and the Compose overlay that starts object storage with the identity and defines the export. With `later`, nothing, and object storage is left as it is | [The backup job](#the-backup-job) |
-| `backup-schedule` | With a share: the nightly backup's systemd timer and service, and the off-host anchors' own pair ([Off-host anchors](#off-host-anchors)), each written once this installation's claim names them, enabled, and checked to load from its files alone; `BACKUP_TIME`, `BACKUP_WARN_HOURS`, `BACKUP_CHECK` and the retention (`BACKUP_KEEP_*`) recorded. A unit by those names that this installation did not write is never changed. With `later`, its own units removed | [The nightly backup](#the-nightly-backup) |
+| `backup-schedule` | With a share: the nightly backup's systemd timer and service, the path unit that starts the same service when an owner presses **Back up now** ([Back up now](#back-up-now)), and the off-host anchors' own pair ([Off-host anchors](#off-host-anchors)), each written once this installation's claim names them, enabled, and checked to load from its files alone; `BACKUP_TIME`, `BACKUP_WARN_HOURS`, `BACKUP_CHECK` and the retention (`BACKUP_KEEP_*`) recorded. A unit by those names that this installation did not write is never changed. With `later`, its own units removed | [The nightly backup](#the-nightly-backup) |
 | `module-requests` | What adds, updates and removes modules when the owner asks in the Dashboard: a systemd path unit, a timer and their service, written once this installation's claim names them, enabled, and checked to load from its files alone. A unit by those names that this installation did not write is never changed. On a host without systemd, nothing, and the Dashboard says modules can't be added there. With them, the pair that opens [the guided setup](#setup-in-the-browser) for an owner, and for a release the two pairs that get an update ready and make it | [Modules from the Dashboard](#modules-from-the-dashboard), [Updating from the Dashboard](#updating-from-the-dashboard) |
 | `doctor` | `doctor.js --require database.roles,database.privileges,database.owner-rights,audit.privileges,audit.worker`: each of those checks must pass | First boot 9 |
 | `owner` | `create-initial-owner.js` for `OWNER_EMAIL`, only after Doctor's checks passed, the password from the terminal or standard input. Pending, with exit status 3, when none was given | [The initial owner](#the-initial-owner) |
@@ -665,6 +665,8 @@ use, with
   modules/  audit/            module storage, and the audit directory
   module-requests/asked/      what the Dashboard asks for: empty files, the API's to write
   module-requests/told/       what was found and done, root's to write, the API's to read
+  backup-requests/asked/      "Back up now": an empty file for each request, the API's to write
+  backup-requests/told/       that one waits, or why there is none, root's to write, the API's to read
   module-offers/              each module's newest release that suits, checked, root, 700
   module-access/              the access that comes back with a module that was removed, root, 700
   modules-left/               what an update left behind until the module has its own, root, 700
@@ -1268,7 +1270,8 @@ forward, so the timer doesn't name the backup's time. It is
   refused, because they hold the instance's lock; `status` says so. Each is tried once: a
   first backup that fails leaves the next to `BACKUP_TIME`, and the check to the first that succeeds.
 - **Then from now.** Apart from that first one, a schedule set up, or given another time, starts with
-  the next `BACKUP_TIME`. Run one at any time with `ekklesia-install backup`.
+  the next `BACKUP_TIME`. Run one at any time with `ekklesia-install backup`, or in the Dashboard
+  ([Back up now](#back-up-now)).
 - **One attempt.** The slot is recorded before the run starts. A run that fails waits for the next
   night, and the service shows the failure; `backup.recent` warns at once, and `ekklesia-install
   status` says why.
@@ -1306,6 +1309,34 @@ systemctl list-timers 'ekklesia-*-maintenance.timer'      # when the next tick i
 journalctl -u 'ekklesia-main-*-maintenance.service'        # what each tick did
 sudo deploy/ekklesia-install status --instance main        # the schedule and the last run
 ```
+
+#### Back up now
+
+A platform owner can start a backup in the Dashboard, on the Backups card in **Settings → System**, and
+on the Overview when the last backup failed or is late (ADR 0167 §13). It is the same run as the night's:
+
+- **At once, and once.** The API writes an empty file in `<STATE_ROOT>/<instance>/backup-requests/asked`.
+  A systemd path unit beside the timer, `ekklesia-<instance>-<installation>-maintenance.path`, then starts
+  the timer's own service, so there is one lock and never two backups. However many ask, it is one backup,
+  and what is asked while a backup is under way is that backup.
+- **It isn't the night's.** The next night's backup runs as always.
+- **It waits its turn.** While a module is being installed, updated or removed, it waits up to 15 minutes,
+  and for any other command up to a minute. After that the next tick takes it up. After a module change or an
+  update that was cut off it waits too, because this server finishes or undoes both by itself.
+- **It says why not.** When another server is in charge of the installation, when somebody has to finish an
+  upgrade, a restore or another change first, or when there is no recovery kit yet, no backup is made, and the
+  Dashboard says which of these it is.
+
+The API can ask for nothing else: no part of a request is read, only that one is there. The answer is in
+`backup-requests/told`, which the API reads and can't write, and `settings.backup.run` in the security
+audit says who asked.
+
+A request that can't be removed would ask again and again. The service then stops the path unit, the
+Dashboard no longer offers the button, and the service's log says so. The next install run
+sets it up again. The timer and the night's backup go on.
+
+A run that is under way is shown in the Dashboard and in `status`, whoever started it. One that was stopped
+before it ended, because the server lost its power, for example, is recorded as failed by the next tick.
 
 #### The weekly restore check
 

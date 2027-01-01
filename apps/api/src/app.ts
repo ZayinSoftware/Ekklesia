@@ -20,6 +20,7 @@ import type {
   PermissionReview,
   RoleStore,
 } from "@ekklesia/core/authorization";
+import type { BackupRequests } from "@ekklesia/core/backup";
 import type { DashboardStore } from "@ekklesia/core/dashboard";
 import type { DeviceStore, RoomStore } from "@ekklesia/core/devices";
 import type { BuildIdentity, InstallationReportReading } from "@ekklesia/core/diagnostics";
@@ -58,6 +59,10 @@ import { createDeviceRoutes, renewDeviceSessionCookie } from "./device-routes.js
 import type { DisplayHostAssets } from "./display-host-assets.js";
 import { createGrantsRoutes } from "./grants-routes.js";
 import { type ApiHealthOptions, createHealthRoutes } from "./health-routes.js";
+import {
+  createInstallationBackupRoutes,
+  type InstallationBackupOptions,
+} from "./installation-backup-routes.js";
 import {
   createInstallationMailRoutes,
   type InstallationMailOptions,
@@ -268,6 +273,7 @@ export interface CreateApiAppOptions {
     readonly readInstallationReport: () => Promise<InstallationReportReading>;
     /** Whether this server can open the guided setup for the Dashboard. */
     readonly setup: Pick<SetupOpener, "listens">;
+    readonly backupRequests: Pick<BackupRequests, "listens" | "state">;
     /** For tests: the clock the report's dates are judged against. */
     readonly now?: () => Date;
   };
@@ -276,6 +282,11 @@ export interface CreateApiAppOptions {
    * again. Optional as `system` is. See `./installation-setup-routes.js`.
    */
   readonly setup?: InstallationSetupOptions;
+  /**
+   * "Back up now" (ADR 0167 §13): asking this server for a backup. Optional as `system` is. See
+   * `./installation-backup-routes.js`.
+   */
+  readonly backup?: InstallationBackupOptions;
   /**
    * Discover and Installed (ADR 0143): asking this server to install and remove modules, and what it
    * says. Optional as `system` is. See `./module-installer-routes.js`.
@@ -870,6 +881,19 @@ export function createApiApp(options: CreateApiAppOptions): Hono {
         readInstallationReport: options.system.readInstallationReport,
         runtime,
         setup: options.system.setup,
+        backupRequests: options.system.backupRequests,
+      }),
+    );
+  }
+
+  if (options.backup !== undefined) {
+    app.route(
+      "/",
+      createInstallationBackupRoutes({
+        backup: options.backup,
+        platformOwners: options.authorization.store,
+        runtime,
+        trustedOrigins: allowedOrigins,
       }),
     );
   }

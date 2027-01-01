@@ -27,6 +27,7 @@ import {
   createRoleStore,
   startPermissionRecordReconciliation,
 } from "@ekklesia/core/authorization";
+import { createBackupRequests } from "@ekklesia/core/backup";
 import { createDashboardStore } from "@ekklesia/core/dashboard";
 import { createDeviceStore, createRoomStore, type RoomStore } from "@ekklesia/core/devices";
 import { DatabaseRoleError } from "@ekklesia/core/database";
@@ -295,6 +296,9 @@ export interface StartApiOptions {
    * remove modules, and how it has the API wait while it does (ADR 0143). Unset, nothing on this server
    * changes them, and Discover says so. */
   readonly moduleRequestsDirectory?: string | undefined;
+  /** The deployment's raw `EKKLESIA_BACKUP_REQUESTS_DIR`: how an owner asks this server for a backup now
+   * (ADR 0167 §13). Unset, the Dashboard doesn't offer it. */
+  readonly backupRequestsDirectory?: string | undefined;
   /** The image's own revision (`EKKLESIA_BUILD_REVISION`, ADR 0082), named beside a development
    * build's version in Settings → System. */
   readonly buildRevision?: string | undefined;
@@ -1004,6 +1008,13 @@ export async function startApi(
         build: buildIdentity(platformVersion, options.buildRevision),
         readInstallationReport: () => readInstallationReportFile(options.installationReportFile),
         setup: createSetupOpener(options.setupDirectory),
+        backupRequests: createBackupRequests(options.backupRequestsDirectory),
+      },
+      // "Back up now" (ADR 0167 §13): asking this server for a backup.
+      backup: {
+        readInstallationReport: () => readInstallationReportFile(options.installationReportFile),
+        record: recordAudit,
+        requests: createBackupRequests(options.backupRequestsDirectory),
       },
       // Opening the guided setup from the Dashboard (ADR 0135 §8), for an owner who gives the password.
       setup: {
@@ -1287,6 +1298,7 @@ export function readConfigFromEnvironment(processEnvironment: HostEnvironment): 
   readonly encryptionKeyDirectory: string | undefined;
   readonly setupDirectory: string | undefined;
   readonly moduleRequestsDirectory: string | undefined;
+  readonly backupRequestsDirectory: string | undefined;
   readonly buildRevision: string | undefined;
 } {
   const host = loadHostConfiguration(processEnvironment);
@@ -1320,6 +1332,7 @@ export function readConfigFromEnvironment(processEnvironment: HostEnvironment): 
     encryptionKeyDirectory: host.encryptionKeyDirectory,
     setupDirectory: host.setupDirectory,
     moduleRequestsDirectory: host.moduleRequestsDirectory,
+    backupRequestsDirectory: host.backupRequestsDirectory,
     buildRevision: processEnvironment.EKKLESIA_BUILD_REVISION,
   };
 }
@@ -1339,10 +1352,12 @@ export async function main(): Promise<void> {
     encryptionKeyDirectory,
     setupDirectory,
     moduleRequestsDirectory,
+    backupRequestsDirectory,
     buildRevision,
   } = readConfigFromEnvironment(process.env);
   const config = createApiRuntimeConfig(input, { environment });
   const running = await startApi(config, {
+    backupRequestsDirectory,
     buildRevision,
     configuredModulesDirectory: modulesDirectory,
     encryptionKeyDirectory,

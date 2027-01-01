@@ -8,6 +8,7 @@ import {
   EMPTY_MODULE_SECRET_SOURCE,
   parseModuleManifest,
 } from "@ekklesia/contracts";
+import type { BackupRequests } from "@ekklesia/core/backup";
 import {
   BACKUP_PROTECTIONS,
   buildIdentity,
@@ -123,6 +124,7 @@ const GOOD_REPORT = {
 function harness(
   options: {
     readonly report?: () => Promise<InstallationReportReading>;
+    readonly backupRequests?: Pick<BackupRequests, "listens" | "state">;
     readonly setup?: boolean;
     readonly store?: ModuleLifecycleStore;
     readonly version?: string;
@@ -133,6 +135,10 @@ function harness(
   app.route(
     "/",
     createInstallationSystemRoutes({
+      backupRequests: options.backupRequests ?? {
+        listens: async () => false,
+        state: async () => ({ state: "none" }),
+      },
       build: buildIdentity(options.version ?? "0.2.11", options.revision),
       moduleConfiguration: {
         secrets: EMPTY_MODULE_SECRET_SOURCE,
@@ -197,6 +203,7 @@ describe("what Settings → System shows (ADR 0130)", () => {
   it("names a release's version, each module by its own name, and says what isn't reported", async () => {
     const response = await harness()();
     expect(response.body).toEqual({
+      backupNow: { offered: false },
       backups: { state: "not-reported" },
       certificates: { state: "not-reported" },
       channel: "release",
@@ -223,6 +230,41 @@ describe("what Settings → System shows (ADR 0130)", () => {
 
   it("says when this server can open the guided setup from here (ADR 0135 §8)", async () => {
     expect((await harness({ setup: true })()).body).toMatchObject({ setup: true });
+  });
+
+  it("says what became of a backup that was asked for, until one begins (ADR 0167 §13)", async () => {
+    const since = at(0);
+    for (const [state, backupNow] of [
+      [{ state: "none" }, { offered: true }],
+      [
+        { since, state: "waiting" },
+        { offered: true, waitingSince: since },
+      ],
+      [
+        { reason: "no-kit", state: "refused" },
+        { offered: true, refused: "no-kit" },
+      ],
+    ] as const) {
+      const backupRequests = { listens: async () => true, state: async () => state };
+      expect((await harness({ backupRequests })()).body).toMatchObject({ backupNow });
+    }
+    // The report says that a backup is under way before the request for it is gone: read the other way
+    // round, there would be a moment with neither.
+    const read: string[] = [];
+    await harness({
+      backupRequests: {
+        listens: async () => true,
+        state: async () => {
+          read.push("request");
+          return { state: "none" };
+        },
+      },
+      report: async () => {
+        read.push("report");
+        return { kind: "not-configured" };
+      },
+    })();
+    expect(read).toEqual(["request", "report"]);
   });
 
   it("never shows a development build as a release", async () => {

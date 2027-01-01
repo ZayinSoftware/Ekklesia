@@ -1561,6 +1561,18 @@ export const CORE_SECURITY_AUDIT_ACTIONS = Object.freeze({
     permission: "none",
     metadata: {},
   }),
+  // An owner asked this server for a backup now, from the Dashboard (ADR 0167 §13). Recorded before the
+  // server is asked. What became of it is the installer's to say, as with every other backup.
+  "settings.backup.run": action({
+    action: "settings.backup.run",
+    category: "administration",
+    actionVersion: 1,
+    retentionClass: "administrative",
+    targetKind: "installation",
+    subjectAccount: "none",
+    permission: "none",
+    metadata: {},
+  }),
   // Platform encryption's keys (ADR 0081 §10; plan task 50). Never a key, a wrapped key, a value, an
   // envelope, or whose data it is: a domain names a kind of data, such as `core:audit.justification`.
   // A single decryption is not recorded (§10): who was allowed to read is, elsewhere.
