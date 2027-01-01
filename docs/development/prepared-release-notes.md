@@ -85,6 +85,15 @@ is, and there is no way out to the internet while it is tried
 
 No migration.
 
+## A Dashboard that couldn't open tries again by itself (#445)
+
+**For everyone who uses the Dashboard:** a Dashboard opened while the server was starting again, for example
+during a module change, stayed on "The server could not be reached. Retry" after the server was back. It now
+says "Can’t reach the server. Still trying.", goes on trying, and opens by itself once the server is back.
+Retry stays. A Dashboard that is already open is never opened again by itself.
+
+No migration, and no API, permission, or module contract changes.
+
 ## The sign-in library's telemetry can't be switched on
 
 **For operators:** Better Auth, the library behind sign-in, can report how it is set up to an address
