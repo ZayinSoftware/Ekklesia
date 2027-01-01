@@ -45,7 +45,8 @@ chooses. Stage 2's tasks keep their numbers and places in its
 | Use | Also needs |
 | --- | --- |
 | Any module with `sensitive` information | Somebody independent is named and confirmed (0154 §5). So task 26b comes first |
-| Modules with safeguarding tasks, and anything about children | The safeguarding design (#202, ADR 0119) accepted. Restricting built (0155 §9). The way for somebody's safety after the limit built and tried (0155 §11). Two people named to oversee, one of whom may be from outside. The church confirms that somebody who knows its law looked first (0166 §3) |
+| Young people who serve, by name on a roster ([0169](../decisions/0169-young-people-serve-by-name.md)) | Somebody independent is named and confirmed (0154 §5). Every use of a `sensitive` permission is recorded and shown (tasks 41 and 42). The church confirms that somebody who knows its law looked first (0166 §3). Everything that 0169 §6 refuses is refused, and its tests pass. A guardian's answers through a link ([0171](../decisions/0171-links-in-emails-without-an-account.md) §7a) have been in the independent security test by name, and what it found about them is closed, or the church has that link switched off. The decision about a public roster is accepted, and one of its ways is there (0169 §6). That stands in for the safeguarding design here and nowhere else. If one of the things comes in that 0169 leaves out (§11), the row below applies |
+| Modules with safeguarding tasks, and anything else about children | The safeguarding design (#202, ADR 0119) accepted. Restricting built (0155 §9). The way for somebody's safety after the limit built and tried (0155 §11). Two people named to oversee, one of whom may be from outside. The church confirms that somebody who knows its law looked first (0166 §3) |
 | Check-In without a connection | 0155 §7 built in Check-In's own design, the station's journal tried on real tablets, and the printed list |
 | Hosting by Ekklesia | 0158 accepted, two trials, an outside security review, a contract that a lawyer has looked at (0166 §3) |
 
@@ -184,7 +185,7 @@ server dies.
 
 | Step | Waits for |
 | --- | --- |
-| 4.1 Restricting what is shown, safeguarding tasks, children's requests | The safeguarding design (#202) |
+| 4.1 Restricting what is shown, safeguarding tasks, children's requests, except what a guardian asks for under 0169, which comes with 0157 (step 2.1) | The safeguarding design (#202) |
 | 4.2 Consents and messages | 0148 to 0151 |
 | 4.3 History and requests in the member app | ROADMAP Stage 10 |
 | 4.4 Check-in stations without a connection | Check-In's design (Stage 10A) |

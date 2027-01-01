@@ -8,7 +8,7 @@ import type { EkklesiaIdentityRuntime } from "@ekklesia/core/identity";
 import { Hono } from "hono";
 import { describe, expect, it } from "vitest";
 import { getAuthorizedPrincipal } from "../src/authorization-middleware.js";
-import { requirePlatformOwner } from "../src/platform-owner-gate.js";
+import { FROM_ACCOUNT_HEADER, requirePlatformOwner } from "../src/platform-owner-gate.js";
 
 /**
  * The one owner gate for the installation's own settings (ADR 0102 §9, §10). Every Settings route
@@ -60,8 +60,13 @@ function harness(onDenied?: (principal: EkklesiaPrincipal) => void) {
       return c.json({ ok: true });
     },
   );
-  const get = async (who: string) => {
-    const response = await app.request("/owner-only", { headers: { cookie: `session=${who}` } });
+  const get = async (who: string, from?: string) => {
+    const response = await app.request("/owner-only", {
+      headers: {
+        cookie: `session=${who}`,
+        ...(from === undefined ? {} : { [FROM_ACCOUNT_HEADER]: from }),
+      },
+    });
     return {
       body: (await response.json()) as unknown,
       cache: response.headers.get("cache-control"),
@@ -90,6 +95,31 @@ describe("requirePlatformOwner", () => {
       status: 403,
     });
     expect(gate.reached).toEqual([]);
+  });
+
+  it("takes a request that says whom it is from only from them", async () => {
+    const denied: EkklesiaPrincipal[] = [];
+    const gate = harness((principal) => denied.push(principal));
+    expect((await gate.get("owner", OWNER)).status).toBe(200);
+    gate.reached.length = 0;
+    gate.asked.length = 0;
+    // The session is another's by now: an owner's, anyone's, or nobody's.
+    for (const [who, from] of [
+      ["owner", "u_earlier"],
+      ["owner", ""],
+      ["member", OWNER],
+      ["anonymous", OWNER],
+    ] as const) {
+      expect(await gate.get(who, from), `${who}, from ${from}`).toEqual({
+        body: { code: "AUTHORIZATION_DENIED" },
+        cache: "no-store",
+        status: 403,
+      });
+    }
+    expect([gate.reached, gate.asked, denied]).toEqual([[], [], []]);
+    // It gives nothing: whoever isn't an owner is refused, and that is recorded.
+    expect((await gate.get("member", "u_member")).status).toBe(403);
+    expect(denied).toEqual([createAuthenticatedPrincipal("u_member")]);
   });
 
   it("asks about ownership only for a signed-in Account", async () => {

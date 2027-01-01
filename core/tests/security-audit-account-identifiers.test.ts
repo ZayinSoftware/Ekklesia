@@ -343,8 +343,9 @@ describe("every other identifier field keeps the shared rule, byte for byte (ADR
     // `auth.password.reset.request` to the writer's list; 82 since ADR 0143 §3 added
     // `module.change.request`, `module.change.result` and `module.look`; 83 since ADR 0135 §8 added
     // `settings.setup.open`; 88 since plan task 50 added platform encryption's five (ADR 0081 §10); 91 since
-    // ADR 0152 §2 added `platform.update.request`, `platform.update.result` and `platform.update.look`.
-    expect(DEFINITIONS.length).toBe(91);
+    // ADR 0152 §2 added `platform.update.request`, `platform.update.result` and `platform.update.look`; 96
+    // since ADR 0138 §12 added `device.rename`, `device.move`, `room.create`, `room.rename`, and `room.archive`.
+    expect(DEFINITIONS.length).toBe(96);
     for (const definition of DEFINITIONS) {
       expect(attempt(minimal(definition)), definition.action).not.toBe("refused");
     }
@@ -394,6 +395,7 @@ describe("every other identifier field keeps the shared rule, byte for byte (ADR
         "pairing-request",
         "permission",
         "role",
+        "room",
       ].sort(),
     );
   });

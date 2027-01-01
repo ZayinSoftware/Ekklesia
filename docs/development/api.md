@@ -115,6 +115,7 @@ No real values are shown here — configure per environment and never commit the
 | `GET /api/v1/module-lifecycle` | Ekklesia | Which installed modules are enabled, what this process actually did with each, and whether a restart is pending. Requires `core.modules.lifecycle.manage` (baseline `restricted`). See [Module lifecycle](#module-lifecycle). |
 | `/api/v1/module-installer` and beneath it | Ekklesia | Discover and Installed: which modules there are, and asking this server to install, update or remove one. See [Installing, updating and removing modules](#installing-updating-and-removing-modules). |
 | `/api/v1/platform-update` and beneath it | Ekklesia | Settings → System: the newer version this server has prepared, and asking it to update now, at a chosen moment, or not. A platform owner's alone. See [Updating the platform](#updating-the-platform). |
+| `GET /api/v1/server-notice` | Ekklesia | What an open Dashboard is told about the server: that it goes away soon, and which build of the Dashboard it serves. Requires `core.modules.ui.read` (baseline `authenticated`). See [What an open Dashboard is told](#what-an-open-dashboard-is-told). |
 | `PUT /api/v1/module-lifecycle/<module-id>/enabled` | Ekklesia | Enable or disable one installed module. Takes effect at the next API start. Requires `core.modules.lifecycle.manage` and a trusted `Origin`. See [Module lifecycle](#module-lifecycle). |
 | `GET /api/v1/module-configuration/<module-id>` | Ekklesia | One module's declared configuration schema, its stored values, and whether a restart is pending. Never returns a secret value. Requires `core.modules.configuration.manage` (baseline `restricted`). See [Module configuration](#module-configuration). |
 | `PUT /api/v1/module-configuration/<module-id>` | Ekklesia | Replace one module's stored configuration. Takes effect at the next API start. Requires `core.modules.configuration.manage` and a trusted `Origin`. See [Module configuration](#module-configuration). |
@@ -439,7 +440,8 @@ is therefore a requirement of that topology. The reference deployment provides b
 ([`deploy/README.md`](../../deploy/README.md#split-dashboard-and-api-origins)).
 
 **CORS request and response headers are deliberately narrow, and part of the module UI contract.**
-Beyond the CORS-safelisted request headers, only `Content-Type` is allowed. Beyond the safelisted
+Beyond the CORS-safelisted request headers, only `Content-Type` is allowed, and `Ekklesia-Account`, which only the
+Dashboard's own pages send ([a save that stays one person's](#what-an-open-dashboard-is-told)). Beyond the safelisted
 response headers, a trusted Dashboard origin may read exactly `Retry-After` and `X-Request-Id`
 ([ADR 0098](../architecture/decisions/0098-cors-exposes-retry-after-and-request-id.md)), so a
 split-origin Dashboard shows a rate limit's wait and a request's id as a same-origin one does; an
@@ -828,13 +830,13 @@ nothing: it leaves this server a request, and reads what the server says
 
 | Route | Who | What it does |
 | --- | --- | --- |
-| `GET /api/v1/module-installer` | `core.modules.lifecycle.manage` | `installed`; `found`, the other modules of the last look; `lookedAt` and `completeAt`; `open`, what the server is doing; `available`, whether it listens; `owner`, whether the viewer may install and remove |
+| `GET /api/v1/module-installer` | `core.modules.lifecycle.manage` | `installed`; `found`, the other modules of the last look; `left`, those that an update of the platform left behind; `lookedAt` and `completeAt`; `open`, what the server is doing; `available`, whether it listens; `owner`, whether the viewer may install and remove |
 | `GET …/requests/<id>` | the same | Where one request stands: `waiting`, `working` with its `step`, `done`, or `failed` with a `reason` and what is `blockedBy` |
 | `POST …/look` | the same | Looks for releases now. One that is open already is answered instead of a second |
 | `POST …/modules/<id>/restart` | the same | Starts the API again, after a module was turned on or off with `PUT /api/v1/module-lifecycle/<id>/enabled` |
-| `POST …/modules/<id>/install` | a platform owner | `{"digest"}`: installs exactly the offer with that digest, which `found` gave |
+| `POST …/modules/<id>/install` | a platform owner | `{"digest"}`: installs exactly the offer with that digest, which `found` gave, or the `found` of one that is `left` |
 | `POST …/modules/<id>/update` | a platform owner | `{"digest"}`: updates to exactly the offer with that digest, which the module's `update` gave |
-| `POST …/modules/<id>/remove` | a platform owner | Removes the module and keeps its data |
+| `POST …/modules/<id>/remove` | a platform owner | Removes the module and keeps its data. One that is `left` isn't waited for any more |
 
 Each `POST` needs a trusted `Origin`, answers `202` with the request's `id`, and is refused with:
 
@@ -860,6 +862,12 @@ Each `POST` needs a trusted `Origin`, answers `202` with the request's `id`, and
 - `accessReturns` and `accessWaits`, of one that isn't installed: whether whoever could use it before it
   was removed can again (`all`, `part` or `none`), by what its new release declares; and whether some of
   its access will wait then ([who can use a module](authorization.md)).
+
+**What a module that isn't installed waits for:** `ready` is one that can be installed now. `needs-module`
+names what has to be there first. `needs-platform` is one whose newest release needs a newer platform, and
+`needs-release` one whose newest was made for older ones, so it needs a release of its own. A module in `left`
+([ADR 0176](../architecture/decisions/README.md)) has the version it had, and in `found` the same of its
+newest release, or `null` when nothing was found. It never is in the other `found` too.
 
 **How it is asked.** `EKKLESIA_MODULE_REQUESTS_DIR` holds `asked`, where a request is an empty file whose
 name is all of it, and `told`, which only root writes. The request is recorded first, as
@@ -900,9 +908,11 @@ Each `POST` needs a trusted `Origin`, answers `202` with the request's `id`, and
 
 **What `GET` answers.** `available`, `installed`, `lookedAt` and `completeAt`; `state` (`current`, `available`,
 `preparing`, `ready` or `blocked`) of the newer `version`, with what it is `blockedBy`; `offer`, the digest
-to approve and how many changes it makes to the database; `plan`; `running`, the step an update is at;
-`last`, how the last one ended or why it didn't begin; and `history`, the last updates out of the
-installation report, also those made at a terminal.
+to approve, how many changes it makes to the database, about how many `seconds` the Dashboard would be away
+(measured at the last backup and update), and the `repository` its releases are in; `plan`; `running`, the step
+an update is at; `last`, how the last one ended or why it didn't begin; `others`, how many other people have the
+Dashboard open ([below](#what-an-open-dashboard-is-told)); and out of the installation report `history`, the last
+updates, also those made at a terminal, and `oldProxy`, whether the proxy from before the last one still runs.
 
 **How it is recorded.** `platform.update.look` or `platform.update.request` first, then the request.
 An update always replaces the API that was asked for it, so `platform.update.result` is written by whichever
@@ -925,6 +935,56 @@ request is no failure: the answer is its `id`, as always.
 `core/tests/platform-update.test.ts` and `apps/api/tests/platform-update-routes.test.ts` cover this side, over
 the very words that `tests/installer-platform-update.test.ts` has the installer write;
 `tests/installer-update-copy.test.ts` and `tests/installer-update-trial.test.ts` cover the update itself.
+
+#### What an open Dashboard is told
+
+`GET /api/v1/server-notice` (`apps/api/src/server-notice-routes.ts`), for everyone signed in. An open Dashboard
+asks about twice a minute:
+
+```json
+{ "away": { "inSeconds": 120, "seconds": 90 }, "dashboard": "…" }
+```
+
+- **`away`** is `null` until fifteen minutes before a planned update (one for "now" is planned two minutes ahead, when
+  anyone else is working), and then says in how many seconds the Dashboard goes away, so that it doesn't matter how a
+  browser's clock is set, and for about how long; `seconds` is `null` when the server doesn't know that. It never says what for, to which version, or who planned it: that is the
+  platform owner's to see.
+- **`dashboard`** changes with the Dashboard's own files. A page that is still open after an update sees that there
+  is a newer one, and says so. It is never reloaded by itself (ADR 0152 §10).
+
+**What becomes of a save** that the server didn't answer because it went away
+(`surfaces/shell/src/unanswered-changes.ts`): the page says that it isn't saved yet, and never that it is before that is
+known. Each save is one of its own: one that is answered later at the same address says nothing of it. **The shell sends
+none again by itself,** because someone else could sign in in that browser between any check and the request. What its own
+pages do with one:
+
+| Saved from | Once the server is back |
+| --- | --- |
+| The church's name, what the sidebar shows, the time zone | What is there is read, for the same person and while the page is open. The same value is saved. Anything newer is someone's choice, which stays. Otherwise the pick stays on screen with Retry (`autosave-field.ts`) |
+| The order of the navigation | It is read again, and shows what is there |
+| The logo, email, a navigation group, someone's own appearance | The page says that it isn't known, or shows what was stored before |
+| Roles, assignments, permissions, accounts, displays | A person decides about each, and it is recorded who did |
+| Installing or updating anything | The installer keeps what it was asked for, and the page follows that |
+
+**Someone who picks twice quickly** has the second pick sent after the first one's answer, also when they have left the
+page by then. Right before that the server is asked who is signed in. For someone else it is dropped, and nothing of the
+first answer is shown. When the server was away since, or doesn't say, it stays with Retry, or the foot of the page they
+are on says that a change may not be saved. While it doesn't say, nothing of the first answer is shown either.
+
+Someone else can still sign in between that look and the change. So every save of these three says whom it is from, in
+`Ekklesia-Account`, and the owner gate takes it only in that account's session (`403 AUTHORIZATION_DENIED` otherwise, also
+in another owner's). Whatever System asks about an update says so too: with the time zone saved first, one press sends more
+than one request. The header gives no permission: it can only have a request refused.
+
+Nothing a module sent is ever sent again by the shell: the module knows whether twice is the same as once
+([A save that gets no answer](../module-development/README.md#a-save-that-gets-no-answer)). After the server was away, no
+change of anyone's is sent before it is known that the same person is still signed in (`server-presence.ts`).
+
+Asking also counts as being at work, for two and a half minutes (`apps/api/src/people-at-work.ts`). That is kept in this
+process's memory alone, by account, and all that is said of it is how many others there are, to a platform owner who
+is about to update.
+
+`apps/api/tests/server-notice-routes.test.ts` covers it, over the same states.
 
 ### Recovering from a module that breaks startup
 
@@ -1140,12 +1200,13 @@ still the right choice when the response must be computed, transformed, or autho
 There are no signed **write** URLs: uploads go through a module route, where the module can validate
 what it is accepting.
 
-## Display device pairing and management
+## Device pairing, management, and rooms
 
 Host-owned, and reachable by no module
 ([ADR 0036](../architecture/decisions/0036-managed-device-identity-and-pairing.md),
-[ADR 0065](../architecture/decisions/0065-display-setup-phone-forms-and-drawer-scroll-lock.md)). Two
-sibling prefixes: `/api/v1/device-pairing` and `/api/v1/devices`.
+[ADR 0065](../architecture/decisions/0065-display-setup-phone-forms-and-drawer-scroll-lock.md),
+[ADR 0138](../architecture/decisions/0138-devices-rooms-and-managed-computers.md)). Three sibling
+prefixes: `/api/v1/device-pairing`, `/api/v1/devices`, and `/api/v1/rooms`.
 
 A new screen starts at the platform's own display page, `/display/setup`, which every installation
 serves, whatever modules are installed. It pairs a **platform display** with no module; the
@@ -1167,11 +1228,25 @@ sets, never the code):
 | route | purpose |
 | --- | --- |
 | `POST /api/v1/device-pairing/lookups` | Body `{code}`. Shows the module and permission a screen is asking for — both `null` for a platform display — before approving. |
-| `POST /api/v1/device-pairing/approvals` | Body `{code, deviceName, moduleId?}`. The administrator names the screen; the screen never names itself. `moduleId`, for a platform display, is the running display module it shows; its declared display permission is granted. A module display's own request cannot be given a different module. |
-| `GET /api/v1/devices` | Paired devices: name, permissions, created, last seen, revoked. Never a credential. |
+| `POST /api/v1/device-pairing/approvals` | Body `{code, deviceName, moduleId?, roomId?}`. The administrator names the screen; the screen never names itself. `409 DEVICE_NAME_TAKEN` or `ROOM_NOT_FOUND` leaves the code waiting for another choice. `moduleId`, for a platform display, is the running display module it shows; its declared display permission is granted. A module display's own request cannot be given a different module. |
+| `GET /api/v1/devices` | `{devices, rooms}`. Each device: `id`, `kind` (`screen` or `computer`), `name`, `needsNewName`, `roomId` or `null`, permissions, created, last seen, revoked. Each room: `{id, name}`, in the order people arranged. Never a credential. |
 | `GET /api/v1/devices/display-modules` | `{modules: [{moduleId, name, permissionId}]}`: the running modules a display can be set to show. |
 | `PUT /api/v1/devices/:deviceId/display` | Body `{moduleId}` (a running display module, or `null`). Sets what the display shows: its other active permissions are revoked (kept as history) and that module's declared display permission is granted. Same identity, name, and credential. `404` for a revoked or unknown display. |
+| `PUT /api/v1/devices/:deviceId/name` | Body `{name}`. Returns `{name}` as it was kept. `409 DEVICE_NAME_TAKEN` when another active device has it. |
+| `PUT /api/v1/devices/:deviceId/room` | Body `{roomId}`, or `null` for no room. Returns `{roomId}`. `409 ROOM_NOT_FOUND` when the room is archived or unknown. |
 | `POST /api/v1/devices/:deviceId/revoke` | `204`. Server-side revocation, checked on every principal resolution. |
+| `POST /api/v1/rooms` | Body `{name}`. `201 {room: {id, name}}`, last in the order. `409 ROOM_NAME_TAKEN` or `ROOM_LIMIT_REACHED`. |
+| `PUT /api/v1/rooms/order` | Body `{roomIds}`: every current room once, in the new order. `204`, or `409 ROOM_ORDER_STALE` when the rooms are no longer those; nothing is applied in part. |
+| `PUT /api/v1/rooms/:roomId/name` | Body `{name}`. Returns `{name}`. `409 ROOM_NAME_TAKEN`. |
+| `POST /api/v1/rooms/:roomId/archive` | `204`. Takes the room off the list; its devices stay paired, in no room. |
+
+A name is kept as typed, in Unicode NFC, with its outer spaces removed and each inner run of spaces
+made one. Two names are the same when they differ only in letter case or spacing: `Foyer TV` and
+`foyer tv` are one name, for devices and, apart from them, for rooms. A revoked device's name and an
+archived room's are free again. Devices that shared a name before ADR 0138 keep it and keep working:
+all but the one paired first are listed with `needsNewName: true` until no other device has their
+name; none is renamed for them. An unknown or revoked device, and an unknown or archived room, is
+`404`.
 
 The pairing code travels in request **bodies**, never a path or query, so it does not land in access
 logs, browser history, or a `Referer`. Expired, consumed, mistyped, and never-existed codes all
@@ -1890,7 +1965,8 @@ Dashboard which Settings sections the viewer may open, and, since ADR 0097 §9, 
     "inspect": false,
     "review": false
   },
-  "updates": 0
+  "updates": 0,
+  "systemUpdate": false
 }
 ```
 
@@ -1907,6 +1983,8 @@ Dashboard which Settings sections the viewer may open, and, since ADR 0097 §9, 
   are all `true`.
 - **`updates`** is how many modules can be updated, for the count in the navigation. Always 0 for anyone
   but an owner, who alone can update them, and when what the server found can't be read.
+- **`systemUpdate`** says, to an owner alone, that a newer version of the platform is ready and not planned yet
+  (ADR 0152): the count beside System.
 - **Presentation hints, never authority:** every route behind a flag keeps its own check.
 - **The Dashboard's parser** accepts the earlier `{modules, sections}` response and the new one, and
   keeps only the sections its build ships, so an authorized but unshipped section has no link, and

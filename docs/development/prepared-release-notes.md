@@ -27,6 +27,27 @@ This entry stays, shortened, until each check below is recorded on #50.
   installer refuses one that doesn't.
 - **Recovering after a break-in** has only been tested automatically.
 
+## The platform is updated in the Dashboard (ADR 0152)
+
+**For owners:** **Settings → System** says when a newer version is ready, and updates to it: now, or tonight at 3 AM in the
+church's time zone. The server makes a backup first, tries the new version, and puts the old one back by itself if anything
+is wrong. A planned update can be cancelled until it begins, and **History** says how each one ended. Nothing updates by
+itself.
+
+**For everyone who has the Dashboard open:** it says when the Dashboard goes away and for about how long: two minutes
+ahead for *now*, a quarter of an hour ahead for a planned update. The page stays open with everything that was typed, and
+says whether the last change was saved. Afterwards a small line says that there is a new version. It never reloads by
+itself.
+
+- Offered where the installation runs a release, on a host with systemd. Everywhere else, and for a release that says
+  that someone has to be there, it is still `ekklesia-install upgrade` at the server.
+- **The first update made this way is the one after this release.**
+
+**For module authors:** what a module's UI does with a save that got no answer is decided by whether twice is the same as
+once ([A save that gets no answer](../module-development/README.md#a-save-that-gets-no-answer)).
+
+No migration.
+
 ## An update of the platform undoes itself (ADR 0152)
 
 **For operators:** `ekklesia-install upgrade` now tries a new release before it stays, when that release says
@@ -43,8 +64,12 @@ decided that the new version stays, nothing is ever put back over what people en
 - The next run of the installer adds two more pairs of systemd units, `ekklesia-<instance>-<id>-prepare` and
   `-update`. Once a day the server gets the newest release ready, at low priority: it verifies it, builds its
   image beside the running one, and asks what `upgrade --plan` asks. It never installs one by itself.
-- Doctor has a check more, `platform.update`: it warns of an update that couldn't be undone yet, and of a copy of
-  the database that was left behind.
+- Doctor has a check more, `platform.update`: it warns of an update that couldn't be undone yet, of a copy of
+  the database that was left behind, and of a proxy that is still the one from before an update.
+- While the server updates, or changes a module, whoever opens the Dashboard sees a page that says so, with the
+  church's name and logo, instead of an error of the proxy. It opens the Dashboard by itself when that is back.
+- The installation's own proxy (`PROXY=caddy`, `other` or `tunnel`) is tried before it is replaced, and the one before
+  is put back if the new one doesn't answer as it did.
 
 **For module authors:** an update of the platform is a trial for every module's `start()`, as a change of modules
 is, and there is no way out to the internet while it is tried
@@ -378,6 +403,26 @@ set", and each module keeps using what it uses today.
 the UI context, both optional members. Once the church's time zone is set, it wins over a `timezone`
 setting of a module's own. No manifest or ABI version changes. See "The church's time zone" in the module
 development guide.
+
+## Settings → Displays is now Settings → Devices, with rooms (ADR 0138)
+
+- **Every screen stays paired.** Nothing has to be set up again, and `/settings/displays` opens the new
+  page.
+- **Rooms.** Make a list of your rooms in the order you like, and put each screen in one. Removing a room
+  leaves its screens paired, in no room.
+- **Each screen has its own page,** where its name, its room, and what it shows change and save by
+  themselves. A screen can be renamed without pairing it again.
+- **Names are unique.** Two screens can't share a name any more, whatever its capital letters or spaces.
+  If some already do, the one paired first keeps the name, and the page asks for a new name for the
+  others. Until then they work as before.
+
+**For operators.** Migration `core:0032_rooms_and_device_names` is applied by `pnpm migrations:apply`, as
+every migration is. It adds a table for the rooms and gives each device a room and a kind. It changes no
+credential. If you go back to an earlier version, screens keep working and can still be paired, but the
+security audit isn't sealed until this version runs again.
+
+**For module authors:** `devices` is now a reserved module id. No permission or module contract changes:
+modules can't read rooms or devices yet.
 
 ## Each module has its own database login (ADR 0153)
 

@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SystemSettingsPage } from "../src/browser/SystemSettingsPage.js";
 import { backupsFact, systemLandingLine } from "../src/browser/system-copy.js";
 import type { InstallationSystem } from "../src/installation-protocol.js";
+import { PLATFORM_UPDATE_PATH } from "../src/platform-update-protocol.js";
 import { act, beginSteps, endSteps } from "./support/react-steps.js";
 
 declare global {
@@ -71,6 +72,10 @@ function serve(...answers: (() => Response)[]) {
     const { pathname } = new URL(String(input));
     if (pathname === "/api/v1/installation/settings/time-zone") {
       return Response.json({ revision: 0, timeZone: null });
+    }
+    // The platform's own update is `platform-update-page.test.tsx`'s.
+    if (pathname === PLATFORM_UPDATE_PATH) {
+      return Response.json({ code: "AUTHORIZATION_DENIED" }, { status: 403 });
     }
     calls.push(pathname);
     const answer = answers[Math.min(next, answers.length - 1)];

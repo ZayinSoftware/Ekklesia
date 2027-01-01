@@ -21,7 +21,7 @@ import { useSummary } from "./use-summary.js";
 const BACKUPS_MS = 60_000;
 
 interface Item {
-  readonly key: "branding" | "displays" | "email" | "modules";
+  readonly key: "branding" | "devices" | "email" | "modules";
   readonly icon: ShellIconName;
   readonly label: string;
   readonly to: DashboardDestination;
@@ -62,10 +62,10 @@ async function readOverview(
 ): Promise<Overview> {
   const may = <T,>(section: SettingsSection, read: () => Promise<T>): Promise<T | undefined> =>
     sections.includes(section) ? read().catch(() => undefined) : Promise.resolve(undefined);
-  const [system, mail, displays] = await Promise.all([
+  const [system, mail, paired] = await Promise.all([
     may("system", () => readInstallationSystem(config, signal)),
     may("email", () => readInstallationMail(config, signal)),
-    may("displays", () => listHostDevices(config, signal)),
+    may("devices", () => listHostDevices(config, signal)),
   ]);
   const left: Item[] = [];
   if (mail && mail.source !== "none" && mail.status !== "ready") {
@@ -77,12 +77,12 @@ async function readOverview(
       to: settingsSectionDestination("email"),
     });
   }
-  if (displays?.every((device) => device.revoked)) {
+  if (paired?.devices.every((device) => device.revoked)) {
     left.push({
-      icon: "settingsDisplays",
-      key: "displays",
-      label: "Displays",
-      to: settingsSectionDestination("displays"),
+      icon: "settingsDevices",
+      key: "devices",
+      label: "Devices",
+      to: settingsSectionDestination("devices"),
     });
   }
   if (system === undefined) {

@@ -64,7 +64,7 @@ Rules from those documents that every change here must respect:
 - **No browser-native dialogs.** `window.alert`, `window.confirm`, and `window.prompt` are prohibited
   in product UI. Destructive actions use in-product confirmation proportional to their impact.
 - **Displays are platform-owned.** A screen starts at the platform's own `/display/setup`, whatever
-  modules are installed, and is paired in **Settings → Displays** (ADR 0064, ADR 0065); the sidebar
+  modules are installed, and is paired in **Settings → Devices** (ADR 0065, ADR 0138); the sidebar
   is navigation only. Signage's own display roster is still a transitional implementation
   that Stage 1 replaces with the platform's displays. Keep existing paired displays working across
   any change, and do not build a theme editor or display features beyond what a task asks for early.

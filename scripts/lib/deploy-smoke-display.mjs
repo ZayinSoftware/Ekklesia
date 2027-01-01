@@ -15,6 +15,8 @@
 //   caching-probe      can a display on the API origin store storage-origin images in Cache Storage?
 //   stream-recycle     one page past the five-minute realtime recycle, with a timestamped timeline
 //   revoke             revoke the paired kiosk while its display is open, then pair it again
+//   server-away        the API is stopped and started meanwhile (by smoke-deploy.sh, once this step says
+//                      SERVER_MAY_GO): does the display that plays go on, and what does one switched on show?
 //
 // Every DevTools command and every page-side request has its own deadline, and a step has an overall
 // budget. A call that never answers fails the step with a line naming that exact call, because a call
@@ -22,6 +24,8 @@
 //
 // Output is one line per check or observation; nothing printed carries a credential, cookie value,
 // signed URL, query string, or response body.
+
+import { inflateSync } from "node:zlib";
 
 function required(name) {
   const value = process.env[name];
@@ -509,7 +513,7 @@ function displayState(page) {
       return {
         pairing: Boolean(${find("display-pairing")}),
         hostLoading: Boolean(${find("display-host-loading")}) || Boolean(${find("display-loading")}),
-        hostError: Boolean(${find("display-host-error")}) || Boolean(${find("display-error")}),
+        hostError: Boolean(${find("display-host-error")}) || Boolean(${find("display-host-connecting")}) || Boolean(${find("display-error")}),
         hostOffline: Boolean(${find("display-offline")}),
         mounted: (${find("display-module-container")}?.childElementCount ?? 0) > 0,
         signageOffline: stage ? stage.dataset.offline === "true" : null,
@@ -517,6 +521,22 @@ function displayState(page) {
     })()`,
     "reading the display state",
   );
+}
+
+/** The middle of the screen as the browser draws it: [red, green, blue]. */
+async function middleOf(page) {
+  const { data } = await page.send("Page.captureScreenshot", {
+    clip: { height: 1, scale: 1, width: 1, x: 960, y: 540 },
+    format: "png",
+  });
+  const png = Buffer.from(data, "base64");
+  const parts = [];
+  for (let at = 8; at < png.length; at += 12 + png.readUInt32BE(at)) {
+    if (png.toString("latin1", at + 4, at + 8) === "IDAT") {
+      parts.push(png.subarray(at + 8, at + 8 + png.readUInt32BE(at)));
+    }
+  }
+  return [...inflateSync(Buffer.concat(parts)).subarray(1, 4)];
 }
 
 async function blobCounts(page) {
@@ -955,6 +975,83 @@ async function run() {
     await page.close();
     kiosk.close();
     await finishOwner(owner);
+  } else if (mode === "server-away") {
+    // What an update of the platform is to a screen (ADR 0152 §12): the proxy answers, and nobody behind it.
+    const owner = await ownerPage();
+    const moduleId = await displayModuleId(owner.page);
+    const kiosk = await connect(kioskAddress, "kiosk");
+    const url = `${apiOrigin}/display/${moduleId}`;
+    const playing = await openPage(kiosk, url, "playing");
+    check(await waitLive(playing, "the display"), "the display is live");
+    await playing.evaluate("window.__sameDocument = true", "marking the document");
+    progress("letting the display store what it plays (15s)");
+    await sleep(15_000);
+    const serverAnswers = async () =>
+      (await playing.request("GET", `${apiOrigin}/api/v1/installation/presentation`)).status ===
+      200;
+    console.log("SERVER_MAY_GO");
+    const deadline = Date.now() + 60_000;
+    while ((await serverAnswers()) && Date.now() < deadline) await sleep(500);
+    const wentAt = Date.now();
+    check(!(await serverAnswers()), "the server is away");
+    const later = await openPage(kiosk, url, "switched on meanwhile");
+    check(
+      await later.waitFor(find("display-host-connecting"), "the screen to say that it waits"),
+      "a screen that is switched on meanwhile says that it is connecting",
+    );
+    // Until it is back, and a while longer: what the one that plays really shows, four times a second.
+    const pictures = new Set();
+    const wrong = new Set();
+    let picture = "";
+    let changedAt = Date.now();
+    let longest = 0;
+    let backAt;
+    while (Date.now() - (backAt ?? Date.now()) < 15_000) {
+      const state = await displayState(playing);
+      if (state.pairing || state.hostLoading || state.hostError || !state.mounted) {
+        wrong.add(JSON.stringify(state));
+      }
+      const middle = await middleOf(playing);
+      if (moduleId === "signage" && middle.reduce((sum, part) => sum + part) < 90) {
+        wrong.add(`rgb(${middle})`);
+      }
+      if (String(middle) !== picture) {
+        picture = String(middle);
+        pictures.add(picture);
+        changedAt = Date.now();
+      }
+      longest = Math.max(longest, Date.now() - changedAt);
+      if (backAt === undefined && (await serverAnswers())) {
+        backAt = Date.now();
+        progress(`the server is back after ${since(wentAt)}`);
+      }
+      await sleep(250);
+    }
+    for (const what of wrong) note(`playing showed ${what}`);
+    check(
+      wrong.size === 0,
+      "the display that played went on playing, with no black or error frame",
+    );
+    if (moduleId === "signage") {
+      check(
+        pictures.size >= 3 && longest < 10_000,
+        `its pictures kept changing (${pictures.size} seen, ${(longest / 1000).toFixed(1)}s at most without another)`,
+      );
+    }
+    check(
+      await waitLive(later, "the screen that waited"),
+      "the screen that waited plays by itself once the server is back",
+    );
+    check(
+      (await playing.evaluate("window.__sameDocument === true", "looking for the mark")) &&
+        (await waitLive(playing, "the display that played")),
+      "the display that played was never reloaded, and is live again",
+    );
+    summarize(playing, stepStartedAt);
+    await playing.close();
+    await later.close();
+    kiosk.close();
+    await finishOwner(owner);
   } else if (mode === "revoke") {
     const owner = await ownerPage();
     const moduleId = await displayModuleId(owner.page);
@@ -1007,7 +1104,7 @@ async function run() {
     await finishOwner(owner);
   } else {
     throw new Error(
-      "usage: deploy-smoke-display.mjs pair|restart|two-pages|connectivity-blip|session-blip|stream-failure|caching-probe|stream-recycle|revoke",
+      "usage: deploy-smoke-display.mjs pair|restart|two-pages|connectivity-blip|session-blip|stream-failure|caching-probe|stream-recycle|revoke|server-away",
     );
   }
 }

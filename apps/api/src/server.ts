@@ -28,7 +28,7 @@ import {
   startPermissionRecordReconciliation,
 } from "@ekklesia/core/authorization";
 import { createDashboardStore } from "@ekklesia/core/dashboard";
-import { createDeviceStore } from "@ekklesia/core/devices";
+import { createDeviceStore, createRoomStore, type RoomStore } from "@ekklesia/core/devices";
 import { DatabaseRoleError } from "@ekklesia/core/database";
 import { buildIdentity, readInstallationReportFile } from "@ekklesia/core/diagnostics";
 import { guardLogStream } from "@ekklesia/core/encryption";
@@ -583,6 +583,7 @@ export async function startApi(
     createPasswordBreachChecker(config.passwordBreachCheck ?? PASSWORD_BREACH_CHECK_OFF);
   let runtime: ReturnType<typeof createIdentityRuntime>;
   let deviceStore: ReturnType<typeof createDeviceStore>;
+  let roomStore: RoomStore;
   try {
     runtime = createIdentityRuntime({
       config: config.identity,
@@ -613,6 +614,7 @@ export async function startApi(
       },
     });
     deviceStore = createDeviceStore(databaseHandle.devices);
+    roomStore = createRoomStore(databaseHandle.devices);
   } catch (error) {
     await safeCloseStorage(storageProvider);
     await safeCloseMail(mailProvider);
@@ -1037,6 +1039,7 @@ export async function startApi(
         isModuleStartupComplete: () => !shuttingDown,
       },
       devices: {
+        rooms: roomStore,
         // `Secure` follows the deployment's own scheme, read from the already-validated identity
         // base URL rather than from any request. Production is https by configuration policy, so a
         // real deployment always gets a Secure device cookie; a plaintext development origin would

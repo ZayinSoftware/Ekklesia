@@ -9,6 +9,7 @@ import {
   askToRestart,
   askToUpdate,
   type InstalledModule,
+  type LeftModule,
   type ModuleInstaller,
   type ModuleOffer,
   type ModuleRequest,
@@ -35,9 +36,10 @@ import type { ModuleActionKind } from "./module-installer-copy.js";
 
 /** A change, as someone is asked about it. */
 export type ModuleAction =
-  | { readonly kind: "install"; readonly module: ModuleOffer }
+  | { readonly kind: "install" | "return"; readonly module: ModuleOffer }
   | { readonly kind: "update"; readonly module: InstalledModule & { update: ModuleUpdate } }
-  | { readonly kind: "remove" | "on" | "off"; readonly module: InstalledModule };
+  | { readonly kind: "remove"; readonly module: InstalledModule | LeftModule }
+  | { readonly kind: "on" | "off"; readonly module: InstalledModule };
 
 /** The change that is running. Its module is only a name when the page found it already running. */
 export interface ModuleChange {
@@ -106,10 +108,10 @@ export interface ModuleInstallerControls {
   readonly reload: () => void;
 }
 
-const UNREACHABLE: InstallationFailure = { code: "UNREACHABLE", status: 0 };
+export const UNREACHABLE: InstallationFailure = { code: "UNREACHABLE", status: 0 };
 
 /** A failure, with every answer that isn't the API's own as no answer. */
-function failureOf(error: unknown): InstallationFailure {
+export function failureOf(error: unknown): InstallationFailure {
   if (!(error instanceof HostInstallationError)) {
     return UNREACHABLE;
   }
@@ -123,15 +125,21 @@ function kindOf(request: ModuleRequest, view: ModuleInstaller): ModuleActionKind
   if (request.verb === "restart") {
     return view.installed.find(({ id }) => id === request.module)?.on === true ? "on" : "off";
   }
+  if (request.verb === "install" && view.left.some(({ id }) => id === request.module)) {
+    return "return";
+  }
   return request.verb === "look" ? "install" : request.verb;
 }
 
 /** Installing or updating a module as it is offered now, if it is. */
 function offeredNow(action: ModuleAction, view: ModuleInstaller | undefined) {
   const { id } = action.module;
-  if (action.kind === "install") {
-    const module = view?.found.find((found) => found.id === id);
-    return module?.state === "ready" ? ({ kind: "install", module } as const) : undefined;
+  if (action.kind === "install" || action.kind === "return") {
+    const module =
+      action.kind === "install"
+        ? view?.found.find((found) => found.id === id)
+        : view?.left.find((left) => left.id === id)?.found;
+    return module?.state === "ready" ? ({ kind: action.kind, module } as const) : undefined;
   }
   const module = view?.installed.find((installed) => installed.id === id);
   return action.kind === "update" && module !== undefined && module.update !== null
@@ -140,10 +148,8 @@ function offeredNow(action: ModuleAction, view: ModuleInstaller | undefined) {
 }
 
 function moduleNamed(id: string, view: ModuleInstaller): NamedModule {
-  const { name } = [...view.found, ...view.installed].find((module) => module.id === id) ?? {
-    name: id,
-  };
-  return { id, name };
+  const known = [...view.found, ...view.installed, ...view.left];
+  return { id, name: known.find((module) => module.id === id)?.name ?? id };
 }
 
 export function useModuleInstaller(options: {
@@ -289,7 +295,7 @@ export function useModuleInstaller(options: {
         setDialog((shown) =>
           shown?.kind !== "changing"
             ? shown
-            : action?.kind === "install"
+            : action?.kind === "install" || action?.kind === "return"
               ? { kind: "ready", module }
               : undefined,
         );
@@ -341,7 +347,7 @@ export function useModuleInstaller(options: {
       setChange({ away: false, kind, module, step: null });
       try {
         let id: string | undefined;
-        if (action.kind === "install") {
+        if (action.kind === "install" || action.kind === "return") {
           id = await askToInstall(config, module.id, action.module.digest);
         } else if (action.kind === "update") {
           id = await askToUpdate(config, module.id, action.module.update.digest);

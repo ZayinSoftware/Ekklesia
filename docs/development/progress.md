@@ -966,19 +966,21 @@ schemes, and corners scale from one `radius.scale` token. Displays stay light.
 
 **Settings** has its own place in the sidebar
 ([ADR 0061](../architecture/decisions/0061-settings-hierarchy-and-module-settings-routes.md)): a
-landing page at `/settings` that summarises the installation — paired displays, installed modules,
+landing page at `/settings` that summarises the installation — paired devices, installed modules,
 how the navigation is organized, whether email is being sent — and links to where each is changed;
-the platform's Branding, Email, Displays, Navigation, Discover, and System; and
+the platform's Branding, Email, Devices, Navigation, Discover, and System; and
 each module's settings at `/settings/<module-id>`. **Settings → Discover**
 ([ADR 0143](../architecture/decisions/0143-modules-are-installed-from-the-dashboard.md)) shows every
 module there is for this installation, and a platform owner installs one there; **Installed**, beneath
 it, updates a module, turns it off and on, or removes it and keeps its data. Configuring a module is its
-own Settings page. **Settings → Displays** sets up, pairs, and revokes display screens, whatever
-modules are installed: a new screen opens the platform's own
-`/display/setup` and shows a code; *Add display* names it and, optionally, chooses which installed
-module it shows; the paired displays show what each shows and when it was last seen
-([ADR 0064](../architecture/decisions/0064-stage-1-shell-review-corrections.md),
-[ADR 0065](../architecture/decisions/0065-display-setup-phone-forms-and-drawer-scroll-lock.md)).
+own Settings page. **Settings → Devices** sets up, pairs, and removes screens, whatever modules are
+installed: a new screen opens the platform's own `/display/setup` and shows a code; *Add device* names
+it and, optionally, puts it in a room and chooses which installed module it shows. The list is by room,
+with what each screen shows and when it was last seen; each device has a page of its own, where its
+name, its room, and what it shows change
+([ADR 0065](../architecture/decisions/0065-display-setup-phone-forms-and-drawer-scroll-lock.md),
+[ADR 0138](../architecture/decisions/0138-devices-rooms-and-managed-computers.md)). It was
+**Settings → Displays** before, and that address still opens it.
 **Settings → Navigation** organizes the Dashboard for everyone
 ([ADR 0067](../architecture/decisions/0067-administrator-owned-navigation-groups.md)): an
 administrator creates named groups with an optional icon from the platform's set, and places
@@ -1066,14 +1068,20 @@ is back, and a permission that waited for a decision waits on ([Modules from the
 Dashboard](../../deploy/README.md#modules-from-the-dashboard)).
 
 **The platform's own update** ([ADR
-0152](../architecture/decisions/0152-the-platform-is-updated-from-the-dashboard.md)) has its server part.
+0152](../architecture/decisions/0152-the-platform-is-updated-from-the-dashboard.md)) is made from the Dashboard.
 `ekklesia-install upgrade` tries a release that says it can be undone, before it stays: after the off-host
 restore point it copies the whole database on the host, runs the new release behind the closed door, and undoes
 everything by itself unless the new release is well. A power cut at any point ends with exactly the old or exactly
 the new version. Once a day the server gets the newest such release ready as an offer, and a platform owner's
 request makes it, now or at a planned moment, through the API's `/api/v1/platform-update`
-([Updating from the Dashboard](../../deploy/README.md#updating-from-the-dashboard)). **Not built yet:** the page
-that waits while the API is away, and Settings → System's own part of it.
+([Updating from the Dashboard](../../deploy/README.md#updating-from-the-dashboard)). While the API is away for it, or for a
+change of the modules, a small page with the church's name and logo answers at the API's own address and opens the
+Dashboard once it is back ([The waiting page](../../deploy/README.md#the-waiting-page)). The new release's own proxy is
+tried beside the one that runs, and that one is put back when the new one doesn't answer as it did ([The installation's
+own proxy in an update](../../deploy/README.md#the-installations-own-proxy-in-an-update)). **Settings → System** has it for
+the platform owner: what there is, what stands in the way, *now* or *tonight* at 3 AM in the church's time zone, and the
+history. Whoever else has the Dashboard open is told before it goes away, keeps what they typed, and is told what became of
+a save that got no answer ([What an open Dashboard is told](api.md#what-an-open-dashboard-is-told)).
 
 **A database user for each module** ([ADR 0153](../architecture/decisions/0153-a-database-user-for-each-module.md))
 is built for what modules do while they run. Each installed module signs in to PostgreSQL as itself, over

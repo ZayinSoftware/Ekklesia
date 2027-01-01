@@ -311,7 +311,13 @@ describe("Ekklesia shell — bootstrap", () => {
       apiBaseUrl,
       fetch: platformFetch({
         groups: [],
-        settings: { access: NO_SETTINGS_ACCESS, modules: [], sections: ["discover"], updates: 0 },
+        settings: {
+          access: NO_SETTINGS_ACCESS,
+          modules: [],
+          sections: ["discover"],
+          systemUpdate: false,
+          updates: 0,
+        },
         ungrouped: [],
       }),
     });
@@ -327,7 +333,13 @@ describe("Ekklesia shell — bootstrap", () => {
       apiBaseUrl,
       fetch: platformFetch({
         groups: [],
-        settings: { access: NO_SETTINGS_ACCESS, modules: [], sections: ["branding"], updates: 0 },
+        settings: {
+          access: NO_SETTINGS_ACCESS,
+          modules: [],
+          sections: ["branding"],
+          systemUpdate: false,
+          updates: 0,
+        },
         ungrouped: [],
       }),
     });
@@ -340,7 +352,13 @@ describe("Ekklesia shell — bootstrap", () => {
     await render({
       apiBaseUrl,
       fetch: platformFetch({
-        settings: { access: NO_SETTINGS_ACCESS, modules: [], sections: ["discover"], updates: 0 },
+        settings: {
+          access: NO_SETTINGS_ACCESS,
+          modules: [],
+          sections: ["discover"],
+          systemUpdate: false,
+          updates: 0,
+        },
       }),
     });
 
@@ -555,7 +573,7 @@ describe("Ekklesia shell — browser authentication", () => {
       // The church's time zone, for the module about to be shown (ADR 0142).
       "/api/v1/installation/time-zone",
       // Nothing else: the sidebar is navigation only, so the shell no longer asks for the device
-      // list on every page. Displays are Settings → Displays' own business (ADR 0064).
+      // list on every page. Devices are Settings → Devices' own business (ADR 0138).
     ]);
   });
 

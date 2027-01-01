@@ -3,6 +3,7 @@ import { Badge, Button, Dialog, InlineNotice, TextInput } from "@ekklesia/ui";
 import { type ReactElement, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import type { EkklesiaHostConfig } from "../host-protocol.js";
 import {
+  INSTALLATION_SETTINGS_PATHS,
   readTimeZoneSettings,
   saveTimeZone,
   type TimeZoneSettings,
@@ -60,7 +61,7 @@ function TimeZoneRow(props: {
 
 /** Finding a time zone: a search field over every place, with this device's first until something is
  * typed. Pressing one chooses it and closes. */
-function TimeZoneDialog(props: {
+export function TimeZoneDialog(props: {
   readonly value: string | null;
   readonly now: Date;
   readonly onChoose: (id: string) => void;
@@ -175,14 +176,17 @@ export function TimeZoneCard(props: {
       onTimeZone?.(view.timeZone);
       setState({ kind: "ready", view });
     },
+    config,
     field: (view) => ({ revision: view.revision, value: view.timeZone }),
     notify: (failure: ActionFailure) => setOutcome({ copy: failure, uncertain: failure.uncertain }),
+    read: () => readTimeZoneSettings(config),
     recover: () => void read(),
     refusal: (failure) =>
       failure.code === "INSTALLATION_TIME_ZONE_INVALID"
         ? "The server doesn't know this place yet. Choose another with the same time."
         : undefined,
-    save: (revision, timeZone) => saveTimeZone(config, revision, timeZone),
+    request: `PUT ${INSTALLATION_SETTINGS_PATHS.timeZone}`,
+    save: saveTimeZone,
     view: state.kind === "ready" ? state.view : undefined,
   });
 
