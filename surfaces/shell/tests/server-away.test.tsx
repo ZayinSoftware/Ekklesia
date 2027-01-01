@@ -85,7 +85,7 @@ describe("the Dashboard while the server starts again", () => {
     }) as typeof fetch;
     const presence = createServerPresence(
       { apiBaseUrl: "https://dashboard.example.test", fetch: send },
-      { lateMs: 40, retryMs: 4 },
+      { lateMs: 40, lateUpdateMs: 400, retryMs: 4 },
     );
     await act(async () => {
       root.render(

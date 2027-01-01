@@ -417,7 +417,7 @@ describe("the runtime role (ADR 0084 §1, §5.5), and a module's login (ADR 0153
         expect(actions).toEqual(["account.created", "auth.signin", "platform.probe"]);
         expect(
           (await client.query("SELECT count(*)::int AS n FROM ekklesia_core_migrations")).rows,
-        ).toEqual([{ n: 32 }]); // Core's 31 (0025 is S4a's church name and branding, 0026 Dashboard mail's applied-result index, 0027 reset links stored as hashes, 0028 platform encryption's keys, 0029 the church's time zone, 0030 Core's part of a module's transaction) and the module's one
+        ).toEqual([{ n: 34 }]); // Core's 33 (0025 is S4a's church name and branding, 0026 Dashboard mail's applied-result index, 0027 reset links stored as hashes, 0028 platform encryption's keys, 0029 the church's time zone, 0030 Core's part of a module's transaction, 0032 sessions' client reduced, 0032 rooms and device names) and the module's one
         expect(
           (await client.query("SELECT count(*)::int AS n FROM ekklesia_core_installation")).rows,
         ).toEqual([{ n: 1 }]);

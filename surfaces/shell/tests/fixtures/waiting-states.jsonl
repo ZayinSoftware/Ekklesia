@@ -1,0 +1,11 @@
+{"format":"ekklesia-waiting","version":1,"state":"updating","stage":"backup","since":"2026-12-30T09:00:00Z","seconds":120}
+{"format":"ekklesia-waiting","version":1,"state":"updating","stage":"installing","since":"2026-12-30T09:00:00Z","seconds":120}
+{"format":"ekklesia-waiting","version":1,"state":"updated","since":"2026-12-30T09:00:00Z","seconds":120}
+{"format":"ekklesia-waiting","version":1,"state":"updating","stage":"checking","since":"2026-12-30T09:00:00Z","seconds":120}
+{"format":"ekklesia-waiting","version":1,"state":"undoing","stage":"stopping"}
+{"format":"ekklesia-waiting","version":1,"state":"undoing","stage":"putting-back"}
+{"format":"ekklesia-waiting","version":1,"state":"undoing","stage":"checking"}
+{"format":"ekklesia-waiting","version":1,"state":"undone"}
+{"format":"ekklesia-waiting","version":1,"state":"stuck"}
+{"format":"ekklesia-waiting","version":1,"state":"restarting","since":"2026-12-30T09:00:00Z","seconds":120}
+{"format":"ekklesia-waiting","version":1,"state":"updating","stage":"backup","since":"2026-12-30T09:00:00Z","seconds":null}

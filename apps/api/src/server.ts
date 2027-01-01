@@ -27,8 +27,9 @@ import {
   createRoleStore,
   startPermissionRecordReconciliation,
 } from "@ekklesia/core/authorization";
+import { createBackupRequests } from "@ekklesia/core/backup";
 import { createDashboardStore } from "@ekklesia/core/dashboard";
-import { createDeviceStore } from "@ekklesia/core/devices";
+import { createDeviceStore, createRoomStore, type RoomStore } from "@ekklesia/core/devices";
 import { DatabaseRoleError } from "@ekklesia/core/database";
 import { buildIdentity, readInstallationReportFile } from "@ekklesia/core/diagnostics";
 import { guardLogStream } from "@ekklesia/core/encryption";
@@ -52,6 +53,7 @@ import {
   type PasswordBreachChecker,
   PasswordBreachCheckSettingError,
   passwordListStatus,
+  startIdentityExpirySweep,
   switchOffIdentityTelemetry,
 } from "@ekklesia/core/identity";
 import { createInstallationStore, readInstallationName } from "@ekklesia/core/installation";
@@ -84,6 +86,11 @@ import {
   startDiscoveredModuleRuntime,
   startModuleInventoryReconciliation,
 } from "@ekklesia/core/modules";
+import {
+  createPlatformUpdateRequests,
+  createPlatformUpdateResults,
+  readOpenPlatformUpdates,
+} from "@ekklesia/core/platform-update";
 import { createSetupOpener } from "@ekklesia/core/setup";
 import {
   createModuleStorageLookup,
@@ -289,6 +296,9 @@ export interface StartApiOptions {
    * remove modules, and how it has the API wait while it does (ADR 0143). Unset, nothing on this server
    * changes them, and Discover says so. */
   readonly moduleRequestsDirectory?: string | undefined;
+  /** The deployment's raw `EKKLESIA_BACKUP_REQUESTS_DIR`: how an owner asks this server for a backup now
+   * (ADR 0167 §13). Unset, the Dashboard doesn't offer it. */
+  readonly backupRequestsDirectory?: string | undefined;
   /** The image's own revision (`EKKLESIA_BUILD_REVISION`, ADR 0082), named beside a development
    * build's version in Settings → System. */
   readonly buildRevision?: string | undefined;
@@ -577,6 +587,7 @@ export async function startApi(
     createPasswordBreachChecker(config.passwordBreachCheck ?? PASSWORD_BREACH_CHECK_OFF);
   let runtime: ReturnType<typeof createIdentityRuntime>;
   let deviceStore: ReturnType<typeof createDeviceStore>;
+  let roomStore: RoomStore;
   try {
     runtime = createIdentityRuntime({
       config: config.identity,
@@ -607,6 +618,7 @@ export async function startApi(
       },
     });
     deviceStore = createDeviceStore(databaseHandle.devices);
+    roomStore = createRoomStore(databaseHandle.devices);
   } catch (error) {
     await safeCloseStorage(storageProvider);
     await safeCloseMail(mailProvider);
@@ -868,6 +880,17 @@ export async function startApi(
     record: recordAudit,
     requests: moduleRequests,
   });
+  // The same of the platform itself (ADR 0152): an update stops the API that was asked for it, always.
+  const platformUpdateRequests = createPlatformUpdateRequests(options.moduleRequestsDirectory);
+  const platformUpdateResults = createPlatformUpdateResults({
+    // Without a server to ask, none was asked for.
+    open: async () =>
+      options.moduleRequestsDirectory === undefined
+        ? []
+        : readOpenPlatformUpdates(databaseHandle.identity),
+    record: recordAudit,
+    requests: platformUpdateRequests,
+  });
 
   let app: Hono;
   try {
@@ -985,6 +1008,13 @@ export async function startApi(
         build: buildIdentity(platformVersion, options.buildRevision),
         readInstallationReport: () => readInstallationReportFile(options.installationReportFile),
         setup: createSetupOpener(options.setupDirectory),
+        backupRequests: createBackupRequests(options.backupRequestsDirectory),
+      },
+      // "Back up now" (ADR 0167 §13): asking this server for a backup.
+      backup: {
+        readInstallationReport: () => readInstallationReportFile(options.installationReportFile),
+        record: recordAudit,
+        requests: createBackupRequests(options.backupRequestsDirectory),
       },
       // Opening the guided setup from the Dashboard (ADR 0135 §8), for an owner who gives the password.
       setup: {
@@ -997,6 +1027,12 @@ export async function startApi(
         record: recordAudit,
         requests: moduleRequests,
         results: moduleRequestResults,
+      },
+      platformUpdate: {
+        readInstallationReport: () => readInstallationReportFile(options.installationReportFile),
+        record: recordAudit,
+        requests: platformUpdateRequests,
+        results: platformUpdateResults,
       },
       // Settings → Email (ADR 0107): the source this process resolved, the server's settings to show
       // read-only, Dashboard mail's store, and the provider for the owner's test message.
@@ -1014,6 +1050,7 @@ export async function startApi(
         isModuleStartupComplete: () => !shuttingDown,
       },
       devices: {
+        rooms: roomStore,
         // `Secure` follows the deployment's own scheme, read from the already-validated identity
         // base URL rather than from any request. Production is https by configuration policy, so a
         // real deployment always gets a Secure device cookie; a plaintext development origin would
@@ -1115,6 +1152,11 @@ export async function startApi(
     subscriptions: moduleRuntime.accountEventSubscriptions,
   });
 
+  // Now and then hourly, expired sessions and verification rows are deleted, and what an earlier
+  // release stored about a client is reduced (ADR 0081 §1). No request depends on it: an expired row
+  // is refused whether or not it is still stored.
+  const identityExpirySweep = startIdentityExpirySweep({ db: databaseHandle.identity });
+
   // Memoizes one shared promise rather than a boolean flag: a boolean only prevents a *second*
   // cleanup from starting, but a caller that arrives while the first cleanup is still in flight
   // would previously get an already-resolved `undefined` immediately, before the listener had
@@ -1162,7 +1204,9 @@ export async function startApi(
         // A retry of the module inventory must not run against a closing pool.
         await moduleInventoryReconciliation.stop().catch(() => undefined);
         await moduleRequestResults.stop();
+        await platformUpdateResults.stop();
         await permissionRecordReconciliation.stop().catch(() => undefined);
+        await identityExpirySweep.stop();
         await securityAuditSealer?.stop().catch(() => undefined);
         await safeCloseDatabase(databaseHandle);
         // Every stage above ran regardless of what the earlier ones did, so a drain timeout or a
@@ -1180,6 +1224,7 @@ export async function startApi(
   };
 
   moduleRequestResults.follow();
+  platformUpdateResults.follow();
 
   return Object.freeze({ app, server, shutdown });
 }
@@ -1253,6 +1298,7 @@ export function readConfigFromEnvironment(processEnvironment: HostEnvironment): 
   readonly encryptionKeyDirectory: string | undefined;
   readonly setupDirectory: string | undefined;
   readonly moduleRequestsDirectory: string | undefined;
+  readonly backupRequestsDirectory: string | undefined;
   readonly buildRevision: string | undefined;
 } {
   const host = loadHostConfiguration(processEnvironment);
@@ -1286,6 +1332,7 @@ export function readConfigFromEnvironment(processEnvironment: HostEnvironment): 
     encryptionKeyDirectory: host.encryptionKeyDirectory,
     setupDirectory: host.setupDirectory,
     moduleRequestsDirectory: host.moduleRequestsDirectory,
+    backupRequestsDirectory: host.backupRequestsDirectory,
     buildRevision: processEnvironment.EKKLESIA_BUILD_REVISION,
   };
 }
@@ -1305,10 +1352,12 @@ export async function main(): Promise<void> {
     encryptionKeyDirectory,
     setupDirectory,
     moduleRequestsDirectory,
+    backupRequestsDirectory,
     buildRevision,
   } = readConfigFromEnvironment(process.env);
   const config = createApiRuntimeConfig(input, { environment });
   const running = await startApi(config, {
+    backupRequestsDirectory,
     buildRevision,
     configuredModulesDirectory: modulesDirectory,
     encryptionKeyDirectory,
@@ -1349,7 +1398,8 @@ const START_FAILURE_ISSUES_SHOWN = 20;
  *   - the id is printed only if it is a valid module id, and the code and phase are fixed values;
  *   - the issue's message is never printed: it can echo module-supplied values, such as the id
  *     or version its runtime declared. Doctor never loads module code, so this is where an
- *     operator learns which module stopped the API, and why.
+ *     operator learns which module stopped the API, and why. So does an update of the platform, which
+ *     reads exactly these lines (`update_modules_not_started` in deploy/ekklesia-install).
  * - **Anything else:** one fixed line.
  */
 export function startFailureLines(error: unknown): readonly string[] {

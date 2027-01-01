@@ -118,7 +118,7 @@ describe("the platform display setup page", () => {
     expect(server.requests.find((r) => r.path === "/api/v1/device-pairing/requests")?.body).toEqual(
       {},
     );
-    expect(query("display-pairing")?.textContent).toContain("Settings → Displays → Add display");
+    expect(query("display-pairing")?.textContent).toContain("Settings → Devices → Add device");
 
     // An administrator approves it, with nothing for it to show yet.
     server.state.claim = "paired";

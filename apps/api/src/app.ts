@@ -20,8 +20,9 @@ import type {
   PermissionReview,
   RoleStore,
 } from "@ekklesia/core/authorization";
+import type { BackupRequests } from "@ekklesia/core/backup";
 import type { DashboardStore } from "@ekklesia/core/dashboard";
-import type { DeviceStore } from "@ekklesia/core/devices";
+import type { DeviceStore, RoomStore } from "@ekklesia/core/devices";
 import type { BuildIdentity, InstallationReportReading } from "@ekklesia/core/diagnostics";
 import { type EkklesiaIdentityRuntime, IdentityRuntimeError } from "@ekklesia/core/identity";
 import type { InstallationStore } from "@ekklesia/core/installation";
@@ -59,6 +60,10 @@ import type { DisplayHostAssets } from "./display-host-assets.js";
 import { createGrantsRoutes } from "./grants-routes.js";
 import { type ApiHealthOptions, createHealthRoutes } from "./health-routes.js";
 import {
+  createInstallationBackupRoutes,
+  type InstallationBackupOptions,
+} from "./installation-backup-routes.js";
+import {
   createInstallationMailRoutes,
   type InstallationMailOptions,
 } from "./installation-mail-routes.js";
@@ -81,11 +86,18 @@ import { mountModuleRealtimeRoutes } from "./module-realtime-routes.js";
 import type { ModulePermissionScopeTypes } from "./module-request-authorization.js";
 import { createModuleUiInventoryRoutes } from "./module-ui-inventory.js";
 import { createModuleUiRoutes } from "./module-ui-routes.js";
+import { createPeopleAtWork } from "./people-at-work.js";
 import { createPermissionCatalogRoutes } from "./permission-catalog-routes.js";
 import { createPermissionReviewRoutes } from "./permission-review-routes.js";
+import { FROM_ACCOUNT_HEADER } from "./platform-owner-gate.js";
+import {
+  createPlatformUpdateRoutes,
+  type PlatformUpdateOptions,
+} from "./platform-update-routes.js";
 import { getRequestId, requestIdMiddleware } from "./request-id.js";
 import { createRoleRoutes } from "./role-routes.js";
 import type { ScopeDirectoryAccess } from "./scope-directory-access.js";
+import { createServerNoticeRoutes } from "./server-notice-routes.js";
 
 export interface CreateApiAppAuthorizationOptions {
   readonly evaluator: AuthorizationEvaluator;
@@ -171,6 +183,8 @@ export interface CreateApiAppOptions {
    */
   readonly devices?: {
     readonly store: DeviceStore;
+    /** The rooms devices are in (ADR 0138 §2). */
+    readonly rooms: RoomStore;
     /** Whether the deployment is reached over https, so the device cookies can assert `Secure`
      * without becoming unusable on a plaintext development origin. */
     readonly secureCookies: boolean;
@@ -259,6 +273,7 @@ export interface CreateApiAppOptions {
     readonly readInstallationReport: () => Promise<InstallationReportReading>;
     /** Whether this server can open the guided setup for the Dashboard. */
     readonly setup: Pick<SetupOpener, "listens">;
+    readonly backupRequests: Pick<BackupRequests, "listens" | "state">;
     /** For tests: the clock the report's dates are judged against. */
     readonly now?: () => Date;
   };
@@ -268,10 +283,20 @@ export interface CreateApiAppOptions {
    */
   readonly setup?: InstallationSetupOptions;
   /**
+   * "Back up now" (ADR 0167 §13): asking this server for a backup. Optional as `system` is. See
+   * `./installation-backup-routes.js`.
+   */
+  readonly backup?: InstallationBackupOptions;
+  /**
    * Discover and Installed (ADR 0143): asking this server to install and remove modules, and what it
    * says. Optional as `system` is. See `./module-installer-routes.js`.
    */
   readonly moduleInstaller?: ModuleInstallerOptions;
+  /**
+   * Updating the platform itself (ADR 0152): what this server has found and prepared, and asking it to
+   * update. Optional as `system` is. See `./platform-update-routes.js`.
+   */
+  readonly platformUpdate?: PlatformUpdateOptions;
   /**
    * The built Dashboard's two files, read once by production startup (ADR 0044). Required rather
    * than optional, unlike `displayHostAssets`: every installation has a Dashboard, and a missing
@@ -496,7 +521,7 @@ export function createApiApp(options: CreateApiAppOptions): Hono {
   const corsMiddleware = withCanonicalVary(
     withExposureOnlyToAllowedOrigins(
       cors({
-        allowHeaders: ["Content-Type"],
+        allowHeaders: ["Content-Type", FROM_ACCOUNT_HEADER],
         allowMethods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
         credentials: true,
         exposeHeaders: [...BROWSER_READABLE_RESPONSE_HEADERS],
@@ -744,6 +769,7 @@ export function createApiApp(options: CreateApiAppOptions): Hono {
         evaluator: options.authorization.evaluator,
         moduleUi: options.moduleUi,
         registry: options.authorization.registry,
+        rooms: options.devices.rooms,
         runtime,
         secureCookies: options.devices.secureCookies,
         trustedOrigins: allowedOrigins,
@@ -781,9 +807,29 @@ export function createApiApp(options: CreateApiAppOptions): Hono {
         ? {}
         : { moduleRequests: options.moduleInstaller.requests }),
       platformOwners: options.authorization.store,
+      ...(options.platformUpdate === undefined
+        ? {}
+        : { platformUpdateRequests: options.platformUpdate.requests }),
       registry: options.authorization.registry,
       runtime,
       snapshot: options.moduleLifecycle.snapshot,
+    }),
+  );
+
+  // What everyone who has the Dashboard open is told: that the server goes away soon, and whether there is a newer
+  // Dashboard (ADR 0152 §10). See `./server-notice-routes.js`.
+  const people = createPeopleAtWork();
+  app.route(
+    "/",
+    createServerNoticeRoutes({
+      assets: options.dashboardHostAssets,
+      evaluator: options.authorization.evaluator,
+      people,
+      registry: options.authorization.registry,
+      ...(options.platformUpdate === undefined
+        ? {}
+        : { requests: options.platformUpdate.requests }),
+      runtime,
     }),
   );
 
@@ -835,6 +881,19 @@ export function createApiApp(options: CreateApiAppOptions): Hono {
         readInstallationReport: options.system.readInstallationReport,
         runtime,
         setup: options.system.setup,
+        backupRequests: options.system.backupRequests,
+      }),
+    );
+  }
+
+  if (options.backup !== undefined) {
+    app.route(
+      "/",
+      createInstallationBackupRoutes({
+        backup: options.backup,
+        platformOwners: options.authorization.store,
+        runtime,
+        trustedOrigins: allowedOrigins,
       }),
     );
   }
@@ -904,6 +963,21 @@ export function createApiApp(options: CreateApiAppOptions): Hono {
         snapshot: options.moduleLifecycle.snapshot,
         storage: { providerConfigured: options.moduleStorage.providerConfigured },
         store: options.moduleLifecycle.store,
+        trustedOrigins: allowedOrigins,
+      }),
+    );
+  }
+
+  // Updating the platform itself (ADR 0152). See `./platform-update-routes.js`.
+  if (options.platformUpdate !== undefined) {
+    app.route(
+      "/",
+      createPlatformUpdateRoutes({
+        modules: options.moduleLifecycle.snapshot.discoveredModules,
+        people,
+        platformOwners: options.authorization.store,
+        platformUpdate: options.platformUpdate,
+        runtime,
         trustedOrigins: allowedOrigins,
       }),
     );

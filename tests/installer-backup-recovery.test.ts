@@ -52,7 +52,8 @@ const grouped = (value: string) => value.replace(/(.{5})(?!$)/gu, "$1-");
 const sha256 = (value: string) => createHash("sha256").update(value).digest("hex");
 const RECOVERY = "act_backup_recovery && verify_backup_recovery && echo RECOVERY-VERIFIED";
 /** What enrolling them makes due (installer-backup-schedule.test.ts runs it). */
-const FIRST_DUE = "first-backup=due\nfirst-check=due\n";
+const FIRST_DUE =
+  /^first-backup-due=\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\nfirst-backup=due\nfirst-check=due\n$/u;
 /** Enter, then the code from the copy. */
 const CONFIRMED = ["", kitGrouped(KIT)];
 const ENROLLED = { typed: CONFIRMED, kit: KIT };
@@ -209,7 +210,7 @@ describe("the recovery kit", () => {
     );
     expect(await installation.mode("etc/backup/recovery")).toBe("600");
     // Backups can now be read without this host: the first one, and its check, are due.
-    expect(await installation.read("state/maintenance")).toBe(FIRST_DUE);
+    expect(await installation.read("state/maintenance")).toMatch(FIRST_DUE);
     expect(await installation.exists("etc/backup/recovery.pending")).toBe(false);
     const backups = (await installation.record()).backups as { recovery?: Record<string, unknown> };
     expect(backups.recovery?.state).toBe("made");
@@ -567,7 +568,7 @@ describe("the recovery kit", () => {
     expect(finished.output).toContain("RECOVERY-VERIFIED");
     expect(await installation.read("etc/backup/recovery")).toBe(kept);
     expect(await installation.exists("etc/backup/recovery.pending")).toBe(false);
-    expect(await installation.read("state/maintenance")).toBe(FIRST_DUE);
+    expect(await installation.read("state/maintenance")).toMatch(FIRST_DUE);
     expect(await installation.read("kits-made")).toBe("made\n");
   });
 

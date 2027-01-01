@@ -520,6 +520,16 @@ describe("Ekklesia API shutdown lifecycle", () => {
     mockSuccessfulServe();
 
     const running = await startApi(validConfig());
+    // Stored sign-ins are first cleaned up as the API starts, and then hourly (ADR 0081 §1).
+    // That pass ends here, so every query counted below is readiness's own.
+    await vi.waitFor(() =>
+      expect(query).toHaveBeenCalledWith(
+        expect.objectContaining({
+          text: expect.stringContaining("UPDATE ekklesia_core_session"),
+        }),
+        expect.anything(),
+      ),
+    );
     query.mockClear();
 
     const ready = await running.app.request(HEALTH_READY_PATH);
@@ -539,6 +549,28 @@ describe("Ekklesia API shutdown lifecycle", () => {
     expect((await running.app.request(HEALTH_LIVE_PATH)).status).toBe(200);
     expect(query).toHaveBeenCalledTimes(1);
     await shutdown;
+  });
+
+  it("looks in the audit for an update that never reached the server, only where there is one to ask (ADR 0152)", async () => {
+    const requests = await mkdtemp(path.join(tmpdir(), "ekklesia-module-requests-"));
+    temporaryDirectories.push(requests);
+    await Promise.all(["asked", "told"].map((part) => mkdir(path.join(requests, part))));
+    const query = emptyQuery();
+    poolConstructor.mockImplementation(function fakePool() {
+      return { end: vi.fn().mockResolvedValue(undefined), on: vi.fn(), query };
+    });
+    betterAuthMock.mockReturnValue({ api: { getSession: vi.fn() }, handler: vi.fn() });
+    mockSuccessfulServe();
+    const looked = () =>
+      query.mock.calls.filter((call: unknown[]) =>
+        JSON.stringify(call).includes("platform.update.request"),
+      );
+
+    await (await startApi(validConfig())).shutdown();
+    expect(looked()).toEqual([]);
+    const running = await startApi(validConfig(), { moduleRequestsDirectory: requests });
+    await vi.waitFor(() => expect(looked()).toHaveLength(1));
+    await running.shutdown();
   });
 
   it("keeps shutdown idempotent for calls made after the first has already resolved", async () => {

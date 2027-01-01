@@ -301,6 +301,8 @@ async function applyCoreMigrations(url: string): Promise<void> {
       "core:0028_encryption_keys",
       "core:0029_installation_time_zone",
       "core:0030_module_transaction_functions",
+      "core:0031_session_client_reduced",
+      "core:0032_rooms_and_device_names",
     ]);
     expect(aggregate.migrations[0]?.checksum).toBe(
       "f8f2086ef06f7a6943e8ffc4350bb010b37aed04c0a72030d2b153c986b1325f",

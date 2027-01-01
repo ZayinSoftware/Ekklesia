@@ -99,7 +99,7 @@ export function navigationPlatform(options: NavigationPlatformOptions): Navigati
   }));
   const placed = new Set(groups.flatMap((group) => group.modules));
   let ungrouped = options.modules.map((module) => module.id).filter((id) => !placed.has(id));
-  const sections = options.sections ?? ["displays", "navigation", "discover"];
+  const sections = options.sections ?? ["devices", "navigation", "discover"];
   const calls: RecordedCall[] = [];
   let failure: "error" | "stale" | undefined;
   let created = 0;

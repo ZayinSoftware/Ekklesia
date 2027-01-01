@@ -286,11 +286,13 @@ describe("module discovery", () => {
     expect(RESERVED_TOP_LEVEL_NAMES).toEqual(["account", "api", "assets", "display", "settings"]);
     // A module's settings live at `/settings/<module-id>` (ADR 0061), beside the platform's own
     // Settings sections, so their names are reserved too. `accounts` and `access` from task 19a
-    // (ADR 0097 §1), before their pages ship; `email` with its page (ADR 0107 §1).
+    // (ADR 0097 §1), before their pages ship; `email` with its page (ADR 0107 §1); `devices` with
+    // its page, beside `displays`, whose address opens it (ADR 0138 §1).
     expect(RESERVED_SETTINGS_NAMES).toEqual([
       "access",
       "accounts",
       "branding",
+      "devices",
       "discover",
       "displays",
       "email",
@@ -305,6 +307,7 @@ describe("module discovery", () => {
       "api",
       "assets",
       "branding",
+      "devices",
       "discover",
       "display",
       "displays",
@@ -481,18 +484,84 @@ describe("module discovery", () => {
     expect(issueCodes(error)).toContain("MODULE_DEPENDENCY_MISSING");
   });
 
-  it("rejects installed dependencies with incompatible versions", async () => {
+  it("rejects required installed dependencies with incompatible versions", async () => {
     const modulesDirectory = await createModulesDirectory();
     await createModule(modulesDirectory, "people");
     await createModule(modulesDirectory, "calendar", {
       manifest: {
         ...manifestFor("calendar"),
-        dependencies: { modules: { optional: { people: "^2.0.0" } } },
+        dependencies: { modules: { required: { people: "^2.0.0" } } },
       },
     });
 
     const error = await discoveryError(modulesDirectory);
-    expect(issueCodes(error)).toContain("MODULE_DEPENDENCY_INCOMPATIBLE");
+    expect(issueCodes(error)).toEqual(["MODULE_DEPENDENCY_INCOMPATIBLE"]);
+  });
+
+  describe("what a module uses only if it is there, in a version it doesn't fit (ADR 0176 §5)", () => {
+    const discover = (modulesDirectory: string) =>
+      discoverModules({ moduleSdkVersion: "0.1.0", modulesDirectory, platformVersion: "0.1.0" });
+
+    it("is off, with everything the other one provides, and refuses nothing", async () => {
+      const modulesDirectory = await createModulesDirectory();
+      await createModule(modulesDirectory, "people");
+      await createModule(modulesDirectory, "calendar", {
+        manifest: {
+          ...manifestFor("calendar"),
+          dependencies: {
+            capabilities: { optional: { "people.records": "^1.0.0" } },
+            modules: { optional: { people: "^2.0.0" } },
+          },
+        },
+      });
+      const [first, second] = await discover(modulesDirectory);
+      // Nothing orders them, so their ids do.
+      expect([first?.manifest.id, second?.manifest.id]).toEqual(["calendar", "people"]);
+      expect(first?.linksOff).toEqual([
+        { id: "people", kind: "module", range: "^2.0.0", version: "0.1.0" },
+        { id: "people.records", kind: "capability", range: "^1.0.0", version: "1.0.0" },
+      ]);
+      expect(second).not.toHaveProperty("linksOff");
+    });
+
+    it("is off alone when it is one capability", async () => {
+      const modulesDirectory = await createModulesDirectory();
+      await createModule(modulesDirectory, "people");
+      await createModule(modulesDirectory, "calendar", {
+        manifest: {
+          ...manifestFor("calendar"),
+          dependencies: {
+            capabilities: { optional: { "people.records": "^3.0.0" } },
+            modules: { optional: { people: "^0.1.0" } },
+          },
+        },
+      });
+      const found = await discover(modulesDirectory);
+      expect(found.map(({ manifest }) => manifest.id)).toEqual(["people", "calendar"]);
+      expect(found[1]?.linksOff).toEqual([
+        { id: "people.records", kind: "capability", range: "^3.0.0", version: "1.0.0" },
+      ]);
+    });
+
+    it("closes no circle", async () => {
+      const modulesDirectory = await createModulesDirectory();
+      await createModule(modulesDirectory, "one", {
+        manifest: {
+          ...manifestFor("one"),
+          dependencies: { modules: { optional: { two: "^9.0.0" } } },
+        },
+      });
+      await createModule(modulesDirectory, "two", {
+        manifest: {
+          ...manifestFor("two"),
+          dependencies: { modules: { required: { one: "^0.1.0" } } },
+        },
+      });
+      expect((await discover(modulesDirectory)).map(({ manifest }) => manifest.id)).toEqual([
+        "one",
+        "two",
+      ]);
+    });
   });
 
   it("allows absent optional capabilities but rejects missing required capabilities", async () => {
@@ -521,7 +590,7 @@ describe("module discovery", () => {
     expect(issueCodes(error)).toContain("MODULE_CAPABILITY_MISSING");
   });
 
-  it("rejects incompatible installed required and optional capabilities", async () => {
+  it("rejects incompatible installed required capabilities", async () => {
     const modulesDirectory = await createModulesDirectory();
     await createModule(modulesDirectory, "people");
     await createModule(modulesDirectory, "required-consumer", {
@@ -530,30 +599,15 @@ describe("module discovery", () => {
         dependencies: { capabilities: { required: { "people.records": "^2.0.0" } } },
       },
     });
-    await createModule(modulesDirectory, "optional-consumer", {
-      manifest: {
-        ...manifestFor("optional-consumer"),
-        dependencies: { capabilities: { optional: { "people.records": "^3.0.0" } } },
-      },
-    });
 
     const error = await discoveryError(modulesDirectory);
-    const incompatibilities = error.issues.filter(
-      (issue) => issue.code === "MODULE_CAPABILITY_INCOMPATIBLE",
-    );
-    expect(incompatibilities).toHaveLength(2);
-    expect(incompatibilities).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          message: "Capability people.records 1.0.0 does not satisfy ^2.0.0.",
-          path: "dependencies.capabilities.required.people.records",
-        }),
-        expect.objectContaining({
-          message: "Capability people.records 1.0.0 does not satisfy ^3.0.0.",
-          path: "dependencies.capabilities.optional.people.records",
-        }),
-      ]),
-    );
+    expect(error.issues).toEqual([
+      expect.objectContaining({
+        code: "MODULE_CAPABILITY_INCOMPATIBLE",
+        message: "Capability people.records 1.0.0 does not satisfy ^2.0.0.",
+        path: "dependencies.capabilities.required.people.records",
+      }),
+    ]);
   });
 
   it("detects dependency cycles", async () => {

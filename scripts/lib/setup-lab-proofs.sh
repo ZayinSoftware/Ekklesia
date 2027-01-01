@@ -45,7 +45,7 @@ same_data() {
   if [[ -n "${4-}" ]]; then
     planned_migrations "$4" >"$work/planned" || lab_fail "$1: its plan doesn't say which migrations it has."
     after="$work/after"
-    without_additions "$work/planned" "$3" | LC_ALL=C sort >"$after"
+    without_additions "$work/planned" "$3" "$2" | LC_ALL=C sort >"$after"
   fi
   LC_ALL=C comm -23 "$2" "$after" >"$work/missing"
   LC_ALL=C comm -13 "$2" "$after" >"$work/new"
@@ -64,10 +64,12 @@ same_data() {
   pass "$1: all $(wc -l <"$2") rows are there, ${others}"
 }
 
-# without_additions <planned migrations> <rows>: the rows without what those migrations add, besides their own
-# records, to an installation that was there before them. One that adds something has to say it here, exactly.
+# without_additions <planned migrations> <rows> <rows before>: the rows without what those migrations add, besides
+# their own records, to an installation that was there before them, and with what they change as it was. One that
+# adds or changes something has to say it here, exactly.
 without_additions() {
   local sealed='^ekklesia_core_security_audit_function {"name":"' names there without=(-e '')
+  local replaced name expected was
   # The church's time zone, beside its name: none was chosen.
   ! grep -q '^core:0029_installation_time_zone ' "$1" ||
     without+=(-e '/^ekklesia_core_installation_identity /s/,"time_zone":null,"time_zone_revision":0}$/}/')
@@ -78,7 +80,28 @@ without_additions() {
     there="$(sed -n "s/${sealed}\\(ekklesia_core_module_[^\"]*\\)\".*/\\1/p" "$2" | LC_ALL=C sort)"
     [[ -z "$names" || "$there" != "$names" ]] || without+=(-e "/${sealed}ekklesia_core_module_/d")
   fi
-  sed "${without[@]}" "$2"
+  # What one function of the audit has to be, for that migration replaces it: what this release checks it against.
+  for replaced in "0031_session_client_reduced client_kind(text)" "0032_rooms_and_device_names capture_platform()"; do
+    grep -q "^core:${replaced%% *} " "$1" || continue
+    name="ekklesia_core_security_audit_${replaced#* }"
+    expected="$(sed -n "/^ *\"${name}\",\$/{n;s/^ *\"\([0-9a-f]\{64\}\)\",\$/\1/p}" "${BASH_SOURCE[0]%/*}/../../core/src/audit/integrity.ts")"
+    was="$(grep "${sealed}${name}\"" "$3" || true)"
+    [[ -z "$expected" || -z "$was" ]] || without+=(-e "/${sealed}${name}\",\"definition_sha256\":\"${expected}\"/c\\${was}")
+  done
+  if ! grep -q '^core:0032_rooms_and_device_names ' "$1"; then
+    sed "${without[@]}" "$2"
+    return
+  fi
+  # What a screen has besides: its kind, no room, and what its name is compared by, which for the names here is the
+  # name in small letters. And no room for the request that it was paired with.
+  sed "${without[@]}" "$2" | awk '
+    NR != FNR { print ($0 in was) ? was[$0] : $0; next }
+    { more = "" }
+    $1 == "ekklesia_core_device_pairing_request" { more = ",\"room_id\":null}" }
+    $1 == "ekklesia_core_device" && match($0, /"name":"[^"\\]*"/) {
+      more = ",\"name_key\":" tolower(substr($0, RSTART + 7, RLENGTH - 7)) ",\"kind\":\"screen\",\"room_id\":null}"
+    }
+    more != "" { was[substr($0, 1, length($0) - 1) more] = $0 }' "$3" -
 }
 
 # planned_migrations <plan>: name and checksum of each one that is pending, as the installer's plan says them

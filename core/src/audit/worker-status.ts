@@ -11,6 +11,9 @@ import { readFileSync, renameSync, writeFileSync } from "node:fs";
  *   changed protection, or whose checkpoints wait on a restore gap, is alive and **not** ready, so
  *   neither function can stop silently while the container looks healthy.
  *
+ * A worker that waits behind a closed door (ADR 0152 §6) does neither job yet. It is ready when what it
+ * checks before it begins was found in order: that is all it can say, and what the installer asks.
+ *
  * Both files live in the container's own `/tmp` and hold outcome codes and times only: never a
  * record, a credential, or a path outside it. Doctor does not read them (it runs elsewhere); it reads
  * the same facts from the database (`audit.worker`, `audit.sealing`, `audit.checkpoints`).
@@ -32,8 +35,14 @@ export interface AuditWorkerStatus {
   readonly version: 1;
   readonly sealer: AuditWorkerFunctionStatus | null;
   readonly checkpointer: AuditWorkerFunctionStatus | null;
+  /** While it waits behind a closed door: what it found there (`SecurityAuditStandby`), and when it was
+   * last alive to say so. Null once it works. */
+  readonly waiting: AuditWorkerFunctionStatus | null;
   readonly stopping: boolean;
 }
+
+/** How long a waiting worker's word holds: many times its interval. */
+export const AUDIT_WORKER_WAITING_STALE_MS = 2 * 60_000;
 
 /** How long each function may go without finishing a pass: many times its interval, so one slow
  * pass (a large sweep, a long chain to verify) is not mistaken for a stop. */
@@ -76,6 +85,15 @@ export function evaluateAuditWorkerReadiness(
   const reasons: string[] = [];
   if (status.stopping) {
     reasons.push("The worker is stopping.");
+  }
+  if (status.waiting !== null) {
+    const at = Date.parse(status.waiting.at);
+    if (!Number.isFinite(at) || now.getTime() - at > AUDIT_WORKER_WAITING_STALE_MS) {
+      reasons.push("waiting: nothing was said recently.");
+    } else if (status.waiting.outcome !== "ready") {
+      reasons.push(`waiting: could not begin (${status.waiting.outcome}).`);
+    }
+    return Object.freeze({ ready: reasons.length === 0, reasons: Object.freeze(reasons) });
   }
   for (const kind of ["sealer", "checkpointer"] as const) {
     const entry = status[kind];
@@ -125,6 +143,7 @@ export function readAuditWorkerStatus(path = AUDIT_WORKER_STATUS_FILE): AuditWor
     version: 1,
     sealer: parseFunctionStatus(value.sealer),
     checkpointer: parseFunctionStatus(value.checkpointer),
+    waiting: parseFunctionStatus(value.waiting),
     stopping: value.stopping === true,
   });
 }
@@ -135,9 +154,17 @@ export function createAuditWorkerStatusWriter(
   now: () => Date = () => new Date(),
 ): {
   record(kind: AuditWorkerFunction, outcome: string): void;
+  /** What a worker behind a closed door found, or null once the door is open. */
+  waiting(outcome: string | null): void;
   stopping(): void;
 } {
-  let status: AuditWorkerStatus = { version: 1, sealer: null, checkpointer: null, stopping: false };
+  let status: AuditWorkerStatus = {
+    version: 1,
+    sealer: null,
+    checkpointer: null,
+    waiting: null,
+    stopping: false,
+  };
   const write = () => {
     try {
       writeFileSync(`${path}.next`, `${JSON.stringify(status)}\n`, { mode: 0o600 });
@@ -149,6 +176,13 @@ export function createAuditWorkerStatusWriter(
   return {
     record(kind, outcome) {
       status = { ...status, [kind]: { outcome, at: now().toISOString() } };
+      write();
+    },
+    waiting(outcome) {
+      status = {
+        ...status,
+        waiting: outcome === null ? null : { outcome, at: now().toISOString() },
+      };
       write();
     },
     stopping() {

@@ -21,8 +21,7 @@ const PRODUCT_SOURCE = [
 
 /**
  * Deliberate, named exceptions. The display host (`surfaces/shell/src/display`) is not scanned at
- * all: it is pinned to the light scheme and its pairing and offline screens keep their Stage 0 look
- * until displays move to Settings → Displays.
+ * all: it is pinned to the light scheme and its pairing and offline screens keep their Stage 0 look.
  */
 const RAW_COLOUR = /#[0-9a-fA-F]{3,8}\b|\b(?:rgba?|hsla?)\(/u;
 const RAW_RADIUS = /\bborder-?[Rr]adius["']?\s*:\s*["'`]?\s*(?!var\(|\$\{)\d/u;

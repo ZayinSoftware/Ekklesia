@@ -90,6 +90,9 @@ export function ChoiceGroup<Value extends string>(props: {
  * marked by colour alone.
  *
  * The pills sit two to a row, each as wide as the other, and an odd last one takes the whole row.
+ *
+ * `look="segments"` draws two of them as one control in a window (DESIGN.md P6): the chosen side has the
+ * lighter selected colour and an edge, so that it doesn't compete with the window's main button.
  */
 export function PillChoiceGroup<Value extends string>(props: {
   readonly name: string;
@@ -102,11 +105,17 @@ export function PillChoiceGroup<Value extends string>(props: {
   /** The group's test id; each option's is this, a hyphen, and its value. */
   readonly testId: string;
   readonly disabled?: boolean;
+  readonly look?: "pills" | "segments";
 }): ReactElement {
+  const segments = props.look === "segments";
   return (
     <fieldset
       aria-describedby={props.describedBy}
-      className="ek-shell-choice-group ek-shell-pill-choices"
+      className={
+        segments
+          ? "ek-shell-choice-group ek-shell-pill-choices ek-shell-pill-choices--segments"
+          : "ek-shell-choice-group ek-shell-pill-choices"
+      }
       data-testid={props.testId}
       disabled={props.disabled}
     >
@@ -131,7 +140,7 @@ export function PillChoiceGroup<Value extends string>(props: {
                 type="radio"
                 value={option.value}
               />
-              {checked ? <ShellIcon name="selectedChoice" size={16} /> : undefined}
+              {checked && !segments ? <ShellIcon name="selectedChoice" size={16} /> : undefined}
               <span className="ek-shell-pill-choice__label">{option.label}</span>
             </label>
           );

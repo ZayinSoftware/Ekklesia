@@ -36,6 +36,9 @@ const authLanding = consumeAuthLanding(window.location, window.history);
 /** The address bar, handed to the shell once so no other file reads `window.location` (ADR 0057). */
 const history = createBrowserHostHistory(window);
 
+/** Only ever because the person pressed Reload (ADR 0152 §10). */
+const reload = (): void => window.location.reload();
+
 const setDocumentTitle = (title: string): void => {
   document.title = title;
 };
@@ -138,6 +141,7 @@ function renderHost(presence: ServerPresence | undefined) {
       history={history}
       navigationExpansion={navigationExpansion}
       presence={presence}
+      reload={reload}
       setDocumentTitle={setDocumentTitle}
       sidebarPreference={sidebarPreference}
       viewport={viewport}
@@ -149,6 +153,7 @@ function renderHost(presence: ServerPresence | undefined) {
       history={history}
       navigationExpansion={navigationExpansion}
       presence={presence}
+      reload={reload}
       setDocumentTitle={setDocumentTitle}
       sidebarPreference={sidebarPreference}
       viewport={viewport}

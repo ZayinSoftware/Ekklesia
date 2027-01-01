@@ -622,10 +622,11 @@ Dashboard UI is addressed at `/<module-id>` — `/calendar` for this one
 top-level URL space as the platform's own pages, so a few ids are **reserved** and Core refuses a
 module that declares one (`MODULE_ID_RESERVED`, reported by discovery, `pnpm modules:validate`, and
 package verification): `account`, `api`, `assets`, `display`, and `settings` at the top level;
-`access`, `accounts`, `branding`, `discover`, `displays`, `general`, `navigation`, and `system`, the
-platform's own Settings sections (`access` and `accounts` reserved by
+`access`, `accounts`, `branding`, `devices`, `discover`, `displays`, `email`, `general`,
+`navigation`, and `system`, the platform's own Settings sections (`access` and `accounts` reserved by
 [ADR 0097](../architecture/decisions/0097-settings-accounts-and-access.md) before their pages ship;
-`general` kept since its page joined Branding, [ADR 0129](../architecture/decisions/0129-settings-general-joins-branding.md));
+`general` kept since its page joined Branding, [ADR 0129](../architecture/decisions/0129-settings-general-joins-branding.md),
+and `displays` since its page became Devices, [ADR 0138](../architecture/decisions/0138-devices-rooms-and-managed-computers.md));
 and `setup`, the platform's own display page.
 The same refusal covers `ekklesia`, `ekklesia-core`, and any id beginning `ekklesia-core-`: a module's
 table prefix comes from its id, and those would overlap the platform's own tables (`ekklesia_core_…`).
@@ -1260,6 +1261,36 @@ the only authority: your routes are enforced by Core's `requirePermission` middl
 what any browser decided. Checking `has()` and then calling your API is still fully authorized
 server-side; skipping the check is still denied. The point is that a user does not see a button that
 would fail.
+
+### A save that gets no answer
+
+The server goes away for a few seconds when a module is changed, and for minutes when the platform is updated
+([ADR 0152](../architecture/decisions/0152-the-platform-is-updated-from-the-dashboard.md) §10). The Dashboard stays
+open meanwhile. It says at the foot of the page that the server is coming back, and your UI stays mounted with everything
+that was typed. A request you make then fails: with `503` and no JSON, or with no answer at all.
+
+**A save without an answer isn't known to be saved, and isn't known not to be.** The server may have kept it, and only
+the answer was lost. The host says so to the person, and **never sends a module's request again**. Whether your UI
+does is decided by one question: is doing it twice the same as doing it once?
+
+| The save | When it got no answer |
+| --- | --- |
+| Creates something, under an id that your UI chose (`crypto.getRandomValues`) and your server stores with it, in the same transaction | Send it again. The server finds the id and answers as it did the first time. |
+| Changes something, and names the version it was based on | Send it again. When your server refuses it as out of date, compare what is there with what you sent: the same is saved, anything else is somebody's newer version. |
+| Sets one value, whatever was there before | Only if nobody else can have changed it meanwhile. Otherwise name the version. |
+| Creates something under an id that the server chooses; counts, adds, sends, or starts something | **Never send it again by yourself.** Keep what was typed, read what is there now, and let the person decide. |
+
+- **Only a refusal (4xx) says that nothing was saved.** Your server may fail (5xx) after it kept the change, for example
+  while it reads it back for the answer. Treat that as an answer that was lost.
+- **Uploads too.** Say that a file may be there, not that it was not added, and find out by something of the file's own,
+  such as its SHA-256.
+- **Keep what is on the page.** When reading something again fails, go on showing what you had. Never replace a page that
+  someone types on with an error.
+- **Try again unhurriedly:** every five seconds is enough.
+- **The person stays the same.** After the server was away, the Dashboard finds out who is signed in before it sends
+  the first change, and sends none for somebody else.
+
+A test proves it: have your server do the change and drop the answer, let your UI go on, and count what is stored.
 
 ### Your UI is trusted code in the host's page
 
@@ -2043,9 +2074,10 @@ effects your module performed outside its stop hook.
 
 ### `start()` may be a trial
 
-When the owner adds, updates, removes or turns on a module in the Dashboard, the server starts every
-module, yours included, before it decides that the change stays
-([ADR 0143](../architecture/decisions/0143-modules-are-installed-from-the-dashboard.md) §6). If anything
+When the owner adds, updates, removes or turns on a module in the Dashboard, or updates the platform itself,
+the server starts every module, yours included, before it decides that the change stays
+([ADR 0143](../architecture/decisions/0143-modules-are-installed-from-the-dashboard.md) §6,
+[ADR 0152](../architecture/decisions/0152-the-platform-is-updated-from-the-dashboard.md) §6). If anything
 fails, it puts every module's tables back and starts again as before. Nobody is answered until then, so
 no request reaches you. What you do in the meantime must not outlive a change that is undone:
 
@@ -2074,6 +2106,9 @@ no request reaches you. What you do in the meantime must not outlive a change th
 any other start that is as soon as every module has started. It never runs when the change is undone, so
 `stop()` must not expect that it did. Handle errors in the work itself: Core logs only that it failed.
 Don't leave a promise that nobody waits for, there or in `start()`: when it fails, the whole server stops.
+
+While an update of the platform is tried, the server has no way out to the internet either, so a `start()` that
+needs an answer from outside fails, and the update with it.
 
 `start()` can run more than once before a change is decided, for example after a power cut. Write it so
 that a second run does no harm.
@@ -2834,10 +2869,10 @@ pnpm verify
 `pnpm modules:validate` builds the workspace and then atomically validates every installed module,
 from the checkout's `modules/` or from `EKKLESIA_MODULES_DIR` when it is set.
 It rejects malformed manifests, duplicate IDs or package names, version mismatches, incompatible
-platform or SDK ranges, missing required modules or capabilities, incompatible installed
-dependencies, cycles, and missing, escaping, or non-JavaScript server or schema entrypoints.
-Missing optional dependencies are allowed. Valid modules are ordered dependency-first with stable
-identifier sorting.
+platform or SDK ranges, missing or incompatible required modules or capabilities, cycles, and missing,
+escaping, or non-JavaScript server or schema entrypoints. An optional dependency that is missing, or
+installed in a version outside your range, is allowed, and the command names the second. Valid modules
+are ordered dependency-first with stable identifier sorting.
 
 After complete static discovery succeeds, validation loads optional schema entrypoints
 dependency-first and rejects invalid definitions, unnamespaced or duplicate tables, custom
@@ -3215,7 +3250,10 @@ under `dependencies.modules.required` / `dependencies.capabilities.required` is 
 blocked and will not start, with a structured reason naming it. Your **optional** dependencies are
 not: if an optional provider is disabled, you start normally and
 `context.capabilities.resolve(...)` returns `undefined` — exactly as it does when that provider was
-never installed. Declare optional if you can degrade; declare required if you genuinely cannot run.
+never installed. So it does when the provider is installed in a version outside the range you declared
+([ADR 0176](../architecture/decisions/0176-an-update-brings-the-modules-along.md) §5): that link is off,
+and both of you run. Where your range for the other *module* doesn't fit, every optional capability of it
+is off with it. Declare optional if you can degrade; declare required if you genuinely cannot run.
 
 Your migrations are discovered and applied regardless of enablement — deployed schema ownership is a
 deployment fact, not runtime state — so enabling your module later never needs a schema change in the

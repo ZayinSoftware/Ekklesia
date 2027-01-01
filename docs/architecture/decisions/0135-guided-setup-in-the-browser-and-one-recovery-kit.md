@@ -22,6 +22,11 @@
   - **Amended by [0167](0167-changes-reach-the-backup-within-seconds.md) (2026-12-30), once it is
     built:** the Dashboard also says up to when changes are backed up, and has *Back up now* (§9), and a restore
     offers the newest point first (§10). The one recovery kit doesn't change.
+  - **Amended by [0179](0179-a-copy-outside-the-building-follows-through-the-day.md) (2026-12-31), once it is
+    built:** setup asks whether the backup storage is a separate device, a seventh state says when it is in the same
+    machine (§9), and a restore can begin with the copy outside the building (§10).
+  - **Amended by [0178](0178-one-devices-install-for-every-managed-computer.md) (2026-12-31), once it is built:** the
+    kit's code also opens the copies of apps on the church's computers (§7).
 - §7 and §8 amended by [0162](0162-governance-protects-the-church.md) (2026-12-30), once it is built: a new recovery kit takes the old kit's code, or
   two keyholders. An owner's password alone no longer makes one.
 - Date: 2026-12-25

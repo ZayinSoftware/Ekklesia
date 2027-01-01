@@ -11,6 +11,7 @@ import {
   moduleTablePrefix,
   nextMinorVersion,
   permissionIdSchema,
+  semanticVersionRangeSchema,
   semanticVersionSchema,
 } from "@ekklesia/contracts";
 import { getTableName } from "drizzle-orm";
@@ -198,6 +199,11 @@ import {
   skippedPermissionReviewCheck,
   unreadablePermissionReviewCheck,
 } from "./permission-review-check.js";
+import {
+  type PlatformUpdateCheckId,
+  platformUpdateCheck,
+  unreadablePlatformUpdateCheck,
+} from "./platform-update-check.js";
 import { type ReleaseMigrationState, releaseMigrationState } from "./release-migrations.js";
 import { type RemoteProxyCheckId, remoteProxyCheck } from "./remote-proxy-check.js";
 import {
@@ -219,6 +225,7 @@ export type DoctorCheckId =
   | DatabaseRoleCheckId
   | "platform.build"
   | "platform.runtime"
+  | PlatformUpdateCheckId
   | "modules.discovery"
   | "modules.dependencies"
   | "modules.compatibility"
@@ -799,6 +806,9 @@ function publishReport(checks: readonly DoctorCheck[]): DoctorReport {
  * are derived from the same publication registry the API serves from, so this can never disagree
  * with what the running platform would actually publish.
  *
+ * And whatever a module uses only if it is there, and doesn't fit in the version that is: it runs as if that weren't
+ * installed (ADR 0176 §5), which nobody would see otherwise.
+ *
  * Static only, like every other Doctor check: it reports what the *manifests* support and never
  * claims a module is running. Enablement and dependency blocking are the lifecycle check's job.
  */
@@ -818,14 +828,26 @@ function safeModuleDetails(modules: readonly DiscoveredModule[]): readonly strin
     ) {
       throw new TypeError("Unsafe module diagnostic value.");
     }
+    const off = (module.linksOff ?? []).map((link) => {
+      if (
+        !(link.kind === "module" ? moduleIdSchema : capabilityIdSchema).safeParse(link.id)
+          .success ||
+        !semanticVersionSchema.safeParse(link.version).success ||
+        !semanticVersionRangeSchema.safeParse(link.range).success
+      ) {
+        throw new TypeError("Unsafe module diagnostic value.");
+      }
+      return ` · runs without ${link.id} ${link.version}, which isn't ${link.range}`;
+    });
+    const name = `${id} ${version}${off.join("")}`;
     const declared = module.contributions.length;
     if (declared === 0) {
-      return `${id} ${version}`;
+      return name;
     }
     const resolved = module.contributions.filter((contribution) =>
       compatible.has(`${id}\u0000${contribution.id}`),
     ).length;
-    return `${id} ${version} · ${declared} browser contribution${
+    return `${name} · ${declared} browser contribution${
       declared === 1 ? "" : "s"
     } (${resolved} with a compatible provider)`;
   });
@@ -2446,6 +2468,7 @@ export async function diagnoseEkklesia(
   let certificates: DoctorCheck;
   let managedProxy: DoctorCheck;
   let publicCertificates: DoctorCheck;
+  let platformUpdate: DoctorCheck;
   if (installationReport === undefined) {
     storageEncryption = unreadableStorageEncryptionCheck();
     backupStorage = unreadableBackupStorageCheck();
@@ -2453,6 +2476,7 @@ export async function diagnoseEkklesia(
     remoteProxy = remoteProxyCheck({ kind: "unreadable", problem: "unreadable" });
     certificates = unreadableCertificatesCheck();
     [publicCertificates, managedProxy] = unreadableManagedProxyChecks();
+    platformUpdate = unreadablePlatformUpdateCheck();
   } else {
     storageEncryption = storageEncryptionCheck(installationReport);
     backupStorage = backupStorageCheck(installationReport);
@@ -2461,11 +2485,13 @@ export async function diagnoseEkklesia(
     certificates = certificatesCheck(installationReport);
     publicCertificates = publicCertificatesCheck(installationReport, Date.now());
     managedProxy = managedProxyCheck(installationReport);
+    platformUpdate = platformUpdateCheck(installationReport);
   }
 
   return publishReport([
     buildCheck,
     runtimeCheck,
+    platformUpdate,
     moduleCheck,
     dependencyCheck,
     compatibilityCheck,

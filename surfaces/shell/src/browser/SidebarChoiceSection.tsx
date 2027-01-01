@@ -2,6 +2,8 @@ import { Button, ErrorState, InlineNotice, LoadingState } from "@ekklesia/ui";
 import { type ReactElement, useEffect, useId, useRef, useState } from "react";
 import type { EkklesiaHostConfig } from "../host-protocol.js";
 import {
+  INSTALLATION_SETTINGS_PATHS,
+  readInstallationSettings,
   SIDEBAR_CHOICES,
   type SidebarChoice,
   saveInstallationSidebar,
@@ -64,6 +66,7 @@ export function SidebarChoiceSection(props: {
   const sidebar = useAutosavedField<SidebarChoice>({
     action: "sidebar",
     adopt,
+    config,
     field: (settings) => ({ revision: settings.sidebarRevision, value: settings.sidebar }),
     notify: (failure) => {
       focusOutcome.current = true;
@@ -73,8 +76,10 @@ export function SidebarChoiceSection(props: {
           : { copy: failure, kind: "failed" },
       );
     },
+    read: () => readInstallationSettings(config),
     recover,
-    save: (revision, choice) => saveInstallationSidebar(config, revision, choice),
+    request: `PUT ${INSTALLATION_SETTINGS_PATHS.sidebar}`,
+    save: saveInstallationSidebar,
     view,
   });
 

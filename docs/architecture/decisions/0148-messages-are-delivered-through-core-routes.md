@@ -39,9 +39,9 @@
   [0136](0136-one-installation-in-charge-move-cancel-and-return.md) (one installation is in charge).
 - **Needs beside it:** [0149](0149-a-module-secret-can-be-typed-in-settings.md) (a provider's key) and
   [0150](0150-what-a-message-is-for-decides-how-it-may-be-sent.md) (who may send what to whom, and what
-  is kept). Two more are not written yet: **ADR 0170** for the blocks of an email, the function that draws
-  them, and their look in Branding, and **ADR 0171** for personal links. This ADR says only what they need
-  from the queue.
+  is kept). [0170](0170-core-draws-the-churchs-emails.md) has the blocks of an email, the function that draws
+  them, and their look in Branding, and [0171](0171-links-in-emails-without-an-account.md) has the personal
+  links. This ADR says only what they need from the queue.
 - **Read on 2026-12-27,** not from memory: the SendGrid and Twilio pages linked below. Those about
   tracking (§4) on 2026-12-30.
 

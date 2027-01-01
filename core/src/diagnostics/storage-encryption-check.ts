@@ -102,6 +102,7 @@ const RULES: Readonly<Record<InstallationReportRule, string>> = Object.freeze({
     "Its remote proxy section contradicts itself: an open listener without a check that holds, or a check newer than its comparison.",
   certificates: "Its certificates section does not follow its format.",
   "managed-proxy": "Its managed proxy section does not follow its format.",
+  updates: "Its updates section does not follow its format.",
 });
 
 /**

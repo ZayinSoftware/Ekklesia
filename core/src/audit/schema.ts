@@ -156,7 +156,7 @@ export const ekklesiaCoreSecurityAudit = pgTable(
     ),
     check(
       "ekklesia_core_security_audit_target_check",
-      sql`(${table.targetKind} is null and ${table.targetId} is null) or (${table.targetKind} in ('account', 'role', 'assignment', 'grant', 'permission', 'invitation', 'access-request', 'emergency-grant', 'appointment', 'custodianship-gap', 'device', 'pairing-request', 'module', 'module-configuration', 'installation', 'audit') and (${table.targetId} is null or length(${table.targetId}) between 1 and 200))`,
+      sql`(${table.targetKind} is null and ${table.targetId} is null) or (${table.targetKind} in ('account', 'role', 'assignment', 'grant', 'permission', 'invitation', 'access-request', 'emergency-grant', 'appointment', 'custodianship-gap', 'device', 'pairing-request', 'room', 'module', 'module-configuration', 'installation', 'audit') and (${table.targetId} is null or length(${table.targetId}) between 1 and 200))`,
     ),
     check(
       "ekklesia_core_security_audit_identifiers_check",

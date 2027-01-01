@@ -353,6 +353,7 @@ describe("a failure", () => {
 
 describe("Settings → System (ADR 0130)", () => {
   const SYSTEM = {
+    backupNow: { offered: true },
     backups: { lastSuccessAt: "2026-12-20T03:15:00Z", state: "backed-up" },
     certificates: { state: "ok", validUntil: "2027-03-01T00:00:00Z" },
     channel: "release",
@@ -392,6 +393,15 @@ describe("Settings → System (ADR 0130)", () => {
       expect(refusedSystem({ ...SYSTEM, backups, certificates })).toBe("accepted");
     }
     expect(refusedSystem({ ...SYSTEM, channel: "development", modules: [] })).toBe("accepted");
+    // ADR 0167 §13: one that is under way, one that waits, and one that was refused.
+    for (const asked of [
+      { backups: { runningSince: "2026-12-20T09:00:00Z", state: "first-running" } },
+      { backupNow: { offered: true, waitingSince: "2026-12-20T09:00:00Z" } },
+      { backupNow: { offered: true, refused: "no-kit" } },
+      { backupNow: { offered: false } },
+    ]) {
+      expect(parseInstallationSystem({ ...SYSTEM, ...asked })).toEqual({ ...SYSTEM, ...asked });
+    }
   });
 
   it("refuses an answer of any other shape", () => {
@@ -414,6 +424,16 @@ describe("Settings → System (ADR 0130)", () => {
       { ...SYSTEM, backups: { state: "failed" } },
       { ...SYSTEM, backups: { problem: "share", state: "failed" } },
       { ...SYSTEM, backups: { problem: "check", state: "backed-up" } },
+      { ...SYSTEM, backups: { runningSince: "now", state: "backed-up" } },
+      { ...SYSTEM, backupNow: undefined },
+      { ...SYSTEM, backupNow: {} },
+      { ...SYSTEM, backupNow: { offered: "yes" } },
+      { ...SYSTEM, backupNow: { offered: true, refused: "/var/lib" } },
+      { ...SYSTEM, backupNow: { offered: true, waitingSince: "yesterday" } },
+      {
+        ...SYSTEM,
+        backupNow: { offered: true, refused: "no-kit", waitingSince: "2026-12-20T09:00:00Z" },
+      },
       { ...SYSTEM, certificates: { state: "not-set-up" } },
       { ...SYSTEM, certificates: { state: "ok", validUntil: "2027-03-01T00:00:00+01:00" } },
     ]) {

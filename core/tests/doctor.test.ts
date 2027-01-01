@@ -380,6 +380,7 @@ describe("Ekklesia Doctor diagnostics", () => {
     expect(report.checks.map((entry) => entry.id)).toEqual([
       "platform.build",
       "platform.runtime",
+      "platform.update",
       "modules.discovery",
       "modules.dependencies",
       "modules.compatibility",
@@ -1962,6 +1963,20 @@ describe("Doctor reports declared browser contributions", () => {
     );
     return check(report, "modules.discovery").details;
   }
+
+  it("names what a module runs without because it doesn't fit it (ADR 0176 §5)", async () => {
+    const calendar = {
+      ...discoveredModule("calendar"),
+      linksOff: [
+        { id: "people", kind: "module", range: "^2.0.0", version: "0.1.0" },
+        { id: "people.records", kind: "capability", range: "^2.0.0", version: "1.0.0" },
+      ],
+    } as const;
+    expect(await detailsFor([discoveredModule("people"), calendar])).toEqual([
+      "people 0.1.0",
+      "calendar 0.1.0 · runs without people 0.1.0, which isn't ^2.0.0 · runs without people.records 1.0.0, which isn't ^2.0.0",
+    ]);
+  });
 
   it("says nothing extra for a module that contributes nothing", async () => {
     expect(await detailsFor([discoveredModule("people")])).toEqual(["people 0.1.0"]);

@@ -124,12 +124,24 @@ type DeepReadonly<T> = T extends string | number | boolean | bigint | symbol | n
 
 export type ReadonlyModuleManifest = DeepReadonly<ModuleManifest>;
 
+/** Something that a module uses only if it is there, and that is there in a version it doesn't fit. */
+export interface ModuleLinkOff {
+  readonly kind: "module" | "capability";
+  readonly id: string;
+  /** The version that is installed, and the one the module declares. */
+  readonly version: string;
+  readonly range: string;
+}
+
 export interface DiscoveredModule {
   readonly directory: string;
   /** Declared browser contributions, in manifest order, each resolved to a canonical artifact path
    * inside this module package. Empty for a module that contributes nothing. */
   readonly contributions: readonly ResolvedModuleContribution[];
   readonly entrypoints: ResolvedModuleEntrypoints;
+  /** Its optional dependencies that are off: for this module they are not there, as when they are not installed (ADR
+   * 0176 §5). Present only when there are any. */
+  readonly linksOff?: readonly ModuleLinkOff[];
   readonly manifest: ReadonlyModuleManifest;
   readonly manifestPath: string;
   readonly packageName: string;
@@ -1003,7 +1015,12 @@ export async function discoverModules(
     indegrees.set(moduleId, 0);
   }
 
+  // What a module requires in a version that isn't there refuses the set. What it uses only if it is there never does:
+  // that link is off, orders nothing, and closes no circle (ADR 0176 §5).
+  const linksOff = new Map<string, ModuleLinkOff[]>();
   for (const candidate of modulesById.values()) {
+    const off: ModuleLinkOff[] = [];
+    linksOff.set(candidate.manifest.id, off);
     for (const dependencyKind of ["required", "optional"] as const) {
       for (const [dependencyId, versionRange] of Object.entries(
         candidate.manifest.dependencies.modules[dependencyKind],
@@ -1022,6 +1039,15 @@ export async function discoverModules(
           continue;
         }
         if (!isVersionCompatible(dependency.manifest.version, versionRange)) {
+          if (dependencyKind === "optional") {
+            off.push({
+              id: dependencyId,
+              kind: "module",
+              range: versionRange,
+              version: dependency.manifest.version,
+            });
+            continue;
+          }
           issues.push({
             code: "MODULE_DEPENDENCY_INCOMPATIBLE",
             message: `${dependencyId} ${dependency.manifest.version} does not satisfy ${versionRange}.`,
@@ -1051,7 +1077,21 @@ export async function discoverModules(
           }
           continue;
         }
-        if (!isVersionCompatible(provider.declaration.version, versionRange)) {
+        const moduleOff =
+          dependencyKind === "optional"
+            ? off.find(({ id, kind }) => kind === "module" && id === provider.candidate.manifest.id)
+            : undefined;
+        const fits = isVersionCompatible(provider.declaration.version, versionRange);
+        if (dependencyKind === "optional" && (moduleOff !== undefined || !fits)) {
+          off.push({
+            id: capability,
+            kind: "capability",
+            range: versionRange,
+            version: provider.declaration.version,
+          });
+          continue;
+        }
+        if (!fits) {
           issues.push({
             code: "MODULE_CAPABILITY_INCOMPATIBLE",
             message: `Capability ${capability} ${provider.declaration.version} does not satisfy ${versionRange}.`,
@@ -1077,7 +1117,11 @@ export async function discoverModules(
         throw new Error(`Internal discovery error: ${moduleId} was not indexed.`);
       }
       const { directoryName: _directoryName, ...discoveredModule } = candidate;
-      return freezeRecursively(discoveredModule);
+      const off = linksOff.get(moduleId) ?? [];
+      return freezeRecursively({
+        ...discoveredModule,
+        ...(off.length === 0 ? {} : { linksOff: off }),
+      });
     }),
   );
 }

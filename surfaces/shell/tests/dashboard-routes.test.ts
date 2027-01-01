@@ -113,7 +113,7 @@ describe("parseDashboardPath", () => {
       "/assets/ekklesia-dashboard/app.js",
       "/display/signage",
       // Deeper Settings pages are reserved for later (ADR 0061).
-      "/settings/displays/add",
+      "/settings/devices/add",
       "/settings/signage/timelines",
       "/settings//signage",
       "signage",
@@ -131,7 +131,7 @@ describe("Settings routes (ADR 0061)", () => {
       "email",
       "accounts",
       "access",
-      "displays",
+      "devices",
       "navigation",
       "discover",
       "system",
@@ -146,7 +146,7 @@ describe("Settings routes (ADR 0061)", () => {
   });
 
   it("reads each platform section, and nothing else, as a platform section", () => {
-    for (const section of ["branding", "email", "displays", "system"] as const) {
+    for (const section of ["branding", "email", "devices", "system"] as const) {
       expect(parseDashboardPath(`/settings/${section}`), section).toEqual({
         kind: "settings-section",
         section,
@@ -154,9 +154,33 @@ describe("Settings routes (ADR 0061)", () => {
     }
   });
 
+  it("still reads the earlier /settings/displays, as Devices, which the shell respells (ADR 0138)", () => {
+    for (const earlier of ["/settings/displays", "/settings/displays/"]) {
+      expect(parseDashboardPath(earlier)).toEqual({ kind: "settings-section", section: "devices" });
+    }
+    expect(parseDashboardPath("/settings/displays/add")).toEqual({ kind: "not-found" });
+  });
+
+  it("reads one device's page, by an id only the server makes (ADR 0138 §1)", () => {
+    const deviceId = "0e7f4f0a-8c1e-4f0e-9b7e-2a5b1c3d4e5f";
+    const route = { deviceId, kind: "device" } as const;
+    expect(parseDashboardPath(`/settings/devices/${deviceId}`)).toEqual(route);
+    expect(parseDashboardPath(`/settings/devices/${deviceId}/`)).toEqual(route);
+    expect(dashboardPath(route)).toBe(`/settings/devices/${deviceId}`);
+    for (const pathname of [
+      `/settings/devices/${deviceId.toUpperCase()}`,
+      `/settings/devices/${deviceId}/history`,
+      "/settings/devices/rooms",
+      "/settings/devices/%2E%2E",
+      "/settings/devices//",
+    ]) {
+      expect(parseDashboardPath(pathname), pathname).toEqual({ kind: "not-found" });
+    }
+  });
+
   it("still reads the earlier /settings/general, as Branding, which the shell respells (ADR 0129)", () => {
     expect(Object.isFrozen(SETTINGS_SECTION_ALIASES)).toBe(true);
-    expect(SETTINGS_SECTION_ALIASES).toEqual({ general: "branding" });
+    expect(SETTINGS_SECTION_ALIASES).toEqual({ displays: "devices", general: "branding" });
     expect(parseDashboardPath("/settings/general")).toEqual({
       kind: "settings-section",
       section: "branding",
@@ -489,7 +513,7 @@ describe("Settings routes (ADR 0061)", () => {
   it("spells each Settings destination canonically and round-trips it", () => {
     for (const [route, path] of [
       [{ kind: "settings" }, "/settings"],
-      [{ kind: "settings-section", section: "displays" }, "/settings/displays"],
+      [{ kind: "settings-section", section: "devices" }, "/settings/devices"],
       [{ kind: "discover", view: "installed" }, "/settings/discover/installed"],
       [{ kind: "module-settings", moduleId: "signage" }, "/settings/signage"],
     ] as const) {

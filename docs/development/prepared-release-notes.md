@@ -27,6 +27,63 @@ This entry stays, shortened, until each check below is recorded on #50.
   installer refuses one that doesn't.
 - **Recovering after a break-in** has only been tested automatically.
 
+## The platform is updated in the Dashboard (ADR 0152)
+
+**For owners:** **Settings → System** says when a newer version is ready, and updates to it: now, or tonight at 3 AM in the
+church's time zone. The server makes a backup first, tries the new version, and puts the old one back by itself if anything
+is wrong. A planned update can be cancelled until it begins, and **History** says how each one ended. Nothing updates by
+itself.
+
+**Update all** brings the modules along, in the same few minutes (ADR 0176). A module never keeps you from updating: when
+one doesn't work with the new version yet, the page advises you to wait, and you can update without it. It is off until it
+has its own update, and nothing in it is lost.
+
+**For everyone who has the Dashboard open:** it says when the Dashboard goes away and for about how long: two minutes
+ahead for *now*, a quarter of an hour ahead for a planned update. The page stays open with everything that was typed, and
+says whether the last change was saved. Afterwards a small line says that there is a new version. It never reloads by
+itself.
+
+- Offered where the installation runs a release, on a host with systemd. Everywhere else, and for a release that says
+  that someone has to be there, it is still `ekklesia-install upgrade` at the server.
+- **The first update made this way is the one after this release.**
+
+**For module authors:** what a module's UI does with a save that got no answer is decided by whether twice is the same as
+once ([A save that gets no answer](../module-development/README.md#a-save-that-gets-no-answer)). An optional dependency on a
+version that doesn't fit no longer refuses the installed modules: `resolve()` returns `undefined`, as when it isn't there.
+
+No migration.
+
+## An update of the platform undoes itself (ADR 0152)
+
+**For operators:** `ekklesia-install upgrade` now tries a new release before it stays, when that release says
+that it can be undone. It makes the backup it always made, then copies the database on the server, starts the
+new release while nobody is answered, and checks it. If anything goes wrong, or the power fails, the server
+puts the old version back by itself, with everything that was saved, and asks for no recovery code. Once it has
+decided that the new version stays, nothing is ever put back over what people entered
+([An update that undoes itself](../../deploy/README.md#an-update-that-undoes-itself)).
+
+- `--with-modules` brings each module's newest version along, and says which ones would be taken out for now
+  ([The modules in an update](../../deploy/README.md#the-modules-in-an-update)).
+- It needs free space of twice the database's size and 1 GiB for as long as it runs. `upgrade --plan` says so
+  when there is too little.
+- **This release itself is still installed the old way,** by the installer of the release before. The first
+  update that undoes itself is the one after it.
+- The next run of the installer adds two more pairs of systemd units, `ekklesia-<instance>-<id>-prepare` and
+  `-update`. Once a day the server gets the newest release ready, at low priority: it verifies it, builds its
+  image beside the running one, and asks what `upgrade --plan` asks. It never installs one by itself.
+- Doctor has a check more, `platform.update`: it warns of an update that couldn't be undone yet, of a copy of
+  the database that was left behind, and of a proxy that is still the one from before an update.
+- While the server updates, or changes a module, whoever opens the Dashboard sees a page that says so, with the
+  church's name and logo, instead of an error of the proxy. It opens the Dashboard by itself when that is back.
+- The installation's own proxy (`PROXY=caddy`, `other` or `tunnel`) is tried before it is replaced, and the one before
+  is put back if the new one doesn't answer as it did.
+
+**For module authors:** an update of the platform is a trial for every module's `start()`, as a change of modules
+is, and there is no way out to the internet while it is tried
+([`start()` may be a trial](../module-development/README.md#start-may-be-a-trial)).
+
+No migration.
+
 ## The sign-in library's telemetry can't be switched on
 
 **For operators:** Better Auth, the library behind sign-in, can report how it is set up to an address
@@ -36,6 +93,30 @@ two commands that create the first owner and reset an owner's password, ignore e
 `BETTER_AUTH_TELEMETRY…` variable. A test keeps it so when the library is upgraded. Nothing to do.
 
 No migration, and no API, permission, or module contract changes.
+
+## Sign-ins keep less about the device, and expired ones are deleted (ADR 0081 §1)
+
+**For operators. Migration `core:0031_session_client_reduced` is applied by `pnpm migrations:apply`**,
+as every migration is. A signed-in session was stored with the full network address and the browser's
+full description. It now keeps only the network the address belongs to (`203.0.113.0/24` instead of
+`203.0.113.77`) and a short name such as "Firefox on Linux", which is what the security audit already
+recorded. The migration shortens the sessions already stored in the same way; the full values can't be
+brought back, and nothing used them. Nobody is signed out.
+
+Expired sessions, and expired password-reset links, were refused but could stay in the database for
+good. They are now deleted when the server starts and every hour after that.
+
+Backups made before the upgrade still hold the full values until they are deleted. The migration replaces
+one of the security audit's functions, `ekklesia_core_security_audit_client_kind`, so Doctor names it
+between the new image and the migration. There is nothing else to do.
+
+**Going back** to the earlier release means restoring the backup made before the upgrade, which the
+installer's `rollback` does. Running the earlier release against the upgraded database is not supported: it
+signs people in, but its audit worker stops sealing, and it stores the full values again. Once this
+release starts again, it seals what waited and shortens those sign-ins too
+([Rolling back](../../deploy/README.md#rolling-back)).
+
+No API, permission, or module contract changes.
 
 ## Upgrading from 0.2.13, not from 0.2.12
 
@@ -330,6 +411,26 @@ the UI context, both optional members. Once the church's time zone is set, it wi
 setting of a module's own. No manifest or ABI version changes. See "The church's time zone" in the module
 development guide.
 
+## Settings → Displays is now Settings → Devices, with rooms (ADR 0138)
+
+- **Every screen stays paired.** Nothing has to be set up again, and `/settings/displays` opens the new
+  page.
+- **Rooms.** Make a list of your rooms in the order you like, and put each screen in one. Removing a room
+  leaves its screens paired, in no room.
+- **Each screen has its own page,** where its name, its room, and what it shows change and save by
+  themselves. A screen can be renamed without pairing it again.
+- **Names are unique.** Two screens can't share a name any more, whatever its capital letters or spaces.
+  If some already do, the one paired first keeps the name, and the page asks for a new name for the
+  others. Until then they work as before.
+
+**For operators.** Migration `core:0032_rooms_and_device_names` is applied by `pnpm migrations:apply`, as
+every migration is. It adds a table for the rooms and gives each device a room and a kind. It changes no
+credential. If you go back to an earlier version, screens keep working and can still be paired, but the
+security audit isn't sealed until this version runs again.
+
+**For module authors:** `devices` is now a reserved module id. No permission or module contract changes:
+modules can't read rooms or devices yet.
+
 ## Each module has its own database login (ADR 0153)
 
 Each module now signs in to the database as itself, and can read and change only its own tables. Before,
@@ -386,3 +487,20 @@ for a release that declares it, before you install this one.
 **For module authors:** `services.database` is the Module Database ABI v1 executor, or it isn't there.
 The older Drizzle database object, which a module got when it had tables and declared nothing, is removed
 ([Using it well](../module-development/README.md#using-it-well)).
+
+## Back up now (ADR 0167 §13, #429)
+
+**For platform owners:** a backup no longer has to wait for the night. **Settings → System** has **Back up
+now** on its Backups card, and the Overview has **Try again** when the last backup failed or is late. The
+page says that the backup waits, that it is running, and, when this server can't make one, why. The
+night's backup runs as always.
+
+**For operators:** the next run of the installer sets it up, for an installation that has a place for its
+backups: two directories, `backup-requests/asked` and `told`, and one systemd path unit beside the nightly
+backup's timer. The API is started once more for it. A backup that a power cut stopped is now recorded as
+failed by the next tick ([Back up now](../../deploy/README.md#back-up-now)).
+
+**For API clients:** `GET /api/v1/installation/system` has a new field, `backupNow`, and
+`backups.runningSince` while a backup is under way. `POST /api/v1/installation/backup` is new.
+
+No migration, and no permission or module contract changes.

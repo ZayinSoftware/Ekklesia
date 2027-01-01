@@ -25,7 +25,12 @@ const pairingStyles = {
     lineHeight: 1.1,
     margin: 0,
   },
-  hint: { color: "#78716c", margin: 0, maxWidth: "40ch" },
+  hint: {
+    color: "#78716c",
+    fontFamily: "system-ui, sans-serif",
+    margin: 0,
+    maxWidth: "40ch",
+  },
   name: {
     fontFamily: "system-ui, sans-serif",
     fontSize: "clamp(1.5rem, 4vw, 2.5rem)",
@@ -206,7 +211,7 @@ export function PairingScreen(props: PairingScreenProps): ReactElement {
           </p>
           <p style={pairingStyles.hint}>
             {props.hint ??
-              "Enter this code in Settings → Displays → Add display. Waiting for approval…"}
+              "Enter this code in Settings → Devices → Add device. Waiting for approval…"}
           </p>
         </>
       ) : undefined}

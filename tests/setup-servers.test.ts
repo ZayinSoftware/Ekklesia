@@ -660,26 +660,45 @@ ${readFileSync(file, "utf8")}`,
     );
   });
 
-  it("lets a planned migration add to what was there, and only what it does", async () => {
+  it("lets a planned migration add to what was there, or change it, and only what it does", async () => {
     const row = (table: string, more: object): string => `${table} ${JSON.stringify(more)}`;
     const church = { singleton: "singleton", display_name: "Hope", revision: 3 };
     const zone = { time_zone: null, time_zone_revision: 0 };
     const identity = (more: object): string =>
       row("ekklesia_core_installation_identity", { ...church, ...more });
-    const sealed = (name: string): string =>
-      row("ekklesia_core_security_audit_function", { name, definition_sha256: "ab" });
+    const sealed = (name: string, digest = "ab", recorded_at = "then"): string =>
+      row("ekklesia_core_security_audit_function", {
+        name,
+        definition_sha256: digest,
+        recorded_at,
+      });
     // As the migration itself names them.
     const migration = await read("core/drizzle/0030_module_transaction_functions.sql");
     const names = [...migration.matchAll(/\('(ekklesia_core_module_\w+\([^']*\))'\)/gu)].map(
       ([, name = ""]) => name,
     );
     expect(names).toHaveLength(14);
-    const before = [identity({}), sealed("ekklesia_core_security_audit_append(text)")];
+    // As this release checks them.
+    const integrity = await read("core/src/audit/integrity.ts");
+    const checked = (name: string): string => {
+      const [, digest = ""] =
+        /^\s+"([0-9a-f]{64})"/u.exec(integrity.split(`"${name}",`)[1] ?? "") ?? [];
+      expect(digest).not.toBe("");
+      return digest;
+    };
+    const kind = "ekklesia_core_security_audit_client_kind(text)";
+    const digest = checked(kind);
+    const before = [
+      identity({}),
+      sealed("ekklesia_core_security_audit_append(text)"),
+      sealed(kind),
+    ];
     const compare = (
       planned: readonly string[],
       after: readonly string[],
+      from: readonly string[] = before,
     ): { output: string; status: number | null } => {
-      put("before", `${[...before].sort().join("\n")}\n`);
+      put("before", `${[...from].sort().join("\n")}\n`);
       const records = planned.map((name) =>
         row("ekklesia_core_migrations", { identity: `core:${name}`, checksum: "bb" }),
       );
@@ -694,23 +713,30 @@ ${readFileSync(file, "utf8")}`,
       );
       return prove('same_data it "$LAB_ROOT/before" "$LAB_ROOT/after" "$LAB_ROOT/plan"');
     };
-    const [, seal = ""] = before;
+    const [, seal = "", was = ""] = before;
     const time = "0029_installation_time_zone";
     const functions = "0030_module_transaction_functions";
-    const upgraded = [identity(zone), seal, ...names.map(sealed)];
+    const session = "0031_session_client_reduced";
+    const added = names.map((name) => sealed(name));
+    const upgraded = [identity(zone), seal, was, ...added];
+    const changed = sealed(kind, digest, "now");
     expect(compare([time, functions], upgraded)).toEqual({
       output:
-        "PASS: it: all 2 rows are there, 0 that the audit wrote about it, 2 planned migrations, and no others\n",
+        "PASS: it: all 3 rows are there, 0 that the audit wrote about it, 2 planned migrations, and no others\n",
       status: 0,
     });
+    expect(compare([session], [identity({}), seal, changed])).toMatchObject({ status: 0 });
+    expect(
+      compare([time, functions, session], [identity(zone), seal, changed, ...added]),
+    ).toMatchObject({ status: 0 });
     for (const [planned, after] of [
       // Not in the plan, or without the other one's.
       [[], upgraded],
       [[time], upgraded],
       [[functions], upgraded],
       // A time zone that nobody chose, or a church's name that isn't what it was.
-      [[time], [identity({ ...zone, time_zone: "Europe/Oslo" }), seal]],
-      [[time], [identity({ ...zone, display_name: "Another" }), seal]],
+      [[time], [identity({ ...zone, time_zone: "Europe/Oslo" }), seal, was]],
+      [[time], [identity({ ...zone, display_name: "Another" }), seal, was]],
       // One function too few, one too many, another of the platform's own, and one for another.
       [[time, functions], upgraded.slice(0, -1)],
       [
@@ -727,10 +753,53 @@ ${readFileSync(file, "utf8")}`,
       ],
       [
         [time, functions],
-        [identity(zone), ...names.map(sealed)],
+        [identity(zone), was, ...added],
+      ],
+      // A function that no migration changed, or to something else than this release expects, one that is gone,
+      // one that is there twice, and another one with it.
+      [[], [identity({}), seal, changed]],
+      [[session], [identity({}), seal, sealed(kind, "ef", "now")]],
+      [[session], [identity({}), seal]],
+      [[session], [identity({}), seal, was, changed]],
+      [
+        [session],
+        [identity({}), sealed("ekklesia_core_security_audit_append(text)", digest, "now"), changed],
       ],
     ] as const) {
       expect(compare(planned, after)).toMatchObject({ status: 1 });
+    }
+    // The other function that a migration replaces, beside that one.
+    const capture = "ekklesia_core_security_audit_capture_platform()";
+    const rooms = "0032_rooms_and_device_names";
+    const replaced = sealed(capture, checked(capture), "now");
+    // A screen, and the request that it was paired with, as that migration leaves them.
+    const lobby = { id: "5b", name: "Lobby early", revoked_at: null };
+    const keyed = { name_key: "lobby early", kind: "screen", room_id: null };
+    const screen = (more: object): string => row("ekklesia_core_device", { ...lobby, ...more });
+    const request = (more: object): string =>
+      row("ekklesia_core_device_pairing_request", { id: "51", device_id: "5b", ...more });
+    const paired = [screen(keyed), request({ room_id: null })];
+    for (const [status, planned, after] of [
+      [0, [rooms], [was, replaced, ...paired]],
+      [0, [session, rooms], [changed, replaced, ...paired]],
+      [1, [session], [changed, replaced, ...paired]],
+      [1, [rooms], [changed, replaced, ...paired]],
+      [1, [rooms], [was, sealed(capture, digest, "now"), ...paired]],
+      // Not in the plan; under another name, key, kind or room; or gone.
+      [1, [], [was, sealed(capture), ...paired]],
+      [1, [rooms], [was, replaced, screen(keyed), request({ room_id: "7c" })]],
+      ...[{ name: "Lobby" }, { name_key: "lobby" }, { kind: "computer" }, { room_id: "7c" }].map(
+        (other) =>
+          [
+            1,
+            [rooms],
+            [was, replaced, screen({ ...keyed, ...other }), request({ room_id: null })],
+          ] as const,
+      ),
+      [1, [rooms], [was, replaced, request({ room_id: null })]],
+    ] as const) {
+      const from = [was, sealed(capture), screen({}), request({})];
+      expect(compare(planned, after, from)).toMatchObject({ status });
     }
   });
 

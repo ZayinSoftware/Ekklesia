@@ -6,14 +6,32 @@ import {
   type ModuleManifest,
   type ModuleNavigationIcon,
   moduleExternalConnectionDeclarationSchema,
-  moduleIdSchema,
   moduleManifestNavigation,
   namespaceOwnerOf,
   permissionIdSchema,
   scopeTypeIdSchema,
   semanticVersionRangeSchema,
-  semanticVersionSchema,
 } from "@ekklesia/contracts";
+import {
+  contract,
+  digest,
+  flag,
+  instant,
+  listOf,
+  matching,
+  moduleId,
+  nullable,
+  type OfferedMigration,
+  offeredMigration,
+  oneOf,
+  type Read,
+  readDocument,
+  record,
+  Unreadable,
+  unreadable,
+  version,
+  words,
+} from "../host/told-document.js";
 import type { ReadonlyModuleManifest } from "./discovery.js";
 import { type ModulePermission, modulePermissions } from "./permissions.js";
 
@@ -43,7 +61,10 @@ export interface ModuleIntroduction {
 
 /**
  * What a module can do, as fixed kinds the Dashboard has plain words for (ADR 0143 §9). They come from
- * the manifest by `moduleAccess` alone; the module writes none of the words, but a service's.
+ * the manifest by `moduleAccess` alone; the module writes none of the words, but a service's. Whatever a
+ * module newly can do is a kind here: a platform that is to be updated has no words for a kind that came
+ * after it, and takes no version of a module along that asks for one (`module_access_known` in
+ * `deploy/ekklesia-install`, which knows each of these forms, too).
  *
  * - `files`: it keeps files (the manifest declares storage buckets);
  * - `names`: it reads people's names (`account.displayNames`, ADR 0075);
@@ -86,7 +107,7 @@ export interface ModuleOffer {
   /** The version it replaces, when the module is installed. */
   readonly replaces: string | null;
   /** The migrations installing it applies, in order. */
-  readonly migrations: readonly { readonly id: string; readonly sha256: string }[];
+  readonly migrations: readonly OfferedMigration[];
   /** The permissions given back with it: those that were active when it was removed here (ADR 0143 §8).
    * Each works again as far as it still declares it; any other suspended one waits for review. */
   readonly returns: readonly string[];
@@ -97,21 +118,35 @@ export interface ModuleOffer {
  *
  * - `ready`: it can be installed, or updated, now; `digest` is the SHA-256 of the offer's kept bytes;
  * - `needs-platform`: its newest release needs a newer platform, and no other one suits;
+ * - `needs-release`: its releases were all made for older platforms, so it needs one for this platform;
  * - `needs-module`: it needs another module, or another version of one, first.
  *
  * A module with nothing to say, such as an installed one that is current, isn't listed.
  */
 export type ModuleFinding =
   | { readonly state: "ready"; readonly digest: string; readonly offer: ModuleOffer }
-  | { readonly state: "needs-platform"; readonly module: ModuleIntroduction }
+  | {
+      readonly state: "needs-platform" | "needs-release";
+      readonly module: ModuleIntroduction;
+    }
   | { readonly state: "needs-module"; readonly module: ModuleDescription };
+
+/**
+ * A module that an update of the platform left behind, since none of its versions suited the new one
+ * (ADR 0176): it isn't installed, and its data waits for a version that suits. In the version it had.
+ */
+export interface LeftModule extends ModuleIntroduction {
+  readonly icon?: ModuleNavigationIcon;
+}
 
 export interface ModuleFindings {
   readonly format: typeof MODULE_OFFER_FORMAT;
-  /** The last look, and the last one that could ask about every module: the same when it went well. */
-  readonly lookedAt: string;
+  /** The last look, and the last one that could ask about every module: the same when it went well.
+   * `null` before the first. */
+  readonly lookedAt: string | null;
   readonly completeAt: string | null;
   readonly modules: readonly ModuleFinding[];
+  readonly left: readonly LeftModule[];
 }
 
 export const MODULE_REQUEST_VERBS = Object.freeze([
@@ -248,57 +283,9 @@ export function describeModule(manifest: ModuleManifest, target: string): Module
 
 // --- Reading ------------------------------------------------------------------------------------
 
-class Unreadable extends Error {}
-
-type Read<T> = (value: unknown) => T;
-
-const DIGEST = /^[0-9a-f]{64}$/u;
-const INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/u;
 const TARGET = /^[a-z0-9]+(?:-[a-z0-9]+)*$/u;
 const REPOSITORY = /^https:\/\/github\.com\/[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/u;
-const MIGRATION = /^[a-z][a-z0-9-]*:[A-Za-z0-9_-]{1,200}$/u;
 
-function unreadable(): never {
-  throw new Unreadable();
-}
-
-function matching(pattern: RegExp): Read<string> {
-  return (value) => (typeof value === "string" && pattern.test(value) ? value : unreadable());
-}
-
-/** One of the manifest contract's own rules, so a value means here what it means there. */
-function contract(schema: {
-  safeParse(value: unknown): { readonly success: boolean };
-}): Read<string> {
-  return (value) =>
-    typeof value === "string" && schema.safeParse(value).success ? value : unreadable();
-}
-
-function oneOf<const T extends string>(values: readonly T[]): Read<T> {
-  return (value) => values.find((candidate) => candidate === value) ?? unreadable();
-}
-
-function words(maximum: number): Read<string> {
-  return (value) =>
-    typeof value === "string" &&
-    value.trim() === value &&
-    value.length > 0 &&
-    value.length <= maximum
-      ? value
-      : unreadable();
-}
-
-function nullable<T>(read: Read<T>): Read<T | null> {
-  return (value) => (value === null ? null : read(value));
-}
-
-function listOf<T>(read: Read<T>): Read<readonly T[]> {
-  return (value) => (Array.isArray(value) ? value.map(read) : unreadable());
-}
-
-const flag: Read<boolean> = (value) => (typeof value === "boolean" ? value : unreadable());
-const moduleId = contract(moduleIdSchema);
-const version = contract(semanticVersionSchema);
 const permission = contract(permissionIdSchema);
 const icon: Read<ModuleNavigationIcon> = (value) =>
   isModuleNavigationIcon(value) ? value : unreadable();
@@ -309,25 +296,6 @@ const serviceName: Read<string> = (value) =>
   contract(connection.name)(words(EXTERNAL_CONNECTION_NAME_MAX_LENGTH)(value));
 const servicePurpose: Read<string> = (value) =>
   contract(connection.purpose)(words(EXTERNAL_CONNECTION_PURPOSE_MAX_LENGTH)(value));
-
-/** An object with exactly these keys, and any of the optional ones. */
-function record(
-  value: unknown,
-  keys: readonly string[],
-  optional: readonly string[] = [],
-): Readonly<Record<string, unknown>> {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    unreadable();
-  }
-  const present = Object.keys(value);
-  if (
-    keys.some((key) => !present.includes(key)) ||
-    present.some((key) => !keys.includes(key) && !optional.includes(key))
-  ) {
-    unreadable();
-  }
-  return value as Readonly<Record<string, unknown>>;
-}
 
 function readFormat(value: unknown): typeof MODULE_OFFER_FORMAT {
   return value === MODULE_OFFER_FORMAT ? value : unreadable();
@@ -347,7 +315,17 @@ function readIntroductionFields(given: Readonly<Record<string, unknown>>): Modul
 const readIntroduction: Read<ModuleIntroduction> = (value) =>
   readIntroductionFields(record(value, INTRODUCTION_KEYS, ["description"]));
 
-const readAccess: Read<ModuleAccess> = (value) => {
+const readLeft: Read<LeftModule> = (value) => {
+  const given = record(value, INTRODUCTION_KEYS, ["description", "icon"]);
+  return {
+    ...readIntroductionFields(given),
+    // It was made for an older platform, and may have an icon this one can't draw.
+    ...(isModuleNavigationIcon(given.icon) ? { icon: given.icon } : {}),
+  };
+};
+
+/** Strict, whoever wrote it: what a module asks for is told as it is, or its offer isn't (ADR 0143 §9). */
+export const readAccess: Read<ModuleAccess> = (value) => {
   const kind = (value as { readonly kind?: unknown } | null)?.kind;
   if (kind === "module") {
     const given = record(value, ["kind", "module", "required"]);
@@ -417,16 +395,10 @@ const readOffer: Read<ModuleOffer> = (value) => {
     format: readFormat(given.format),
     module: readDescription(given.module),
     repository: matching(REPOSITORY)(given.repository),
-    sha256: matching(DIGEST)(given.sha256),
+    sha256: digest(given.sha256),
     prerelease: flag(given.prerelease),
     replaces: nullable(version)(given.replaces),
-    migrations: listOf((entry) => {
-      const migration = record(entry, ["id", "sha256"]);
-      return {
-        id: matching(MIGRATION)(migration.id),
-        sha256: matching(DIGEST)(migration.sha256),
-      };
-    })(given.migrations),
+    migrations: listOf(offeredMigration)(given.migrations),
     returns: listOf(permission)(given.returns),
   };
 };
@@ -435,9 +407,9 @@ const readFinding: Read<ModuleFinding> = (value) => {
   const state = (value as { readonly state?: unknown } | null)?.state;
   if (state === "ready") {
     const given = record(value, ["state", "digest", "offer"]);
-    return { state, digest: matching(DIGEST)(given.digest), offer: readOffer(given.offer) };
+    return { state, digest: digest(given.digest), offer: readOffer(given.offer) };
   }
-  if (state === "needs-platform") {
+  if (state === "needs-platform" || state === "needs-release") {
     return { state, module: readIntroduction(record(value, ["state", "module"]).module) };
   }
   if (state === "needs-module") {
@@ -446,34 +418,27 @@ const readFinding: Read<ModuleFinding> = (value) => {
   return unreadable();
 };
 
-function readDocument<T>(text: string, read: Read<T>): T | undefined {
-  try {
-    return text.length > MODULE_FINDINGS_MAX_BYTES ? undefined : read(JSON.parse(text));
-  } catch (error) {
-    if (error instanceof Unreadable || error instanceof SyntaxError) {
-      return undefined;
-    }
-    throw error;
-  }
-}
-
 /** An offer's own bytes; `undefined` when they are not a whole, valid offer. */
 export function parseModuleOffer(text: string): ModuleOffer | undefined {
-  return readDocument(text, readOffer);
+  return readDocument(text, MODULE_FINDINGS_MAX_BYTES, readOffer);
 }
 
+const eachOnce = (ids: readonly string[]): boolean => new Set(ids).size === ids.length;
+
 /** What the last look found; `undefined` when the document is not whole and valid, or names a module
- * twice. */
+ * twice. An installer from before modules could be left behind doesn't say that none was. */
 export function parseModuleFindings(text: string): ModuleFindings | undefined {
-  return readDocument(text, (value) => {
-    const given = record(value, ["format", "lookedAt", "completeAt", "modules"]);
+  return readDocument(text, MODULE_FINDINGS_MAX_BYTES, (value) => {
+    const given = record(value, ["format", "lookedAt", "completeAt", "modules"], ["left"]);
     const modules = listOf(readFinding)(given.modules);
-    return new Set(modules.map(findingModuleId)).size === modules.length
+    const left = given.left === undefined ? [] : listOf(readLeft)(given.left);
+    return eachOnce(modules.map(findingModuleId)) && eachOnce(left.map(({ id }) => id))
       ? {
           format: readFormat(given.format),
-          lookedAt: matching(INSTANT)(given.lookedAt),
-          completeAt: nullable(matching(INSTANT))(given.completeAt),
+          lookedAt: nullable(instant)(given.lookedAt),
+          completeAt: nullable(instant)(given.completeAt),
           modules,
+          left,
         }
       : unreadable();
   });
@@ -485,7 +450,7 @@ export function findingModuleId(finding: ModuleFinding): string {
 
 /** What became of one request; `undefined` when the document is not whole and valid. */
 export function parseModuleRequestStatus(text: string): ModuleRequestStatus | undefined {
-  return readDocument(text, (value) => {
+  return readDocument(text, MODULE_FINDINGS_MAX_BYTES, (value) => {
     const given = record(value, [
       "format",
       "verb",
@@ -504,7 +469,7 @@ export function parseModuleRequestStatus(text: string): ModuleRequestStatus | un
       step: nullable(oneOf(MODULE_REQUEST_STEPS))(given.step),
       reason: nullable(oneOf(MODULE_REQUEST_REASONS))(given.reason),
       blockedBy: nullable(moduleId)(given.blockedBy),
-      at: matching(INSTANT)(given.at),
+      at: instant(given.at),
     };
   });
 }

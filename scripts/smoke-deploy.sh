@@ -1291,15 +1291,25 @@ if [[ "$topology" == split ]]; then
     step "Restarting the kiosk browser on the same profile"
     start_kiosk
     display_driver 120 restart || display_status=1
-    for scenario in ${EKKLESIA_SMOKE_DISPLAY_SCENARIOS:-two-pages connectivity-blip session-blip stream-failure caching-probe stream-recycle revoke}; do
+    for scenario in ${EKKLESIA_SMOKE_DISPLAY_SCENARIOS:-two-pages connectivity-blip session-blip stream-failure caching-probe stream-recycle revoke server-away}; do
       case "$scenario" in
       two-pages) budget=240 ;;
       stream-recycle) budget=420 ;;
-      revoke) budget=210 ;;
+      revoke | server-away) budget=210 ;;
       *) budget=150 ;;
       esac
       step "Display scenario: ${scenario} (budget ${budget}s)"
-      display_driver "$budget" "$scenario" || display_status=1
+      if [[ "$scenario" != server-away ]]; then
+        display_driver "$budget" "$scenario" || display_status=1
+        continue
+      fi
+      # The driver watches the screens all the time; the API goes when it says so, for as long as an update takes.
+      display_driver "$budget" "$scenario" >"$work/server-away.log" 2>&1 &
+      driver_pid=$!
+      until grep -qxF SERVER_MAY_GO "$work/server-away.log" || ! kill -0 "$driver_pid" 2>/dev/null; do sleep 1; done
+      restart_api sleep 40
+      wait "$driver_pid" || display_status=1
+      cat "$work/server-away.log"
     done
     step "Proxy: streams aborted with an incomplete response (UTC time, path only)"
     # Captured, never printed: only each line's time and path (no query, so no signature) leave it.

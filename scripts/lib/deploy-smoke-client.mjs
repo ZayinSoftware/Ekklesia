@@ -96,7 +96,7 @@ async function edgeChecks() {
   // is installed yet at this point; a module's own address is reloaded in a real browser later.
   for (const deepLink of [
     "/settings",
-    "/settings/displays/add",
+    "/settings/devices/6f1c2d3e-4a5b-4c6d-8e7f-9a0b1c2d3e4f",
     "/account",
     "/account/appearance",
   ]) {
@@ -218,7 +218,7 @@ async function splitRoutingChecks() {
   );
   check(await refusedByProxy(`${apiOrigin}/`), "the API hostname serves nothing at /");
   check(
-    await refusedByProxy(`${apiOrigin}/settings/displays`),
+    await refusedByProxy(`${apiOrigin}/settings/devices`),
     "the API hostname serves no Dashboard page either",
   );
   check(
@@ -717,8 +717,10 @@ async function upgradeChecks() {
   // The owner path: every Settings section, and each account sees everything 0.2.8 showed it,
   // unchanged. ADR 0097 §9 only adds: the Accounts and Roles & Access sections (each by its own
   // route's check) and the `access` views object. ADR 0107 §1 adds Email, the platform owner's alone,
-  // and ADR 0143 the number of updates to modules, none on a server that can't install any.
-  // ADR 0129 takes General away: it joined Branding, which the same accounts see.
+  // ADR 0143 the number of updates to modules, and ADR 0152 whether one of the platform is ready: none
+  // on a server that can't install any.
+  // ADR 0129 takes General away: it joined Branding, which the same accounts see. ADR 0138 §1 makes
+  // Displays Devices, in the same place for the same accounts.
   const addedSections = new Set(["accounts", "access", "email"]);
   const joinedSections = new Set(["general"]);
   for (const key of Object.keys(fixture.sessions)) {
@@ -734,11 +736,16 @@ async function upgradeChecks() {
           typeof after === "object" &&
           typeof after.access === "object" &&
           JSON.stringify(Object.keys(after).sort()) ===
-            JSON.stringify(["access", "modules", "sections", "updates"]) &&
+            JSON.stringify(["access", "modules", "sections", "systemUpdate", "updates"]) &&
           after.updates === 0 &&
+          after.systemUpdate === false &&
           JSON.stringify(after.modules) === JSON.stringify(before.modules) &&
           JSON.stringify(after.sections.filter((section) => !addedSections.has(section))) ===
-            JSON.stringify(before.sections.filter((section) => !joinedSections.has(section)));
+            JSON.stringify(
+              before.sections
+                .filter((section) => !joinedSections.has(section))
+                .map((section) => (section === "displays" ? "devices" : section)),
+            );
     check(kept, `the ${key} sees everything the Settings 0.2.8 showed them, unchanged`);
   }
   const lifecycle = await get("/api/v1/module-lifecycle", sessionCookie("owner"));

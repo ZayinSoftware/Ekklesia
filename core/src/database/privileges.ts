@@ -206,6 +206,8 @@ export const CORE_TABLE_MANIFEST: Readonly<Record<string, CoreTableManifestEntry
   ekklesia_core_role: table(noDelete, "Archived, never deleted (ADR 0076 §3, ADR 0087 §1)."),
   ekklesia_core_role_assignment: table(dml),
   ekklesia_core_role_permission: table(dml),
+  // Rooms (migration 0032, ADR 0138 §2): archived, so their ids keep resolving, never deleted.
+  ekklesia_core_room: table(noDelete, "Archived, never deleted (ADR 0138 §2)."),
   // The security audit (ADR 0080 §6, layer 3; ADR 0084 P2 and P4). The runtime role reads every
   // audit table and writes none: it appends only through the definer append function. The sealer
   // role, the audit worker's, writes links and its own progress, and nothing else directly.
@@ -468,6 +470,8 @@ export const CORE_TRIGGER_MANIFEST: readonly string[] = Object.freeze([
   "ekklesia_core_role_assignment.ekklesia_core_role_assignment_audit_capture_truncate",
   "ekklesia_core_role_permission.ekklesia_core_role_permission_audit_capture",
   "ekklesia_core_role_permission.ekklesia_core_role_permission_audit_capture_truncate",
+  "ekklesia_core_room.ekklesia_core_room_audit_capture",
+  "ekklesia_core_room.ekklesia_core_room_audit_capture_truncate",
   "ekklesia_core_security_audit.ekklesia_core_security_audit_guard_insert",
   "ekklesia_core_security_audit.ekklesia_core_security_audit_refuse_delete",
   "ekklesia_core_security_audit.ekklesia_core_security_audit_refuse_truncate",
