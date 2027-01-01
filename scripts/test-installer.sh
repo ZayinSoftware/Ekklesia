@@ -4575,6 +4575,18 @@ if hrun curl -s --noproxy '*' -o /dev/null --max-time 5 "https://${w_ip}/"; then
 fi
 code="$(hrun curl -s --noproxy '*' -o /dev/null -w '%{http_code}' --max-time 5 "http://${w_ip}:8443/" || true)"
 [[ "$code" == 400 ]] || fail "W's storage port answered plain HTTP with ${code}."
+# As an update asks the new release's proxy before it is decided (ADR 0152 §4): at its own address on the
+# ingress network, from where nothing reaches W's address.
+w_ingress="$(docker inspect --format "{{(index .NetworkSettings.Networks \"ekklesia-${w}_ingress\").IPAddress}}" "$w_routing")"
+w_asked="$(docker run --rm --network "ekklesia-${w}_ingress" --read-only --cap-drop ALL "${label[@]}" \
+  -v "${stage}/src/deploy/scripts/ingress-check.mjs:/check/ingress-check.mjs:ro" -v "${stage}/w-site-ca.crt:/check/ca.crt:ro" \
+  -e "CHECK_API_ORIGIN=https://${w_ip}" -e "CHECK_DASHBOARD_ORIGIN=https://${w_ip}" \
+  -e "CHECK_ADDRESS=${w_ingress}" -e CHECK_CA_FILE=/check/ca.crt \
+  --entrypoint node "$(image_of "$w")" /check/ingress-check.mjs 2>&1)" || {
+  printf '%s\n' "$w_asked" >&2
+  fail "W's proxy, asked at its own address on the ingress network, does not answer as W."
+}
+pass "W's proxy answers at its own address on the ingress network too, with the certificate of W's address, as an update asks it"
 # TEST-ONLY: Core's own storage provider, as the API composes it, but reaching object storage through
 # W's storage port, as a browser reaches it; Node trusts the exported site CA alone besides its own.
 cat <<'SCRIPT' | put "${stage}/w-storage.mjs"
