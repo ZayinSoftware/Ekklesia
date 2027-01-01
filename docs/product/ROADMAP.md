@@ -994,6 +994,7 @@ Stage 2 builds encryption, the security audit, and deletion, but leaves turning 
 - **[2.5b]** A key-set backup kept apart from data backups, including the destroyed-key ledger.
 - **[both]** Backup tooling with an inventory of every backup, a supported restore procedure, and restore drills. 2.5a: operational backups and a verified restore; 2.5b: the inventory, drills, and protected-data restore.
 - **[both]** Every change of the whole database reaches the backup storage within seconds, and files right after they are uploaded. "Backed up" is said only when that is proven. Ekklesia keeps working while the storage is away, and says what isn't backed up. *Added 2026-12-30 at the maintainer's direction; designed in ADR 0167.* 0.2.15 to 0.2.17: *Back up now*, the database, files. 2.5b: going back to an earlier moment, and what was taken back is taken back again after every restore.
+- **[both]** Ekklesia says when the backup storage is in the same machine as the server, and asks where it can't tell. A copy outside the building can follow every few minutes, in the church's own cloud drive. It is optional, encrypted, and says up to when it goes. *Added 2026-12-31 at the maintainer's direction; designed in ADR 0179.* 0.2.16: the warning. After 0.2.17: the copy.
 - **[both]** Separate database roles for the API, migrations, and the audit. 2.5a: the installer provisions them; 2.5b: activation records them.
 - **[both]** A check that host storage is encrypted, reported honestly when it cannot be confirmed. 2.5a: reported; 2.5b: recorded for activation.
 

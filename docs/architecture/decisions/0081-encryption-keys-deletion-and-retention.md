@@ -22,6 +22,8 @@
 - Amended by [0172](0172-a-printout-can-be-saved-as-an-open-pdf.md) (2026-12-30), once it is built: §10 and §12: a
   printout with ordinary information can be saved as a PDF without a passphrase, and isn't kept. Every other export
   stays as it is.
+- Amended by [0179](0179-a-copy-outside-the-building-follows-through-the-day.md) §8 (2026-12-31), once it is built: §9, a copy outside the building
+  that Ekklesia makes itself is in the backup inventory, and ends with its provider's trash.
 - Date: 2026-11-10
 - Tracking: issue #149 (Stage 2, decision A8)
 - Builds on:
