@@ -28097,7 +28097,7 @@ upgrade_finish() {
 # one's checkout among them. Everything else there goes back, also what this release has no name for.
 # tests/installer-update-copy.test.ts holds every name the installer uses there to one or the other.
 readonly -a UPDATE_STAYS=(upgrade upgrade.answers upgrade-copy upgrade-trial.lock upgrade-proxy update-offer releases logs quiesced backup-status
-  backup-staging backup-check backup-prune backup-keys anchors-staging anchors.lock build-context build-dns
+  backup-requests backup-staging backup-check backup-prune backup-keys anchors-staging anchors.lock build-context build-dns
   module-staging module-packages module-offers module-requests setup claims claims-server claims-waiting
   claims.lock start maintenance managed-proxy waiting)
 
