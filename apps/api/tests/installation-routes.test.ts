@@ -29,9 +29,9 @@ import {
   composePlatformPermissionRegistry,
   createModuleUiPublicationRegistry,
   EMPTY_MODULE_REALTIME_REGISTRY,
-  type LegacyModuleRuntimeServices,
-  type ModuleDatabase,
+  type ModuleServicesWithoutDatabase,
 } from "@ekklesia/core/modules";
+import { changesFrom, saveInstallationName } from "@ekklesia/shell";
 import { Hono } from "hono";
 import { describe, expect, it } from "vitest";
 import { createApiApp } from "../src/app.js";
@@ -1216,9 +1216,7 @@ describe("in the composed app, across origins", () => {
       },
       moduleRealtime: EMPTY_MODULE_REALTIME_REGISTRY,
       moduleRoutes: Object.freeze([]),
-      moduleServices: Object.freeze({
-        database: Object.freeze({}) as unknown as ModuleDatabase,
-      }) as LegacyModuleRuntimeServices,
+      moduleServices: Object.freeze({}) as ModuleServicesWithoutDatabase,
       moduleStorage: emptyModuleStorage(),
       moduleUi: createModuleUiPublicationRegistry([]),
       runtime: fakeRuntime().runtime,
@@ -1269,8 +1267,39 @@ describe("in the composed app, across origins", () => {
     expect(response.headers.get("access-control-allow-origin")).toBe(dashboardOrigin);
     expect(response.headers.get("access-control-allow-methods")).toContain("PUT");
     expect(response.headers.get("access-control-allow-headers")?.toLowerCase()).toBe(
-      "content-type",
+      "content-type,ekklesia-account",
     );
+  });
+
+  it("takes what the Dashboard says is from one account from no one else, not even another owner", async () => {
+    const { app, changes } = composed();
+    /** The Dashboard's own request (`@ekklesia/shell`), as a browser sends it from its origin. */
+    const save = (account: string, session: string, name: string) =>
+      saveInstallationName(
+        changesFrom(
+          {
+            apiBaseUrl: "https://api.example.test",
+            fetch: async (input, init) => {
+              const headers = new Headers(init?.headers);
+              headers.set("cookie", `session=${session}`);
+              headers.set("origin", dashboardOrigin);
+              return app.request(new URL(String(input)).pathname, { ...init, headers });
+            },
+          },
+          account,
+        ),
+        0,
+        name,
+      );
+    await expect(save("u_earlier_owner", "owner", "Picked before")).rejects.toMatchObject({
+      failure: { code: "AUTHORIZATION_DENIED", status: 403 },
+    });
+    expect(changes).toEqual([]);
+    expect(await save(OWNER, "owner", "Grace Fellowship")).toMatchObject({
+      name: "Grace Fellowship",
+      nameRevision: 1,
+    });
+    expect(changes).toHaveLength(1);
   });
 
   it("changes a setting from a trusted origin, and the presentation shows it at once", async () => {

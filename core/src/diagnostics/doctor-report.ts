@@ -10,7 +10,7 @@ function section(title: string, checkIds: readonly DoctorCheckId[]): DoctorSecti
 }
 
 const sections: readonly DoctorSection[] = Object.freeze([
-  section("Platform", ["platform.build", "platform.runtime"]),
+  section("Platform", ["platform.build", "platform.runtime", "platform.update"]),
   section("Modules", [
     "modules.discovery",
     "modules.dependencies",
@@ -26,7 +26,12 @@ const sections: readonly DoctorSection[] = Object.freeze([
     "postgresql.plan",
     "postgresql.encoding",
   ]),
-  section("Database roles", ["database.roles", "database.privileges", "database.owner-rights"]),
+  section("Database roles", [
+    "database.roles",
+    "database.modules",
+    "database.privileges",
+    "database.owner-rights",
+  ]),
   section("Identity", [
     "identity.configuration",
     "identity.client-address",

@@ -200,6 +200,9 @@ async function applyCoreMigrations(url: string): Promise<void> {
       "core:0027_password_reset_stored_hashed",
       "core:0028_encryption_keys",
       "core:0029_installation_time_zone",
+      "core:0030_module_transaction_functions",
+      "core:0031_session_client_reduced",
+      "core:0032_rooms_and_device_names",
     ]);
     await applyModuleMigrations({
       aggregate,
@@ -278,6 +281,8 @@ describe.sequential("live Core authorization store", () => {
       // The church's name and branding, one row each (ADR 0102 §9, migration 0025).
       "ekklesia_core_installation_branding",
       "ekklesia_core_installation_identity",
+      // The scope types the installed modules declare (ADR 0153 §4, migration 0030).
+      "ekklesia_core_installed_scope_type",
       "ekklesia_core_key",
       "ekklesia_core_migrations",
       "ekklesia_core_module_configuration",
@@ -291,6 +296,8 @@ describe.sequential("live Core authorization store", () => {
       "ekklesia_core_role",
       "ekklesia_core_role_assignment",
       "ekklesia_core_role_permission",
+      // The church's rooms, which devices are put in (migration 0032, ADR 0138).
+      "ekklesia_core_room",
       // The security audit: records, their recorded function digests, the sealed chain, and the
       // sealer's progress (ADR 0080).
       "ekklesia_core_security_audit",

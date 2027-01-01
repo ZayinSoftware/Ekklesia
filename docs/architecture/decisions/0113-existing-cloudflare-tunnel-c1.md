@@ -5,6 +5,8 @@
   C1-1 to C1-3 of 2026-12-06, approved with the clarifications below.
   - **Amended by [0136](0136-one-installation-in-charge-move-cancel-and-return.md) (2026-12-25):** a
     cancelled move lifts the fence that it made itself.
+  - **Amended by [0161](0161-when-the-dashboard-may-have-a-public-address.md)
+    (2026-12-29; §4), once it is built:** a path that its checks closed opens again when they pass.
 - Date: 2026-12-06
 - **Amends [0104](0104-installer-networking-proxy-paths-and-exposure.md):**
   - §2: the answer `TUNNEL_TOKEN_FILE`;

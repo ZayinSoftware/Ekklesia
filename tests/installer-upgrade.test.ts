@@ -31,6 +31,8 @@ const BASE = "b".repeat(40);
 const REPOSITORY = "https://github.com/ZayinSoftware/Ekklesia";
 /** The target's image, beside the installed one's (ekklesia-main:release-<id>). */
 const TAG = `ekklesia-main:release-${INSTALLATION.slice(0, 8)}-upgrade`;
+/** The target's own check of the modules: closed off, with nothing of the installation. */
+const LOOKED_AT_MODULES = `docker run --rm --network none --read-only --tmpfs /tmp:rw,nosuid,nodev,noexec,size=64m --cap-drop ALL --security-opt no-new-privileges -e EKKLESIA_MODULES_DIR=/modules -v state/modules:/modules:ro --entrypoint node ${TAG} core/dist/cli/validate-modules.js`;
 
 /** The installation: release 0.9.0 recorded, every step done, its saved answers and installer. */
 const SETUP = [
@@ -81,15 +83,18 @@ const SETUP = [
   // and $WORK/migrations, exiting $WORK/<name>-status).
   "compose() {",
   '  contacted "compose ${EKKLESIA_IMAGE:+image=$EKKLESIA_IMAGE }$*"',
-  '  local name=doctor; case "$*" in *validate-modules.js) name=modules ;; *"-T migrations") name=migrations ;; esac',
-  '  cat "$WORK/$name" 2>/dev/null || true; return "$(cat "$WORK/$name-status" 2>/dev/null || echo 0)"',
+  '  local name=doctor; case "$*" in *"-T migrations") name=migrations ;; esac',
+  '  said "$name"',
   "}",
+  'said() { cat "$WORK/$1" 2>/dev/null || true; return "$(cat "$WORK/$1-status" 2>/dev/null || echo 0)"; }',
   'printf "Module validation passed (1 module installed).\\n" >"$WORK/modules"',
   'printf "Migration plan (24 applied, 1 pending, 0 approval-blocked):\\n- [applied] core:0023-earlier sha256=aa\\n- [pending] core:0024-next sha256=bb\\nInformational only: this plan is read-only.\\n" >"$WORK/migrations"',
   // Images by tag ($WORK/images/<tag>: their installation, build kind, version and commit labels),
   // and the build, from the clone it is given, of the commit verified.
   "docker() {",
   '  local file="$WORK/images/${!#}"',
+  // The target's check of the modules, closed off.
+  '  if [[ "$*" == *" core/dist/cli/validate-modules.js" ]]; then contacted "docker ${*//"$WORK/"/}"; said modules; return; fi',
   '  case "$1 ${2-}" in',
   // Docker answers: the run asks which images it is without, and which its containers have.
   '  "version " | "ps --all" | "volume ls") ;;',
@@ -122,6 +127,8 @@ const SETUP = [
   "  esac",
   "}",
   "add_ingress_overlay() { :; }; add_backup_overlay() { :; }",
+  // Whether anything of the project isn't this installation's: $WORK/foreign says so.
+  'refuse_foreign_resources() { [[ ! -f "$WORK/foreign" ]] || die "a Docker container of project $project exists that this installation did not create; nothing was changed."; }',
   // The installer's own functions these replace, kept for the tests that run them.
   'for real in preflight release_check installer_revision; do eval "installer_$(declare -f "$real")"; done',
   // This installer's checkout: $WORK/running-installer's commit, or the installed release's.
@@ -160,7 +167,10 @@ async function plan(
 
 /** What was asked of anyone, but for which Docker it is that answers (docker_known). */
 async function contacted(target: Installation): Promise<string[]> {
-  return (await target.lines("contacted")).filter((line) => !line.startsWith("docker info "));
+  // The report only asks whether an update left a copy of the database behind (update_copy_left).
+  return (await target.lines("contacted")).filter(
+    (line) => !line.startsWith("docker info ") && !/^docker volume ls .*data-before-$/u.test(line),
+  );
 }
 
 async function leftovers(target: Installation): Promise<string[]> {
@@ -221,7 +231,7 @@ describe("an upgrade's plan (ADR 0102 §5, slice S9-1)", () => {
       `history ${commit}`,
       "git clone",
       `build WORK/target ${TAG} WORK/context state/logs/upgrade-image.log from ${commit} as ${commit}`,
-      `compose image=${TAG} run --rm --no-deps -T migrate node core/dist/cli/validate-modules.js`,
+      LOOKED_AT_MODULES,
       `compose image=${TAG} run --rm --no-deps -T migrations`,
       `backup service ${SHARE}`,
       "restic data cat config",
@@ -374,6 +384,19 @@ describe("an upgrade's plan (ADR 0102 §5, slice S9-1)", () => {
       // Docker (the storage probe included) and GitHub were never reached.
       expect(await contacted(target), before).toEqual([]);
       expect(await target.read("preflight-builder"), before).toBeUndefined();
+    }
+  });
+
+  it("neither plans nor begins while something of the project isn't this installation's", async () => {
+    for (const script of [
+      "upgrade_plan=1; command_upgrade",
+      "confirm_name=main; command_upgrade",
+    ]) {
+      const target = await installation();
+      const result = await plan(target, `touch "$WORK/foreign"`, script);
+      expect(result.code, script).toBe(1);
+      expect(result.output, script).toContain("that this installation did not create");
+      expect(await target.exists("state/upgrade"), script).toBe(false);
     }
   });
 
@@ -610,9 +633,7 @@ describe("an upgrade's plan builds the target's image and checks with it (ADR 01
     );
     const calls = await contacted(target);
     expect(calls.filter((call) => /^(build|image rm)/u.test(call))).toEqual([]);
-    expect(calls).toContain(
-      `compose image=${TAG} run --rm --no-deps -T migrate node core/dist/cli/validate-modules.js`,
-    );
+    expect(calls).toContain(LOOKED_AT_MODULES);
   });
 
   it("replaces the image an earlier plan built of another release, and never touches one not its own", async () => {
@@ -763,7 +784,7 @@ describe("an upgrade's plan builds the target's image and checks with it (ADR 01
     );
     expect(result.code).toBe(1);
     for (const line of [
-      "  ✗ Release 0.9.11 refuses an installed module, and would not start with it. An upgrade changes Core only: stay on release 0.9.0 until that module has a version release 0.9.11 accepts. Its check said:\n      Module validation failed: example 0.1.0 needs a platform from 0.8.0 to 0.9.5\n",
+      "  ✗ Release 0.9.11 refuses an installed module, and would not start with it. An attended upgrade changes Core only: stay on release 0.9.0 until that module has a version release 0.9.11 accepts, or remove it first, which keeps its data. Its check said:\n      Module validation failed: example 0.1.0 needs a platform from 0.8.0 to 0.9.5\n",
       "  ✗ Release 0.9.11's migration plan has 1 migration(s) that need approval, which an upgrade never gives:\n      Migration plan (24 applied, 1 pending, 1 approval-blocked):\n      - [pending] core:0024-next sha256=bb\n      - [approval-blocked] example:0002-drop sha256=cc\n",
       "  ✗ The backup service is not running as installed, or does not reach the backup repositories, and the restore point needs it: ekklesia-install status says what is wrong.",
       "Not ready to upgrade: do what is marked ✗ above first, then plan again.",

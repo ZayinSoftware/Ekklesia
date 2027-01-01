@@ -26,6 +26,7 @@ import {
   dropRestrictedDatabase,
   ownerUrlFor,
   privilegesFor,
+  restrictedDatabaseFor,
 } from "./support/restricted-database.js";
 
 /**
@@ -133,6 +134,7 @@ describe.sequential("starting the API without a usable root key", () => {
             secret: randomBytes(32).toString("base64url"),
             trustedOrigins: [dashboardOrigin],
           },
+          moduleDatabaseSecret: restrictedDatabaseFor(url).moduleDatabaseSecret,
           port,
         },
         { environment: "development" },

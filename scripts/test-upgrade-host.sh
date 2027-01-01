@@ -40,7 +40,17 @@
 #      passes, its writers run, the restore point is the run the history names (once, after the two
 #      rollbacks), the installer
 #      is the kept checkout of 0.9.31, the previous and upgrade images and everything the upgrade kept
-#      are gone, and a plan finds nothing newer.
+#      are gone, and a plan finds nothing newer;
+#   6. updates that undo themselves (ADR 0152), to two more releases that say they can be undone, each time
+#      ending with the host started again and its own units going on, with no recovery code:
+#      - 0.9.32, with one more migration and two services no older installer knows: tried at the terminal and
+#        killed just before the decision, 0.9.31 is back with its database;
+#      - 0.9.32 again, asked for through the Dashboard's API as its owner: refused within the hour, then got
+#        ready, planned for tomorrow, cancelled, and made at once, by systemd's path unit, services and timer;
+#      - 0.9.33, whose API ends as it starts: undone by itself, and killed while the database's volume is
+#        empty.
+#      Meanwhile somebody opens the Dashboard again and again, through the installation's own proxy (PROXY=caddy, with
+#      a site CA of its own): they see the page that says what happens, and then the Dashboard, and hardly ever nobody.
 #
 # Needs: Docker (with buildx and Compose), systemd, mount.cifs (cifs-utils), unshare, git, curl,
 # openssl and jq, a kernel with the cifs file system, and the network to Docker Hub and to GitHub's
@@ -65,7 +75,7 @@ step() { echo "==> $*"; }
   echo "test-upgrade-host: run as root, on a disposable machine." >&2
   exit 1
 }
-for command in docker systemctl systemd-escape mount.cifs findmnt unshare git curl openssl jq; do
+for command in docker systemctl systemd-escape mount.cifs findmnt unshare git curl openssl jq ip; do
   command -v "$command" >/dev/null 2>&1 || fail "${command} is required."
 done
 modprobe cifs 2>/dev/null || true
@@ -92,10 +102,14 @@ github_image="${project}:github"
 share_image="${project}:share"
 share_container="${project}-share"
 started="$(date +%s)"
+# An address of this host's own, for the installation's proxy to listen on: nothing else is there.
+people_address=10.254.7.21
+people_pid=""
 
 cleanup() {
   local status=$? unit name mount_prefix
   trap - EXIT INT TERM
+  [[ -z "$people_pid" ]] || kill "$people_pid" "$people_held" 2>/dev/null || true
   # The instance's timers first, before anything they could start.
   for unit in /etc/systemd/system/ekklesia-"${instance}"-*.timer /etc/systemd/system/ekklesia-"${instance}"-*.service; do
     [[ -f "$unit" ]] || continue
@@ -125,6 +139,9 @@ cleanup() {
   docker rm --force "$github_container" "$share_container" >/dev/null 2>&1 || true
   docker network rm "$github_network" >/dev/null 2>&1 || true
   docker image rm --force "$github_image" "$share_image" >/dev/null 2>&1 || true
+  if [[ -f "$work/hosts.before" ]]; then cat -- "$work/hosts.before" >/etc/hosts; fi
+  systemctl unset-environment EKKLESIA_INSTALL_FAULT 2>/dev/null || true
+  [[ ! -e "$work/people.address" ]] || ip address del "${people_address}/32" dev lo 2>/dev/null || true
   rm -rf -- "${work:?}"
   echo "test-upgrade-host: finished in $(($(date +%s) - started)) s, status ${status}."
   exit "$status"
@@ -222,7 +239,7 @@ run_installer() {
     status=0
     output="$(in_test_network "$@" 2>&1 <"$input")" || status=$?
     printf '%s\n' "$output" >"$work/runs/$(printf '%03d' "$runs")-${name}.log"
-    ! grep -qwF -- "$github_address" /etc/hosts || fail "${name}: the test's hosts file reached this host's /etc/hosts."
+    [[ -f "$work/hosts.before" ]] || ! grep -qwF -- "$github_address" /etc/hosts || fail "${name}: the test's hosts file reached this host's /etc/hosts."
     [[ "$status" == 1 && "$output" == *"another run of the installer holds instance ${instance}'s lock."* ]] || break
     ((attempt < 5)) || break
     sleep 5
@@ -269,6 +286,8 @@ if [[ -n "${EKKLESIA_TEST_REGISTRY_MIRROR:-}" ]]; then
 fi
 
 git -c safe.directory="$release_src" -C "$release_src" checkout -q "$older_commit"
+ip address add "${people_address}/32" dev lo || fail "${people_address} could not be made an address of this host."
+: >"$work/people.address"
 # The nightly backup's time is half a day away, so no night's run starts while this runs. The first
 # backup does not wait for it, and is waited for below.
 {
@@ -278,6 +297,7 @@ git -c safe.directory="$release_src" -C "$release_src" checkout -q "$older_commi
   printf 'OWNER_EMAIL=owner@%s.installer.test\nBUILDER=%s\nPASSWORD_BREACH_CHECK=off\n' "$instance" "$builder"
   printf 'BACKUP_SHARE=//127.0.0.1/backups\nBACKUP_SHARE_CREDENTIALS=%s\nBACKUP_COMPUTER=upgrade-test\nBACKUP_TIME=%s\n' \
     "$work/share.credentials" "$(date -d '+12 hours' +%H:%M)"
+  printf 'PROXY=caddy\nCERTIFICATES=private-ca\nLISTEN_ADDRESS=%s\nPRIVATE=yes\n' "$people_address"
 } >"$work/install.answers"
 # The owner's password on standard input, as an unattended operator gives it (ADR 0102 §8); the
 # recovery kit needs a terminal, so that step stays pending, and the run says so (exit status 3).
@@ -584,3 +604,269 @@ expect_output "status" "Build:         release ${newer}, commit ${newer_commit}"
 run_installer plan-again 0 "$installed_with" upgrade --plan --instance "$instance" --answers "$saved"
 expect_output "a plan after it" "Release ${newer}, the one installed, is the newest release in https://github.com/ZayinSoftware/Ekklesia"
 pass "release ${newer} runs with its migration applied and its writers started; the journal, the answers copy, the quiesced file, release ${older}'s checkout and both extra images are gone; status shows no upgrade, and a plan finds nothing newer (${runs} installer runs)"
+
+# --- 6. Updates that undo themselves, and the Dashboard's (ADR 0152) ----------------------------------
+
+step "Release 0.9.32, which says that an update to it can be undone: tried at the terminal, and killed"
+# From here on this host itself knows the test's GitHub by GitHub's names: what the Dashboard asks for is made by
+# systemd's services, which run in no namespace of the test's, and the installer takes no change to its units.
+# cleanup puts the host's file back.
+cp -- /etc/hosts "$work/hosts.before"
+cat -- "$work/hosts" >/etc/hosts
+publish_release() { # publish_release <version>: its tag, and its draft becomes a release
+  local id token
+  id="$(jq -r --arg v "$1" '.releases[$v]' "${github_dir}/fixtures.json")"
+  token="$(jq -r .token "${github_dir}/fixtures.json")"
+  git -c safe.directory="$release_src" -c http.sslCAInfo="${github_dir}/ca.crt" -C "$release_src" \
+    push -q "https://x-access-token:${token}@github.com/ZayinSoftware/Ekklesia.git" "refs/tags/v$1:refs/tags/v$1" ||
+    fail "release $1's tag could not be pushed to the test's GitHub."
+  curl -fsS --cacert "${github_dir}/ca.crt" -X PATCH -H "Authorization: Bearer ${token}" \
+    -H 'Content-Type: application/json' -d '{"draft":false}' \
+    "https://api.github.com/repos/ZayinSoftware/Ekklesia/releases/${id}" | jq -e '.draft == false' >/dev/null ||
+    fail "release $1 could not be published on the test's GitHub."
+}
+instance_container() { # instance_container <service>: its running container
+  docker ps --quiet --filter "label=com.docker.compose.project=ekklesia-${instance}" \
+    --filter "label=com.docker.compose.service=$1" --filter status=running
+}
+# owner_asks <method> <path> [<body>]: the Dashboard's API, as the owner's browser asks it: `owner_answer` is the
+# status and the body. The first sign-in's cookie is used until the end.
+owner_cookie="$work/cookie"
+owner_asks() {
+  local api
+  api="$(instance_container api)"
+  owner_answer="000"
+  [[ -n "$api" ]] || return 0
+  owner_answer="$(docker exec -e METHOD="$1" -e ASK="$2" -e BODY="${3-}" -e COOKIE="$(cat -- "$owner_cookie" 2>/dev/null)" \
+    -e ORIGIN="https://${instance}.installer.test" "$api" node -e '
+    const { METHOD: method, ASK: path, BODY: body, COOKIE: cookie, ORIGIN: origin } = process.env;
+    fetch(`http://127.0.0.1:3000${path}`, { method, body: body || undefined, signal: AbortSignal.timeout(10000),
+      headers: { origin, cookie, ...(body ? { "content-type": "application/json" } : {}) } }).then(async (answer) => {
+      const session = answer.headers.getSetCookie().find((one) => one.includes("session_token"));
+      console.log(`${answer.status} ${path.startsWith("/api/auth/") ? (session ?? "").split(";")[0] : await answer.text()}`);
+    }, () => console.log("000"));' 2>/dev/null)" || owner_answer="000"
+}
+update_state() { # update_state <jq filter>: what the Dashboard is told now, "" while nobody answers
+  owner_asks GET /api/v1/platform-update
+  [[ "$owner_answer" == "200 "* ]] || return 0
+  jq -r "$1" <<<"${owner_answer#* }"
+}
+update_waits() { # update_waits <seconds> <jq filter> <what for>: until the filter answers true
+  local until=$((SECONDS + $1))
+  until [[ "$(update_state "$2")" == true ]]; do
+    ((SECONDS < until)) || {
+      printf '%s\n' "$owner_answer" "$(cat -- "$state_directory/upgrade" 2>/dev/null)" >&2
+      journalctl -u "ekklesia-${instance}-*" --no-pager -o short-iso | tail -n 60 >&2
+      fail "$3: not after $1 seconds."
+    }
+    sleep 2
+  done
+}
+owner_does() { # owner_does <what> <body> <state and reason>: asks, and waits for what this host says; `request` is its id
+  local answer="" i
+  owner_asks POST "/api/v1/platform-update/$1" "$2"
+  [[ "$owner_answer" == "202 "* ]] || fail "the Dashboard's \"$1\" was answered ${owner_answer}."
+  request="$(jq -r .id <<<"${owner_answer#* }")"
+  for ((i = 0; i < 60; i++)); do
+    owner_asks GET "/api/v1/platform-update/requests/${request}"
+    answer="$(jq -r '"\(.state) \(.reason)"' <<<"${owner_answer#* }" 2>/dev/null)" || answer=""
+    [[ "$answer" != "done "* && "$answer" != "failed "* && ("$1" != look || "$answer" != "working "*) ]] || break
+    sleep 1
+  done
+  # shellcheck disable=SC2053 # a pattern
+  [[ "$answer" == $3 ]] || fail "the Dashboard's \"$1\" ended as \"${answer}\", not \"$3\"."
+}
+trial_index_present() { # the migration that release 0.9.32 brings
+  [[ "$(docker exec "$(instance_container postgres)" sh -c 'exec psql --no-psqlrc -Atq --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" -c "$1"' sql \
+    "SELECT count(*) FROM pg_indexes WHERE indexname = 'ekklesia_core_verification_trial_proof_idx'")" == 1 ]]
+}
+# audit_ends <line>...: what the security audit says of how each that the Dashboard asked for ended, the first one
+# first: `<plan>|<outcome>|<reason>`, each once. The API writes it, and this host then forgets its own.
+audit_ends() {
+  local until=$((SECONDS + 150)) wanted has=""
+  wanted="$(printf '%s\n' "$@")"
+  until [[ "$has" == "$wanted" && ! -e "$state_directory/update-offer/ended" ]]; do
+    ((SECONDS < until)) || fail "the audit has how these ended: ${has}, not ${wanted}; what this host still keeps: $(cat -- "$state_directory/update-offer/ended" 2>/dev/null)."
+    sleep 2
+    has="$(docker exec "$(instance_container postgres)" sh -c 'exec psql --no-psqlrc -Atq --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" -c "$1"' sql \
+      "SELECT metadata->>'planId', outcome, reason_code FROM ekklesia_core_security_audit WHERE action = 'platform.update.result' ORDER BY occurred_at")" || has=""
+  done
+}
+# people_begin <name>, people_end <seconds>: somebody opens the Dashboard again and again meanwhile, through the
+# installation's own proxy. A line for each time: when, in milliseconds, and `dashboard`, `page <what it says>`, or the
+# status of what else answered, 000 for nobody. They see the page, and the Dashboard in the end; what is neither never
+# lasts longer than that, over the moments at which the two take turns.
+people_log=""
+people_held=""
+people_at() {
+  curl -s --cacert "$etc_directory/routing/site-ca/ca.crt" --resolve "${instance}.installer.test:443:${people_address}" "$@"
+}
+# people_hold: once the Dashboard is back, somebody holds a connection open, as a screen does: a proxy that is replaced
+# would wait for it, and let nobody in. It is a request that says more is coming, and never sends it. Not before: the API
+# gives a request half a minute to finish when it stops (HTTP_DRAIN_TIMEOUT_MS), and ends a screen's by itself.
+people_hold() {
+  until grep -q ' page ' "$people_log" 2>/dev/null && [[ "$(tail -n 1 "$people_log")" == *" dashboard" ]]; do sleep 0.2; done
+  while :; do
+    people_at -o /dev/null --http1.1 -H "Origin: https://${instance}.installer.test" -H 'Content-Type: application/json' \
+      -H 'Content-Length: 9' --data '{' "https://${instance}.installer.test/api/v1/device-pairing/requests" || true
+    sleep 0.5
+  done
+}
+people_begin() {
+  people_log="$work/people.$1"
+  (
+    while :; do
+      status="$(people_at --max-time 5 -o "$work/people.answer" -w '%{http_code}' -H 'Accept: text/html' \
+        "https://${instance}.installer.test/settings/system" 2>/dev/null)" || status=000
+      seen=""
+      [[ ! "$(cat "$work/people.answer" 2>/dev/null)" =~ data-waiting=\"([a-z]+)\" ]] || seen="${BASH_REMATCH[1]}"
+      if [[ "$status" == 503 && -n "$seen" ]]; then status="page ${seen}"; elif [[ "$status" == 200 ]]; then status=dashboard; fi
+      printf '%s %s\n' "$(date +%s%3N)" "$status" >>"$people_log"
+      sleep 0.2
+    done
+  ) &
+  people_pid=$!
+  people_hold &
+  people_held=$!
+}
+people_end() {
+  local most
+  sleep 2
+  pkill -P "$people_held" || true
+  kill "$people_pid" "$people_held" && wait "$people_pid" "$people_held" 2>/dev/null || true
+  people_pid=""
+  people_held=""
+  most="$(awk '$2 == "page" || $2 == "dashboard" { since = $1; next } { if ($1 - since > most) most = $1 - since } END { print most + 0 }' "$people_log")"
+  if [[ "$(tail -n 1 "$people_log")" != *" dashboard" ]] || (($(grep -c ' page ' "$people_log") < 20 || most > $1 * 1000)); then
+    cut -d' ' -f2- "$people_log" | uniq -c >&2
+    fail "whoever opens the Dashboard meanwhile sees something else than the page and then the Dashboard, for ${most} ms at a time."
+  fi
+}
+# without_container <id>: it is gone, or is within half a minute.
+without_container() {
+  local waited
+  for ((waited = 0; waited < 30; waited++)); do
+    [[ -n "$(docker ps --all --quiet --filter "id=$1")" ]] || return 0
+    sleep 1
+  done
+  return 1
+}
+# host_starts: as after a power cut. The containers that ran come back, and systemd starts what is enabled for
+# it: the unit that goes on with whatever was cut off.
+modules_unit="$(cd /etc/systemd/system && ls ekklesia-"${instance}"-*-modules.service)"
+host_starts() {
+  local id
+  # Nothing of systemd's runs on through a power cut, nor waits to be tried again.
+  systemctl stop "$modules_unit"
+  for id in $(docker ps --quiet --filter "label=com.docker.compose.project=ekklesia-${instance}"); do
+    # One that was being removed as the power went is gone.
+    docker restart -t 5 "$id" >/dev/null || without_container "$id" || fail "container ${id} did not start with the host."
+  done
+  systemctl is-enabled --quiet "$modules_unit" || fail "${modules_unit} doesn't start with the host."
+  systemctl start "$modules_unit" || {
+    journalctl -u "$modules_unit" --no-pager -o short-iso | tail -n 60 >&2
+    fail "what goes on after a power cut did not succeed."
+  }
+}
+# release_runs <version> <trial index: yes|no>: exactly that release is there, whole, and nothing of an update's.
+release_runs() {
+  local version="$1" service left
+  [[ "$(sed -n 's/^version=//p' "$etc_directory/composition")" == "$version" && "$(image_version "$image_tag")" == "$version" ]] ||
+    fail "release ${version} is not the one installed."
+  if trial_index_present; then left=yes; else left=no; fi
+  [[ "$left" == "$2" ]] || fail "release ${version} runs, and whether release 0.9.32's migration is in the database: ${left}."
+  for service in api audit $([[ "$2" == no ]] || printf 'tried later'); do
+    container_running "$service" || fail "release ${version}: the ${service} service is not running."
+  done
+  [[ "$2" == yes || -z "$(instance_container tried)$(instance_container later)" ]] || fail "a service of release 0.9.32 was left."
+  for left in "$state_directory"/{upgrade,upgrade-copy,upgrade.answers,quiesced}; do
+    [[ ! -e "$left" ]] || fail "${left} was left."
+  done
+  [[ -z "$(docker volume ls --quiet | grep -F "ekklesia-${instance}_postgres-data-before-")" ]] || fail "the copy of the database was left."
+  [[ -z "$(docker ps --all --quiet --filter label=org.ekklesia.install.waiting --filter "label=org.ekklesia.install.instance=${instance}")" &&
+    ! -e "$state_directory/waiting" ]] || fail "the page that is shown meanwhile was left."
+  [[ -n "$(instance_container routing)" && ! -e "$state_directory/upgrade-proxy" &&
+    -z "$(docker ps --all --quiet --filter "name=^ekklesia-${instance}-routing-tried\$")" ]] ||
+    fail "the installation's proxy is not release ${version}'s own."
+  update_waits 60 '.available' "release ${version}'s API"
+}
+owner_asks POST /api/auth/sign-in/email \
+  "{\"email\":\"owner@${instance}.installer.test\",\"password\":\"$(cat -- "$work/owner-password")\"}"
+[[ "$owner_answer" == "200 "*session_token* ]] || fail "the owner could not sign in: ${owner_answer%% *}."
+(umask 077 && printf '%s' "${owner_answer#* }" >"$owner_cookie")
+trial=0.9.32
+publish_release "$trial"
+run_installer trial-plan 0 "$installed_with" upgrade --plan --instance "$instance" --answers "$saved"
+expect_output "the plan" "release ${newer} is put back exactly as"
+run_installer trial-killed 137 env EKKLESIA_INSTALL_FAULT=update:checked \
+  "$installed_with" upgrade --instance "$instance" --answers "$saved" --confirm "$instance"
+[[ "$(journal step)" == trial ]] || fail "the journal says $(journal step), not that release ${trial} is tried."
+trial_index_present || fail "release ${trial} was tried without its migration."
+container_running tried || fail "a service that says it starts in a trial did not."
+! container_running later || fail "a service that says nothing of its start was started in the trial."
+owner_asks GET /api/v1/platform-update
+[[ "$owner_answer" != 200* ]] || fail "somebody was answered while release ${trial} was tried: ${owner_answer}."
+host_starts
+release_runs "$newer" no
+grep -q "^undone .* ${newer} ${trial} .* INTERRUPTED\$" "$state_directory/history" || fail "the history does not say that the update was undone."
+update_waits 60 '.history[0].result == "undone" and .history[0].reason == "INTERRUPTED"' "the Dashboard's history of it"
+pass "release ${trial} is tried behind the closed door with its migration and the service that says so; killed before the decision, and the host started again, release ${newer} is back by itself, with its database, asking for no recovery code"
+
+step "The same update from the Dashboard"
+owner_does look '' "failed TOO_SOON"
+# An hour later.
+sed -i "s/^at=.*/at=$(date -u -d '-61 minutes' +%Y-%m-%dT%H:%M:%SZ)/" "$state_directory/update-offer/withdrawn"
+owner_does look '' "@(working|done) null"
+update_waits 600 ".state == \"ready\" and .version == \"${trial}\" and .offer.migrations == 1" "getting release ${trial} ready"
+offer="$(update_state .offer.digest)"
+[[ "$offer" == "$(sha256sum -- "$state_directory/update-offer/offer.json" | cut -d' ' -f1)" ]] || fail "the Dashboard has another offer than this host."
+# Tomorrow, and then not: the timer has the moment, and then hasn't.
+update_timer="$(cd /etc/systemd/system && ls ekklesia-"${instance}"-*-update.timer)"
+tomorrow="$(date -u -d '+1 day' +%Y-%m-%dT%H:%M:00Z)"
+owner_does plan "{\"digest\":\"${offer}\",\"at\":\"${tomorrow}\",\"notice\":false}" "done null"
+[[ "$(update_state .plan.at)" == "$tomorrow" ]] || fail "the Dashboard does not show the plan."
+[[ "$(systemctl show --property=TimersCalendar --value "$update_timer")" == *"${tomorrow:0:10} ${tomorrow:11:8} UTC"* ]] ||
+  fail "the timer does not have the planned moment."
+cancelled="$request"
+owner_does cancel "{\"id\":\"${cancelled}\"}" "done null"
+[[ "$(update_state .plan)" == null && -z "$(systemctl show --property=TimersCalendar --value "$update_timer")" ]] ||
+  fail "the cancelled plan is still there."
+people_begin update
+owner_does plan "{\"digest\":\"${offer}\",\"at\":null,\"notice\":false}" "done null"
+made="$request"
+update_waits 900 ".installed == \"${trial}\" and .running == null and .last.result == \"installed\"" "the update to release ${trial}"
+release_runs "$trial" yes
+people_end 5
+installed_with="$(sed -n 's/^installer=//p' "$etc_directory/installed-with")"
+[[ "$installed_with" == "$state_directory/releases/${trial}/deploy/ekklesia-install" ]] ||
+  fail "the installation's installer is ${installed_with}, not release ${trial}'s."
+pass "asked too soon after it was undone, refused; an hour later the host gets it ready, plans it for tomorrow, cancels it, and makes it at once: release ${trial} runs with its migration, both its services and its own proxy, the owner is still signed in, and whoever opened the Dashboard meanwhile saw the page that says so"
+
+step "Release 0.9.33, whose API ends as it starts: undone by itself, and killed while it is"
+broken=0.9.33
+publish_release "$broken"
+owner_does look '' "@(working|done) null"
+update_waits 600 ".state == \"ready\" and .version == \"${broken}\"" "getting release ${broken} ready"
+# Whichever of systemd's services gets to that point is killed there: the database's volume is empty then.
+systemctl set-environment EKKLESIA_INSTALL_FAULT=update-undo:emptied
+owner_does plan "{\"digest\":\"$(update_state .offer.digest)\",\"at\":null,\"notice\":false}" "done null"
+update_unit="${update_timer%.timer}.service"
+for ((i = 0; i < 300; i++)); do
+  [[ "$(journal step 2>/dev/null)" != undoing || "$(systemctl show --property=ActiveState --value "$update_unit")" == activating ]] || break
+  sleep 2
+done
+systemctl unset-environment EKKLESIA_INSTALL_FAULT
+((i < 300)) && journalctl -u "$update_unit" --no-pager -o cat | grep -qF "fault injected at update-undo:emptied" || {
+  journalctl -u "$update_unit" --no-pager -o short-iso | tail -n 60 >&2
+  fail "the update to release ${broken} was not killed while it was being undone."
+}
+host_starts
+release_runs "$trial" yes
+grep -q "^undone .* ${trial} ${broken} .* NOT_STARTED\$" "$state_directory/history" || fail "the history does not say why release ${broken} was undone."
+update_waits 60 ".installed == \"${trial}\" and .running == null and .last.result == \"undone\" and .last.reason == \"NOT_STARTED\"" "what the Dashboard says of it"
+[[ "$(update_state '.state')" == available ]] || fail "release ${broken} is offered again by itself."
+run_installer status-undone 0 "$installed_with" status --answers "$saved"
+expect_output "status" "Build:         release ${trial},"
+[[ "$output" != *"Upgrade:"* ]] || fail "status still says an upgrade is under way."
+audit_ends "${cancelled}|failed|cancelled" "${made}|succeeded|" "${request}|failed|undone-not-started"
+pass "an update to a release whose API doesn't start is undone by itself; killed with the database's volume empty, and the host started again, release ${trial} is back with everything, the owner still signed in, the Dashboard says why, and the audit has how each of the three ended (${runs} installer runs)"

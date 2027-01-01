@@ -26,8 +26,10 @@ import {
 import type { EkklesiaHostConfig } from "../host-protocol.js";
 import {
   INSTALLATION_LOGO_MAX_BYTES,
+  INSTALLATION_SETTINGS_PATHS,
   type InstallationLogoMediaType,
   type InstallationSettings,
+  readInstallationSettings,
   removeInstallationLogo,
   saveInstallationName,
   uploadInstallationLogo,
@@ -401,6 +403,7 @@ export function BrandingSettingsPage(props: BrandingSettingsPageProps): ReactEle
   const name = useAutosavedField<string>({
     action: "name",
     adopt,
+    config,
     // No name is an empty field.
     field: (settings) => ({ revision: settings.nameRevision, value: settings.name ?? "" }),
     notify: (failure) =>
@@ -409,12 +412,15 @@ export function BrandingSettingsPage(props: BrandingSettingsPageProps): ReactEle
           ? { copy: failure, kind: "uncertain" }
           : { copy: failure, kind: "failed" },
       ),
+    read: () => readInstallationSettings(config),
     recover,
     refusal: (failure) =>
       failure.status === 400 && failure.code === "INSTALLATION_NAME_INVALID"
         ? (NAME_REFUSAL[failure.refusal ?? ""] ?? NAME_REFUSAL.INSTALLATION_NAME_INVALID_CHARACTER)
         : undefined,
-    save: (revision, value) => saveInstallationName(config, revision, value === "" ? null : value),
+    request: `PUT ${INSTALLATION_SETTINGS_PATHS.name}`,
+    save: (own, revision, value) =>
+      saveInstallationName(own, revision, value === "" ? null : value),
     view,
   });
   const nameSaving = name.status.kind === "saving";

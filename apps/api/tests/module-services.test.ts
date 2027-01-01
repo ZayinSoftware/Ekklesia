@@ -5,14 +5,12 @@ import type {
   ModuleRelationshipGrants,
 } from "@ekklesia/contracts";
 import { isModuleDatabaseError } from "@ekklesia/contracts";
-import type { ModuleDatabase } from "@ekklesia/core/modules";
 import { describe, expect, it } from "vitest";
 import { composeModuleServices, createModuleInstallation } from "../src/module-services.js";
 
 /** The production binding of `services.relationshipGrants` (ADR 0096 §2), as `server.ts` uses it. */
 describe("each module's services", () => {
-  it("binds an ABI module's relationship grants to its own id, and gives a legacy module none", () => {
-    const legacyDatabase = Object.freeze({}) as unknown as ModuleDatabase;
+  it("binds an ABI module's relationship grants to its own id, and gives a module without a database none", () => {
     const installation: ModuleInstallation = Object.freeze({ timeZone: async () => null });
     const executors = new Map<string, ModuleDatabaseExecutor>();
     const bound = new Map<string, ModuleRelationshipGrants>();
@@ -20,11 +18,10 @@ describe("each module's services", () => {
       [
         { manifest: { database: { abi: 1 }, id: "people" } },
         { manifest: { database: { abi: 1 }, id: "roster" } },
-        { manifest: { id: "legacy" } },
+        { manifest: { id: "welcome" } },
       ],
       {
         installation,
-        legacyDatabase,
         moduleExecutor: (moduleId: ModuleId) => {
           const executor = Object.freeze({ moduleId }) as unknown as ModuleDatabaseExecutor;
           executors.set(moduleId, executor);
@@ -46,8 +43,8 @@ describe("each module's services", () => {
       expect(Object.isFrozen(own)).toBe(true);
     }
     expect([...bound.keys()]).toEqual(["people", "roster"]);
-    expect(services.get("legacy")).toEqual({ database: legacyDatabase, installation });
-    expect(services.get("legacy")).not.toHaveProperty("relationshipGrants");
+    expect(services.get("welcome")).toEqual({ installation });
+    expect(Object.isFrozen(services.get("welcome"))).toBe(true);
   });
 
   it("gives a module the church's time zone as it is on each call, and nothing else of Core's (ADR 0142)", async () => {

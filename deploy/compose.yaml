@@ -4,12 +4,12 @@
 # mounted only there, as the database's sealer role), `postgres`, and `object-storage`, plus three
 # operator-only services: `migrate` (Doctor and the operator commands, as the database's runtime
 # role), `migrations` (planning and applying migrations, as its owner role), and `provision` (prints
-# the SQL that provisions the three roles; it connects to nothing). Nothing here publishes a port. Add `compose.proxy.yaml` for the reference TLS proxy, and `compose.tunnel.yaml`
-# on top of that for a Cloudflare Tunnel connector. For a reverse proxy you already run, never put
-# `api` or `object-storage` on that proxy's network: object storage answers any peer on a network it
-# is on (#357). Give them an internal network of their own that only your proxy joins, as the
-# installer's PROXY=existing does (deploy/README.md, "Networking" and "Behind an existing reverse
-# proxy").
+# the SQL that provisions the roles; it connects to nothing). Nothing here publishes a port. Add
+# `compose.proxy.yaml` for the reference TLS proxy, and `compose.tunnel.yaml` on top of that for a
+# Cloudflare Tunnel connector. For a reverse proxy you already run, never put `api` or
+# `object-storage` on that proxy's network: object storage answers any peer on a network it is on
+# (#357). Give them an internal network of their own that only your proxy joins, as the installer's
+# PROXY=existing does (deploy/README.md, "Networking" and "Behind an existing reverse proxy").
 #
 # Non-secret settings come from `deploy/.env` (copy `env/compose.env.example`). Secrets live in
 # root-owned, mode-600 files under EKKLESIA_ENV_DIR, one per service, so no container receives
@@ -18,8 +18,11 @@
 # Database credentials (ADR 0084): `postgres.env` holds the cluster's bootstrap superuser and reaches
 # only `postgres`; `migrations.env` holds the owner role and reaches only `migrations` and
 # `provision`, neither of which loads module code; `ekklesia.env` holds the runtime role, which owns
-# nothing and is all `api` and `migrate` ever hold; `audit.env` holds the sealer role, which owns
-# nothing and reaches only `audit` and `provision` (ADR 0084 P4).
+# nothing; `audit.env` holds the sealer role, which owns nothing and reaches only `audit` and
+# `provision` (ADR 0084 P4); `module-database.env` holds the secret that the password of each installed
+# module's own user is derived from (ADR 0153), for `api` and `migrate`, which sign in as those users,
+# and `provision`, which makes them. `api` and `migrate` hold the runtime role and that secret, and no
+# other database credential.
 #
 # The audit signing key (ADR 0080 §6, ADR 0084 §6, #197) is mounted into `audit` alone: never into
 # `api`, which loads module code, nor `migrate`. `audit` loads no module code and reads `audit.env`,
@@ -80,6 +83,10 @@ x-ekklesia-app: &ekklesia-app
   image: ${EKKLESIA_IMAGE:?EKKLESIA_IMAGE is required, for example registry.example.org/ekklesia:0.1.0}
   env_file:
     - ${EKKLESIA_ENV_DIR:-/etc/ekklesia}/ekklesia.env
+    # Modules' database users (ADR 0153): optional only while one database role does everything
+    # (ADR 0084 §7). Otherwise the API refuses to start without it. The installer always writes it.
+    - path: ${EKKLESIA_ENV_DIR:-/etc/ekklesia}/module-database.env
+      required: false
   environment:
     # Core's object-storage client trusts Node's default CA set. Adding the installation-private CA
     # to it, from the file below, is what lets the API verify `object-storage`'s certificate
@@ -98,9 +105,19 @@ x-ekklesia-app: &ekklesia-app
     egress: {}
 
 services:
+  # What a service says about an update of the platform, which its installer reads from these labels and
+  # from nowhere else (ADR 0152 §6):
+  #   org.ekklesia.update-start: trial    it starts while the release is on trial, behind the closed door,
+  #                                       where it must not change anything outside this installation. One
+  #                                       that doesn't say so starts only once the update stays;
+  #   org.ekklesia.update-stop: "1 60"    it is stopped, and its container removed, before PostgreSQL is
+  #                                       copied: in this order, and after at most this many seconds. `api`
+  #                                       and `audit` have stopped by then.
   api:
     <<: *ekklesia-app
     restart: unless-stopped
+    labels:
+      org.ekklesia.update-start: trial
     environment:
       NODE_EXTRA_CA_CERTS: /run/ekklesia/tls/ca.crt
       EKKLESIA_MODULES_DIR: /var/lib/ekklesia/modules
@@ -165,10 +182,13 @@ services:
     <<: *ekklesia-hardening
     image: ${EKKLESIA_IMAGE:?EKKLESIA_IMAGE is required, for example registry.example.org/ekklesia:0.1.0}
     restart: unless-stopped
+    labels:
+      org.ekklesia.update-start: trial
     # The image's HEALTHCHECK probes the API, which does not run here. This one is the worker's
     # readiness: alive, and both sealing and checkpoints finished a pass recently without stopping
     # (core/src/audit/worker-status.ts). A worker whose sealing stopped on a changed protection, or
     # whose checkpoints wait for a restore gap's acknowledgement, is reported unhealthy, never healthy.
+    # One that waits while the installer tries another version is healthy when it could begin (ADR 0152 §6).
     healthcheck:
       test: ["CMD", "node", "core/dist/cli/audit-worker-health.js"]
       interval: 30s
@@ -221,11 +241,11 @@ services:
     networks:
       data: {}
 
-  # Prints the SQL that provisions the owner, runtime, and sealer roles (ADR 0084);
-  # `scripts/provision-database.sh` pipes it into psql inside `postgres`, as its bootstrap superuser,
-  # over the container's socket. It needs the three roles' passwords, so it reads `audit.env`,
-  # `ekklesia.env`, and `migrations.env`, but it has no network at all, connects to nothing, loads no
-  # module code, and exits once it has printed.
+  # Prints the SQL that provisions the owner, runtime, and sealer roles (ADR 0084), and each installed
+  # module's own user (ADR 0153); `scripts/provision-database.sh` pipes it into psql inside `postgres`,
+  # as its bootstrap superuser, over the container's socket. It needs the roles' passwords, so it reads
+  # `audit.env`, `ekklesia.env`, `migrations.env`, and `module-database.env`, but it has no network at
+  # all, connects to nothing, loads no module code, and exits once it has printed.
   provision:
     <<: *ekklesia-hardening
     image: ${EKKLESIA_IMAGE:?EKKLESIA_IMAGE is required, for example registry.example.org/ekklesia:0.1.0}
@@ -241,6 +261,9 @@ services:
       - ${EKKLESIA_ENV_DIR:-/etc/ekklesia}/audit.env
       - ${EKKLESIA_ENV_DIR:-/etc/ekklesia}/ekklesia.env
       - ${EKKLESIA_ENV_DIR:-/etc/ekklesia}/migrations.env
+      # Provisioning refuses to run without the secret in it, and says so.
+      - path: ${EKKLESIA_ENV_DIR:-/etc/ekklesia}/module-database.env
+        required: false
       # The backup role's (ADR 0102 §6): optional for an installation made before it, which then
       # gets no backup role. The installer always writes it.
       - path: ${EKKLESIA_ENV_DIR:-/etc/ekklesia}/backup.env
@@ -254,6 +277,8 @@ services:
   postgres:
     image: postgres:18.4-alpine3.24@sha256:9a8afca54e7861fd90fab5fdf4c42477a6b1cb7d293595148e674e0a3181de15
     restart: unless-stopped
+    labels:
+      org.ekklesia.update-start: trial
     security_opt:
       - no-new-privileges:true
     env_file:
@@ -302,6 +327,8 @@ services:
     # restart its master checked raft quorum every millisecond, about 6% of a core, until stopped.
     image: chrislusf/seaweedfs:4.53@sha256:ccad23e18639c8b98cee17e7100b95830a06077b56d8e5b006d6dcf8ec5e94a0
     restart: unless-stopped
+    labels:
+      org.ekklesia.update-start: trial
     security_opt:
       - no-new-privileges:true
     env_file:

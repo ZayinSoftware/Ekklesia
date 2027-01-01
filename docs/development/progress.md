@@ -146,12 +146,11 @@ See [API](api.md#module-http-routes),
 [Module development](../module-development/README.md#http-routes), and
 [ADR 0014](../architecture/decisions/0014-module-permission-declarations-and-platform-registry.md#deferred).
 
-Phase 5C gives a module's own lifecycle hooks and HTTP handlers typed access to their own
-PostgreSQL tables. `context.services.database` — a restricted, typed `ModuleDatabase` view over
-Drizzle's `select`/`selectDistinct`/`selectDistinctOn`/`insert`/`update`/`delete`/`execute`/
-`transaction`, never a raw `pg` client, pool, or connection string — is available to `start`,
-`stop`, and every authorized route handler, and reuses the one PostgreSQL pool `apps/api` already
-owns; registration remains declarative and database-free. Modules continue to own and import their
+Phase 5C gives a module's own lifecycle hooks and HTTP handlers access to their own PostgreSQL
+tables. `context.services.database` — since ADR 0050 the Module Database ABI v1 executor, and only that
+since ADR 0153; never a raw `pg` client, pool, or connection string — is available to `start`,
+`stop`, and every authorized route handler, and since ADR 0153 signs in as that module's own database
+login; registration remains declarative and database-free. Modules continue to own and import their
 own Drizzle schemas and generated migrations, applied explicitly and never automatically at
 startup. See [API](api.md#module-database-access),
 [Module development](../module-development/README.md#module-database-abi-v1), and
@@ -967,19 +966,21 @@ schemes, and corners scale from one `radius.scale` token. Displays stay light.
 
 **Settings** has its own place in the sidebar
 ([ADR 0061](../architecture/decisions/0061-settings-hierarchy-and-module-settings-routes.md)): a
-landing page at `/settings` that summarises the installation — paired displays, installed modules,
+landing page at `/settings` that summarises the installation — paired devices, installed modules,
 how the navigation is organized, whether email is being sent — and links to where each is changed;
-the platform's Branding, Email, Displays, Navigation, Discover, and System; and
+the platform's Branding, Email, Devices, Navigation, Discover, and System; and
 each module's settings at `/settings/<module-id>`. **Settings → Discover**
 ([ADR 0143](../architecture/decisions/0143-modules-are-installed-from-the-dashboard.md)) shows every
 module there is for this installation, and a platform owner installs one there; **Installed**, beneath
 it, updates a module, turns it off and on, or removes it and keeps its data. Configuring a module is its
-own Settings page. **Settings → Displays** sets up, pairs, and revokes display screens, whatever
-modules are installed: a new screen opens the platform's own
-`/display/setup` and shows a code; *Add display* names it and, optionally, chooses which installed
-module it shows; the paired displays show what each shows and when it was last seen
-([ADR 0064](../architecture/decisions/0064-stage-1-shell-review-corrections.md),
-[ADR 0065](../architecture/decisions/0065-display-setup-phone-forms-and-drawer-scroll-lock.md)).
+own Settings page. **Settings → Devices** sets up, pairs, and removes screens, whatever modules are
+installed: a new screen opens the platform's own `/display/setup` and shows a code; *Add device* names
+it and, optionally, puts it in a room and chooses which installed module it shows. The list is by room,
+with what each screen shows and when it was last seen; each device has a page of its own, where its
+name, its room, and what it shows change
+([ADR 0065](../architecture/decisions/0065-display-setup-phone-forms-and-drawer-scroll-lock.md),
+[ADR 0138](../architecture/decisions/0138-devices-rooms-and-managed-computers.md)). It was
+**Settings → Displays** before, and that address still opens it.
 **Settings → Navigation** organizes the Dashboard for everyone
 ([ADR 0067](../architecture/decisions/0067-administrator-owned-navigation-groups.md)): an
 administrator creates named groups with an optional icon from the platform's set, and places
@@ -1066,13 +1067,50 @@ the change to its end, also over the seconds the API is away. Whoever could use 
 is back, and a permission that waited for a decision waits on ([Modules from the
 Dashboard](../../deploy/README.md#modules-from-the-dashboard)).
 
+**The platform's own update** ([ADR
+0152](../architecture/decisions/0152-the-platform-is-updated-from-the-dashboard.md)) is made from the Dashboard.
+`ekklesia-install upgrade` tries a release that says it can be undone, before it stays: after the off-host
+restore point it copies the whole database on the host, runs the new release behind the closed door, and undoes
+everything by itself unless the new release is well. A power cut at any point ends with exactly the old or exactly
+the new version. Once a day the server gets the newest such release ready as an offer, and a platform owner's
+request makes it, now or at a planned moment, through the API's `/api/v1/platform-update`
+([Updating from the Dashboard](../../deploy/README.md#updating-from-the-dashboard)). While the API is away for it, or for a
+change of the modules, a small page with the church's name and logo answers at the API's own address and opens the
+Dashboard once it is back ([The waiting page](../../deploy/README.md#the-waiting-page)). The new release's own proxy is
+tried beside the one that runs, and that one is put back when the new one doesn't answer as it did ([The installation's
+own proxy in an update](../../deploy/README.md#the-installations-own-proxy-in-an-update)). **Settings → System** has it for
+the platform owner: what there is, what stands in the way, *now* or *tonight* at 3 AM in the church's time zone, and the
+history. Whoever else has the Dashboard open is told before it goes away, keeps what they typed, and is told what became of
+a save that got no answer ([What an open Dashboard is told](api.md#what-an-open-dashboard-is-told)).
+
+**An update brings the modules along** ([ADR
+0176](../architecture/decisions/0176-an-update-brings-the-modules-along.md)). *Update all* installs each module's newest
+version that the new release accepts together with it, with one backup, one trial and one undo, and `upgrade
+--with-modules` does so at a terminal. No module stands in the way of an update: the page advises to wait for one that has
+no version yet, and an owner can go without it until it has one, with everything it keeps. A module that fits and doesn't
+start with the new release, or whose migration fails there, is named, and that version isn't tried with that release
+again. A version that asks for something the installed release has no words for isn't brought along. An optional dependency on a version that doesn't fit only turns that link off, where it refused the whole set
+before ([The modules in an update](../../deploy/README.md#the-modules-in-an-update)).
+
+**A database user for each module** ([ADR 0153](../architecture/decisions/0153-a-database-user-for-each-module.md))
+is built for what modules do while they run. Each installed module signs in to PostgreSQL as itself, over
+a small pool of its own, and PostgreSQL refuses it every table but its own. What Core does inside a module's
+transaction (giving and taking back access because of a relationship, reading an Account's state in an
+event handler, acknowledging an event) is one database function each, which takes the module from that
+login. Two modules whose tables' names could be either's are refused, so whose a table is never depends on
+what is installed. `provision` makes, repairs and closes the logins, the installer runs it whenever a
+module comes or goes, and Doctor checks them ([Database roles](database-roles.md)). A module's migrations
+still run as the owner role, and Core doesn't yet record which module asks another for something: those are
+the next parts. This protects against mistakes and SQL injection. It isn't isolation, because modules still run in the
+API's process.
+
 ## Stage 2: accounts, access, and data protection
 
 Stage 2 (accounts, roles, administration without a permanent owner, protected content, enrollment,
 the security audit, and data protection) is decided in ADRs 0074–0081 and is **being implemented**,
 in the order of the [Stage 2 implementation plan](stage-2-implementation-plan.md).
 So far: the manifest version 10 contracts (tasks 3 and 4, published in 0.2.9), Core reading
-version 10 (task 5), the upgrade-path harness from a frozen 0.2.8 database (task 1), the
+version 10 (task 5) and version 11 (ADR 0128 §2), the upgrade-path harness from a frozen 0.2.8 database (task 1), the
 module compatibility gate (task 2), the shared snapshot-window reader (task 7), and the security
 audit's store, writer, and sealed chain with `pnpm audit:verify` (task 8), and its authentication
 records: capture triggers on Better Auth's tables, boundary records for failed sign-ins and refusals,
@@ -1133,7 +1171,13 @@ the database's released capture checks refuse, confusable groups, and those outs
 rule (step 273d; [docs/development/identity.md](identity.md)). The database refuses
 any new identifier outside the creation rule, the same on every locale, and its capture checks follow
 the contract (step 273e, migration 0024, which needs a UTF-8 database).
+A session's row keeps only the client's network and browser family, never the full address or
+user-agent header, and the API deletes expired sessions and verification rows hourly (task 56a, ADR
+0081 §1, migration 0031; [docs/development/identity.md](identity.md)).
 Core records a version 10 module's role templates without acting on them, and
 refuses protected levels until the owner role is retired and encryption is activated.
 The cryptographic core of platform encryption is built and dormant (ADR 0081, task 50): nothing is
 encrypted yet, and no production installation can activate it ([encryption.md](encryption.md)).
+A platform owner can start a backup from the Dashboard (ADR 0167 §13, slice 15-1 of the
+[continuous backup plan](continuous-backup-plan.md)): the API leaves an empty file, a path unit starts the
+nightly backup's own service, and the report says since when a backup is under way.

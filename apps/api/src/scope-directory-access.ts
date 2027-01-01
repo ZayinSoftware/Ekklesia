@@ -8,7 +8,7 @@ import {
   type ModuleRequestAuthorization,
 } from "@ekklesia/contracts";
 import { SCOPE_COVERAGE_MAX_PARENTS, type ScopeContainment } from "@ekklesia/core/authorization";
-import type { RegisteredScopeDirectory } from "@ekklesia/core/modules";
+import type { DiscoveredModule, RegisteredScopeDirectory } from "@ekklesia/core/modules";
 
 /**
  * The running modules' scope directories, asked for one request at a time (ADR 0095 §1, §2).
@@ -128,9 +128,10 @@ export interface CreateScopeDirectoryAccessOptions {
   readonly timeoutMs?: number;
 }
 
-/** The running modules' scope-directory facts, from their manifests (version 10). */
+/** The running modules' scope-directory facts, from their manifests (version 10 and later). */
 export function scopeDirectoryModules(
   modules: readonly {
+    readonly linksOff?: DiscoveredModule["linksOff"];
     readonly manifest: {
       readonly id: string;
       readonly manifestVersion: number;
@@ -148,14 +149,18 @@ export function scopeDirectoryModules(
       const manifest = module.manifest as typeof module.manifest & {
         readonly scopeTypes?: readonly { readonly id: string }[];
       };
+      // One that is there in a version this module doesn't fit is, for it, not there (ADR 0176 §5).
+      const off = new Set(module.linksOff?.map(({ id, kind }) => `${kind} ${id}`));
       return Object.freeze({
         dependencies: Object.freeze([
           ...Object.keys(manifest.dependencies?.modules?.required ?? {}),
-          ...Object.keys(manifest.dependencies?.modules?.optional ?? {}),
+          ...Object.keys(manifest.dependencies?.modules?.optional ?? {}).filter(
+            (id) => !off.has(`module ${id}`),
+          ),
         ]),
         id: manifest.id,
         scopeTypes: Object.freeze(
-          manifest.manifestVersion === 10 ? (manifest.scopeTypes ?? []).map((type) => type.id) : [],
+          manifest.manifestVersion >= 10 ? (manifest.scopeTypes ?? []).map((type) => type.id) : [],
         ),
       });
     }),

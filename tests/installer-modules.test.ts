@@ -75,7 +75,7 @@ describe("what the Dashboard may ask", () => {
     expect((await host.calls()).filter((call) => call.startsWith("compose stop"))).toEqual([]);
     expect(
       (await execFileAsync("ls", ["-A", host.path(`${REQUESTS}/told`)])).stdout.split("\n"),
-    ).toEqual(["modules.json", ""]);
+    ).toEqual(["modules.json", "update.json", ""]);
   });
 
   it("never follows a link among them, nor reads what a request holds", async () => {
@@ -180,7 +180,7 @@ describe("what a look offers", () => {
 
   it("says when the newest needs a newer platform, unless an earlier one suits", async () => {
     const host = await ModuleHost.create([]);
-    await host.release({ ...CALENDAR, version: "0.3.0", suits: "no" });
+    await host.release({ ...CALENDAR, version: "0.3.0", needs: "newer" });
     await host.ask("look");
     await host.serve();
     expect(await host.found()).toEqual(["calendar 0.3.0 needs-platform"]);
@@ -188,6 +188,20 @@ describe("what a look offers", () => {
     await host.ask("look");
     await host.serve();
     expect(await host.found()).toEqual(["calendar 0.2.0 ready"]);
+  });
+
+  it("says when every release was made for older platforms, unless the newest needs a newer one", async () => {
+    const host = await ModuleHost.create([]);
+    for (const version of ["0.1.0", "0.2.0"]) {
+      await host.release({ ...CALENDAR, version, needs: "older" });
+    }
+    await host.ask("look");
+    expect(await host.serve()).toContain("has no release for this platform yet");
+    expect(await host.found()).toEqual(["calendar 0.2.0 needs-release"]);
+    await host.release({ ...CALENDAR, version: "0.3.0", needs: "newer" });
+    await host.ask("look");
+    await host.serve();
+    expect(await host.found()).toEqual(["calendar 0.3.0 needs-platform"]);
   });
 
   it("goes past versions that were never published, and tries the newest five that were", async () => {
@@ -324,7 +338,7 @@ describe("what a look offers", () => {
 const steps = async (host: ModuleHost): Promise<string[]> =>
   (await host.calls()).flatMap(
     (call) =>
-      /^compose (stop|up)|^compose run .*(doctor|apply)|^tables (keep|put-back)/u
+      /^compose (stop|up)|^compose run .*(doctor|apply)|^tables (keep|put-back)|^(provision)$/u
         .exec(call)
         ?.slice(1)
         .filter((step) => step !== undefined) ?? [],
@@ -351,9 +365,17 @@ describe("installing what was offered", () => {
     expect(await host.read("state/installation.json")).toContain(
       `{ "name": "modules", "state": "done", "inputs": "${inputs}" },\n`,
     );
-    // The API is stopped before the modules' tables are copied and the package is in place, and Doctor
-    // asked before and after.
-    expect(await steps(host)).toEqual(["doctor", "stop", "keep", "apply", "up", "doctor"]);
+    // The API is stopped before the modules' tables are copied and the package is in place, its login is
+    // made before its migrations, and Doctor asked before and after.
+    expect(await steps(host)).toEqual([
+      "doctor",
+      "stop",
+      "keep",
+      "provision",
+      "apply",
+      "up",
+      "doctor",
+    ]);
     // Nothing is offered that is installed already.
     expect(await host.found()).toEqual([]);
   });
@@ -638,6 +660,7 @@ describe("a change that fails, or is cut off", () => {
     ["stopped", "undone", "silent"],
     ["kept", "undone", "silent"],
     ["changed", "undone", "silent"],
+    ["provisioned", "undone", "silent"],
     ["migrated", "undone", "silent"],
     ["started", "finished", "silent"],
     ["checked", "finished", "silent"],
@@ -767,6 +790,57 @@ describe("a change that fails, or is cut off", () => {
     expect(await host.stored()).toEqual(stored);
   });
 
+  it("puts everything back when the module's database login can't be made", async () => {
+    const host = await ModuleHost.create([SIGNAGE]);
+    await host.release(CALENDAR);
+    await host.ask("look");
+    await host.serve();
+    const [applied, stored] = [await host.read("applied"), await host.stored()];
+    const request = await host.ask("install", "calendar", await host.offer("calendar"));
+    const { code, output } = await host.run(`
+      fault_point() {
+        case "$2" in
+        changed) : >"$WORK/provision-fails" ;;
+        undoing) rm -- "$WORK/provision-fails" ;;
+        esac
+      }
+      command_maintenance_modules`);
+    expect(code, output).toBe(0);
+    expect(output).toContain("the modules' database logins could not be brought in line");
+    expect(await host.told(request)).toMatchObject(failed("FAILED"));
+    await host.settled();
+    expect(await host.read("applied")).toBe(applied);
+    expect(await host.stored()).toEqual(stored);
+  });
+
+  // The logins come back after the tables, whose rights name them, and before the API signs in with them.
+  it.each<[string, readonly FakeModule[], string]>([
+    ["an install", [SIGNAGE], "install"],
+    ["a removal", [SIGNAGE, CALENDAR], "remove"],
+  ])("brings the logins back when %s is undone, or tries again", async (_label, modules, verb) => {
+    const host = await ModuleHost.create(modules);
+    await host.release(CALENDAR);
+    await host.ask("look");
+    await host.serve();
+    const before = await host.read("logins");
+    const offer = verb === "install" ? await host.offer("calendar") : undefined;
+    const request = await host.ask(verb, "calendar", offer);
+    await host.serve("migrated");
+    expect(await host.read("logins")).not.toBe(before);
+    await host.write("provision-fails", "");
+    const stuck = await host.run("command_maintenance_modules");
+    expect(stuck.code, stuck.output).toBe(1);
+    expect(await host.read(JOURNAL)).toContain("step=undoing\n");
+    expect(await host.read("api")).toBe("stopped\n");
+    await rm(host.path("provision-fails"));
+    await host.write("calls", "");
+    await host.serve();
+    expect(await steps(host)).toEqual(["stop", "put-back", "provision", "apply", "up"]);
+    expect(await host.told(request)).toMatchObject(failed("FAILED"));
+    expect(await host.read("logins")).toBe(before);
+    await host.settled();
+  });
+
   it("keeps the journal and the copy while the tables can't be put back, and tries again", async () => {
     const host = await ModuleHost.create([SIGNAGE]);
     await host.release(CALENDAR);
@@ -827,6 +901,37 @@ describe("a change that fails, or is cut off", () => {
     }
   });
 
+  // ADR 0152 §8: what lies between the two lines is no state of the database that anything may stop at.
+  it("writes when it began to change the database, and how that ended before anybody is answered", async () => {
+    const MARKS = [
+      "eval \"$(declare -f module_keep_tables | sed '1s/module_keep_tables/kept_tables/')\"",
+      'module_keep_tables() { echo "KEEPS began=$(recorded_module_change began | cut -c1-2)"; kept_tables; }',
+      "eval \"$(declare -f module_open_door | sed '1s/module_open_door/opened_door/')\"",
+      'module_open_door() { echo "OPENS ended=$(recorded_module_change ended)"; opened_door; }',
+      "command_maintenance_modules",
+    ].join("\n");
+    const marks = (output: string) =>
+      output.split("\n").filter((line) => /^(?:KEEPS|OPENS)/u.test(line));
+    for (const [flags, ended, became] of [
+      [[], "decided", DONE],
+      [["does-not-start"], "went-back", failed("NOT_STARTED")],
+    ] as const) {
+      const host = await ModuleHost.create([SIGNAGE]);
+      await host.release({ ...CALENDAR, flags });
+      await host.ask("look");
+      await host.serve();
+      const request = await host.ask("install", "calendar", await host.offer("calendar"));
+      const { code, output } = await host.run(MARKS);
+      expect(code, output).toBe(0);
+      expect(await host.told(request)).toMatchObject(became);
+      expect(marks(output)).toEqual(["KEEPS began=20", `OPENS ended=${ended}`]);
+    }
+    // One that changes nothing in the database has neither.
+    const host = await ModuleHost.create([SIGNAGE]);
+    await host.ask("restart", "signage");
+    expect(marks((await host.run(MARKS)).output)).toEqual(["KEEPS began=", "OPENS ended="]);
+  });
+
   it("keeps a decided change's journal while its record can't be written, and finishes it later", async () => {
     const host = await ModuleHost.create([SIGNAGE]);
     await host.release(CALENDAR);
@@ -834,7 +939,7 @@ describe("a change that fails, or is cut off", () => {
     await host.serve();
     const request = await host.ask("install", "calendar", await host.offer("calendar"));
     const stuck = await host.run(
-      "write_modules_without() { return 1; }\ncommand_maintenance_modules",
+      "write_modules_changed() { return 1; }\ncommand_maintenance_modules",
     );
     expect(stuck.code, stuck.output).toBe(1);
     expect(stuck.output).toContain("stays, but could not be finished yet");
@@ -1206,13 +1311,16 @@ describe("what answers the Dashboard: a path unit, a timer and their service", (
   const STEP = [
     'systemd_directory="$WORK/systemd"; runner_owner_uid="$(id -u)"',
     'source_revision="$(git -c safe.directory="$checkout" -C "$checkout" rev-parse HEAD)"',
+    'composition_kind="${composition_kind-development}"',
     "act_module_requests && verify_module_requests && echo VERIFIED",
   ].join("\n");
 
   /** The guided setup's pair, on a release under the roots that setup looks in. */
   const SETUP = `ekklesia-main-${INSTALLATION.slice(0, 8)}-setup`;
-  const RELEASE =
-    'setup_installations="$etc_root" setup_states="$state_root" composition_kind=release';
+  const RELEASE = [
+    'setup_installations="$etc_root" setup_states="$state_root" composition_kind=release',
+    'printf "kind=%s\\n" "$composition_kind" >"$(composition_file)"',
+  ].join("\n");
 
   async function withSystemd(): Promise<Installation> {
     const installation = await Installation.create();
@@ -1292,7 +1400,12 @@ describe("what answers the Dashboard: a path unit, a timer and their service", (
   });
 
   it("never replace a unit someone else wrote", async () => {
-    for (const unit of [...UNITS, `${SETUP}.service`, `${SETUP}.path`]) {
+    const updates = ["prepare", "update"].flatMap((kind) =>
+      ["service", "timer"].map(
+        (suffix) => `ekklesia-main-${INSTALLATION.slice(0, 8)}-${kind}.${suffix}`,
+      ),
+    );
+    for (const unit of [...UNITS, `${SETUP}.service`, `${SETUP}.path`, ...updates]) {
       const installation = await withSystemd();
       await writeFile(path.join(installation.work, "systemd", unit), "[Unit]\n");
       const { code, output } = await installation.run(`${RELEASE}\n${STEP}`);
@@ -1323,12 +1436,19 @@ describe("what answers the Dashboard: a path unit, a timer and their service", (
     );
     expect(await installation.exists(`enabled-${SETUP}.path`)).toBe(true);
     expect(await installation.read("state/setup/told/ready")).toBe("ready\n");
+    // So does updating the platform itself (ADR 0152): its timers, and what is known of a newer version.
+    const looks = `ekklesia-main-${INSTALLATION.slice(0, 8)}-prepare`;
+    expect(await installation.exists(`enabled-${looks}.timer`)).toBe(true);
+    expect(await installation.read(`${REQUESTS}/told/update.json`)).toContain('"state":"current"');
     // One that is changed or gone is made again.
     const verify = `${RELEASE}\n${STEP.replace("act_module_requests && ", "")}`;
     for (const gone of [
       `systemd/${SETUP}.path`,
       `enabled-${SETUP}.path`,
       "state/setup/told/ready",
+      `systemd/${looks}.timer`,
+      `enabled-${looks}.timer`,
+      `${REQUESTS}/told/update.json`,
     ]) {
       await rm(path.join(work, gone));
       expect((await installation.run(verify)).output, gone).not.toContain("VERIFIED");
@@ -1341,6 +1461,7 @@ describe("what answers the Dashboard: a path unit, a timer and their service", (
     expect(await readdir(path.join(work, "systemd"))).toEqual([]);
     expect(await installation.exists(`enabled-${SETUP}.path`)).toBe(false);
     expect(await installation.exists("state/setup/told/ready")).toBe(false);
+    expect(await installation.exists(`${REQUESTS}/told/update.json`)).toBe(false);
   });
 
   it("don't offer it where root would run what others could change, or where setup never looks", async () => {
@@ -1455,9 +1576,14 @@ describe("what is told, as Core reads it", () => {
   it("is what Core's reader is tested with: every kind of finding", async () => {
     const host = await ModuleHost.create(
       [SIGNAGE, CALENDAR],
-      ["signage", "calendar", "countdown", "people"],
+      ["signage", "calendar", "countdown", "people", "rota"],
     );
     await host.write("permissions", "calendar.read active\ncalendar.events.write active\n");
+    // As modules_change_places leaves it: tests/installer-modules-for-release.test.ts.
+    await host.write(
+      "state/modules-left/rota",
+      '{"id":"rota","name":"Rota","description":"Who does what.","version":"0.4.0","icon":"calendar"}\n',
+    );
     expect(await host.change("remove", "calendar")).toMatchObject(DONE);
     await host.release({ ...SIGNAGE, version: "0.5.0", release: ["prerelease"] });
     await host.write(
@@ -1466,7 +1592,8 @@ describe("what is told, as Core reads it", () => {
     );
     await host.release(CALENDAR);
     await host.release({ id: "countdown", requires: ["people"] });
-    await host.release({ id: "people", suits: "no" });
+    await host.release({ id: "people", needs: "newer" });
+    await host.release({ id: "rota", needs: "older" });
     await host.ask("look");
     await host.serve();
     expect(await host.found()).toEqual([
@@ -1474,6 +1601,7 @@ describe("what is told, as Core reads it", () => {
       "calendar 0.1.0 ready",
       "countdown 0.1.0 needs-module",
       "people 0.1.0 needs-platform",
+      "rota 0.1.0 needs-release",
     ]);
     expect(settledText((await host.read(`${REQUESTS}/told/modules.json`)) ?? "")).toBe(
       await readFile(path.join(TOLD, "findings.jsonl"), "utf8"),

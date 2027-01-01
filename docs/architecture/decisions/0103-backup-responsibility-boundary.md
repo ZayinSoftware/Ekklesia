@@ -14,6 +14,9 @@
   - **Amended by [0135](0135-guided-setup-in-the-browser-and-one-recovery-kit.md)** (2026-12-25;
     §1, §3: the free space on the backup place, as the server's own mount reports it, is read when it is
     set up).
+  - **Amended by [0179](0179-a-copy-outside-the-building-follows-through-the-day.md)** (2026-12-31), once it is
+    built: Ekklesia can also keep a copy outside the building itself, and verifies that it is there (§1, §3). How long
+    its provider keeps things stays the operator's to confirm.
 - Date: 2026-12-01
 - Amends [0102](0102-stage-2-5a-installation-and-operational-setup.md):
   - §11's backup storage;

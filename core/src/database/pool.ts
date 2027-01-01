@@ -23,6 +23,9 @@ export interface PostgresPoolOptions {
   /** Bounds both `query_timeout` and `statement_timeout`: `connectionTimeoutMs` alone only bounds
    * establishing a connection, not a hung query already running on one. */
   readonly operationTimeoutMs?: number;
+  /** The most connections a pool opens. Omitted, it is the driver's own default, 10. A dedicated
+   * client ignores it. */
+  readonly maxConnections?: number;
   /** The validated transport policy (`./transport.js`). Omitted only by isolated unit-test and
    * single-domain factories that connect to a disposable loopback database; every production
    * executable passes one explicitly. When omitted, no `ssl` option is set and the connection is
@@ -109,7 +112,17 @@ export function createValidatedPostgresPool(
   connectionString: string,
   options: PostgresPoolOptions = {},
 ): PostgresPoolHandle {
-  const pool = new Pool(validatedPostgresConfig(connectionString, options));
+  const { maxConnections } = options;
+  if (
+    maxConnections !== undefined &&
+    (!Number.isSafeInteger(maxConnections) || maxConnections < 1)
+  ) {
+    throw new PostgresPoolError("POSTGRES_POOL_CONFIGURATION_INVALID");
+  }
+  const pool = new Pool({
+    ...validatedPostgresConfig(connectionString, options),
+    ...(maxConnections === undefined ? {} : { max: maxConnections }),
+  });
   guardPostgresPoolErrors(pool);
 
   return Object.freeze({

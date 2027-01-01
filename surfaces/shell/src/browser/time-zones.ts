@@ -23,7 +23,8 @@ function isPlace(id: string): boolean {
   return id.includes("/") && !id.startsWith("Etc/");
 }
 
-function placeOf(id: string): string {
+/** The place, from the name's last part. */
+export function placeOf(id: string): string {
   return id
     .slice(id.lastIndexOf("/") + 1)
     .replaceAll("_", " ")

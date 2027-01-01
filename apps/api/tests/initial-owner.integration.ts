@@ -32,6 +32,7 @@ import {
   dropRestrictedDatabase,
   ownerUrlFor,
   privilegesFor,
+  restrictedDatabaseFor,
 } from "./support/restricted-database.js";
 
 /** The password policy's installation context (ADR 0101 §10), stated explicitly: none configured. */
@@ -184,6 +185,7 @@ function ownerApiConfig(url: string): ReturnType<typeof createApiRuntimeConfig> 
   return createApiRuntimeConfig(
     {
       databaseUrl: url,
+      moduleDatabaseSecret: restrictedDatabaseFor(url).moduleDatabaseSecret,
       host: "127.0.0.1",
       identity: {
         baseUrl: identityBaseUrl,

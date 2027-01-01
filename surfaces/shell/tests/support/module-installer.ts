@@ -49,6 +49,14 @@ const installed = (
   ...more,
 });
 
+/** A service outside that a module says it talks to, as the API sends it. */
+export const SERVICE = {
+  kind: "service",
+  name: "Example Video",
+  purpose: "Shows your videos.",
+  service: "video",
+} as const;
+
 /** As the API sends it, like {@link OFFER}. */
 export const UPDATE = {
   access: [
@@ -84,8 +92,10 @@ export const VIEW = {
       version: "0.1.0",
     },
     { id: "people", name: "People", state: "needs-platform", version: "0.2.0" },
+    { id: "rota", name: "Rota", state: "needs-release", version: "0.4.0" },
   ],
   installed: [INSTALLED.countdown, INSTALLED.signage],
+  left: [] as readonly object[],
   lookedAt: "2026-12-27T03:10:00Z",
   open: null as ModuleRequest | null,
   owner: true,
@@ -102,11 +112,12 @@ export const REQUEST: ModuleRequest = {
   verb: "install",
 };
 
-type Served = Omit<ModuleInstaller, "found" | "installed"> & {
+type Served = Omit<ModuleInstaller, "found" | "installed" | "left"> & {
   readonly found: readonly (Omit<ModuleOffer, "access"> | object)[];
   readonly installed: readonly (Omit<InstalledModule, "update"> & {
     readonly update: object | null;
   })[];
+  readonly left: readonly object[];
 };
 
 export interface ModuleServer {

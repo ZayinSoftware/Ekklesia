@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -27,6 +27,7 @@ import {
   dropRestrictedDatabase,
   ownerUrlFor,
   privilegesFor,
+  restrictedDatabaseFor,
 } from "./support/restricted-database.js";
 
 /**
@@ -153,17 +154,19 @@ describe.sequential("the church's name and branding over HTTP, without a restart
   let url: string;
   let api: RunningApi;
   let origin: string;
+  let backupRequests: string;
   let ownerCookie: string;
   let memberCookie: string;
   let ownerId: string;
 
-  const records = () =>
+  const records = (action = "settings.identity.update") =>
     query<IdentityRecord>(
       url,
       `SELECT actor_id, actor_session_id, correlation_id, target_kind, metadata,
               row_to_json(a)::text AS row
          FROM ekklesia_core_security_audit AS a
-        WHERE action = 'settings.identity.update' ORDER BY position`,
+        WHERE action = $1 ORDER BY position`,
+      [action],
     );
 
   const send = async (
@@ -255,12 +258,18 @@ describe.sequential("the church's name and branding over HTTP, without a restart
     );
     ownerId = owner?.id ?? "";
 
+    backupRequests = await mkdtemp(path.join(tmpdir(), "ekklesia-backup-requests-"));
+    cleanups.push(() => rm(backupRequests, { force: true, recursive: true }));
+    await mkdir(path.join(backupRequests, "asked"));
+    await mkdir(path.join(backupRequests, "told"));
+
     const apiPort = await reservePort();
     origin = `http://127.0.0.1:${apiPort}`;
     api = await startApi(
       createApiRuntimeConfig(
         {
           databaseUrl: url,
+          moduleDatabaseSecret: restrictedDatabaseFor(url).moduleDatabaseSecret,
           host: "127.0.0.1",
           identity: {
             baseUrl: origin,
@@ -273,7 +282,10 @@ describe.sequential("the church's name and branding over HTTP, without a restart
         },
         { environment: "development" },
       ),
-      { rateLimitOverride: { max: 1000, window: 1 } },
+      {
+        backupRequestsDirectory: backupRequests,
+        rateLimitOverride: { max: 1000, window: 1 },
+      },
     );
     cleanups.push(() => api.shutdown());
 
@@ -558,6 +570,7 @@ describe.sequential("the church's name and branding over HTTP, without a restart
     ) as { version: string };
     // This process was given no installer's report, as in a manual deployment.
     expect(shown.body).toMatchObject({
+      backupNow: { offered: false },
       backups: { state: "not-reported" },
       certificates: { state: "not-reported" },
       channel: version.includes("-development") ? "development" : "release",
@@ -573,5 +586,26 @@ describe.sequential("the church's name and branding over HTTP, without a restart
       );
       expect(refused.status).toBe(403);
     }
+  });
+
+  it("takes a request for a backup from the owner, records it, and from nobody else (ADR 0167 §13)", async () => {
+    const press = (cookie?: string) =>
+      send("POST", "/api/v1/installation/backup", cookie === undefined ? {} : { cookie });
+    expect((await press(ownerCookie)).body).toEqual({ code: "BACKUP_UNAVAILABLE" });
+    await writeFile(path.join(backupRequests, "told", "ready"), "yes\n");
+    for (const cookie of [memberCookie, undefined]) {
+      expect((await press(cookie)).status).toBe(403);
+    }
+    expect(await readdir(path.join(backupRequests, "asked"))).toEqual([]);
+    for (let round = 0; round < 2; round += 1) {
+      const taken = await press(ownerCookie);
+      expect([taken.status, taken.body]).toEqual([202, { state: "waiting" }]);
+    }
+    expect(await readdir(path.join(backupRequests, "asked"))).toHaveLength(1);
+    expect(await records("settings.backup.run")).toHaveLength(1);
+    const shown = await send("GET", "/api/v1/installation/system", { cookie: ownerCookie });
+    expect(shown.body).toMatchObject({
+      backupNow: { offered: true, waitingSince: expect.stringMatching(/Z$/u) },
+    });
   });
 });

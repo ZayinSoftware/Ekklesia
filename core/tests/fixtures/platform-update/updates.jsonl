@@ -1,0 +1,4 @@
+{"history":[],"copyLeft":false,"oldProxy":false,"stuck":true}
+{"history":[],"copyLeft":false,"oldProxy":true,"stuck":false}
+{"history":[],"copyLeft":true,"oldProxy":false,"stuck":false}
+{"history":[{"from":"0.2.15","to":"0.2.16","at":"2026-12-30T09:00:00Z","result":"undone","reason":"NOT_WELL"},{"from":"0.2.15","to":"0.2.16","at":"2026-12-30T09:00:00Z","result":"missed","reason":"BUSY"},{"from":"0.2.15","to":"0.2.16","at":"2026-12-30T09:00:00Z","result":"installed","reason":null},{"from":"0.2.15","to":"0.2.16","at":"2026-12-30T09:00:00Z","result":"undone","reason":"STOPPED"}],"copyLeft":false,"oldProxy":false,"stuck":false}

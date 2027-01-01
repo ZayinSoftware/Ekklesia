@@ -28,11 +28,10 @@ import {
   type DiscoveredModule,
   discoverModules,
   EMPTY_MODULE_REALTIME_REGISTRY,
-  type LegacyModuleRuntimeServices,
+  type ModuleServicesWithoutDatabase,
   type ModuleConfigurationRecord,
   type ModuleConfigurationStore,
   ModuleConfigurationStoreError,
-  type ModuleDatabase,
   resolveModuleEligibility,
 } from "@ekklesia/core/modules";
 import type { Hono } from "hono";
@@ -229,9 +228,7 @@ async function install(options: InstallOptions = {}): Promise<Installation> {
     },
     moduleRoutes: Object.freeze([]),
     moduleRealtime: EMPTY_MODULE_REALTIME_REGISTRY,
-    moduleServices: Object.freeze({
-      database: Object.freeze({}) as unknown as ModuleDatabase,
-    }) as LegacyModuleRuntimeServices,
+    moduleServices: Object.freeze({}) as ModuleServicesWithoutDatabase,
     moduleUi: createModuleUiPublicationRegistry(eligibility.eligibleModules),
     runtime,
     trustedOrigins: [trustedOrigin],

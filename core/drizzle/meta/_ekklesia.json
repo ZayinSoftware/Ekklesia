@@ -181,6 +181,24 @@
       "destructive": {
         "mode": "none"
       }
+    },
+    {
+      "tag": "0030_module_transaction_functions",
+      "destructive": {
+        "mode": "none"
+      }
+    },
+    {
+      "tag": "0031_session_client_reduced",
+      "destructive": {
+        "mode": "none"
+      }
+    },
+    {
+      "tag": "0032_rooms_and_device_names",
+      "destructive": {
+        "mode": "none"
+      }
     }
   ]
 }

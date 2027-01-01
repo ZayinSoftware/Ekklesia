@@ -45,7 +45,8 @@ chooses. Stage 2's tasks keep their numbers and places in its
 | Use | Also needs |
 | --- | --- |
 | Any module with `sensitive` information | Somebody independent is named and confirmed (0154 §5). So task 26b comes first |
-| Modules with safeguarding tasks, and anything about children | The safeguarding design (#202, ADR 0119) accepted. Restricting built (0155 §9). The way for somebody's safety after the limit built and tried (0155 §11). Two people named to oversee, one of whom may be from outside. The church confirms that somebody who knows its law looked first (0166 §3) |
+| Young people who serve, by name on a roster ([0169](../decisions/0169-young-people-serve-by-name.md)) | Somebody independent is named and confirmed (0154 §5). Every use of a `sensitive` permission is recorded and shown (tasks 41 and 42). The church confirms that somebody who knows its law looked first (0166 §3). Everything that 0169 §6 refuses is refused, and its tests pass. A guardian's answers through a link ([0171](../decisions/0171-links-in-emails-without-an-account.md) §7a) have been in the independent security test by name, and what it found about them is closed, or the church has that link switched off. The decision about a public roster is accepted, and one of its ways is there (0169 §6). That stands in for the safeguarding design here and nowhere else. If one of the things comes in that 0169 leaves out (§11), the row below applies |
+| Modules with safeguarding tasks, and anything else about children | The safeguarding design (#202, ADR 0119) accepted. Restricting built (0155 §9). The way for somebody's safety after the limit built and tried (0155 §11). Two people named to oversee, one of whom may be from outside. The church confirms that somebody who knows its law looked first (0166 §3) |
 | Check-In without a connection | 0155 §7 built in Check-In's own design, the station's journal tried on real tablets, and the printed list |
 | Hosting by Ekklesia | 0158 accepted, two trials, an outside security review, a contract that a lawyer has looked at (0166 §3) |
 
@@ -72,18 +73,18 @@ and 53 is built in five slices. The others get a part of this.
 | **53d** The calls | With a task and a person, who is covered by an answer, one module asking another, and the test kit that fails what forgets somebody. **The first release with any call has 53c too** | 1.1, 1.5 |
 | **53e** Core's search | Hits recorded before they are given, keys fetched together, and 0155 §1's rules for anything faster. Before People | 1.4 |
 | **54** Encrypted buckets | A file about people belongs to a record, and Core compares before it delivers (0156 §3). Refused until then | 1.2 |
-| **21a**, **24**, **26b** Keyholders and granting | Nobody gives themselves access alone: the comparison before and after a change, who agrees, the 72 announced hours that end with the first keyholder, the mark that a module has held information | 2.6 |
+| **21a**, **24**, **26b** Keyholders and granting | Nobody gives themselves access alone: the comparison before and after a change, who agrees, the 72 announced hours that end with the first keyholder, the mark that a module has held information. *Decided in [0162](../decisions/0162-governance-protects-the-church.md):* who agrees needs the right to give it, not only the permission | 2.6 |
 | **25** Recovery | Gives nobody access to people's information. A restored installation is never new | 2.6 |
 | **27** The cutover | The owner no longer passes every check | 2.5 |
 | **38**, **39** Emergency access, appointments | 0154 §5 in place of the rules for a single administrator. Refused if the entry can't be saved | 2.6 |
-| **43** Audit retention, **47** legal holds | A month ends as a whole, its statement, a verifier that tells "ended" from "missing", holds over several months. **Released together** | 2.2 |
+| **43** Audit retention, **47** legal holds | The names in an entry end, and what happened stays in its month's list (0157 §12). One period for each entry, and what a line keeps, come first, before 53c. A month ends as a whole, its two statements, a verifier that tells "ended" from "missing", holds over several months. **Released together** | 2.2 |
 | **44** Reading and redaction | Hidden parts, and a person's own entries, at first given out by the church | 2.5, 2.8 |
 | **45** Alerts and Security activity | Who is told when copying is interrupted. Then *Your account → Privacy* | 2.3, 3.1 |
 | **48** Account deletion | Whoever acted stays known until the entry ends | 2.2 |
-| **48a** *(new)* Requests, export and erasure across modules | ADR 0157, also for a removed module | 2.1, 2.4 |
+| **48a** *(new)* Requests, export and erasure across modules | ADR 0157, also for a removed module. With what waits for an answer after a restore (0177 §5) | 2.1, 2.4 |
 | **57** Settings → Data | Requests, holds, outside connections | 3.3 |
 | **58** Stage 2 exit | Somebody has tried to break it | 2.9 |
-| **Stage 2.5b** | The history's copy off the server, the confirmed time, what a restore does with both, the step that repeats what was taken back (ADR 0167 §11), activation's conditions 7 and 8. The journal of erasures joins that step with 48a | 2.3, gate B |
+| **Stage 2.5b** | The history's copy off the server, the confirmed time, what a restore does with both, the step that repeats what was taken back (ADR 0167 §11), activation's conditions 7 and 8. A withdrawal is carried out only when a storage outside has it, and a restore shows whether anything is missing (ADR 0177, proposed: first its trials with real and virtual machines, then its slices). Repeating erasures (0157 §9) joins that step with 48a | 2.3, gate B |
 
 **People and Roster are built with invented people** as soon as 53a to 53d are released, and 53e for the search in People. No
 gate below gets easier because of that.
@@ -93,9 +94,9 @@ gate below gets easier because of that.
 - the keys for the copy are ordinary keys in Core's key table (task 51), and a data backup has to hold them before anything is copied
   under them;
 - so the first copy comes after the root key, the recovery kit and the first data backup, and **before** activation;
-- each place for the copy is set up, tried and watched on its own. One is required, one in the building and one outside are recommended;
-- the restore drill brings back a backup, the newer entries from the copy, and the erasures from their journal, in this order, and
-  only then lets anything be opened;
+- each place for the copy is set up, tried and watched on its own. One is required, one in the building and one outside are recommended. With ADR 0177: wherever a backup is kept, a place is kept beside it. Nothing in the server itself counts as one, and a virtual server needs nothing passed through to it;
+- the restore drill brings back a backup, reads the newer entries from the copy, repeats the erasures they name, takes over the newest directories, in
+  this order (0157 §9), and only then lets anything be opened;
 - after a restore, every group gets second keys, and a data backup follows at once (0155 §11).
 
 ## 0. Now, on its own
@@ -103,13 +104,13 @@ gate below gets easier because of that.
 | Step | Needs | Where |
 | --- | --- | --- |
 | 0.1 This design, `PRINCIPLES.md` §17B and the pointers to it | Done | #413, and the pull request that accepts 0154 and 0155 |
-| 0.2 **Task 56a:** shorten the network address and browser text kept with a sign-in, and delete expired sign-ins daily | Approved for 0.2.15 | Core, its own pull request, under way in its own thread |
+| 0.2 **Task 56a:** shorten the network address and browser text kept with a sign-in, and delete expired sign-ins daily | Built, for 0.2.15 | `core/src/identity/runtime.ts`, `core/src/identity/expiry-sweep.ts` |
 | 0.3 **A check that the sign-in library's telemetry stays off** | Built, for 0.2.15 | `core/tests/identity-telemetry.test.ts` |
 | 0.4 The register of outside connections, with its tests | 0154 | Core |
 | 0.5 A test that looks for forbidden words (0154 §12) in the product's texts | 0154 | Core |
 | 0.6 Module repositories point to §17B in their `CLAUDE.md` | 0154 | One small pull request each |
 
-0.2 improves something that is there today: full addresses are stored. 0.3 is a guard: **nothing is sent today**, and the
+0.2 improved something that was there: full addresses were stored. 0.3 is a guard: **nothing is sent today**, and the
 check keeps it so.
 
 ## 1. With encryption for modules
@@ -141,10 +142,10 @@ People can be **built** with invented people as soon as step 1 is released. All 
 
 | Step | Needs |
 | --- | --- |
-| 2.1 0157: requests, export and erase for each module, what a removed module left, erasing without its code | The ADR, then Core |
+| 2.1 0157: requests, export and erase for each module, what a removed module left, erasing without its code | 0157, slices 48a-1 to 48a-6 |
 | 2.2 Periods, holds, Account deletion (tasks 43, 47, 48), with 0155 §10's rules: no change reaches back, a month ends as a whole, and the verifier can tell "ended" from "missing". **No entry ends before that and task 47's holds** | Already planned |
 | 2.3 **The history's copy off the server, and what a restore does with it** (0155 §11), with a key for each group and a confirmed time. *It was step 3.5, after the person's page. The maintainer moved it before the first real person* | 1.3. With Stage 2.5b, on 0102's tools |
-| 2.4 The journal that repeats erasures after a restore | 0157. With 48a, as a part of the step that 2.3 brings. *(Corrected 2026-12-30: it said "together with 2.3", but there is nothing to repeat before erasure exists)* |
+| 2.4 Repeating erasures after a restore, from the history's own entries, and holding back what a gap leaves uncertain (0157 §9, 0177 §5) | 48a-7. With 48a, as a part of the step that 2.3 brings. *(Corrected 2026-12-30: it said "together with 2.3", but there is nothing to repeat before erasure exists)* |
 | 2.5 The end of the owner's bypass (task 27), and reading the audit with hidden parts (task 44) | Already planned |
 | 2.6 Nobody gives themselves access to people's information alone (0154 §5): the comparison before and after a change, somebody independent who agrees, the 72 announced hours while there never was a keyholder, and setup's exceptions that can't be had again | 0154. Keyholders come with tasks 21a and 26b, emergency access and appointments with 38 and 39 |
 | 2.7 People: sealed households and names, Core's search, tasks, lists through `disclose`, export, erase, merges. Its approved design changes first | 1, 2.1 |
@@ -184,7 +185,7 @@ server dies.
 
 | Step | Waits for |
 | --- | --- |
-| 4.1 Restricting what is shown, safeguarding tasks, children's requests | The safeguarding design (#202) |
+| 4.1 Restricting what is shown, safeguarding tasks, children's requests, except what a guardian asks for under 0169, which comes with 0157 (step 2.1) | The safeguarding design (#202) |
 | 4.2 Consents and messages | 0148 to 0151 |
 | 4.3 History and requests in the member app | ROADMAP Stage 10 |
 | 4.4 Check-in stations without a connection | Check-In's design (Stage 10A) |
@@ -212,9 +213,9 @@ server dies.
 
 | Can begin | Once this is accepted |
 | --- | --- |
-| 0.2, 0.3 | Approved. Under way |
+| 0.2, 0.3 | Built, for 0.2.15 |
 | 0.4 to 0.6, 2.6 | 0154. **Accepted** |
 | 1, 2.3 | 0155, and 0156 for 1.2 and 1.5. **Both accepted** |
-| 2.1, 2.4, 2.7, 2.8 | 0157 |
+| 2.1, 2.4, 2.7, 2.8 | 0157, and 0177 for 2.3 and 2.4. **Both accepted** |
 | 4.1 | #202 |
 | 5.3 on | 0158 |

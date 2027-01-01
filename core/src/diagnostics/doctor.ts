@@ -1,6 +1,7 @@
 import {
   capabilityIdSchema,
   EMPTY_MODULE_SECRET_SOURCE,
+  isClassifiedManifest,
   isVersionCompatible,
   logicalBucketIdSchema,
   type ModuleSecretSource,
@@ -10,6 +11,7 @@ import {
   moduleTablePrefix,
   nextMinorVersion,
   permissionIdSchema,
+  semanticVersionRangeSchema,
   semanticVersionSchema,
 } from "@ekklesia/contracts";
 import { getTableName } from "drizzle-orm";
@@ -29,11 +31,14 @@ import {
   PROTECTED_LEVEL_REFUSAL_MESSAGES,
   protectedLevelRefusal,
 } from "../authorization/index.js";
+import { type ModuleDatabaseAccess, moduleDatabaseAccess } from "../database/module-roles.js";
+import { checkModuleSignIns } from "../database/module-sign-in.js";
 import { createValidatedPostgresPool, type PostgresPoolOptions } from "../database/pool.js";
 import {
   type DatabaseRoleDiagnosis,
   readDatabaseRoleDiagnosis,
 } from "../database/role-diagnosis.js";
+import { DatabaseRoleError } from "../database/roles.js";
 import {
   assertProductionDatabaseTransport,
   createDatabaseTransportPolicy,
@@ -160,6 +165,7 @@ import {
 import {
   type DatabaseRoleCheckId,
   databaseRoleChecks,
+  type ModuleSignIns,
   skippedDatabaseRoleChecks,
   unavailableDatabaseRoleChecks,
 } from "./database-role-checks.js";
@@ -193,6 +199,11 @@ import {
   skippedPermissionReviewCheck,
   unreadablePermissionReviewCheck,
 } from "./permission-review-check.js";
+import {
+  type PlatformUpdateCheckId,
+  platformUpdateCheck,
+  unreadablePlatformUpdateCheck,
+} from "./platform-update-check.js";
 import { type ReleaseMigrationState, releaseMigrationState } from "./release-migrations.js";
 import { type RemoteProxyCheckId, remoteProxyCheck } from "./remote-proxy-check.js";
 import {
@@ -214,6 +225,7 @@ export type DoctorCheckId =
   | DatabaseRoleCheckId
   | "platform.build"
   | "platform.runtime"
+  | PlatformUpdateCheckId
   | "modules.discovery"
   | "modules.dependencies"
   | "modules.compatibility"
@@ -321,6 +333,9 @@ export interface DoctorOptions {
   /** Whether `EKKLESIA_BACKUP_DATABASE_URL`, the backup role's credential, is in this process's
    * environment. Doctor loads module code, so it must not hold it either (ADR 0102 §6). */
   readonly backupCredentialInEnvironment?: boolean | undefined;
+  /** `EKKLESIA_MODULE_DATABASE_SECRET`, raw (ADR 0153 §2): Doctor signs in as each module with it,
+   * exactly as the API does before it starts them. */
+  readonly moduleDatabaseSecret?: string | undefined;
   /** Where the security audit's public evidence lies on this host (`loadHostConfiguration`'s
    * `audit`): the checkpoint file's directory and the signing key's public key file. Never the
    * private key, which only the audit worker reads (ADR 0084 §6, #197). */
@@ -418,6 +433,8 @@ export interface DoctorDependencies {
     connectionString: string,
     options: PostgresPoolOptions,
   ) => Promise<DatabaseRoleDiagnosis>;
+  /** Signs in once as each module, and says which were refused (ADR 0153 §7). */
+  readonly checkModuleSignIns: typeof checkModuleSignIns;
   readonly planMigrations: (options: {
     readonly aggregate: ModuleMigrationAggregate;
     readonly database: MigrationDatabase;
@@ -577,12 +594,12 @@ async function readPermissionReviewForRuntime(
   }
 }
 
-/** The scope types a set of modules declares (manifest version 10), as `apps/api`'s
+/** The scope types a set of modules declares (manifest version 10 and later), as `apps/api`'s
  * `declaredScopeTypesOf(scopeDirectoryModules(...))` reads them. */
 function scopeTypesDeclaredBy(modules: readonly DiscoveredModule[]): ReadonlySet<string> {
   return new Set(
     modules.flatMap((module) =>
-      module.manifest.manifestVersion === 10
+      isClassifiedManifest(module.manifest)
         ? (module.manifest.scopeTypes as readonly { readonly id: string }[]).map((type) => type.id)
         : [],
     ),
@@ -703,6 +720,7 @@ const productionDependencies: DoctorDependencies = Object.freeze({
   probeStorage: probeStorageForRuntime,
   readModuleConfiguration: readModuleConfigurationForRuntime,
   readDatabaseRoles: readDatabaseRoleDiagnosis,
+  checkModuleSignIns,
   readModuleLifecycle: readModuleLifecycleForRuntime,
   readModuleInventory: readModuleInventoryForRuntime,
   readSecurityAudit: readSecurityAuditForRuntime,
@@ -788,6 +806,9 @@ function publishReport(checks: readonly DoctorCheck[]): DoctorReport {
  * are derived from the same publication registry the API serves from, so this can never disagree
  * with what the running platform would actually publish.
  *
+ * And whatever a module uses only if it is there, and doesn't fit in the version that is: it runs as if that weren't
+ * installed (ADR 0176 §5), which nobody would see otherwise.
+ *
  * Static only, like every other Doctor check: it reports what the *manifests* support and never
  * claims a module is running. Enablement and dependency blocking are the lifecycle check's job.
  */
@@ -807,14 +828,26 @@ function safeModuleDetails(modules: readonly DiscoveredModule[]): readonly strin
     ) {
       throw new TypeError("Unsafe module diagnostic value.");
     }
+    const off = (module.linksOff ?? []).map((link) => {
+      if (
+        !(link.kind === "module" ? moduleIdSchema : capabilityIdSchema).safeParse(link.id)
+          .success ||
+        !semanticVersionSchema.safeParse(link.version).success ||
+        !semanticVersionRangeSchema.safeParse(link.range).success
+      ) {
+        throw new TypeError("Unsafe module diagnostic value.");
+      }
+      return ` · runs without ${link.id} ${link.version}, which isn't ${link.range}`;
+    });
+    const name = `${id} ${version}${off.join("")}`;
     const declared = module.contributions.length;
     if (declared === 0) {
-      return `${id} ${version}`;
+      return name;
     }
     const resolved = module.contributions.filter((contribution) =>
       compatible.has(`${id}\u0000${contribution.id}`),
     ).length;
-    return `${id} ${version} · ${declared} browser contribution${
+    return `${name} · ${declared} browser contribution${
       declared === 1 ? "" : "s"
     } (${resolved} with a compatible provider)`;
   });
@@ -1253,6 +1286,28 @@ function migrationDiscoveryFailure(): DoctorCheck {
   ]);
 }
 
+/** Whether each installed module can sign in as itself. `undefined` where one database role does
+ * everything, so modules have no login. */
+async function moduleSignIns(
+  check: DoctorDependencies["checkModuleSignIns"],
+  databaseUrl: string,
+  secret: string | undefined,
+  moduleIds: readonly string[],
+  connection: PostgresPoolOptions,
+): Promise<ModuleSignIns | undefined> {
+  let access: ModuleDatabaseAccess;
+  try {
+    access = moduleDatabaseAccess(databaseUrl, secret);
+  } catch (error) {
+    return error instanceof DatabaseRoleError && error.code === "DATABASE_ROLE_SECRET_MISSING"
+      ? { kind: "secret-missing" }
+      : { kind: "secret-invalid" };
+  }
+  return access.kind === "shared"
+    ? undefined
+    : { kind: "tried", refused: await check(access, moduleIds, connection) };
+}
+
 function configuredDatabaseFailure(error: unknown): readonly [DoctorCheck, DoctorCheck] {
   if (error instanceof MigrationRunnerError) {
     if (error.code === "MIGRATION_CONNECTION_FAILED") {
@@ -1303,6 +1358,8 @@ function migrationPlanFailureDetail(code: MigrationRunnerError["code"]): string 
       return "Applied migration history is invalid.";
     case "MIGRATION_HISTORY_READ_FAILED":
       return "Applied migration history could not be read safely.";
+    case "MIGRATION_MODULE_IDS_OVERLAP":
+      return "Two modules have names from which their tables' names could not be told apart. Take one of them out of module storage.";
     case "MIGRATION_UNKNOWN_APPLIED":
       return "Applied migration history contains an unknown identity.";
     case "MIGRATION_CLEANUP_FAILED":
@@ -1904,13 +1961,21 @@ export async function diagnoseEkklesia(
       const rolesTransport = createDatabaseTransportPolicy(options.databaseTransport, {
         environment: options.databaseEnvironment ?? "production",
       });
+      const rolesConnection = {
+        connectionTimeoutMs: doctorPostgresTimeoutMs,
+        operationTimeoutMs: doctorPostgresTimeoutMs,
+        transport: rolesTransport,
+      };
       databaseRoleCheckResults = databaseRoleChecks(
-        await dependencies.readDatabaseRoles(databaseUrl as string, {
-          connectionTimeoutMs: doctorPostgresTimeoutMs,
-          operationTimeoutMs: doctorPostgresTimeoutMs,
-          transport: rolesTransport,
-        }),
+        await dependencies.readDatabaseRoles(databaseUrl as string, rolesConnection),
         {
+          moduleSignIns: await moduleSignIns(
+            dependencies.checkModuleSignIns,
+            databaseUrl as string,
+            options.moduleDatabaseSecret,
+            discoveredModules.map((module) => module.manifest.id),
+            rolesConnection,
+          ),
           migrationCredentialInEnvironment: options.migrationCredentialInEnvironment === true,
           sealerCredentialInEnvironment: options.sealerCredentialInEnvironment === true,
           backupCredentialInEnvironment: options.backupCredentialInEnvironment === true,
@@ -2403,6 +2468,7 @@ export async function diagnoseEkklesia(
   let certificates: DoctorCheck;
   let managedProxy: DoctorCheck;
   let publicCertificates: DoctorCheck;
+  let platformUpdate: DoctorCheck;
   if (installationReport === undefined) {
     storageEncryption = unreadableStorageEncryptionCheck();
     backupStorage = unreadableBackupStorageCheck();
@@ -2410,6 +2476,7 @@ export async function diagnoseEkklesia(
     remoteProxy = remoteProxyCheck({ kind: "unreadable", problem: "unreadable" });
     certificates = unreadableCertificatesCheck();
     [publicCertificates, managedProxy] = unreadableManagedProxyChecks();
+    platformUpdate = unreadablePlatformUpdateCheck();
   } else {
     storageEncryption = storageEncryptionCheck(installationReport);
     backupStorage = backupStorageCheck(installationReport);
@@ -2418,11 +2485,13 @@ export async function diagnoseEkklesia(
     certificates = certificatesCheck(installationReport);
     publicCertificates = publicCertificatesCheck(installationReport, Date.now());
     managedProxy = managedProxyCheck(installationReport);
+    platformUpdate = platformUpdateCheck(installationReport);
   }
 
   return publishReport([
     buildCheck,
     runtimeCheck,
+    platformUpdate,
     moduleCheck,
     dependencyCheck,
     compatibilityCheck,

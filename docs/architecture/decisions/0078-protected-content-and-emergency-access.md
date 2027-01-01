@@ -1,12 +1,18 @@
 # 0078: Protected content: classification, access requests, and emergency access
 
 - Status: Accepted
+- Amended by [0162](0162-governance-protects-the-church.md) (2026-12-30), once it is built: §1 and §11, contact details of adults are `personal`, and
+  their history stays as long as before. §3, only somebody with the right to give a permission agrees that somebody gets it. §5, a key
+  with user verification is a way of asking again. §10, two keyholders agree to a lower level.
 - Amended by [0154](0154-privacy-is-a-property-of-the-platform.md) (2026-12-28), once it is built: §5, §5a and
   §6: somebody independent always agrees before `sensitive` or `safeguarding` information is opened, also in a
   church with one administrator.
 - Amended by [0155](0155-every-opening-is-recorded-and-people-can-see-it.md) (2026-12-28), once it is built:
   §9: every opening of protected information is recorded before it happens, and depends on that. §7a: live
   channels carry change notices only, at every protected level.
+- Amended by [0169](0169-young-people-serve-by-name.md) (2026-12-30), once it is built: §1 and §11: the name,
+  team, duty and time of a young person who serves are `personal`, like an adult's. What says that they are young
+  stays `sensitive`.
 - Date: 2026-11-10
 - Builds on:
   - [0074](0074-account-and-person-boundary.md)
@@ -49,6 +55,11 @@
 > **Update — see [ADR 0083](0083-two-phase-key-destruction-and-rules-before-activation.md).** In
 > production, protected levels become usable from the cutover **and** encryption's activation, not the
 > cutover alone (§2).
+
+> **Update — see [ADR 0119](0119-church-configured-safeguarding-rules.md).** §6: the structural
+> rules a module enforces (two adults, guardians, membership-based access) are the church's
+> settings, starting at those defaults. Lowering one takes two people. The module still enforces the
+> rule in force, and the rest of §6 is unchanged.
 
 ## Context
 

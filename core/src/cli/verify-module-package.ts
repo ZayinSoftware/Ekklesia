@@ -157,19 +157,15 @@ function requiredString(value: unknown): string {
   return value;
 }
 
-/** What this platform is, read from where it is installed. The transitional database runtime is
- * the Drizzle version Core itself depends on (ADR 0049). */
+/** What this platform is, read from where it is installed. */
 export async function readModulePackagePlatform(
   repositoryRoot: string,
 ): Promise<ModulePackagePlatform> {
-  const [root, sdk, core] = await Promise.all([
+  const [root, sdk] = await Promise.all([
     readJson(path.join(repositoryRoot, "package.json")),
     readJson(path.join(repositoryRoot, "packages", "module-sdk", "package.json")),
-    readJson(path.join(repositoryRoot, "core", "package.json")),
   ]);
-  const dependencies = core.dependencies as Record<string, unknown> | undefined;
   return {
-    databaseRuntime: { "drizzle-orm": requiredString(dependencies?.["drizzle-orm"]) },
     moduleSdkVersion: requiredString(sdk.version),
     platformVersion: requiredString(root.version),
   };

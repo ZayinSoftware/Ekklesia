@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import type { ModuleRealtimePublisher } from "@ekklesia/contracts";
 import { afterEach, describe, expect, it } from "vitest";
-import type { LegacyModuleRuntimeServices, ModuleDatabase } from "../src/modules/database.js";
+import type { ModuleServicesWithoutDatabase } from "../src/modules/database.js";
 import { ModuleRuntimeError, startModuleRuntime } from "../src/modules/runtime.js";
 
 const temporaryDirectories: string[] = [];
@@ -19,8 +19,8 @@ afterEach(async () => {
   );
 });
 
-function fakeServices(): LegacyModuleRuntimeServices {
-  return Object.freeze({ database: Object.freeze({}) as ModuleDatabase });
+function fakeServices(): ModuleServicesWithoutDatabase {
+  return Object.freeze({});
 }
 
 function manifest(

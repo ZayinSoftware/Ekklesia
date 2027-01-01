@@ -22,7 +22,9 @@ import {
   acquireVerifier,
   authorizationStatement,
   parseReleaseManifest,
+  parseUpdateFacts,
   statementProblems,
+  type UpdateFacts,
   verifyReleaseAuthorization,
 } from "../deploy/scripts/release-authorization.mjs";
 import {
@@ -36,6 +38,7 @@ import {
   isUnderRegistry,
   tagsSettled,
 } from "./publish-package-train.ts";
+import { parseReleasedModules } from "./lib/released-modules.mjs";
 import {
   anonymousBytes,
   api,
@@ -66,6 +69,7 @@ import {
   firstPartyModulesFromFile,
   type ModuleRangeContracts,
   moduleReleaseRecordsFromFile,
+  RELEASED_MODULES_FILE,
 } from "./release-module-ranges.ts";
 import { pinnedModuleVerifier } from "./release-module-verifier.ts";
 import {
@@ -1968,6 +1972,8 @@ export interface ReleaseManifest {
     readonly integrity: string;
   }[];
   readonly images: readonly PinnedImage[];
+  /** Absent from a release made before releases stated it. */
+  readonly update?: UpdateFacts;
   readonly main: {
     readonly rules: readonly BranchRule[];
     /** null only in a rehearsal away from main, which never becomes a release. */
@@ -1998,6 +2004,34 @@ export async function pinnedImages(
     }
   }
   return images;
+}
+
+const UPDATE_FACTS_FILE = "deploy/dashboard-update.json";
+
+/** What the release commit's own file states about updating to it, or nothing where it has none. */
+export async function updateFacts(
+  environment: ReleaseEnvironment,
+  commit: string,
+  version: string,
+): Promise<UpdateFacts | undefined> {
+  if ((await git(environment, ["ls-tree", "--name-only", commit, UPDATE_FACTS_FILE])) === "") {
+    return undefined;
+  }
+  let facts: UpdateFacts | undefined;
+  try {
+    facts = parseUpdateFacts(
+      JSON.parse(await git(environment, ["show", `${commit}:${UPDATE_FACTS_FILE}`])),
+      version,
+    );
+  } catch {
+    facts = undefined;
+  }
+  if (facts === undefined) {
+    throw new ReleaseRefusal([
+      `${UPDATE_FACTS_FILE} does not state what an update to ${version} needs, as docs/development/releases.md says ("What a release states about being updated to").`,
+    ]);
+  }
+  return facts;
 }
 
 export async function sealRelease(
@@ -2046,6 +2080,7 @@ export async function sealRelease(
     const data = await readFile(path.join(trainDirectory, file));
     artifacts.push({ name: file, sha256: sha256(data), size: data.length });
   }
+  const update = await updateFacts(environment, commit.commit, plan.version);
   const releaseManifest: ReleaseManifest = {
     assets: artifacts,
     base: commit.parent,
@@ -2062,6 +2097,7 @@ export async function sealRelease(
     releaseManifest: RELEASE_MANIFEST_FORMAT,
     repository: environment.repository,
     tag: plan.tag,
+    ...(update === undefined ? {} : { update }),
     version: plan.version,
     workflowRun: plan.runId,
   };
@@ -5008,6 +5044,7 @@ async function main(argv: readonly string[]): Promise<void> {
           ? { problems: [], records: [], unreleased: [] }
           : moduleReleaseRecordsFromFile(recordText);
       if (records.problems.length > 0) throw new ReleaseRefusal(records.problems);
+      const testedText = await readListedFile(environment, RELEASED_MODULES_FILE);
       const version = (process.env.RELEASE_VERSION ?? "").trim();
       // The pinned verifier and Sigstore's trust state, in a private directory of this run's own,
       // fetched only if a module has a GitHub release to verify.
@@ -5016,6 +5053,7 @@ async function main(argv: readonly string[]): Promise<void> {
       );
       const verdict = await firstPartyModuleRangeVerdict(environment, version, modules, contracts, {
         records: records.records,
+        tested: testedText === "" ? [] : parseReleasedModules(testedText),
         unreleased: records.unreleased,
         verify: pinnedModuleVerifier({ directory: verification }),
       }).finally(() => rm(verification, { force: true, recursive: true }));

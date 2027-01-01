@@ -96,6 +96,7 @@ function runsCheck(runs: BackupRuns, state: BackupState, now: number): BackupRec
       : last.result === "succeeded"
         ? `Last run: ${last.run}, completed ${last.completedAt}: succeeded, read back and checked.`
         : `Last run: ${last.run}, ended ${last.completedAt}: FAILED. ${WHY}`,
+    ...(runs.startedAt === undefined ? [] : [`A run has been under way since ${runs.startedAt}.`]),
     lastSuccess === undefined || age === undefined
       ? "Last successful backup: none yet."
       : `Last successful backup: ${lastSuccess.run}, completed ${lastSuccess.completedAt}, ${hours(age)} ago.`,

@@ -470,6 +470,29 @@ describe("the installer's own writer", () => {
     expect(ended.kind).toBe("read");
     expect(JSON.stringify(ended)).not.toContain("firstStartedAt");
     expect(backupStanding(ended, at(NIGHT_DONE, 1)).state).toBe("failed");
+    // Due, and not started yet; and a run that is under way now, the first or any other.
+    const due = await written({
+      ...files,
+      "state/maintenance": `check-since=${SCHEDULED}\nfirst-backup=due\nfirst-backup-due=${SCHEDULED}\n`,
+    });
+    expect(due).toMatchObject({ report: { backups: { runs: { firstDueAt: SCHEDULED } } } });
+    expect(backupStanding(due, at(SCHEDULED, 2)).state).toBe("overdue");
+    const again = await written({
+      ...files,
+      "state/backup-status": `run=${NIGHT}\nresult=failed\ncompleted=${NIGHT_DONE}\n`,
+      "state/maintenance": [
+        `check-since=${SCHEDULED}`,
+        `first-backup-due=${SCHEDULED}`,
+        `first-backup-started=${EARLIER_DONE}`,
+        "backup-under-way=20270603T090000Z-0000000b online 2027-06-03T09:00:00Z",
+        "",
+      ].join("\n"),
+    });
+    expect(backupStanding(again, at(NIGHT_DONE, 7))).toMatchObject({
+      runningSince: "2027-06-03T09:00:00Z",
+      state: "failed",
+    });
+    expect(JSON.stringify(again)).not.toContain("0000000b");
     // A damaged start is not given.
     const damaged = await written({
       ...files,

@@ -188,6 +188,7 @@ class ScriptedDatabase implements MigrationDatabase {
 }
 
 const privileges: MigrationPrivilegePlan = Object.freeze({
+  databaseName: "ekklesia",
   modulePrefixes: Object.freeze(["calendar_", "signage_"]),
   ownerRole: "ekklesia_owner",
   runtimeRole: "ekklesia_runtime",
@@ -356,6 +357,16 @@ describe("the Core-object guard and the allow list (P3)", () => {
     expect(error.message).toContain("Module: signage.");
     expect(database.committed).toBe(false);
     expect(database.events.at(-1)).toBe("rollback");
+  });
+
+  it("says whose migration it was in the words that the installer reads", () => {
+    // update_modules_not_migrated in deploy/ekklesia-install, which tests/installer-update-modules.test.ts has read them.
+    const said = (context: ConstructorParameters<typeof MigrationRunnerError>[1]) =>
+      new MigrationRunnerError("MIGRATION_EXECUTION_FAILED", context).message;
+    expect(said("calendar:0002_more")).toBe(
+      "Migration execution failed. Migration: calendar:0002_more.",
+    );
+    expect(said({ moduleId: "signage" })).toBe("Migration execution failed. Module: signage.");
   });
 
   it("refuses an object no module may create, names the module and the objects, bounded", async () => {

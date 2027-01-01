@@ -1,8 +1,12 @@
 import { createPublicKey } from "node:crypto";
 import { writeFileSync } from "node:fs";
+import { access, constants } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
 import { writeSecurityAuditPublicKeyFile } from "../audit/checkpoint-file.js";
-import { startSecurityAuditCheckpointer } from "../audit/checkpointer.js";
+import {
+  checkSecurityAuditStandby,
+  startSecurityAuditCheckpointer,
+} from "../audit/checkpointer.js";
 import { SECURITY_AUDIT_DIR_ENV, SECURITY_AUDIT_SIGNING_KEY_ENV } from "../audit/host-evidence.js";
 import { startSecurityAuditSealer } from "../audit/sealer.js";
 import {
@@ -10,11 +14,13 @@ import {
   loadSecurityAuditSigningKey,
   type SecurityAuditSigningKey,
 } from "../audit/signing-key.js";
+import { waitBehindInstallerDoor } from "../audit/worker-door.js";
 import {
   AUDIT_WORKER_HEARTBEAT_FILE,
   createAuditWorkerStatusWriter,
 } from "../audit/worker-status.js";
 import { createValidatedPostgresClient, createValidatedPostgresPool } from "../database/index.js";
+import { installerDoorIsClosed } from "../host/installer-door.js";
 import { resolveExecutableDatabaseTransport } from "./database-transport-environment.js";
 import {
   resolveSealerConnection,
@@ -53,6 +59,10 @@ import {
  * - `EKKLESIA_AUDIT_DIR` (optional): where the checkpoint file is kept, outside the database's backup
  *   set, with the key's public half (`signing-key.pub`) beside it. If unset, no file is written,
  *   which Doctor reports.
+ * - `EKKLESIA_MODULE_REQUESTS_DIR` (optional): where this server's installer closes the door while it
+ *   tries a change that it can still undo (ADR 0152 §6). The worker then checks that it could begin,
+ *   says so, and seals, signs and writes nothing until the door is open. One that already works goes on
+ *   when the door closes: a change of modules leaves it running, and a platform update replaces it.
  *
  * Liveness and readiness are separate files (`core/src/audit/worker-status.ts`); the container's
  * healthcheck (`audit-worker-health.js`) is unhealthy while either job has stopped.
@@ -132,6 +142,33 @@ async function checkSessionBeforeStarting(
   }
 }
 
+/** Waits while the installer keeps the door closed (`waitBehindInstallerDoor`), or until it is stopped. */
+async function waitForInstaller(
+  pool: Parameters<typeof checkSecurityAuditStandby>[0]["pool"],
+  directory: string | null,
+  status: ReturnType<typeof createAuditWorkerStatusWriter>,
+): Promise<"open" | "stopped"> {
+  const stopping = new AbortController();
+  const onStop = () => stopping.abort();
+  process.once("SIGTERM", onStop);
+  process.once("SIGINT", onStop);
+  try {
+    return await waitBehindInstallerDoor({
+      isClosed: () => installerDoorIsClosed(process.env.EKKLESIA_MODULE_REQUESTS_DIR),
+      check: () => checkSecurityAuditStandby({ pool, directory }),
+      record: (outcome) => {
+        heartbeat();
+        status.waiting(outcome);
+      },
+      log,
+      signal: stopping.signal,
+    });
+  } finally {
+    process.removeListener("SIGTERM", onStop);
+    process.removeListener("SIGINT", onStop);
+  }
+}
+
 function heartbeat(): void {
   try {
     writeFileSync(AUDIT_WORKER_HEARTBEAT_FILE, `${new Date().toISOString()}\n`);
@@ -184,16 +221,12 @@ export async function main(): Promise<number> {
     );
   }
 
-  if (signingKey !== null && directory !== null) {
-    // The public half, beside the checkpoint file, for Doctor and verification (which never mount
-    // the key's directory). Written only by this process, from the key it holds.
+  const cannotWrite = "The audit worker will not start: it cannot write to the audit directory.";
+  if (directory !== null) {
     try {
-      await writeSecurityAuditPublicKeyFile(
-        directory,
-        createPublicKey(signingKey.privateKey).export({ format: "pem", type: "spki" }).toString(),
-      );
+      await access(directory, constants.W_OK);
     } catch {
-      log("The audit worker will not start: it cannot write to the audit directory.");
+      log(cannotWrite);
       return 1;
     }
   }
@@ -223,6 +256,24 @@ export async function main(): Promise<number> {
   );
   const status = createAuditWorkerStatusWriter();
   heartbeat();
+  if ((await waitForInstaller(pool, directory, status)) === "stopped") {
+    await close().catch(() => undefined);
+    return 0;
+  }
+  if (signingKey !== null && directory !== null) {
+    // The public half, beside the checkpoint file, for Doctor and verification (which never mount
+    // the key's directory). Written only by this process, from the key it holds.
+    try {
+      await writeSecurityAuditPublicKeyFile(
+        directory,
+        createPublicKey(signingKey.privateKey).export({ format: "pem", type: "spki" }).toString(),
+      );
+    } catch {
+      log(cannotWrite);
+      await close().catch(() => undefined);
+      return 1;
+    }
+  }
   const sealer = startSecurityAuditSealer({
     pool,
     connect,

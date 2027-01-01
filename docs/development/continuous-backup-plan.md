@@ -37,7 +37,7 @@ Each is small enough to review in one sitting, starts from `main`, has its own t
 ### 0.2.15
 
 **15-1. "Back up now" (#429).** Two directories, asked and told, as the setup opener has them. A path unit starts the nightly's own unit, so there is one lock and never
-two backups. `asked-backup` stands beside `first-backup`. The file leaves *asked* before anything can refuse. The night's slot isn't used up. Every run says that it is under
+two backups. What was asked for stands in *told*, where the Dashboard reads it too. The file leaves *asked* before anything can refuse. The night's slot isn't used up. Every run says that it is under
 way. On the card, and on the Overview when the last try failed or the first backup is late; not when only the *check* failed, because another
 backup isn't the answer then. Since when the first backup is due is recorded, or nobody could say that it is late. "Under way" ends with the backup,
 not with the certificates and the check that follow it. A server that isn't in charge gets an answer in words. The nightly's unit gets `StartLimitIntervalSec=0`, as

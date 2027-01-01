@@ -314,7 +314,7 @@ list:
 | `core.dashboard.navigation.manage` | `restricted` | Organize the Dashboard for everyone in Settings → Navigation: create, rename, re-icon, order, and delete navigation groups, and place modules in them (ADR 0067). Grants no module authority. |
 | `core.modules.lifecycle.manage` | `restricted` | Read and change which installed modules are enabled. |
 | `core.modules.configuration.manage` | `restricted` | Read and change an installed module's own configuration values. |
-| `core.devices.manage` | `restricted` | Approve display device pairing, list paired devices, and revoke a device. |
+| `core.devices.manage` | `restricted` | Settings → Devices: approve display device pairing; list, rename, move, and revoke devices; set what a screen shows; and add, rename, order, and archive rooms (ADR 0138 §3). |
 | `core.account.self.manage` | `authenticated` | Read your own account and read and change your own preferences. |
 
 Every Core permission is a **platform** permission and can never be declared, gated, or influenced by
@@ -386,6 +386,11 @@ integration layer depends on authorization. The one exception is the relationshi
 `account.displayNames` requests the resolver only: every lookup still evaluates
 `core.accounts.display-names.read` for the request's principal.
 
+**Manifest version 11** adds each permission's `label` and `access`
+(`placedPermissionDeclarationSchema`): its row and box in the matrix a role is edited as (ADR 0128 §2).
+Like a description, they are presentation only, and authorization never reads them. Everything below
+about version 10 holds for version 11 too (`isClassifiedManifest`).
+
 Core reads version 10 (Stage 2 implementation plan, task 5), and **nothing above changes**:
 
 - `composePlatformPermissionRegistry` registers a version 10 permission's `id`, `baseline`, and
@@ -418,7 +423,7 @@ else:
 2. Discover installed modules exactly once (`discoverModules`).
 3. Compose the platform permission registry from that exact discovered list
    (`composePlatformPermissionRegistry`).
-4. Construct the shared PostgreSQL pool.
+4. Construct Core's PostgreSQL pool.
 5. Construct Identity, the authorization store, and the evaluator.
 6. Start the module runtime from that same discovered list (`startDiscoveredModuleRuntime`) —
    modules are never rediscovered for this step.
@@ -889,7 +894,7 @@ The role store's codes map as follows:
 
 ## Scoped delegation and scope labels (ADR 0095)
 
-Task 18b. A module that declares scope types (manifest version 10) provides a **scope directory**
+Task 18b. A module that declares scope types (manifest version 10 or later) provides a **scope directory**
 for each during `register` (`context.scopes.directory(type, { labels, contains? })`; see
 [Module development](../module-development/README.md#scope-directories-labels-and-containment)). Core
 stores no hierarchy and no label: it asks the owning module.
@@ -1100,7 +1105,7 @@ task 19c) the pages over the administrative Account reads. They hold no authorit
 - **Refusals** are explained in the panel or dialog where they happen. A denial naming a permission
   is described from the viewer's own unrecorded explanation, once per permission per page visit,
   never recursively, and generically if that fails. No change is retried by itself; a `404` on a row
-  reloads its list. Settings → Displays and Navigation do not describe named denials yet (#266).
+  reloads its list. Settings → Devices and Navigation do not describe named denials yet (#266).
 - **Names**: an Account is named by its display name for a viewer who may read names, otherwise by the
   address typed into Find an Account (in page memory only, while Roles & Access stays open), otherwise
   as "An Account · «first 8 characters»".
@@ -1123,6 +1128,18 @@ The module's side is in [Module development](../module-development/README.md#rel
   while no statement of the module's is in flight through the scope, and only if the transaction
   **is** `read committed` read-write: Core reads `transaction_isolation` and `transaction_read_only`
   in its savepoint, whatever `BEGIN` said, since a module can change them in SQL afterwards. The grant, its record, and the module's row commit, or roll back, together.
+- **One database function for each change** (migration `core:0030_module_transaction_functions`,
+  [ADR 0153](../architecture/decisions/0153-a-database-user-for-each-module.md) §4). Every lock, check,
+  write, and record below is in `ekklesia_core_module_grant_create_as` or `_revoke_as`, so the
+  module's connection needs no right on Core's tables for it. The function checks the module's
+  arguments and the isolation again itself, by exactly the rules of `sourceRefOf` and `scopeOf`: both
+  count a text in UTF-16 units and refuse whatever whitespace JavaScript's `trim()` would remove, so
+  each accepts what the other does. For the scope types that installed modules declare it reads
+  `ekklesia_core_installed_scope_type`, which the API writes when it starts, before any module does, in
+  one transaction with the permission records and with their retries.
+- **For a module's own login** there are forms without a module's id (`ekklesia_core_module_grant_create`
+  and `_revoke`): they take the module from the login that opened the session, never from an argument.
+  Modules' logins may execute these alone. The forms with an id serve single-role mode.
 - **What it checks, in order:** the scope fits a grant's record (#253); the record exists, is the
   module's, and its **approved** declaration allows relationship grants (`not-relationship-grantable`);
   nothing suspended (`permission-suspended`); the scope type is accepted and owned
@@ -1509,15 +1526,17 @@ Every response sets `Cache-Control: no-store`.
 ## Shared database composition
 
 `apps/api/src/database.ts`'s `createApiDatabase(databaseUrl, options)` is the one place `apps/api`
-touches PostgreSQL connection setup. It constructs exactly one validated, timeout-bounded
-`pg.Pool` (`createValidatedPostgresPool`, `@ekklesia/core/database`) and wraps it with three
+touches PostgreSQL connection setup. For Core it constructs exactly one validated, timeout-bounded
+`pg.Pool` (`createValidatedPostgresPool`, `@ekklesia/core/database`) and wraps it with
 independent typed Drizzle views — `createIdentityDrizzleView(pool)`,
-`createAuthorizationDrizzleView(pool)`, and `createModuleDatabaseView(pool)` (the `ModuleDatabase`
-facade module code queries through `context.services.database`; see
+`createAuthorizationDrizzleView(pool)`, and the others — rather than separate pools. Each module that
+declares a database has a small pool of its own, signed in as that module
+([ADR 0153](../architecture/decisions/0153-a-database-user-for-each-module.md) §3), behind its Module
+Database ABI executor (what module code reaches through `context.services.database`; see
 [API](api.md#module-database-access) and
-[Module development](../module-development/README.md#database-access)) — rather than three
-separate pools. `close()` on the returned handle is the only thing that ever calls `pool.end()`;
-no domain view owns or closes the pool itself. `apps/api/src/server.ts` calls `createApiDatabase`
+[Module development](../module-development/README.md#module-database-abi-v1)). `close()` on the returned
+handle closes them all and is the only thing that ever calls `pool.end()`;
+no domain view owns or closes a pool itself. `apps/api/src/server.ts` calls `createApiDatabase`
 once during `startApi()`, builds the identity runtime from `.identity`, the
 `AuthorizationStore`/`AuthorizationEvaluator` from `.authorization`, and the frozen
 `ModuleRuntimeServices` from `.module` off that same handle, and closes the handle exactly once —
@@ -1530,7 +1549,7 @@ unaffected and remain available for standalone/testable use — the CLI bootstra
 `createAuthorizationDrizzleDatabase` directly for exactly that reason, since it only ever needs
 the authorization schema and has no reason to share a pool with anything else.
 
-Both the shared pool and the per-domain factories accept the same optional `transport` policy —
+Core's pool, modules' pools, and the per-domain factories accept the same optional `transport` policy —
 Ekklesia's single PostgreSQL TLS decision, described in
 [API § Database transport (TLS)](api.md#database-transport-tls). Every executable that opens a
 connection (the API, both migration commands, the platform-owner bootstrap CLI, and `pnpm doctor`)
@@ -1539,8 +1558,8 @@ built them. Omitting it is a development/test affordance only: no `ssl` option i
 connection is plaintext, which a production configuration refuses outright.
 
 `apps/api/tests/lifecycle.test.ts` proves this composition explicitly: exactly one
-`new Pool(...)` call for a full `startApi()` lifecycle (covering identity, authorization, and
-module database usage), and exactly one `pool.end()` call regardless of how many concurrent
+`new Pool(...)` call for a full `startApi()` lifecycle without separate roles (covering identity,
+authorization, and module database usage), and exactly one `pool.end()` call regardless of how many concurrent
 `shutdown()` callers there are or whether the failure happened during startup.
 
 ## Tests
@@ -1559,7 +1578,7 @@ module database usage), and exactly one `pool.end()` call regardless of how many
   Core-plus-modules composition, deterministic ordering, exact baseline/description preservation,
   duplicate rejection, reserved `core.*` namespace rejection, unknown-permission denial once a
   module is absent from the supplied list, and input/output immutability with no I/O.
-- `core/tests/database-pool.test.ts` — shared pool validation/construction (mirrors the existing
+- `core/tests/database-pool.test.ts` — pool validation/construction (mirrors the existing
   per-domain database tests).
 - `core/tests/authorization-bootstrap.test.ts` — import safety, `PlatformOwnerBootstrapError`
   behavior.

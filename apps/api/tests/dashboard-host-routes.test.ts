@@ -18,8 +18,7 @@ import {
   type DiscoveredModule,
   EMPTY_MODULE_REALTIME_REGISTRY,
   isReservedModuleId,
-  type LegacyModuleRuntimeServices,
-  type ModuleDatabase,
+  type ModuleServicesWithoutDatabase,
   type ModuleLifecycleConfiguration,
   RESERVED_DISPLAY_HOST_NAMES,
   RESERVED_MODULE_IDS,
@@ -121,8 +120,8 @@ function fakeStore(): AuthorizationStore {
   };
 }
 
-function fakeModuleServices(): LegacyModuleRuntimeServices {
-  return Object.freeze({ database: Object.freeze({}) as unknown as ModuleDatabase });
+function fakeModuleServices(): ModuleServicesWithoutDatabase {
+  return Object.freeze({});
 }
 
 /** A discovered module as the boot snapshot records it, from a real validated manifest. Only its id
@@ -295,7 +294,7 @@ describe("Dashboard deep links (ADR 0057)", () => {
   const deepLinks = [
     "/settings",
     "/settings/",
-    "/settings/displays/add",
+    "/settings/devices/6f1c2d3e-4a5b-4c6d-8e7f-9a0b1c2d3e4f",
     "/account",
     "/account/appearance",
     "/signage",
@@ -329,7 +328,7 @@ describe("Dashboard deep links (ADR 0057)", () => {
   it("revalidates a deep link with the page's one validator", async () => {
     const { app } = buildApp({ discovered: installed() });
 
-    for (const path of ["/settings/displays", "/signage"]) {
+    for (const path of ["/settings/devices", "/signage"]) {
       const response = await app.request(path, { headers: { "If-None-Match": PAGE_ETAG } });
       expect(response.status, path).toBe(304);
       expect(await response.text(), path).toBe("");
@@ -381,7 +380,7 @@ describe("Dashboard deep links (ADR 0057)", () => {
   it("answers no other method at a Dashboard page", async () => {
     const { app } = buildApp({ discovered: installed() });
 
-    for (const path of ["/settings/displays", "/signage"]) {
+    for (const path of ["/settings/devices", "/signage"]) {
       for (const method of ["POST", "PUT", "PATCH", "DELETE"]) {
         await expectSanitizedNotFound(await app.request(path, { method }), `${method} ${path}`);
       }

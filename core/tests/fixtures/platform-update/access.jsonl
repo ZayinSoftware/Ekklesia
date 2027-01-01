@@ -1,0 +1,7 @@
+{"kind":"accounts"}
+{"kind":"files"}
+{"kind":"module","module":"check-in","required":true}
+{"kind":"names"}
+{"kind":"screens"}
+{"kind":"service","service":"video","name":"Example \"Video\" [beta]","purpose":"Shows the videos you choose."}
+{"kind":"sign-up"}

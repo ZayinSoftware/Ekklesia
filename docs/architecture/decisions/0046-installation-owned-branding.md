@@ -8,9 +8,13 @@
   - **Revised:** *How installations configure it*. It first proposed a name read from configuration
     once, at startup, and rendered into the page. That conflicted with DESIGN.md's branding, which
     is edited in Settings at run time (#101). The section now gives the run-time model.
+- Amended by [0162](0162-governance-protects-the-church.md) (2026-12-30), once it is built: with keyholders named, two of them agree to a new church name. The
+  first name, and any before that, saves as today.
 - Date: 2026-10-03; revised 2026-11-30
 - Amended by [0145](0145-windowlight-materials-backgrounds-and-accessibility.md): once it is built, a church's visual identity also has a background and an amount
   of glass. The principle is unchanged.
+- Amended by [0170](0170-core-draws-the-churchs-emails.md) (2026-12-30), once it is built: *How installations
+  configure it*: Settings → Branding also holds the look of the church's emails. The principle is unchanged.
 - Related: [ADR 0021](0021-modules-as-hostable-products.md),
   [ADR 0034](0034-host-owned-browser-authentication.md),
   [ADR 0037](0037-host-provided-outbound-email.md),

@@ -1,4 +1,9 @@
-import type { PermissionBaseline, PermissionId, ProtectionLevel } from "@ekklesia/contracts";
+import {
+  isClassifiedManifest,
+  type PermissionBaseline,
+  type PermissionId,
+  type ProtectionLevel,
+} from "@ekklesia/contracts";
 import {
   CORE_PERMISSION_DECLARATIONS,
   CORE_PERMISSION_PROTECTION,
@@ -142,7 +147,7 @@ export function composePlatformPermissionClassification(
     const displayPermission = module.entrypoints.display?.permission;
     for (const declaration of manifest.permissions) {
       const classification: PermissionClassification =
-        manifest.manifestVersion === 10 && "protection" in declaration
+        isClassifiedManifest(manifest) && "protection" in declaration
           ? { kind: "classified", level: declaration.protection }
           : { display: declaration.id === displayPermission, kind: "unclassified" };
       entries.push(
@@ -173,7 +178,7 @@ export interface ModulePermission {
 export function modulePermissions(manifest: ReadonlyModuleManifest): readonly ModulePermission[] {
   return manifest.permissions.map((declaration) => {
     const { baseline, description, id } = declaration;
-    const classified = manifest.manifestVersion === 10 && "implies" in declaration;
+    const classified = isClassifiedManifest(manifest) && "implies" in declaration;
     return {
       id,
       baseline,
