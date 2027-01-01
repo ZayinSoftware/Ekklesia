@@ -23,7 +23,11 @@ This entry stays, shortened, until each check below is recorded on #50.
   through Cloudflare's DNS were tested for real, and worked.
 - **Upgrading from one published release to the next was done only on virtual servers.** The published
   0.2.13, with Calendar and a grown database, was upgraded to the published 0.2.14, through two power
-  cuts, and nothing was lost. Going back to the release before has only been tested between test releases.
+  cuts, and nothing was lost.
+- **Going back was done only on virtual servers, and never yet between two published releases.** The
+  published 0.2.14, with Signage and Calendar, was updated to a test build of this release and brought back
+  by 0.2.14's own installer, unchanged, and nothing was lost. It needed the command by hand that *Each
+  module has its own database login* gives (below).
 - **Backups have not been tried on a real NAS.** The share must support SMB 3 with encryption, and the
   installer refuses one that doesn't.
 - **Recovering after a break-in** has only been tested automatically.
