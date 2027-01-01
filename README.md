@@ -30,6 +30,8 @@ a module for each job, such as digital signage, announcements or a calendar.
   restores. One recovery kit, a page to print or keep as a file, brings everything back on a new server.
 - **Installer:** the same work in the terminal. It installs, upgrades and rolls back, gets HTTPS
   certificates, and works with a proxy you already run.
+- **Updates:** the owner updates Ekklesia and its modules from the Dashboard. The server makes a backup
+  first, and puts the version before back by itself if anything is wrong.
 - **Security audit:** a sealed, signed record of sign-ins and access changes.
 
 **Not there yet:** inviting other people to sign in. The [roadmap](docs/product/ROADMAP.md) says what
@@ -43,7 +45,7 @@ Settings → Discover.
 | Module | What it is for | State |
 | --- | --- | --- |
 | [Signage](https://github.com/ZayinSoftware/Signage) | What is on each screen, and when | Working; an early version is out |
-| [Announcements](https://github.com/ZayinSoftware/Announcements) | Writing, scheduling and publishing announcements | Being built |
+| [Announcements](https://github.com/ZayinSoftware/Announcements) | Writing, scheduling and publishing announcements | Working; an early version is out |
 | [Calendar](https://github.com/ZayinSoftware/Calendar) | One-time and repeating events, public or internal | Working; an early version is out |
 
 People, scheduling, media, groups and chat, check-in and a website builder are planned.
