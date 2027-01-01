@@ -202,7 +202,7 @@ describe("Settings → Navigation is a real Settings page", () => {
   });
 
   it("is not available to someone who may not organize the navigation", async () => {
-    await render({ sections: ["displays"] });
+    await render({ sections: ["devices"] });
 
     expect(query("settings-navigation-page")).toBeNull();
     expect(query("settings-no-access")).not.toBeNull();
@@ -648,7 +648,7 @@ describe("the Settings landing page", () => {
   });
 
   it("is not shown to someone who may not organize the navigation", async () => {
-    const { platform } = await render({ path: "/settings", sections: ["displays"] });
+    const { platform } = await render({ path: "/settings", sections: ["devices"] });
 
     expect(query("settings-summary-navigation")).toBeNull();
     expect(platform.calls.some((call) => call.path.endsWith("/navigation/layout"))).toBe(false);

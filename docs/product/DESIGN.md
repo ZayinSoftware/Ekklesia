@@ -335,7 +335,7 @@ The right-hand column is the state on 2026-12-27. A part still to be added may g
 
 | Page | What stays |
 | --- | --- |
-| Displays | The pairing instructions and every step of pairing; connection state, when a screen was last seen, and its management actions |
+| Devices, which was Displays | The pairing instructions and every step of pairing; connection state, when a screen was last seen, and its management actions |
 | Accounts | Unverified email, deactivated or restricted, and every other exception; the rules in P7 |
 | Signage: Timelines | Activation for a channel group, playback, and scheduling as they work today; *Active* and *Playing* stay different (P8) |
 | Signage: Images | Seeing all images at once, or only those not in a folder; making folders, moving images, sorting, and every other control, on a phone too; folders as places (P10) |
@@ -567,7 +567,7 @@ Requirements:
 - A module must not reset to its home page simply because the browser refreshed.
 - Platform deep links preserve a useful return destination.
 
-If Signage sends the user to **Settings → Displays → Add display**, returning should take the user back to the Signage workflow that sent them there.
+If Signage sends the user to **Settings → Devices → Add device**, returning should take the user back to the Signage workflow that sent them there.
 
 Back navigation should reflect actual history/context rather than forcing a link to an unrelated app/home page.
 
@@ -886,7 +886,7 @@ Do not invent a completely different information architecture on mobile.
 
 If a path is:
 
-`Settings → Displays → Add display`
+`Settings → Devices → Add device`
 
 that conceptual path should remain the same on desktop and mobile.
 
@@ -1471,7 +1471,7 @@ A future **Find display** action is desirable for locating similarly named physi
 
 ## 11.3 Display presentation
 
-The main Displays page should adapt to screen size.
+The Devices page should adapt to screen size.
 
 At-a-glance content may include:
 
@@ -1489,7 +1489,7 @@ Do not require an actual screenshot of the physical display. A visual display/ic
 Canonical flow:
 
 1. Screen shows pairing code.
-2. Administrator opens **Settings → Displays → Add display**.
+2. Administrator opens **Settings → Devices → Add device**.
 3. Administrator enters/approves pairing code.
 4. Administrator gives the display a globally unique name.
 5. Pairing completes.
@@ -1704,7 +1704,7 @@ The platform's own update takes minutes, not seconds (ADR 0152). Until it is ove
 - It shows the stage the update is really in, and an estimate that is called one. It never shows a made-up percentage.
 - It says it plainly when the old version is being put back, and when the server needs help.
 - Everyone who opens the address sees it, so it shows no version, path, log or reason. Those are in `Settings → System` for the owner.
-- An open Dashboard stays as it is, with everything typed, and says when the server is back. A save that got no answer is never called saved, and is sent again by itself only when repeating it can't do it twice and the same person is still signed in. Otherwise the page keeps what was typed, shows what is there now, and the person decides.
+- An open Dashboard stays as it is, with everything typed, and says when the server is back. A save that got no answer is never called saved, and is sent again by itself only when repeating it can't do it twice and the same person is still signed in. The Dashboard's own pages never do: they keep what was typed, show what is there now, and the person decides.
 
 Displays stay paired and come back by themselves. No page says that they keep playing meanwhile until that is proven with the module that plays.
 
@@ -2861,7 +2861,7 @@ These items remain intentionally unresolved and should be settled through protot
 - Whether a global Create action earns a permanent place in the shell.
 - Whether `Ctrl/Cmd+K` becomes a command palette.
 - Exact permission simplification/grouping for domains that do not need full CRUD separation.
-- Exact Displays page card/list composition at each breakpoint.
+- Exact Devices page card/list composition at each breakpoint.
 - Exact display priority/preemption model between modules.
 - Exact “Find display” mechanism.
 - Exact wayfinding design.

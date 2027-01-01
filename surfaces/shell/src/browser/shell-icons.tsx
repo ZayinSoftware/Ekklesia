@@ -7,6 +7,7 @@ import {
   Check,
   ChevronRight,
   CircleAlert,
+  CircleCheck,
   CircleUserRound,
   Clock,
   Compass,
@@ -31,12 +32,15 @@ import {
   Menu,
   MonitorPlay,
   MonitorSmartphone,
+  Moon,
   Palette,
   PanelLeftClose,
   PanelLeftOpen,
+  PcCase,
   Pencil,
   Plus,
   Power,
+  RefreshCw,
   RotateCw,
   Server,
   Settings,
@@ -44,6 +48,8 @@ import {
   SunMoon,
   Tag,
   Trash2,
+  TriangleAlert,
+  Tv,
   Undo2,
   Upload,
   UserPlus,
@@ -74,12 +80,17 @@ export const SHELL_ICONS = Object.freeze({
   accessService: Globe,
   accessSignUp: UserPlus,
   account: CircleUserRound,
-  addDisplay: Plus,
+  /** Settings → Devices: adding a device. */
+  addDevice: Plus,
   /** Leaving a module's own navigation for the list of every module. */
   allModules: ArrowLeft,
   appearance: SunMoon,
   /** Something is wrong, or missing, beside the words that say what. */
   attention: CircleAlert,
+  /** An update that is planned for the night. */
+  atNight: Moon,
+  /** The server is back, and has what got no answer when it went away. */
+  backAndSaved: CircleCheck,
   /** The Dashboard is away for a moment. */
   briefly: Clock,
   /** The server is doing it now. Turns, unless motion is reduced. */
@@ -91,8 +102,17 @@ export const SHELL_ICONS = Object.freeze({
   disclosure: ChevronRight,
   /** On the Overview: a part of setup that is done. */
   done: Check,
+  /** The Dashboard goes away soon. */
+  goesAway: Clock,
   /** Grabbing an item to drag it to a new place (Settings → Navigation). */
   dragHandle: GripVertical,
+  /** At the end of a row that opens something. */
+  openItem: ChevronRight,
+  /** What a device is, on its row (ADR 0138 §1). */
+  deviceComputer: PcCase,
+  deviceScreen: Tv,
+  roomRemove: Trash2,
+  roomRename: Pencil,
   /** Opening a menu of actions on one item. */
   moreActions: EllipsisVertical,
   expandSidebar: PanelLeftOpen,
@@ -120,6 +140,8 @@ export const SHELL_ICONS = Object.freeze({
   /** What an update can't undo; turning a module on or off, and removing it. */
   noWayBack: Undo2,
   power: Power,
+  /** The server has a newer Dashboard than this page. */
+  reload: RefreshCw,
   remove: Trash2,
   restart: RotateCw,
   /** A change stored on the server: beside the word Saved, never instead of it. */
@@ -132,7 +154,7 @@ export const SHELL_ICONS = Object.freeze({
   /** Roles & Access (ADR 0097). */
   settingsAccess: ShieldCheck,
   settingsBranding: Palette,
-  settingsDisplays: MonitorSmartphone,
+  settingsDevices: MonitorSmartphone,
   settingsDiscover: Compass,
   /** Email, how the installation sends it (ADR 0107). */
   settingsEmail: Mail,
@@ -144,6 +166,10 @@ export const SHELL_ICONS = Object.freeze({
   systemTimeZone: Clock,
   systemVersion: Tag,
   signOut: LogOut,
+  /** There is a newer version of the platform (ADR 0152). */
+  update: ArrowUp,
+  /** Something didn't go as it should. */
+  warning: TriangleAlert,
   /** Your access, in the account area (ADR 0097 design §3.13). */
   yourAccess: KeyRound,
 } satisfies Record<string, LucideIcon>);

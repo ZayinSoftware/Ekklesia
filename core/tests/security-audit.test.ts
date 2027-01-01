@@ -80,7 +80,9 @@ const migrations = async () =>
     "utf8",
   )) +
   // Migration 0031 replaces 0012's client-kind function: a kind describes itself (ADR 0081 §1).
-  (await readFile(path.join(coreRoot, "drizzle", "0031_session_client_reduced.sql"), "utf8"));
+  (await readFile(path.join(coreRoot, "drizzle", "0031_session_client_reduced.sql"), "utf8")) +
+  // Migration 0032 replaces 0017's capture function and adds rooms to it (ADR 0138 §12).
+  (await readFile(path.join(coreRoot, "drizzle", "0032_rooms_and_device_names.sql"), "utf8"));
 /**
  * Triggers a later migration dropped and did not create again: created once, and expected no more.
  * One dropped and then created again is expected, as its newest definition.
@@ -262,6 +264,8 @@ describe("Core's action schemas", () => {
       "settings.mail.test.result": ["attemptId:identifier", "result:enum", "code:enum"],
       // ADR 0135 §8: an owner had this server open the guided setup.
       "settings.setup.open": [],
+      // ADR 0167 §13: an owner asked this server for a backup.
+      "settings.backup.run": [],
       "access.inspect": ["view:enum"],
       "account.deactivated": [],
       "account.reactivated": [],
@@ -341,13 +345,16 @@ describe("Core's action schemas", () => {
       "auth.token.refused": ["purpose:enum"],
       "database.change.unattributed": ["table:enum", "operation:enum", "key:identifier"],
       "device.credential.refused": [],
-      "device.pairing.approve": ["moduleId:identifier"],
+      "device.move": ["fromRoomId:identifier", "roomId:identifier"],
+      "device.pairing.approve": ["moduleId:identifier", "roomId:identifier"],
       "device.pairing.complete": ["pairingRequestId:identifier"],
       "device.pairing.purge": ["expired:count", "unclaimed:count", "consumed:count"],
       "device.pairing.refused": ["step:enum"],
       "device.pairing.request": [],
       "device.permission.grant": [],
       "device.permission.revoke": [],
+      // ADR 0138 §12: that it was renamed, never a name.
+      "device.rename": [],
       "device.revoke": ["permissionsRevoked:count"],
       // ADR 0081 §10: which key and which domain, never a key, a value, or whose it is.
       "encryption.integrity.failure": ["domain:identifier", "failures:count"],
@@ -534,6 +541,9 @@ describe("Core's action schemas", () => {
       "role.create": ["scopeType:identifier"],
       "role.unarchive": [],
       "role.update": ["change:enum", "scopeType:identifier"],
+      "room.archive": ["devicesMoved:count"],
+      "room.create": [],
+      "room.rename": [],
       // ADR 0102 §9: which field of the church's identity changed, never its value.
       "settings.identity.update": ["field:enum", "change:enum"],
     });

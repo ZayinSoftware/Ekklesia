@@ -101,7 +101,7 @@ function SidebarToggle(props: {
  * identity was laid out again at every step (the name rewrapping, the logo squeezed), which read as
  * the card redrawing itself.
  *
- * It is navigation and nothing else (ADR 0064): pairing a display is Settings → Displays.
+ * It is navigation and nothing else (ADR 0064): pairing a screen is Settings → Devices.
  */
 function Sidebar(props: {
   readonly history: HostHistory;

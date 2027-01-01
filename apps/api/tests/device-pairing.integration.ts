@@ -1290,6 +1290,245 @@ describe.sequential("platform display pairing (ADR 0065)", () => {
   });
 });
 
+describe.sequential("rooms, names, and moving a paired screen (ADR 0138)", () => {
+  const unknownId = "00000000-0000-4000-8000-000000000001";
+  type Listing = {
+    devices: {
+      id: string;
+      kind: string;
+      name: string;
+      needsNewName: boolean;
+      revoked: boolean;
+      roomId: string | null;
+    }[];
+    rooms: { id: string; name: string }[];
+  };
+
+  /** The Dashboard's requests, as the owner: the status, and the body or its refusal's code. */
+  const dashboardFor = (running: Platform) => {
+    const ask = async (method: string, requestPath: string, body?: unknown) => {
+      const response = await adminRequest(
+        running.origin,
+        running.ownerCookie,
+        requestPath,
+        body,
+        body === undefined ? {} : { method },
+      );
+      const text = await response.text();
+      return {
+        body: text === "" ? undefined : (JSON.parse(text) as Record<string, unknown>),
+        cache: response.headers.get("cache-control"),
+        status: response.status,
+      };
+    };
+    return {
+      ask,
+      list: async () => (await ask("GET", "/api/v1/devices")).body as unknown as Listing,
+      room: async (name: string) => {
+        const made = await ask("POST", "/api/v1/rooms", { name });
+        expect(made.status, name).toBe(201);
+        return (made.body as { room: { id: string } }).room.id;
+      },
+    };
+  };
+
+  it("adds a screen into a room, renames and moves it, and keeps it paired throughout", async () => {
+    const running = await platform("rooms");
+    const { ask, list, room } = dashboardFor(running);
+    const device = new DeviceBrowser(running.origin);
+    try {
+      expect(await list()).toEqual({ devices: [], rooms: [] });
+      const foyer = await room("  Main   foyer ");
+      const hall = await room("Fellowship Hall");
+      expect((await list()).rooms).toEqual([
+        { id: foyer, name: "Main foyer" },
+        { id: hall, name: "Fellowship Hall" },
+      ]);
+
+      // Approved into a room; the screen collects its credential, and is in it.
+      const { code } = (await (
+        await device.post("/api/v1/device-pairing/requests", { moduleId: "announcements" })
+      ).json()) as { code: string };
+      const approved = await ask("POST", "/api/v1/device-pairing/approvals", {
+        code,
+        deviceName: "Foyer TV",
+        roomId: foyer,
+      });
+      expect(approved.status).toBe(200);
+      await device.post("/api/v1/device-pairing/claims", {});
+      const [paired] = (await list()).devices;
+      const id = paired?.id ?? "";
+      expect(paired).toMatchObject({
+        kind: "screen",
+        name: "Foyer TV",
+        needsNewName: false,
+        revoked: false,
+        roomId: foyer,
+      });
+      const credential = device.header();
+
+      expect(await ask("PUT", `/api/v1/devices/${id}/name`, { name: " Lobby  TV " })).toEqual({
+        body: { name: "Lobby TV" },
+        cache: "no-store",
+        status: 200,
+      });
+      expect(await ask("PUT", `/api/v1/devices/${id}/room`, { roomId: hall })).toEqual({
+        body: { roomId: hall },
+        cache: "no-store",
+        status: 200,
+      });
+      expect((await list()).devices[0]).toMatchObject({ id, name: "Lobby TV", roomId: hall });
+
+      // The rooms, renamed and in another order.
+      expect((await ask("PUT", `/api/v1/rooms/${foyer}/name`, { name: "Lobby" })).body).toEqual({
+        name: "Lobby",
+      });
+      const ordered = await ask("PUT", "/api/v1/rooms/order", { roomIds: [hall, foyer] });
+      expect(ordered).toEqual({ body: undefined, cache: "no-store", status: 204 });
+      expect((await list()).rooms.map((each) => each.name)).toEqual(["Fellowship Hall", "Lobby"]);
+
+      // The room goes, and its screen stays, in no room.
+      expect((await ask("POST", `/api/v1/rooms/${hall}/archive`, {})).status).toBe(204);
+      expect(await list()).toMatchObject({
+        devices: [{ id, name: "Lobby TV", revoked: false, roomId: null }],
+        rooms: [{ id: foyer, name: "Lobby" }],
+      });
+      expect((await ask("PUT", `/api/v1/devices/${id}/room`, { roomId: foyer })).status).toBe(200);
+      expect((await ask("PUT", `/api/v1/devices/${id}/room`, { roomId: null })).body).toEqual({
+        roomId: null,
+      });
+
+      // The screen itself: the same credential, still showing what it was paired to show, under the
+      // name it has now.
+      expect(device.header()).toBe(credential);
+      expect(await (await device.request("/api/v1/device-pairing/self")).json()).toMatchObject({
+        displays: [{ moduleId: "announcements" }],
+        name: "Lobby TV",
+      });
+    } finally {
+      await running.close();
+    }
+  });
+
+  it("says which name or room is the trouble, and leaves everything as it was", async () => {
+    const running = await platform("rooms-refused");
+    const { ask, list, room } = dashboardFor(running);
+    const screen = new DeviceBrowser(running.origin);
+    const waiting = new DeviceBrowser(running.origin);
+    try {
+      const foyer = await room("Foyer");
+      const hall = await room("Hall");
+      await pairDevice(running, screen, "Foyer TV");
+      const id = (await list()).devices[0]?.id ?? "";
+      const before = await list();
+
+      // A screen waiting to be added: a taken name or a room that is gone leaves its code waiting.
+      const { code } = (await (
+        await waiting.post("/api/v1/device-pairing/requests", {})
+      ).json()) as { code: string };
+      const approve = (body: Record<string, unknown>) =>
+        ask("POST", "/api/v1/device-pairing/approvals", { code, ...body });
+      expect(await approve({ deviceName: "FOYER  tv" })).toMatchObject({
+        body: { code: "DEVICE_NAME_TAKEN" },
+        status: 409,
+      });
+      expect(await approve({ deviceName: "Hall TV", roomId: unknownId })).toMatchObject({
+        body: { code: "ROOM_NOT_FOUND" },
+        status: 409,
+      });
+      expect((await approve({ deviceName: "Hall TV", roomId: "hall" })).status).toBe(400);
+      expect((await approve({ deviceName: "Hall TV", roomId: hall })).status).toBe(200);
+      // Its name is taken from the moment it is added, before the screen has collected it.
+      expect(await ask("PUT", `/api/v1/devices/${id}/name`, { name: "hall tv" })).toMatchObject({
+        body: { code: "DEVICE_NAME_TAKEN" },
+        status: 409,
+      });
+
+      for (const [method, requestPath, body, status, refusal] of [
+        ["POST", "/api/v1/rooms", { name: "foyer" }, 409, "ROOM_NAME_TAKEN"],
+        ["PUT", `/api/v1/rooms/${hall}/name`, { name: "FOYER" }, 409, "ROOM_NAME_TAKEN"],
+        ["PUT", `/api/v1/rooms/${unknownId}/name`, { name: "Nursery" }, 404, "NOT_FOUND"],
+        ["POST", `/api/v1/rooms/${unknownId}/archive`, {}, 404, "NOT_FOUND"],
+        ["PUT", "/api/v1/rooms/order", { roomIds: [foyer] }, 409, "ROOM_ORDER_STALE"],
+        ["PUT", "/api/v1/rooms/order", { roomIds: [foyer, foyer] }, 409, "ROOM_ORDER_STALE"],
+        ["PUT", `/api/v1/devices/${id}/room`, { roomId: unknownId }, 409, "ROOM_NOT_FOUND"],
+        ["PUT", `/api/v1/devices/${unknownId}/room`, { roomId: null }, 404, "NOT_FOUND"],
+        ["PUT", `/api/v1/devices/${unknownId}/name`, { name: "Nursery TV" }, 404, "NOT_FOUND"],
+        ["PUT", `/api/v1/devices/${id}/name`, { name: "   " }, 400, "INVALID_REQUEST"],
+        ["PUT", `/api/v1/devices/${id}/name`, { name: "TV\u202e" }, 400, "INVALID_REQUEST"],
+        ["PUT", `/api/v1/devices/${id}/room`, {}, 400, "INVALID_REQUEST"],
+        ["PUT", "/api/v1/devices/foyer/name", { name: "Foyer" }, 400, "INVALID_REQUEST"],
+        ["POST", "/api/v1/rooms", {}, 400, "INVALID_REQUEST"],
+        ["POST", "/api/v1/rooms", { name: "a".repeat(81) }, 400, "INVALID_REQUEST"],
+        ["PUT", "/api/v1/rooms/order", { roomIds: "all" }, 400, "INVALID_REQUEST"],
+      ] as const) {
+        const refused = await ask(method, requestPath, body);
+        expect(refused, `${method} ${requestPath} ${JSON.stringify(body)}`).toEqual({
+          body: { code: refusal },
+          cache: "no-store",
+          status,
+        });
+      }
+      expect(await list()).toEqual(before);
+    } finally {
+      await running.close();
+    }
+  });
+
+  it("is a device administrator's alone, from a trusted origin", async () => {
+    const running = await platform("rooms-access");
+    const { ask, list, room } = dashboardFor(running);
+    const screen = new DeviceBrowser(running.origin);
+    try {
+      const foyer = await room("Foyer");
+      await pairDevice(running, screen, "Foyer TV");
+      // Seen once already, so what it asks for below doesn't change when it was last seen.
+      await screen.request("/api/v1/device-pairing/self");
+      const before = await list();
+      const id = before.devices[0]?.id ?? "";
+      const changes = [
+        ["PUT", `/api/v1/devices/${id}/name`, { name: "Taken over" }],
+        ["PUT", `/api/v1/devices/${id}/room`, { roomId: foyer }],
+        ["PUT", "/api/v1/rooms/order", { roomIds: [foyer] }],
+        ["POST", "/api/v1/rooms", { name: "Nursery" }],
+        ["PUT", `/api/v1/rooms/${foyer}/name`, { name: "Taken over" }],
+        ["POST", `/api/v1/rooms/${foyer}/archive`, {}],
+      ] as const;
+      const send = (method: string, requestPath: string, body: unknown, headers: object) =>
+        fetch(`${running.origin}${requestPath}`, {
+          body: JSON.stringify(body),
+          headers: { "content-type": "application/json", origin: dashboardOrigin, ...headers },
+          method,
+        });
+      for (const [method, requestPath, body] of changes) {
+        const what = `${method} ${requestPath}`;
+        // Nobody; the paired screen itself; and the owner's own browser, on another site.
+        expect((await send(method, requestPath, body, {})).status, what).toBe(403);
+        expect(
+          (await send(method, requestPath, body, { cookie: screen.header() })).status,
+          what,
+        ).toBe(403);
+        expect(
+          (
+            await send(method, requestPath, body, {
+              cookie: running.ownerCookie,
+              origin: untrustedOrigin,
+            })
+          ).status,
+          what,
+        ).toBe(403);
+      }
+      expect(await list()).toEqual(before);
+      // The same requests, from the owner, do as they say.
+      for (const [method, requestPath, body] of changes) {
+        expect((await ask(method, requestPath, body)).status, requestPath).toBeLessThan(300);
+      }
+    } finally {
+      await running.close();
+    }
+  });
+});
+
 describe.sequential("the security audit records every device change (ADR 0080 slice 7)", () => {
   interface DeviceRecord {
     readonly action: string;

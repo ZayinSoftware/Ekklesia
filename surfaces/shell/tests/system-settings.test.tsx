@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SystemSettingsPage } from "../src/browser/SystemSettingsPage.js";
 import { backupsFact, systemLandingLine } from "../src/browser/system-copy.js";
 import type { InstallationSystem } from "../src/installation-protocol.js";
+import { PLATFORM_UPDATE_PATH } from "../src/platform-update-protocol.js";
 import { act, beginSteps, endSteps } from "./support/react-steps.js";
 
 declare global {
@@ -13,7 +14,8 @@ declare global {
 /**
  * Settings → System (ADR 0130): the version, the modules, and whether backups and certificates are
  * fine, each as one short line in plain words, and never a word of how the server works. Only the
- * church's time zone can be changed there (ADR 0142; `time-zone-card.test.tsx`).
+ * church's time zone can be changed there (ADR 0142; `time-zone-card.test.tsx`). What an owner can ask
+ * for from there is `backup-now.test.tsx`'s and `setup-dialog.test.tsx`'s.
  */
 
 const apiBaseUrl = "https://ekklesia.example.test";
@@ -36,6 +38,7 @@ afterEach(async () => {
 });
 
 const RELEASE: InstallationSystem = {
+  backupNow: { offered: false },
   backups: { lastSuccessAt: "2026-12-20T03:15:00Z", state: "backed-up" },
   certificates: { state: "ok", validUntil: "2027-03-01T00:00:00Z" },
   channel: "release",
@@ -71,6 +74,10 @@ function serve(...answers: (() => Response)[]) {
     const { pathname } = new URL(String(input));
     if (pathname === "/api/v1/installation/settings/time-zone") {
       return Response.json({ revision: 0, timeZone: null });
+    }
+    // The platform's own update is `platform-update-page.test.tsx`'s.
+    if (pathname === PLATFORM_UPDATE_PATH) {
+      return Response.json({ code: "AUTHORIZATION_DENIED" }, { status: 403 });
     }
     calls.push(pathname);
     const answer = answers[Math.min(next, answers.length - 1)];
@@ -161,7 +168,8 @@ describe("Settings → System", () => {
       ["Stream", "0.1.0", "Can't start"],
     ]);
 
-    // Read-only but for the time zone: nothing else to type, pick or press but Back.
+    // Read-only but for the time zone, on a server that takes no requests: nothing else to type, pick or
+    // press but Back.
     expect(page.querySelector("input, select, textarea, form")).toBeNull();
     expect(
       [...page.querySelectorAll("button")].map((button) => button.getAttribute("data-testid")),

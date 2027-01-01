@@ -312,11 +312,12 @@ export const EXPECTED_SECURITY_AUDIT_TRIGGERS: readonly ExpectedSecurityAuditTri
         "ekklesia_core_security_audit_baseline_refuse_truncate",
       ),
       // Migration 0017 (ADR 0080 slice 7, ADR 0086 §4): the device and module tables, and the
-      // module inventory.
+      // module inventory. Migration 0032 (ADR 0138 §12): rooms.
       ...[
         "ekklesia_core_device",
         "ekklesia_core_device_permission",
         "ekklesia_core_device_pairing_request",
+        "ekklesia_core_room",
         "ekklesia_core_module_state",
         "ekklesia_core_module_configuration",
         "ekklesia_core_module_inventory",
@@ -877,10 +878,11 @@ export const EXPECTED_SECURITY_AUDIT_FUNCTIONS: readonly ExpectedSecurityAuditFu
           "73a918e81f017b6c962ac9788fcc1c99cc79cbf2665bf2d5c85e656cc1bc31b1",
           "v",
         ],
-        // Migration 0017 (task 13): the device and module tables' capture.
+        // Migration 0017 (task 13): the device and module tables' capture, replaced by migration 0032
+        // (ADR 0138 §12) to cover rooms and to describe a device's change by what changed.
         [
           "ekklesia_core_security_audit_capture_platform()",
-          "bfda9d713bee521b7c369114567ddf8a01e29097d3d379851ff27786bd052866",
+          "30b25a7498653f9be495fd882314ff4c6a18f904ded3574fbaff80dbe846e091",
           "v",
         ],
         // Migration 0019 (task 15): account status's capture, and the session refusal.

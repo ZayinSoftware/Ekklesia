@@ -42,6 +42,9 @@
   At the maintainer's direction, four releases get a part of it, beside this plan's tasks. Its own steps and
   tests are in the [continuous backup plan](continuous-backup-plan.md). §5 gets one more requirement: what was
   taken back is repeated after every restore.
+- **A copy outside the building, 2026-12-31 ([ADR 0179](../architecture/decisions/0179-a-copy-outside-the-building-follows-through-the-day.md)).**
+  A warning when the backup is in the same machine, and an optional copy in the church's own cloud drive. Its steps and
+  tests are in the [plan for it](outside-copy-plan.md). It is beside this plan's tasks and changes none of them.
 - **Task 24a complete, 2026-11-30.** ADR 0101 and its three implementation pull requests (#308,
   #312, #316) are merged, each with post-merge CI on `main` passing, and #271 is closed
   ([24a](#24a-password-security-policy)). The rest of Stage 2.5a, the installer and operational
@@ -483,9 +486,9 @@ security fixes from the maintainer's private register.
 | --- | --- | --- | --- |
 | **0.2.14** | — | Setup in the browser; the Dashboard module installer (ADR 0143); a new public path to the Dashboard is refused until 0161 is built (ADR 0160 §3) | — |
 | **0.2.15** | 50, 51, 56a | The platform's update from the Dashboard (ADR 0152); manifest 11; a database user for each module (ADR 0153); *Back up now* (ADR 0167) | — |
-| **0.2.16** | First parts of 26a and 26d | The new look (ADRs 0145 to 0147); the conditions for a public address (ADR 0161); signed-in devices (#310); the whole database copied to the backup storage within seconds (ADR 0167) | — |
+| **0.2.16** | First parts of 26a and 26d | The new look (ADRs 0145 to 0147); the conditions for a public address (ADR 0161); signed-in devices (#310); the whole database copied to the backup storage within seconds (ADR 0167); a warning when that storage is in the same machine (ADR 0179) | — |
 | **0.2.17** | 20–24, 46, 52, 53a–53d | Public events for a church's website; files copied to the backup storage as they come (ADR 0167) | **People** is built, with invented people only. A module can say that what was saved is backed up |
-| **0.2.18** | 25, 26, rest of 26a, 29, 30, 43, 47, 53e, and the administrator's removal of a second step (26d) | A one-time link for staff Accounts; signing somebody out everywhere (#311) | People's search, and its teams (ADR 0169 §8) |
+| **0.2.18** | 25, 26, rest of 26a, 29, 30, 43, 47, 53e, and the administrator's removal of a second step (26d) | A one-time link for staff Accounts; signing somebody out everywhere (#311); a copy of the backups outside the building (ADR 0179, here at the earliest) | People's search, and its teams (ADR 0169 §8) |
 | **0.2.19** | 26b, passkeys (rest of 26d) | Messages from modules, and whom people can answer (ADRs 0148, 0150); one look for the church's emails (ADR 0170); the church's name and logos for modules (#377); rooms and Devices (ADR 0138); ADR 0157 | **Roster** is built, with invented people only |
 | **0.2.20** | 26c, 27a (**R2a**), 37, 38 | Stage 2.5b's recovery kit, key-set backup, inventory, drill, and the history's copy with its warnings; repeating what was taken back after a restore, and going back to an earlier moment (ADR 0167 §11); links in emails without an Account (ADR 0171) | — |
 | **0.2.21** | 27b (**R2b**), 39, 40, 44 | Stage 2.5b's activation command, and separate readiness (ADR 0164); a public page for a published roster (ADR 0174) | A rehearsal of everything, with invented people. By then people who serve choose for themselves through a link in an email, and a guardian for a young person (ADR 0169 §5, ADR 0171 §7) |

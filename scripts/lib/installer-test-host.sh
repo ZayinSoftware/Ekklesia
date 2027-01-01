@@ -619,20 +619,25 @@ installation-report)
     if [[ "$wiring" == *"$state/setup"* || "$wiring" == *EKKLESIA_SETUP_DIR* ]]; then
       fail "${service} is given the setup's directory."
     fi
+    if [[ "$wiring" == *"$state/backup-requests"* || "$wiring" == *EKKLESIA_BACKUP_REQUESTS_DIR* ]]; then
+      fail "${service} can ask for a backup."
+    fi
   done
-  # Opening the guided setup from the Dashboard (ADR 0135 §8): the running API can ask, in the one
-  # directory it can write, and can only read what it is told.
+  # Opening the guided setup from the Dashboard (ADR 0135 §8), and a backup now (ADR 0167 §13): the running
+  # API can ask for each, in the one directory of it that it can write, and can only read what it is told.
   inside="$(compose_for "$etc" "$instance" exec -T api sh -c '
-    cd "$EKKLESIA_SETUP_DIR" && : >asked/look && rm asked/look && ls told >/dev/null && echo asks
-    if (: >told/look) 2>/dev/null || (: >look) 2>/dev/null || mv told other 2>/dev/null; then echo writable; fi')" ||
-    fail "api could not look at the setup's directory."
-  [[ "$inside" == asks ]] || fail "api cannot ask for the guided setup, or can write more than that."
+    for directory in "$EKKLESIA_SETUP_DIR" "$EKKLESIA_BACKUP_REQUESTS_DIR"; do
+      cd "$directory" && : >asked/look && rm asked/look && ls told >/dev/null && echo asks
+      if (: >told/look) 2>/dev/null || (: >look) 2>/dev/null || mv told other 2>/dev/null; then echo writable; fi
+    done')" ||
+    fail "api could not look at the directories it asks in."
+  [[ "$inside" == asks$'\n'asks ]] || fail "api cannot ask for the guided setup and for a backup, or can write more than that."
   echo "ok   the report is root's, the record's last inspection, backups section and certificates, holds no path or storage identity, and reaches migrate and api alone, read-only"
   ;;
 
 # before-the-report <etc directory> <state directory> <instance>: makes an installation look as one made
 # before S10c does: resources.yaml without the report's mount and those for the setup and the Dashboard's
-# module requests, which came later, `api` running as it was made from that file, the steps whose inputs
+# requests for modules and backups, which came later, `api` running as it was made from that file, the steps whose inputs
 # include that file recorded with other inputs, and no storage-encryption inspection or report. (An
 # installation from between S10c and ADR 0130 differs only in `migrate`'s mount, which nothing runs
 # with, so `api` is all that changes for either.)
@@ -642,7 +647,7 @@ before-the-report)
   sed '/^    environment:$/,/^ \{0,2\}[^ ]/{/^ \{0,2\}[^ ]/!d}' "$etc/resources.yaml" >"$etc/resources.yaml.next"
   chmod 600 "$etc/resources.yaml.next"
   mv -f "$etc/resources.yaml.next" "$etc/resources.yaml"
-  ! grep -q -e EKKLESIA_INSTALLATION_REPORT_FILE -e EKKLESIA_SETUP_DIR -e EKKLESIA_MODULE_REQUESTS_DIR -e create_host_path "$etc/resources.yaml" ||
+  ! grep -q -e EKKLESIA_INSTALLATION_REPORT_FILE -e EKKLESIA_SETUP_DIR -e EKKLESIA_MODULE_REQUESTS_DIR -e EKKLESIA_BACKUP_REQUESTS_DIR -e create_host_path "$etc/resources.yaml" ||
     fail "the report's mount, or what came after it, is still in resources.yaml."
   compose_for "$etc" "$instance" up --detach --no-deps --wait --wait-timeout 300 api >/dev/null 2>&1 ||
     fail "api did not start again without the report's mount."

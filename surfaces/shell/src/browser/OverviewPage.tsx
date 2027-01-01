@@ -1,5 +1,5 @@
 import { EmptyState, PageHeader } from "@ekklesia/ui";
-import { type ReactElement, useCallback, useEffect, useId, useState } from "react";
+import { type ReactElement, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import type { DashboardDestination, SettingsSection } from "../dashboard-routes.js";
 import { type EkklesiaHostConfig, listHostDevices } from "../host-protocol.js";
 import {
@@ -8,6 +8,7 @@ import {
   readInstallationSystem,
 } from "../installation-protocol.js";
 import { readInstallationMail } from "../mail-protocol.js";
+import { BackupDone, BackupNow, backupLookAgainMs } from "./BackupNow.js";
 import { DashboardLink } from "./DashboardLink.js";
 import type { HostHistory } from "./host-history.js";
 import { SetupDialog } from "./SetupDialog.js";
@@ -21,7 +22,7 @@ import { useSummary } from "./use-summary.js";
 const BACKUPS_MS = 60_000;
 
 interface Item {
-  readonly key: "branding" | "displays" | "email" | "modules";
+  readonly key: "branding" | "devices" | "email" | "modules";
   readonly icon: ShellIconName;
   readonly label: string;
   readonly to: DashboardDestination;
@@ -32,6 +33,8 @@ interface Item {
 interface Overview {
   /** `unknown` when this person may see them, and the server didn't say. */
   readonly backups?: InstallationSystem["backups"] | "unknown";
+  /** "Back up now" (ADR 0167 §13), with `backups` when they are known. */
+  readonly backupNow?: InstallationSystem["backupNow"];
   readonly modules?: number;
   /** Whether this server can open the guided setup from here. */
   readonly setup?: boolean;
@@ -62,10 +65,10 @@ async function readOverview(
 ): Promise<Overview> {
   const may = <T,>(section: SettingsSection, read: () => Promise<T>): Promise<T | undefined> =>
     sections.includes(section) ? read().catch(() => undefined) : Promise.resolve(undefined);
-  const [system, mail, displays] = await Promise.all([
+  const [system, mail, paired] = await Promise.all([
     may("system", () => readInstallationSystem(config, signal)),
     may("email", () => readInstallationMail(config, signal)),
-    may("displays", () => listHostDevices(config, signal)),
+    may("devices", () => listHostDevices(config, signal)),
   ]);
   const left: Item[] = [];
   if (mail && mail.source !== "none" && mail.status !== "ready") {
@@ -77,18 +80,19 @@ async function readOverview(
       to: settingsSectionDestination("email"),
     });
   }
-  if (displays?.every((device) => device.revoked)) {
+  if (paired?.devices.every((device) => device.revoked)) {
     left.push({
-      icon: "settingsDisplays",
-      key: "displays",
-      label: "Displays",
-      to: settingsSectionDestination("displays"),
+      icon: "settingsDevices",
+      key: "devices",
+      label: "Devices",
+      to: settingsSectionDestination("devices"),
     });
   }
   if (system === undefined) {
     return { left, ...(sections.includes("system") ? { backups: "unknown" as const } : {}) };
   }
   return {
+    backupNow: system.backupNow,
     backups: system.backups,
     left,
     modules: system.modules.length,
@@ -99,6 +103,8 @@ async function readOverview(
 function Notice(props: {
   readonly history: HostHistory;
   readonly notice: BackupsNotice;
+  /** The way out, where another backup is one. */
+  readonly backupNow: ReactElement | undefined;
   /** Opens the guided setup, where backups are set up. */
   readonly setUp: (() => void) | undefined;
 }): ReactElement {
@@ -111,6 +117,7 @@ function Notice(props: {
           {props.notice.title}
         </h2>
         <p className="ek-shell-notice__text">{props.notice.text}</p>
+        {props.backupNow}
         {props.setUp ? (
           <button
             className="ek-shell-summary__link ek-shell-notice__action"
@@ -230,6 +237,7 @@ export function OverviewPage(props: {
   );
   const overview = useSummary(true, load);
   const {
+    backupNow,
     backups,
     left: others = [],
     modules,
@@ -247,23 +255,45 @@ export function OverviewPage(props: {
       : []),
   ];
   const running = backups && backups !== "unknown" ? firstBackup(backups) : undefined;
-  const notice = backups && backupsNotice(backups, props.now?.() ?? new Date());
+  const now = props.now?.() ?? new Date();
+  const notice = backups && backupsNotice(backups, now);
+  const system = useMemo(
+    () => (backupNow && backups && backups !== "unknown" ? { backupNow, backups } : undefined),
+    [backupNow, backups],
+  );
+  // Another backup is no answer to a check that failed.
+  const mayBackUp = system?.backups.problem === "backup" ? system : undefined;
+  const lookAgain = (mayBackUp && backupLookAgainMs(mayBackUp, now)) ?? BACKUPS_MS;
   const unwell = running !== undefined || notice !== undefined;
+  const readAgain = useCallback(() => setRound((value) => value + 1), []);
+  const done = useRef<HTMLParagraphElement>(null);
   // biome-ignore lint/correctness/useExhaustiveDependencies: each answer is waited for anew
   useEffect(() => {
     if (!unwell) {
       return;
     }
-    const timer = setTimeout(() => setRound((value) => value + 1), BACKUPS_MS);
+    const timer = setTimeout(readAgain, lookAgain);
     return () => clearTimeout(timer);
-  }, [unwell, overview]);
+  }, [unwell, lookAgain, overview]);
   const items = overview.kind !== "loading" && left.some((item) => item.needed) ? left : [];
   const finish = items.length > 0 || running !== undefined;
   return (
     <ShellPage testId="host-overview" width="full">
       <PageHeader title="Overview" />
+      <BackupDone place={done} system={system} />
       {notice && (
         <Notice
+          backupNow={
+            mayBackUp && (
+              <BackupNow
+                config={config}
+                now={now}
+                onAsked={readAgain}
+                onGone={() => done.current?.focus({ preventScroll: true })}
+                system={mayBackUp}
+              />
+            )
+          }
           history={history}
           notice={notice}
           setUp={

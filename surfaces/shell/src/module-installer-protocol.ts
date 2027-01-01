@@ -1,5 +1,19 @@
 import type { EkklesiaHostConfig } from "./host-protocol.js";
 import { exact, invalid, request } from "./installation-protocol.js";
+import {
+  count,
+  flag,
+  list,
+  type NamedModule,
+  oneOf,
+  orNull,
+  parseNamed,
+  text,
+  time,
+  webAddress,
+} from "./protocol-values.js";
+
+export type { NamedModule } from "./protocol-values.js";
 
 /**
  * How Discover and Installed read which modules there are, and ask the server to install one, update it,
@@ -12,12 +26,6 @@ import { exact, invalid, request } from "./installation-protocol.js";
  */
 
 export const MODULE_INSTALLER_PATH = "/api/v1/module-installer";
-
-/** A module by name, as a person knows it. */
-export interface NamedModule {
-  readonly id: string;
-  readonly name: string;
-}
 
 /** What a module can do. `module`: it works with another one. `service`: it talks to a service outside,
  * by the name and for the purpose the module states. */
@@ -122,61 +130,6 @@ export interface ModuleInstaller {
   readonly open: ModuleRequest | null;
 }
 
-function text(value: unknown): string {
-  if (typeof value !== "string" || value.trim() === "" || value.length > 1024) {
-    throw invalid();
-  }
-  return value;
-}
-
-function flag(value: unknown): boolean {
-  if (typeof value !== "boolean") {
-    throw invalid();
-  }
-  return value;
-}
-
-function webAddress(value: unknown): string {
-  const address = text(value);
-  if (!URL.canParse(address) || new URL(address).protocol !== "https:") {
-    throw invalid();
-  }
-  return address;
-}
-
-function time(value: unknown): string {
-  if (typeof value !== "string" || Number.isNaN(Date.parse(value))) {
-    throw invalid();
-  }
-  return value;
-}
-
-function count(value: unknown): number {
-  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) {
-    throw invalid();
-  }
-  return value;
-}
-
-function oneOf<T extends string>(values: readonly T[], value: unknown): T {
-  const known = values.find((candidate) => candidate === value);
-  if (known === undefined) {
-    throw invalid();
-  }
-  return known;
-}
-
-function orNull<T>(parse: (value: unknown) => T, value: unknown): T | null {
-  return value === null ? null : parse(value);
-}
-
-function list<T>(parse: (value: unknown) => T, value: unknown): readonly T[] {
-  if (!Array.isArray(value)) {
-    throw invalid();
-  }
-  return Object.freeze(value.map(parse));
-}
-
 /** What every module here says about itself, and the rest of `keys`. */
 function introduced(
   value: unknown,
@@ -195,11 +148,6 @@ function introduced(
     },
     rest,
   };
-}
-
-function parseNamed(value: unknown): NamedModule {
-  const { id, name } = exact(value, ["id", "name"]);
-  return Object.freeze({ id: text(id), name: text(name) });
 }
 
 function parseAccess(value: unknown): ModuleAccess {

@@ -70,7 +70,7 @@ describe("parseReturnTarget", () => {
       "/api/auth/sign-out",
       "/assets/ekklesia-dashboard/app.js",
       "/display/signage",
-      "/settings/displays/add",
+      "/settings/devices/add",
       "/signage//",
       "/signage/a//b",
     ]) {

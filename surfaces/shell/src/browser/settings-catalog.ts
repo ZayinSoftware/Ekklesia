@@ -39,10 +39,10 @@ export const SETTINGS_SECTION_COPY: Readonly<
     icon: "settingsEmail",
     label: "Email",
   },
-  displays: {
-    description: "Paired screens.",
-    icon: "settingsDisplays",
-    label: "Displays",
+  devices: {
+    description: "Screens, and the rooms they are in.",
+    icon: "settingsDevices",
+    label: "Devices",
   },
   navigation: {
     description: "The sidebar and its groups.",
@@ -99,6 +99,7 @@ export function isSettingsRoute(kind: string): boolean {
     kind === "settings-section" ||
     kind === "discover" ||
     kind === "module-settings" ||
+    kind === "device" ||
     kind === "account-details" ||
     kind === "account-link" ||
     isAccessRoute(kind)
@@ -159,6 +160,7 @@ export type SettingsPage =
   | { readonly kind: "section"; readonly section: SettingsPageSection }
   | { readonly kind: "discover"; readonly view: DiscoverView; readonly settings: DashboardSettings }
   | { readonly kind: "module"; readonly module: DashboardSettingsModule }
+  | { readonly kind: "device"; readonly deviceId: string }
   | {
       readonly kind: "account-details";
       readonly accountId: string;
@@ -205,6 +207,7 @@ export function resolveSettingsPage(
     | { readonly kind: "settings-section"; readonly section: SettingsPageSection }
     | { readonly kind: "discover"; readonly view: DiscoverView }
     | { readonly kind: "module-settings"; readonly moduleId: string }
+    | { readonly kind: "device"; readonly deviceId: string }
     | { readonly kind: "account-details"; readonly accountId: string }
     | { readonly kind: "access-account"; readonly accountId: string }
     | {
@@ -235,6 +238,12 @@ export function resolveSettingsPage(
   if (route.kind === "settings-section") {
     return settings.sections.includes(route.section)
       ? { kind: "section", section: route.section }
+      : { kind: "unavailable", reason: "no-access" };
+  }
+  // A device's own page, to whoever may see the devices (ADR 0138 §1).
+  if (route.kind === "device") {
+    return settings.sections.includes("devices")
+      ? { deviceId: route.deviceId, kind: "device" }
       : { kind: "unavailable", reason: "no-access" };
   }
   // An Account's details, as the directory itself: whenever the Settings response lists Accounts
@@ -324,6 +333,8 @@ export function settingsPageTitle(page: SettingsPage): string {
       return DISCOVER_VIEW_TITLE[page.view];
     case "module":
       return `${page.module.name} settings`;
+    case "device":
+      return "Device";
     // Generic on purpose: a tab's title reaches history and other tabs' lists, so it never holds an
     // Account's name, an address, or a role's name (design §8 P1).
     case "account-details":
