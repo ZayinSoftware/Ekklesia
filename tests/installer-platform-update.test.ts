@@ -88,7 +88,9 @@ const settled = (text: string): string =>
   text
     .trim()
     .replaceAll(/\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ/gu, "2026-12-30T09:00:00Z")
-    .replaceAll(/"digest":"[0-9a-f]{64}"/gu, `"digest":"${digest("d")}"`);
+    .replaceAll(/"digest":"[0-9a-f]{64}"/gu, `"digest":"${digest("d")}"`)
+    // A module's package is made anew here, so its digest says who made it, and with which tar.
+    .replaceAll(/("repository":"[^"]+","sha256":)"[0-9a-f]{64}"/gu, `$1"${digest("5")}"`);
 
 class PlatformHost {
   private asked = 0;
