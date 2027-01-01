@@ -223,6 +223,9 @@ class PlatformHost {
   async history(): Promise<string[]> {
     return this.modules.installation.lines("state/history");
   }
+  async record(): Promise<unknown> {
+    return JSON.parse((await this.modules.read("state/installation.json")) ?? "") as unknown;
+  }
   async timer(): Promise<string> {
     return (await this.modules.read("units/ekklesia-main-0f3c2a1b-update.timer")) ?? "";
   }
@@ -1312,6 +1315,11 @@ describe("the planned update", () => {
     ],
   ])("doesn't begin, and stops nothing, when %s", async (_, change, reason) => {
     const [host, id] = await planned();
+    await host.modules.write("state/history", "install 2026-12-01T03:00:00Z\n");
+    await host.modules.write(
+      "state/installation.json",
+      `{\n  "composition": {\n    "kind": "release",\n    "version": "${FROM}"\n  },\n  "history": [\n    { "action": "install", "at": "2026-12-01T03:00:00Z" }\n  ]\n}\n`,
+    );
     await change(host);
     await host.planned();
     expect(await began(host)).toEqual([]);
@@ -1322,8 +1330,17 @@ describe("the planned update", () => {
       last: { id, version: TO, result: "missed", reason },
     });
     expect(await host.history()).toEqual([
+      "install 2026-12-01T03:00:00Z",
       expect.stringMatching(new RegExp(`^missed \\S+ ${FROM} ${TO} - ${reason}$`, "u")),
     ]);
+    // The installation's record has it too, and everything else that it had: this run resolves none of that.
+    expect(await host.record()).toEqual({
+      composition: { kind: "release", version: FROM },
+      history: [
+        { action: "install", at: "2026-12-01T03:00:00Z" },
+        { action: "missed", at: expect.any(String) as string, from: FROM, reason, to: TO },
+      ],
+    });
     // Not moved to another night.
     expect(await host.timer()).not.toContain("OnCalendar");
     const again = (await host.calls()).includes(
