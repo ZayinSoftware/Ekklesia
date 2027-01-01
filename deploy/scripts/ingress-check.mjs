@@ -8,7 +8,9 @@
 //
 // CHECK_API_ORIGIN and CHECK_DASHBOARD_ORIGIN are https origins (one origin in the same-origin
 // topology). CHECK_ADDRESS, when set, sends every request to that address instead of resolving the
-// host names: the proxy's own address on the installation's ingress network, for local readiness.
+// host names: the proxy's own address on the installation's ingress network, for local readiness, or
+// the address that an update tries the new release's proxy at. An installation reached by its address
+// alone (ADR 0125) is asked there too, and its certificate verified for the address that it names.
 // CHECK_CA_FILE, when set, is trusted besides the public CAs: a proxy whose certificate is issued by a
 // private CA. Verification is never turned off.
 //
@@ -30,7 +32,7 @@
 import { readFileSync } from "node:fs";
 import { request } from "node:https";
 import { isIP } from "node:net";
-import { rootCertificates } from "node:tls";
+import { checkServerIdentity, rootCertificates } from "node:tls";
 
 const apiOrigin = required("CHECK_API_ORIGIN");
 const dashboardOrigin = required("CHECK_DASHBOARD_ORIGIN");
@@ -78,28 +80,25 @@ function get(url) {
     const target = new URL(url);
     const options = {
       method: "GET",
-      host: target.hostname,
+      // Where it connects to. A `lookup` can't say this: Node never looks an address up.
+      host: address ?? target.hostname,
       // An address (an address-only trial, ADR 0125) is verified as one, and sent as no SNI.
       ...(isIP(target.hostname) ? {} : { servername: target.hostname }),
+      checkServerIdentity: (_host, certificate) =>
+        checkServerIdentity(target.hostname, certificate),
       path: target.pathname,
       ...(port ? { port: Number(port) } : {}),
       headers: {
         accept: "text/html,application/json",
         origin: dashboardOrigin,
         ...(forwardedFor ? { "x-forwarded-for": forwardedFor } : {}),
-        // As a tunnel's connector sends it: the host name alone, without the port.
-        ...(port ? { host: target.hostname } : {}),
+        // The host alone, without the port: as a browser sends it, and a tunnel's connector.
+        host: target.hostname,
       },
       timeout: timeoutMs,
       ...(ca ? { ca } : {}),
       ...(client ?? {}),
       ...(socketPath ? { socketPath } : {}),
-      ...(address
-        ? {
-            lookup: (_name, options, callback) =>
-              options?.all ? callback(null, [{ address, family: 4 }]) : callback(null, address, 4),
-          }
-        : {}),
     };
     const req = request(options, (response) => {
       let body = "";

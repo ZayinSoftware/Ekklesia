@@ -416,9 +416,18 @@ describe("database.modules (ADR 0153)", () => {
     expect(modules?.details).toContain(line);
     expect(privileges?.status).toBe("failure");
     expect(privileges?.details).toContain(line);
-    // Neither of two removed ones is anybody's.
+    // Of two removed ones, neither is installed for the other's tables to reach.
+    const withRemoved = healthyDatabaseRoleDiagnosis("ekklesia", [
+      "signage",
+      "songs",
+      "songs-import",
+    ]);
     expect(
-      checks({ ...healthy, retainedModules: ["signage", "songs", "songs-import"] }).modules?.status,
+      checks({
+        ...withRemoved,
+        moduleLogins: healthy.moduleLogins,
+        retainedModules: ["signage", "songs", "songs-import"],
+      }).modules?.status,
     ).toBe("pass");
   });
 
@@ -732,7 +741,14 @@ describe("database.owner-rights (D10)", () => {
           ...healthy.triggers,
           { function: "signage_log()", table: "ekklesia_core_user", trigger: "signage_on_core" },
         ],
-        types: [{ kind: "domain", object: "signage_positive", owner: "ekklesia_owner" }],
+        types: [
+          {
+            kind: "domain",
+            name: "signage_positive",
+            object: "signage_positive",
+            owner: "ekklesia_owner",
+          },
+        ],
       },
       ["signage_"],
     );
@@ -764,7 +780,7 @@ describe("database.owner-rights (D10)", () => {
     expect(
       checks({
         ...healthy,
-        types: [{ kind: "range", object: "signage_r", owner: "ekklesia_owner" }],
+        types: [{ kind: "range", name: "signage_r", object: "signage_r", owner: "ekklesia_owner" }],
       }).ownerRights?.status,
     ).toBe("failure");
   });

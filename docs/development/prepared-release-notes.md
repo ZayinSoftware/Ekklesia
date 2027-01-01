@@ -223,8 +223,8 @@ modules can't read rooms or devices yet.
 
 Each module now signs in to the database as itself, and can read and change only its own tables. Before,
 every module could reach every table the API can, Core's included. A mistake in one module, or an SQL
-injection, no longer reaches another module's information. This isn't a sandbox: modules still run inside
-the API, so install only modules you trust.
+injection, no longer reaches another module's information. A module's updates to its tables run with the
+same limits. This isn't a sandbox: modules still run inside the API, so install only modules you trust.
 
 **For operators:**
 
@@ -261,6 +261,8 @@ the API, so install only modules you trust.
 `42501`. Use a capability to get another module's information. Your module has at most five connections,
 and a transaction holds one until it ends
 ([Using it well](../module-development/README.md#using-it-well)).
+Your migrations run as your module too, so they reach your module's tables only, and everything they make
+carries your module's prefix ([Drizzle migrations](../module-development/README.md#drizzle-migrations)).
 Nothing changes in the manifest or in the SDK.
 
 ## The old database connection for modules is gone (ADR 0153 §7)

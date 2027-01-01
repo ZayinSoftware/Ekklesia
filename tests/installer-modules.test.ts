@@ -551,7 +551,11 @@ describe("starting again, after a module was turned on or off", () => {
     await host.serve();
     expect(await host.told(request)).toMatchObject(failed("NOT_STARTED"));
     expect(await host.read("turned-off")).toBe("calendar\n");
-    expect(await steps(host)).toEqual(["stop", "keep", "up", "stop", "put-back", "up"]);
+    // What was put back has to be given to its modules again (ADR 0153 §6), though none came or went.
+    expect(await steps(host)).toEqual([
+      ...["stop", "keep", "up"],
+      ...["stop", "put-back", "provision", "apply", "up"],
+    ]);
     expect(await host.stored()).toEqual(stored);
     await host.settled();
   });
@@ -806,7 +810,7 @@ describe("a change that fails, or is cut off", () => {
       }
       command_maintenance_modules`);
     expect(code, output).toBe(0);
-    expect(output).toContain("the modules' database logins could not be brought in line");
+    expect(output).toContain("the modules' database roles could not be brought in line");
     expect(await host.told(request)).toMatchObject(failed("FAILED"));
     await host.settled();
     expect(await host.read("applied")).toBe(applied);
