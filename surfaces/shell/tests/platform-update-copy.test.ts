@@ -4,6 +4,10 @@ import {
   ago,
   askProblem,
   nightLine,
+  nothingLost,
+  notYet,
+  noWayBackTo,
+  offUntil,
   othersLine,
   pastLines,
   type UpdateCard,
@@ -35,8 +39,11 @@ const READY: PlatformUpdateView = {
     migrations: 2,
     repository: "https://github.com/example-org/platform",
     seconds: 330,
+    updates: [],
+    without: [],
   },
   oldProxy: false,
+  only: null,
   others: 0,
   plan: null,
   running: null,
@@ -44,8 +51,14 @@ const READY: PlatformUpdateView = {
   version: "0.2.16",
 };
 const BLOCKED: PlatformUpdateView = { ...READY, offer: null, state: "blocked" };
-const last = (result: "installed" | "undone" | "missed", reason: string | null, when: string) => ({
+const last = (
+  result: "installed" | "undone" | "missed",
+  reason: string | null,
+  when: string,
+  ...modules: { readonly id: string; readonly name: string }[]
+) => ({
   at: when,
+  modules,
   reason,
   result,
   version: "0.2.16",
@@ -55,13 +68,11 @@ const last = (result: "installed" | "undone" | "missed", reason: string | null, 
 function read(
   view: PlatformUpdateView,
   options: {
-    readonly updates?: readonly string[];
     readonly leaving?: boolean;
     readonly now?: Date;
   } = {},
 ): readonly (string | undefined)[] | undefined {
   const card: UpdateCard | undefined = updateCard(view, options.now ?? NOW, {
-    hasUpdate: (id) => options.updates?.includes(id) ?? false,
     leaving: options.leaving ?? false,
     locale: "en-US",
     timeZone: HERE,
@@ -99,38 +110,65 @@ describe("the card", () => {
     ]);
   });
 
-  it("names the module in the way, and leads to its update when it has one", () => {
-    const calendar = { id: "calendar", name: "Calendar" };
-    const signage = { id: "signage", name: "Signage" };
-    const inTheWay = (...modules: (typeof calendar)[]) => ({
-      ...BLOCKED,
-      blockedBy: [{ modules, reason: "MODULE" }],
-    });
+  const calendar = { id: "calendar", name: "Calendar" };
+  const signage = { id: "signage", name: "Signage" };
+  const OFFER = READY.offer as NonNullable<typeof READY.offer>;
+  const along = (...modules: (typeof calendar)[]): PlatformUpdateView => ({
+    ...READY,
+    offer: {
+      ...OFFER,
+      updates: modules.map((module) => ({
+        ...module,
+        icon: undefined,
+        newAccess: [],
+        repository: `https://github.com/example-org/${module.id}`,
+        sha256: "5".repeat(64),
+        version: "0.5.0",
+      })),
+    },
+  });
+  const left = (...modules: (typeof calendar)[]): PlatformUpdateView => ({
+    ...READY,
+    offer: { ...OFFER, without: modules.map((module) => ({ ...module, screens: false })) },
+  });
+
+  it("brings the modules' updates along in one go", () => {
+    const title = "Version 0.2.16 is ready";
+    expect(read(along(calendar))).toEqual([title, "With updates for Calendar", "Update all"]);
+    expect(read(along(calendar, signage))).toEqual([
+      title,
+      "With updates for Calendar and Signage",
+      "Update all",
+    ]);
+    // Why the last one didn't run is more use than what comes along.
+    expect(read({ ...along(calendar), last: last("missed", "OFF", at(5)) })).toEqual([
+      title,
+      "It didn’t run last night. The server was off.",
+      "Update all",
+    ]);
+  });
+
+  it("lets nothing stand in its way that a module doesn't work with it, and advises against it", () => {
     const title = "Version 0.2.16 is available";
-    expect(read(inTheWay(calendar), { updates: ["calendar"] })).toEqual([
-      title,
-      "Calendar needs its update first",
-      "See Calendar’s update",
-    ]);
-    expect(read(inTheWay(calendar, signage), { updates: ["calendar", "signage"] })).toEqual([
-      title,
-      "Calendar and Signage need their updates first",
-      "See their updates",
-    ]);
-    expect(read(inTheWay(calendar))).toEqual([
+    expect(read(left(calendar))).toEqual([
       title,
       "Calendar doesn’t work with it yet",
-      undefined,
+      "Update anyway",
     ]);
-    // An update of the one doesn't help while the other has none.
-    expect(read(inTheWay(calendar, signage), { updates: ["calendar"] })).toEqual([
-      title,
-      "Signage doesn’t work with it yet",
-      undefined,
-    ]);
-    expect(read(inTheWay(calendar, signage))?.[1]).toBe(
-      "Calendar and Signage don’t work with it yet",
-    );
+    expect(read(left(calendar, signage))?.[1]).toBe("Calendar and Signage don’t work with it yet");
+    const action = (view: PlatformUpdateView) =>
+      updateCard(view, NOW, { timeZone: HERE })?.action?.kind;
+    expect(action(left(calendar))).toBe("warn");
+    expect(action(along(calendar))).toBe("ask");
+    // Also when it is tried again.
+    const undone = last("undone", "NOT_STARTED", at(3, 9));
+    expect(action({ ...left(calendar), last: undone })).toBe("warn");
+    expect(action({ ...along(calendar), last: undone })).toBe("ask");
+    // One that can't be left out either.
+    const inTheWay = (...modules: (typeof calendar)[]) =>
+      read({ ...BLOCKED, blockedBy: [{ modules, reason: "MODULE" }] });
+    expect(inTheWay(calendar)).toEqual([title, "Calendar doesn’t work with it yet", "Check again"]);
+    expect(inTheWay()).toEqual([title, "A module doesn’t work with it yet", "Check again"]);
   });
 
   it("says what else is in the way, the first of it alone", () => {
@@ -170,12 +208,19 @@ describe("the card", () => {
     );
     // For an hour nothing is ready: the server looks again when it is asked to, and says when it is too soon.
     const waits = updateCard({ ...failed, offer: null, state: "available" }, NOW, {
-      hasUpdate: () => false,
       timeZone: HERE,
     });
     expect(waits?.action).toEqual({ kind: "look", label: "Try again" });
     expect(waits?.attention).toBe(true);
     expect(read({ ...failed, offer: null, state: "preparing" })?.[2]).toBeUndefined();
+    // Over which module it was, when it was over one; the next try goes without it.
+    const over = last("undone", "NOT_STARTED", at(3, 9), signage);
+    expect(read({ ...failed, last: over, offer: null, state: "available" })).toEqual([
+      "Last night’s update didn’t work",
+      "Signage didn’t work with 0.2.16. Everything saved is still there.",
+      "Try again",
+    ]);
+    expect(read({ ...left(signage), last: over })?.[2]).toBe("Update anyway");
     // Another version is another matter.
     expect(read({ ...failed, version: "0.2.17" })?.[0]).toBe("Version 0.2.17 is ready");
     // What is in the way now is more use than what went wrong then.
@@ -213,6 +258,31 @@ describe("the card", () => {
     ]);
     // Asked for here, and the server went off to do it before it could say so.
     expect(read(READY, { leaving: true })).toEqual(["Updating to 0.2.16", undefined, undefined]);
+  });
+});
+
+describe("words about the modules", () => {
+  const calendar = { id: "calendar", name: "Calendar" };
+  const signage = { id: "signage", name: "Signage" };
+
+  it("say what becomes of one, and of more", () => {
+    expect(notYet([signage], "0.2.16")).toBe("Signage doesn’t work with 0.2.16 yet.");
+    expect(notYet([calendar, signage], "0.2.16")).toBe(
+      "Calendar and Signage don’t work with 0.2.16 yet.",
+    );
+    expect(offUntil([signage])).toBe("Signage turns off until it has its own update.");
+    expect(offUntil([calendar, signage])).toBe(
+      "Calendar and Signage turn off until they have their own updates.",
+    );
+    expect([nothingLost([signage]), nothingLost([calendar, signage])]).toEqual([
+      "Nothing in it is lost.",
+      "Nothing in them is lost.",
+    ]);
+  });
+
+  it("say that there is no way back, to one version or to several", () => {
+    expect(noWayBackTo("0.2.15")).toBe("You can’t go back to 0.2.15 after this update.");
+    expect(noWayBackTo(undefined)).toBe("You can’t go back to the old versions after this.");
   });
 });
 

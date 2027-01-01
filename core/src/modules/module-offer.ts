@@ -61,7 +61,10 @@ export interface ModuleIntroduction {
 
 /**
  * What a module can do, as fixed kinds the Dashboard has plain words for (ADR 0143 §9). They come from
- * the manifest by `moduleAccess` alone; the module writes none of the words, but a service's.
+ * the manifest by `moduleAccess` alone; the module writes none of the words, but a service's. Whatever a
+ * module newly can do is a kind here: a platform that is to be updated has no words for a kind that came
+ * after it, and takes no version of a module along that asks for one (`module_access_known` in
+ * `deploy/ekklesia-install`, which knows each of these forms, too).
  *
  * - `files`: it keeps files (the manifest declares storage buckets);
  * - `names`: it reads people's names (`account.displayNames`, ADR 0075);
@@ -321,7 +324,8 @@ const readLeft: Read<LeftModule> = (value) => {
   };
 };
 
-const readAccess: Read<ModuleAccess> = (value) => {
+/** Strict, whoever wrote it: what a module asks for is told as it is, or its offer isn't (ADR 0143 §9). */
+export const readAccess: Read<ModuleAccess> = (value) => {
   const kind = (value as { readonly kind?: unknown } | null)?.kind;
   if (kind === "module") {
     const given = record(value, ["kind", "module", "required"]);

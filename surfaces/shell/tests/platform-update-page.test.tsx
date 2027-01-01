@@ -40,8 +40,11 @@ const READY: PlatformUpdateView = {
     migrations: 2,
     repository: "https://github.com/example-org/platform",
     seconds: 330,
+    updates: [],
+    without: [],
   },
   oldProxy: false,
+  only: null,
   others: 0,
   plan: null,
   running: null,
@@ -78,7 +81,6 @@ let asked: { readonly path: string; readonly body: unknown }[];
 let onAsked: (path: string, body: Record<string, unknown>) => Response | undefined;
 /** How a request ends. */
 let outcome: { readonly state: string; readonly reason: string | null };
-let moduleUpdate: boolean;
 /** Until when an answer about the update is on its way. */
 let slow: Promise<void> | undefined;
 
@@ -110,40 +112,6 @@ const serve = vi.fn(async (input: RequestInfo | URL, init?: RequestInit): Promis
         zone = body.timeZone;
       }
       return Response.json({ revision: 3, timeZone: zone });
-    case "/api/v1/module-installer":
-      return Response.json({
-        available: true,
-        completeAt: null,
-        found: [],
-        installed: [
-          {
-            accessGiven: true,
-            accessWaits: false,
-            id: "calendar",
-            name: "Calendar",
-            neededBy: [],
-            on: true,
-            restartRequired: false,
-            screens: false,
-            state: "running",
-            update: moduleUpdate
-              ? {
-                  access: [],
-                  digest: DIGEST,
-                  migrations: 0,
-                  repository: "https://github.com/example-org/calendar",
-                  sha256: DIGEST,
-                  version: "0.2.0",
-                }
-              : null,
-            version: "0.1.0",
-          },
-        ],
-        left: [],
-        lookedAt: null,
-        open: null,
-        owner: true,
-      });
     case update: {
       const answer =
         told === "denied"
@@ -171,7 +139,6 @@ const config = { apiBaseUrl, fetch: serve as unknown as typeof fetch };
 const serverReturn = createServerReturn(createServerPresence(config), "u_owner");
 const onUpdatesChanged = vi.fn(async () => undefined);
 const onTimeZone = vi.fn();
-const onOpenModules = vi.fn();
 const timing = { askMs: 5, nearMs: 5, preparingMs: 5 };
 const clock = vi.fn(() => NOW);
 /** What a page goes elsewhere with. */
@@ -190,7 +157,6 @@ beforeEach(() => {
   asked = [];
   onAsked = () => accepted();
   outcome = { reason: null, state: "done" };
-  moduleUpdate = false;
   slow = undefined;
   vi.clearAllMocks();
   clock.mockImplementation(() => NOW);
@@ -243,7 +209,6 @@ const paint = (timeZone: string | null | undefined, revision = 0) => {
           back={{ href: "/settings", label: "Back to Settings", onBack: () => undefined }}
           config={config}
           now={clock}
-          onOpenModules={onOpenModules}
           onTimeZone={onTimeZone}
           onUpdatesChanged={onUpdatesChanged}
           revision={revision}
@@ -320,30 +285,288 @@ describe("what there is", () => {
     expect(onUpdatesChanged).toHaveBeenCalled();
   });
 
-  it("leads to the update of the module that is in the way, once it is known that it has one", async () => {
-    told = {
-      ...READY,
-      blockedBy: [{ modules: [{ id: "calendar", name: "Calendar" }], reason: "MODULE" }],
-      offer: null,
-      state: "blocked",
-    };
-    moduleUpdate = true;
-    await open();
-    await until(() =>
-      expect(card()).toBe(
-        "Version 0.2.16 is availableCalendar needs its update firstSee Calendar’s update",
-      ),
-    );
-    await press("platform-update-modules");
-    expect(onOpenModules).toHaveBeenCalledOnce();
-  });
-
   it("says that a part of the last update is still the old one", async () => {
     told = { ...READY, oldProxy: true };
     await open();
     await until(() => expect(query("platform-update-open-history")).not.toBeNull());
     await press("platform-update-open-history");
     expect(required("platform-update-old-proxy").textContent).toMatch(/still the old one/u);
+  });
+});
+
+describe("with the modules", () => {
+  const ONLY = "0".repeat(64);
+  const OFFER = READY.offer as NonNullable<typeof READY.offer>;
+  /** As the server says it. */
+  const WITH_MODULES = {
+    ...READY,
+    offer: {
+      ...OFFER,
+      updates: [
+        {
+          icon: "calendar",
+          id: "calendar",
+          name: "Calendar",
+          newAccess: [],
+          repository: "https://github.com/example-org/calendar",
+          sha256: "2".repeat(64),
+          version: "0.2.0",
+        },
+        {
+          id: "signage",
+          name: "Signage",
+          newAccess: [
+            { kind: "names" },
+            { kind: "module", module: "calendar", name: "Calendar", required: false },
+            {
+              kind: "service",
+              name: "Example Video",
+              purpose: "Shows the videos you choose.",
+              service: "video",
+            },
+          ],
+          repository: "https://github.com/example-org/signage",
+          sha256: "5".repeat(64),
+          version: "0.5.0",
+        },
+      ],
+    },
+    only: { digest: ONLY, migrations: 1, seconds: 90 },
+  } as unknown as PlatformUpdateView;
+  const SIGNAGE_LEFT = { id: "signage", name: "Signage", screens: true };
+  const without = (
+    ...modules: NonNullable<PlatformUpdateView["offer"]>["without"]
+  ): PlatformUpdateView => ({ ...READY, offer: { ...OFFER, without: modules } });
+  const openAll = async () => {
+    told = WITH_MODULES;
+    await open();
+    await until(() =>
+      expect(card()).toBe("Version 0.2.16 is readyWith updates for Calendar and SignageUpdate all"),
+    );
+    await press("platform-update-ask");
+  };
+
+  it("updates all of them at once, and says what each one can do that it couldn’t", async () => {
+    await openAll();
+    const dialog = required("platform-update-dialog");
+    expect(dialog.querySelector("h2")?.textContent).toBe("Update all?");
+    const [platform, ...modules] = required("platform-update-everything").querySelectorAll("li");
+    expect(platform?.textContent).toContain("Version 0.2.16");
+    expect(modules.map((module) => module.textContent)).toEqual([
+      expect.stringContaining("Calendar 0.2.0"),
+      expect.stringMatching(
+        /^Signage 0\.5\.0.*NewRead people’s names.*NewWork with Calendar.*NewConnect to Example Video: Shows the videos you choose\.$/u,
+      ),
+    ]);
+    expect(modules[1]?.querySelector("a")?.getAttribute("href")).toBe(
+      "https://github.com/example-org/signage/releases/tag/v0.5.0",
+    );
+    expect(required("platform-update-no-way-back").textContent).toBe(
+      "You can’t go back to the old versions after this.",
+    );
+    expect(required("platform-update-details").textContent).toContain(
+      `Signage package${"5".repeat(64)}`,
+    );
+    await press("platform-update-confirm");
+    expect(asked).toEqual([{ body: { at: null, digest: DIGEST, notice: false }, path: "plan" }]);
+  });
+
+  it("updates nothing but itself when that is what somebody wants, also tonight", async () => {
+    await openAll();
+    expect(required("platform-update-only").textContent).toBe("Only 0.2.16");
+    await choose("tonight");
+    await press("platform-update-only");
+    await press("platform-update-confirm");
+    expect(asked).toEqual([{ body: { at: TONIGHT, digest: ONLY, notice: false }, path: "plan" }]);
+  });
+
+  it("shows of either choice what that one does, before it can be approved", async () => {
+    await openAll();
+    const shown = () => {
+      const text = (id: string) => required(id).textContent ?? "";
+      return {
+        away: text("platform-update-away"),
+        back: text("platform-update-no-way-back"),
+        changes: /Database changes(\d+)/u.exec(text("platform-update-details"))?.[1],
+        does: text("platform-update-confirm"),
+        modules: /Calendar|Signage/u.test(required("platform-update-dialog").textContent ?? ""),
+        other: text("platform-update-only"),
+        title: required("platform-update-dialog").querySelector("h2")?.textContent,
+      };
+    };
+    const all = {
+      away: "The Dashboard will be away for about 6 minutes.",
+      back: "You can’t go back to the old versions after this.",
+      changes: "2",
+      does: "Update all",
+      modules: true,
+      other: "Only 0.2.16",
+      title: "Update all?",
+    };
+    expect(shown()).toEqual(all);
+    await press("platform-update-only");
+    expect(asked).toEqual([]);
+    expect(shown()).toEqual({
+      away: "The Dashboard will be away for about 2 minutes.",
+      back: "You can’t go back to 0.2.15 after this update.",
+      changes: "1",
+      does: "Update",
+      modules: false,
+      other: "Update all",
+      title: "Update to 0.2.16?",
+    });
+    await press("platform-update-only");
+    expect(shown()).toEqual(all);
+    await press("platform-update-confirm");
+    expect(asked).toEqual([{ body: { at: null, digest: DIGEST, notice: false }, path: "plan" }]);
+  });
+
+  it("offers no such choice when a module works only with its own update", async () => {
+    told = { ...WITH_MODULES, only: null };
+    await openDialog();
+    expect(query("platform-update-only")).toBeNull();
+    expect(required("platform-update-confirm").textContent).toBe("Update all");
+  });
+
+  it("says to wait before it leaves a module behind, and asks for the time only then", async () => {
+    told = without(SIGNAGE_LEFT);
+    await open();
+    await until(() =>
+      expect(card()).toBe(
+        "Version 0.2.16 is availableSignage doesn’t work with it yetUpdate anyway",
+      ),
+    );
+    await press("platform-update-warn");
+    const warning = required("platform-update-warning");
+    expect(warning.querySelector("h2")?.textContent).toBe("Update without Signage?");
+    expect(warning.textContent).toContain("Better waitSignage doesn’t work with 0.2.16 yet.");
+    expect(warning.textContent).toContain("Signage turns off until it has its own update.");
+    expect(required("platform-update-warning-screens").textContent).toBe(
+      "Your screens stop showing it.",
+    );
+    expect(warning.textContent).toContain("Nothing in it is lost.");
+    expect(query("platform-update-dialog")).toBeNull();
+    await press("platform-update-wait");
+    expect(query("platform-update-warning")).toBeNull();
+    expect(asked).toEqual([]);
+    await press("platform-update-warn");
+    await press("platform-update-anyway");
+    expect(query("platform-update-warning")).toBeNull();
+    const dialog = required("platform-update-dialog");
+    expect(dialog.querySelector("h2")?.textContent).toBe("Update without Signage?");
+    expect(dialog.textContent).toContain("Signage doesn’t work with 0.2.16 yet.");
+    expect(asked).toEqual([]);
+    await press("platform-update-confirm");
+    expect(asked).toEqual([{ body: { at: null, digest: DIGEST, notice: false }, path: "plan" }]);
+  });
+
+  it("names every module that turns off, and only what shows on screens as gone from them", async () => {
+    told = without(SIGNAGE_LEFT, { id: "calendar", name: "Calendar", screens: false });
+    await open();
+    await until(() => expect(card()).toContain("Signage and Calendar don’t work with it yet"));
+    await press("platform-update-warn");
+    const { textContent } = required("platform-update-warning");
+    expect(textContent).toContain("Update without Signage and Calendar?");
+    expect(textContent).toContain(
+      "Signage and Calendar turn off until they have their own updates.",
+    );
+    expect(textContent).toContain("Your screens stop showing Signage.");
+    expect(textContent).toContain("Nothing in them is lost.");
+    told = without({ id: "calendar", name: "Calendar", screens: false });
+    await press("platform-update-wait");
+    await paint(CHURCH, 1);
+    await until(() => expect(card()).toContain("Calendar doesn’t work with it yet"));
+    await press("platform-update-warn");
+    expect(query("platform-update-warning-screens")).toBeNull();
+  });
+
+  const CHANGED = "There’s a newer one now. Look again.";
+  const NEWER = "e".repeat(64);
+  const ALSO = "7".repeat(64);
+  const newer = (view: PlatformUpdateView): PlatformUpdateView => ({
+    ...view,
+    offer: { ...(view.offer as NonNullable<PlatformUpdateView["offer"]>), digest: NEWER },
+  });
+
+  it.each([
+    ["what all of it is", newer(WITH_MODULES), [NEWER, ONLY]],
+    [
+      "only what one alone would be",
+      {
+        ...WITH_MODULES,
+        only: { ...(WITH_MODULES.only as NonNullable<typeof WITH_MODULES.only>), digest: ALSO },
+      },
+      [DIGEST, ALSO],
+    ],
+  ])("approves neither once %s has changed", async (_, view, [all, only]) => {
+    await open();
+    told = WITH_MODULES;
+    await paint(CHURCH, 1);
+    await until(() => expect(card()).toMatch(/Update all$/u));
+    told = view;
+    await press("platform-update-ask");
+    await until(() => expect(required("platform-update-problem").textContent).toBe(CHANGED));
+    expect(query("platform-update-confirm")).toBeNull();
+    expect(query("platform-update-only")).toBeNull();
+    onAsked = () => refused("TOO_SOON");
+    await press("platform-update-look-anew");
+    await press("platform-update-confirm");
+    await until(() => expect(asked).toHaveLength(1));
+    await press("platform-update-only");
+    await press("platform-update-confirm");
+    await until(() => expect(asked).toHaveLength(2));
+    expect(asked.map(({ body }) => (body as { digest: string }).digest)).toEqual([all, only]);
+  });
+
+  it("goes on from its warning only with what the warning was about", async () => {
+    told = without(SIGNAGE_LEFT);
+    await open();
+    await until(() => expect(card()).toMatch(/Update anyway$/u));
+    // Calendar would turn off as well by now.
+    told = newer(without(SIGNAGE_LEFT, { id: "calendar", name: "Calendar", screens: false }));
+    await press("platform-update-warn");
+    await until(() => expect(required("platform-update-problem").textContent).toBe(CHANGED));
+    const title = () => required("platform-update-warning").querySelector("h2")?.textContent;
+    expect(title()).toBe("Update without Signage?");
+    expect(query("platform-update-anyway")).toBeNull();
+    await press("platform-update-look-anew");
+    expect(title()).toBe("Update without Signage and Calendar?");
+    await press("platform-update-anyway");
+    expect(required("platform-update-dialog").querySelector("h2")?.textContent).toBe(
+      "Update without Signage and Calendar?",
+    );
+    await press("platform-update-confirm");
+    await until(() => expect(asked).toHaveLength(1));
+    expect(asked[0]?.body).toMatchObject({ digest: NEWER });
+  });
+
+  it("warns first when what takes its place would leave a module behind", async () => {
+    told = WITH_MODULES;
+    await openAll();
+    told = newer(without(SIGNAGE_LEFT));
+    await paint(CHURCH, 1);
+    await until(() => expect(query("platform-update-look-anew")).not.toBeNull());
+    await press("platform-update-look-anew");
+    expect(query("platform-update-dialog")).toBeNull();
+    expect(required("platform-update-warning").textContent).toContain("Better wait");
+    expect(asked).toEqual([]);
+  });
+
+  it("warns also when it is tried again", async () => {
+    told = {
+      ...without(SIGNAGE_LEFT),
+      last: {
+        at: "2026-12-30T20:50:00Z",
+        modules: [],
+        reason: "TIME",
+        result: "undone",
+        version: "0.2.16",
+      },
+    };
+    await open();
+    await until(() => expect(card()).toMatch(/^The update didn’t work.*Update anyway$/u));
+    await press("platform-update-warn");
+    expect(query("platform-update-warning")).not.toBeNull();
   });
 });
 
@@ -365,7 +588,13 @@ describe("looking again", () => {
   it("says so when it is too soon after one that didn't work", async () => {
     told = {
       ...READY,
-      last: { at: "2026-12-30T20:50:00Z", reason: "TIME", result: "undone", version: "0.2.16" },
+      last: {
+        at: "2026-12-30T20:50:00Z",
+        modules: [],
+        reason: "TIME",
+        result: "undone",
+        version: "0.2.16",
+      },
       offer: null,
       state: "available",
     };
@@ -477,7 +706,13 @@ describe("now", () => {
     expect(card()).toBe("Back in a moment");
     told = {
       ...READY,
-      last: { at: "2026-12-30T21:00:40Z", reason: "TIME", result: "undone", version: "0.2.16" },
+      last: {
+        at: "2026-12-30T21:00:40Z",
+        modules: [],
+        reason: "TIME",
+        result: "undone",
+        version: "0.2.16",
+      },
       offer: null,
       state: "available",
     };
@@ -494,7 +729,13 @@ describe("now", () => {
     await until(() => expect(card()).toBe("Updating to 0.2.16"));
     told = {
       ...READY,
-      last: { at: "2026-12-30T21:00:40Z", reason: "TIME", result: "undone", version: "0.2.16" },
+      last: {
+        at: "2026-12-30T21:00:40Z",
+        modules: [],
+        reason: "TIME",
+        result: "undone",
+        version: "0.2.16",
+      },
       offer: null,
       state: "available",
     };

@@ -522,7 +522,7 @@ network_refusal public-not-public "PUBLIC_HOSTNAMES authorizes a public path, bu
   "PUBLIC_HOSTNAMES=${d}.installer.test storage.${d}.installer.test"
 pass "networking answers are refused before anything is made: the managed proxy without its CERTIFICATES, with HTTP-01 in private mode, with DNS-01 (a later part), or its answers for another path; a Dashboard host name without split origins or on the API's, a public path not authorized by exactly its host names, a routing group that is root's, missing, or for another path, and a tunnel that is managed without its Cloudflare account, private, unnamed, for another path or without its token file"
 installer upgrade 64 upgrade --plan --confirm d --answers "${stage}/answers/d.env"
-expect_output "upgrade" "ekklesia-install upgrade [--answers FILE] [--instance NAME] [--to VERSION] [--confirm NAME]"
+expect_output "upgrade" "ekklesia-install upgrade [--answers FILE] [--instance NAME] [--to VERSION] [--with-modules] [--confirm NAME]"
 installer rollback 1 rollback --answers "${stage}/answers/d.env"
 expect_output "rollback" "there is nothing to roll back"
 pass "an upgrade's plan takes no confirmation, and a rollback needs an upgrade under way"

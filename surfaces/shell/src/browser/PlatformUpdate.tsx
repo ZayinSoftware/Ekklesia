@@ -1,16 +1,18 @@
 import { Badge, Button, Dialog, InlineNotice } from "@ekklesia/ui";
-import { type ReactElement, useCallback, useId, useState } from "react";
-import type { EkklesiaHostConfig } from "../host-protocol.js";
-import { readModuleInstaller } from "../module-installer-protocol.js";
-import type { PlatformUpdateView } from "../platform-update-protocol.js";
+import { type ReactElement, useId, useState } from "react";
+import type { PlatformUpdateOffer, PlatformUpdateView } from "../platform-update-protocol.js";
 import { PillChoiceGroup } from "./choice-group.js";
 import { Details, Note, WhatsNew } from "./ModuleChangeDialog.js";
-import { lookLine } from "./module-installer-copy.js";
+import { ModuleIcon } from "./module-icon.js";
+import { accessLine, connectsTo, lookLine, together } from "./module-installer-copy.js";
 import {
   askProblem,
   awayFor,
   nightLine,
+  nothingLost,
+  notYet,
   noWayBackTo,
+  offUntil,
   OLD_PROXY,
   othersLine,
   pastLines,
@@ -22,11 +24,11 @@ import { ShellIcon } from "./shell-icons.js";
 import { TimeZoneDialog } from "./TimeZoneCard.js";
 import { deviceTimeZone, placeOf } from "./time-zones.js";
 import { clocksDiffer, comingNight, isTonight, timeThere } from "./tonight.js";
-import { useSummary } from "./use-summary.js";
 
 /**
  * The platform's own update on Settings → System (ADR 0152 §13): one card with one line and one button at most,
- * the window that asks when, and the updates there were.
+ * the window that asks when, the one before it that advises against leaving a module behind (ADR 0176), and the
+ * updates there were.
  */
 
 interface Shown {
@@ -38,22 +40,10 @@ interface Shown {
 }
 
 /** The newer version there is, and what can be done about it. */
-export function PlatformUpdateCard(
-  props: Shown & {
-    readonly config: EkklesiaHostConfig;
-    /** Opens Installed, where a module's own update is. */
-    readonly onOpenModules: () => void;
-  },
-): ReactElement | null {
-  const { config, controls, now, view } = props;
+export function PlatformUpdateCard(props: Shown): ReactElement | null {
+  const { controls, now, view } = props;
   const headingId = useId();
-  const inTheWay = view.state === "blocked" && view.blockedBy[0]?.reason === "MODULE";
-  const load = useCallback((signal: AbortSignal) => readModuleInstaller(config, signal), [config]);
-  const modules = useSummary(inTheWay, load);
   const card = updateCard(view, now, {
-    hasUpdate: (id) =>
-      modules.kind === "ready" &&
-      modules.value.installed.some((module) => module.id === id && module.update !== null),
     leaving: controls.leaving,
     meanwhile: controls.meanwhile,
     timeZone: props.timeZone ?? undefined,
@@ -66,18 +56,15 @@ export function PlatformUpdateCard(
     ask: () => controls.open("ask"),
     cancel: controls.cancel,
     look: controls.lookAgain,
-    modules: props.onOpenModules,
+    warn: () => controls.open("warn"),
   };
   const looking = controls.look === "looking";
-  // Which of the two it is isn't said before the modules' own updates are known.
-  const undecided = inTheWay && modules.kind === "loading";
   const failed =
     controls.dialog === undefined && controls.problem !== undefined
       ? askProblem(controls.problem)
       : action?.kind === "look" && controls.look === "too-soon"
         ? TOO_SOON
         : undefined;
-  const text = undecided ? undefined : (failed ?? card.text);
   return (
     <section
       aria-labelledby={headingId}
@@ -93,15 +80,16 @@ export function PlatformUpdateCard(
         <h2 id={headingId}>{card.title}</h2>
         {/* What changes by itself is read out. */}
         <p aria-live="polite" data-testid="platform-update-text">
-          {text}
+          {failed ?? card.text}
         </p>
       </div>
-      {action === undefined || undecided ? undefined : (
+      {action === undefined ? undefined : (
         <Button
           data-testid={`platform-update-${action.kind}`}
           disabled={controls.asking || looking}
           onClick={act[action.kind]}
-          {...(action.kind === "ask" || action.kind === "modules" || card.attention === true
+          // What is advised against isn't the page's main thing to do.
+          {...(action.kind === "ask" || (card.attention === true && action.kind !== "warn")
             ? { variant: "primary" as const }
             : {})}
         >
@@ -112,12 +100,119 @@ export function PlatformUpdateCard(
   );
 }
 
+/** What comes along: the platform's own version first, then each module's. */
+function Everything(props: {
+  readonly offer: PlatformUpdateOffer;
+  readonly version: string;
+}): ReactElement {
+  const { offer, version } = props;
+  return (
+    <ul className="ek-shell-update-all" data-testid="platform-update-everything">
+      <li>
+        <ShellIcon name="settingsSystem" size={20} />
+        <span>{`Version ${version}`}</span>
+        <WhatsNew update={{ repository: offer.repository, version }} />
+      </li>
+      {offer.updates.map((module) => (
+        <li key={module.id}>
+          <ModuleIcon icon={module.icon} />
+          <span>{`${module.name} ${module.version}`}</span>
+          <WhatsNew update={module} />
+          {module.newAccess.map((access) => (
+            <small key={"id" in access ? `${access.kind} ${access.id}` : access.kind}>
+              <Badge tone="warning">New</Badge>
+              {access.kind === "service" ? connectsTo(access) : accessLine(access).text}
+            </small>
+          ))}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/** Instead of the button that would approve what isn't there any more. */
+function LookAnew(props: Pick<Shown, "controls">): ReactElement {
+  return (
+    <Button
+      data-testid="platform-update-look-anew"
+      disabled={props.controls.asking}
+      onClick={props.controls.askAnew}
+      variant="primary"
+    >
+      Look again
+    </Button>
+  );
+}
+
+function Problem(props: { readonly code: string | undefined }): ReactElement | null {
+  return props.code === undefined ? null : (
+    <InlineNotice tone={props.code === "OFFER_CHANGED" ? "info" : "danger"}>
+      <span data-testid="platform-update-problem">{askProblem(props.code)}</span>
+    </InlineNotice>
+  );
+}
+
+/** Before an update that would leave a module behind: it says not to. */
+function WarnDialog(
+  props: Pick<Shown, "controls"> & { readonly question: UpdateQuestion },
+): ReactElement {
+  const { controls } = props;
+  const { changed, view } = props.question;
+  const { without } = view.offer;
+  const version = view.version ?? "";
+  return (
+    <Dialog
+      actions={
+        <>
+          {changed ? (
+            <LookAnew controls={controls} />
+          ) : (
+            <Button
+              data-testid="platform-update-anyway"
+              onClick={() => controls.open("ask")}
+              variant="danger"
+            >
+              Update anyway
+            </Button>
+          )}
+          <Button data-testid="platform-update-wait" onClick={controls.close} variant="primary">
+            Wait
+          </Button>
+        </>
+      }
+      className="ek-shell-module-dialog"
+      data-testid="platform-update-warning"
+      onDismiss={controls.close}
+      open
+      title={`Update without ${together(without)}?`}
+    >
+      <Problem code={changed ? "OFFER_CHANGED" : undefined} />
+      <InlineNotice title="Better wait" tone="warning">
+        {notYet(without, version)}
+      </InlineNotice>
+      <Note icon="power">{offUntil(without)}</Note>
+      {without.some(({ screens }) => screens) ? (
+        <Note icon="accessScreens" testId="platform-update-warning-screens">
+          {`Your screens stop showing ${without.length === 1 ? "it" : together(without.filter(({ screens }) => screens))}.`}
+        </Note>
+      ) : undefined}
+      <Note icon="saved">{nothingLost(without)}</Note>
+    </Dialog>
+  );
+}
+
 /** What asks: to exactly that version, and when. What it shows is what is asked for, and it stays as it is until the
  * owner looks at what has taken its place. */
 function AskDialog(props: Shown & { readonly question: UpdateQuestion }) {
   const { controls, now, question } = props;
   const { changed, since, view } = question;
-  const { offer } = view;
+  const { only } = view;
+  /** Without the modules' updates, which is another offer: the window then shows that one. */
+  const [alone, setAlone] = useState(false);
+  const offer =
+    alone && only !== null ? { ...view.offer, ...only, updates: [], without: [] } : view.offer;
+  const { updates, without } = offer;
+  const all = updates.length > 0;
   const version = view.version ?? "";
   // Who else is there now isn't part of the offer, so that is said as it is.
   const { others } = props.view;
@@ -143,36 +238,42 @@ function AskDialog(props: Shown & { readonly question: UpdateQuestion }) {
       />
     );
   }
+  const unable = controls.asking || (tonight && night === undefined);
+  const update = () =>
+    controls.update(
+      offer.digest,
+      tonight && timeZone !== undefined && night !== undefined
+        ? { at: night, isNew, kind: "tonight", timeZone }
+        : { kind: "now", notice: others > 0 },
+    );
   return (
     <Dialog
       actions={
         <>
+          {only !== null && problem !== "OFFER_CHANGED" ? (
+            <Button
+              className="ek-shell-update-only"
+              data-testid="platform-update-only"
+              disabled={controls.asking}
+              onClick={() => setAlone(!alone)}
+              variant="quiet"
+            >
+              {alone ? "Update all" : `Only ${version}`}
+            </Button>
+          ) : undefined}
           <Button data-testid="platform-update-close" onClick={controls.close}>
             Cancel
           </Button>
           {problem === "OFFER_CHANGED" ? (
-            <Button
-              data-testid="platform-update-look-anew"
-              disabled={controls.asking}
-              onClick={() => controls.open("ask")}
-              variant="primary"
-            >
-              Look again
-            </Button>
+            <LookAnew controls={controls} />
           ) : (
             <Button
               data-testid="platform-update-confirm"
-              disabled={controls.asking || (tonight && night === undefined)}
-              onClick={() =>
-                controls.update(
-                  tonight && timeZone !== undefined && night !== undefined
-                    ? { at: night, isNew, kind: "tonight", timeZone }
-                    : { kind: "now", notice: others > 0 },
-                )
-              }
-              variant="primary"
+              disabled={unable}
+              onClick={update}
+              variant={without.length > 0 ? "danger" : "primary"}
             >
-              Update
+              {all && without.length === 0 ? "Update all" : "Update"}
             </Button>
           )}
         </>
@@ -181,14 +282,23 @@ function AskDialog(props: Shown & { readonly question: UpdateQuestion }) {
       data-testid="platform-update-dialog"
       onDismiss={controls.close}
       open
-      title={`Update to ${version}?`}
+      title={
+        without.length > 0
+          ? `Update without ${together(without)}?`
+          : all
+            ? "Update all?"
+            : `Update to ${version}?`
+      }
     >
-      {problem === undefined ? undefined : (
-        <InlineNotice tone={problem === "OFFER_CHANGED" ? "info" : "danger"}>
-          <span data-testid="platform-update-problem">{askProblem(problem)}</span>
-        </InlineNotice>
+      <Problem code={problem} />
+      {without.length > 0 ? (
+        <InlineNotice tone="warning">{notYet(without, version)}</InlineNotice>
+      ) : undefined}
+      {all ? (
+        <Everything offer={offer} version={version} />
+      ) : (
+        <WhatsNew update={{ repository: offer.repository, version }} />
       )}
-      <WhatsNew update={{ repository: offer.repository, version }} />
       <PillChoiceGroup
         legend="When"
         look="segments"
@@ -237,13 +347,14 @@ function AskDialog(props: Shown & { readonly question: UpdateQuestion }) {
       ) : undefined}
       {view.installed === null ? undefined : (
         <Note icon="noWayBack" testId="platform-update-no-way-back">
-          {noWayBackTo(view.installed)}
+          {noWayBackTo(all ? undefined : view.installed)}
         </Note>
       )}
       <Details
         rows={[
           ["Version", version],
           ["From", offer.repository],
+          ...updates.map(({ name, sha256 }) => [`${name} package`, sha256] as const),
           ["Database changes", String(offer.migrations)],
         ]}
         testId="platform-update-details"
@@ -295,6 +406,10 @@ export function PlatformUpdateDialog(props: Shown): ReactElement | null {
     case "ask":
       return controls.question === undefined ? null : (
         <AskDialog {...props} question={controls.question} />
+      );
+    case "warn":
+      return controls.question === undefined ? null : (
+        <WarnDialog controls={controls} question={controls.question} />
       );
     case "history":
       return <HistoryDialog {...props} />;

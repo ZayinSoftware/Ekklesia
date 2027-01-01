@@ -9,6 +9,7 @@ import {
   inspectModulePackage,
   MODULE_REQUEST_REASONS,
   MODULE_REQUEST_STEPS,
+  type ModuleAccess,
   moduleAccess,
   type ModuleOffer,
   ModulePackageVerificationError,
@@ -92,6 +93,29 @@ describe.each(versions)("what a module can do, manifest version $version (ADR 01
 }) => {
   it("says nothing of a module that asks for nothing", () => {
     expect(moduleAccess(parseModuleManifest(manifest))).toEqual([]);
+  });
+
+  it("is one of the kinds that the installer knows, too, each in its own form", async () => {
+    // Another kind doesn't compile without its form here. The installer has to know it as well, or it takes no module
+    // along that asks for it (`module_access_known`, tests/installer-modules-for-release.test.ts).
+    const every: { readonly [Kind in ModuleAccess["kind"]]: ModuleAccess & { kind: Kind } } = {
+      accounts: { kind: "accounts" },
+      files: { kind: "files" },
+      module: { kind: "module", module: "check-in", required: true },
+      names: { kind: "names" },
+      screens: { kind: "screens" },
+      service: {
+        kind: "service",
+        service: "video",
+        name: 'Example "Video" [beta]',
+        purpose: "Shows the videos you choose.",
+      },
+      "sign-up": { kind: "sign-up" },
+    };
+    const known = new URL("fixtures/platform-update/access.jsonl", import.meta.url);
+    expect((await readFile(known, "utf8")).trim().split("\n")).toEqual(
+      Object.values(every).map((access) => JSON.stringify(access)),
+    );
   });
 
   it("comes from the manifest alone, each other module once, and never the module itself", () => {

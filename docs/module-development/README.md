@@ -2859,10 +2859,10 @@ pnpm verify
 `pnpm modules:validate` builds the workspace and then atomically validates every installed module,
 from the checkout's `modules/` or from `EKKLESIA_MODULES_DIR` when it is set.
 It rejects malformed manifests, duplicate IDs or package names, version mismatches, incompatible
-platform or SDK ranges, missing required modules or capabilities, incompatible installed
-dependencies, cycles, and missing, escaping, or non-JavaScript server or schema entrypoints.
-Missing optional dependencies are allowed. Valid modules are ordered dependency-first with stable
-identifier sorting.
+platform or SDK ranges, missing or incompatible required modules or capabilities, cycles, and missing,
+escaping, or non-JavaScript server or schema entrypoints. An optional dependency that is missing, or
+installed in a version outside your range, is allowed, and the command names the second. Valid modules
+are ordered dependency-first with stable identifier sorting.
 
 After complete static discovery succeeds, validation loads optional schema entrypoints
 dependency-first and rejects invalid definitions, unnamespaced or duplicate tables, custom
@@ -3240,7 +3240,10 @@ under `dependencies.modules.required` / `dependencies.capabilities.required` is 
 blocked and will not start, with a structured reason naming it. Your **optional** dependencies are
 not: if an optional provider is disabled, you start normally and
 `context.capabilities.resolve(...)` returns `undefined` — exactly as it does when that provider was
-never installed. Declare optional if you can degrade; declare required if you genuinely cannot run.
+never installed. So it does when the provider is installed in a version outside the range you declared
+([ADR 0176](../architecture/decisions/0176-an-update-brings-the-modules-along.md) §5): that link is off,
+and both of you run. Where your range for the other *module* doesn't fit, every optional capability of it
+is off with it. Declare optional if you can degrade; declare required if you genuinely cannot run.
 
 Your migrations are discovered and applied regardless of enablement — deployed schema ownership is a
 deployment fact, not runtime state — so enabling your module later never needs a schema change in the

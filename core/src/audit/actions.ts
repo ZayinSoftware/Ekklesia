@@ -1294,6 +1294,11 @@ export const CORE_SECURITY_AUDIT_ACTIONS = Object.freeze({
       version: { kind: "identifier", optional: true },
       offerSha256: { kind: "identifier", optional: true },
       at: { kind: "identifier", optional: true },
+      // How many modules it updates along, and how many it leaves out (ADR 0176). Which they are is the approved
+      // offer's to say, and recorded for each once the API starts with them (`module.version.changed`,
+      // `module.removed`).
+      modulesUpdated: { kind: "count", optional: true },
+      modulesLeftOut: { kind: "count", optional: true },
     },
   }),
   "platform.update.result": action({

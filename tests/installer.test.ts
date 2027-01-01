@@ -497,7 +497,7 @@ describe("the installer refuses before it needs root", () => {
       const refused = await run(args);
       expect(refused.code, args.join(" ")).toBe(64);
       expect(refused.output, args.join(" ")).toContain(
-        "ekklesia-install upgrade [--answers FILE] [--instance NAME] [--to VERSION] [--confirm NAME]",
+        "ekklesia-install upgrade [--answers FILE] [--instance NAME] [--to VERSION] [--with-modules] [--confirm NAME]",
       );
     }
     // Its plan is: it goes on to read its answers.

@@ -314,6 +314,38 @@ describe("module runtime", () => {
     expect(runtimeIssueCodes(error)).toEqual(["MODULE_CAPABILITY_UNDECLARED"]);
   });
 
+  it("gives a module nothing of what it doesn't fit, before, while and after it starts (ADR 0176 §5)", async () => {
+    const recorder = createEventRecorder();
+    const modulesDirectory = await createModulesDirectory();
+    // By its id it registers first, so it is there whenever the other one asks.
+    await createRuntimeModule(modulesDirectory, "archive", {
+      manifest: manifestFor("archive", {
+        capabilities: [{ id: "archive.records", version: "2.1.0" }],
+      }),
+      serverSource: `export default {
+        id: "archive", version: "0.1.0",
+        register({ capabilities }) { capabilities.provide("archive.records", {}); }
+      };`,
+    });
+    const asks = (when: string) =>
+      `${recorder.expression}.push("${when} " + typeof capabilities.resolve("archive.records"));`;
+    await createRuntimeModule(modulesDirectory, "calendar", {
+      manifest: manifestFor("calendar", {
+        dependencies: { capabilities: { optional: { "archive.records": "^3.0.0" } } },
+      }),
+      serverSource: `export default {
+        id: "calendar", version: "0.1.0",
+        register({ capabilities }) { ${asks("register")} },
+        start({ capabilities }) { ${asks("start")} },
+        stop({ capabilities }) { ${asks("stop")} }
+      };`,
+    });
+    const runtime = await startModuleRuntime(runtimeOptions(modulesDirectory));
+    expect(runtime.capabilities.resolve("archive.records")).toMatchObject({ version: "2.1.0" });
+    await runtime.stop();
+    expect(recorder.events).toEqual(["register undefined", "start undefined", "stop undefined"]);
+  });
+
   it("restricts module capability lookup to declared ownership and dependencies", async () => {
     const modulesDirectory = await createModulesDirectory();
     await createRuntimeModule(modulesDirectory, "snooper", {

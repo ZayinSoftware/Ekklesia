@@ -5,6 +5,7 @@ import {
   ANONYMOUS_PRINCIPAL,
   createAuthenticatedPrincipal,
   type EkklesiaPrincipal,
+  parseModuleManifest,
 } from "@ekklesia/contracts";
 import { buildSecurityAuditEnvelope, type SecurityAuditRecordInput } from "@ekklesia/core/audit";
 import {
@@ -66,21 +67,41 @@ const asking = vi.fn(async (_plan: string, ask: () => Promise<void>) => ask());
 
 const lines = async (name: string) =>
   (await readFile(new URL(name, FIXTURES), "utf8")).trim().split("\n");
-/** One of the states that the installer's own tests wrote. */
-const told = async (state: string): Promise<PlatformUpdate> => {
+/** One of the states that the installer's own tests wrote: with this in it, and nothing else becoming of a module. */
+const told = async (state: string, change = "keep"): Promise<PlatformUpdate> => {
   const line = (await lines("states.jsonl")).find(
     (each) =>
       each.includes(`"state":"${state}"`) &&
-      each.includes('"plan":null,"running":null,"last":null'),
+      each.includes('"plan":null,"running":null,"last":null') &&
+      ["update", "without"].every(
+        (other) => each.includes(`"change":"${other}"`) === (other === change),
+      ),
   );
   return JSON.parse(line ?? "") as PlatformUpdate;
 };
+/** One with a module's update, which can wait. */
+const withUpdates = async (): Promise<PlatformUpdate> =>
+  JSON.parse((await lines("states.jsonl")).find((each) => each.includes('"only":{')) ?? "");
 /** Whole at once, as the installer writes it: it is read while it is being told. */
 const tell = async (name: string, content: unknown) => {
   await writeFile(path.join(directory, "next"), JSON.stringify(content));
   await rename(path.join(directory, "next"), path.join(directory, "told", name));
 };
 const asked = () => readdir(path.join(directory, "asked"));
+const manifest = (id: string, name: string, more: object = {}) => ({
+  manifest: parseModuleManifest({
+    capabilities: [],
+    compatibility: { moduleSdk: "^0.2.0", platform: "^0.2.0" },
+    description: "What it is for.",
+    entrypoints: { server: "./dist/server/index.js" },
+    id,
+    manifestVersion: 8,
+    name,
+    permissions: [{ baseline: "restricted", description: "Use it", id: `${id}.use` }],
+    version: "0.1.0",
+    ...more,
+  }),
+});
 const planned = { at: TONIGHT, digest: "d".repeat(64), id: PLAN, version: "0.2.16" };
 
 beforeEach(async () => {
@@ -108,7 +129,15 @@ function harness(
   app.route(
     "/",
     createPlatformUpdateRoutes({
-      moduleNames: new Map([["signage", "Signage"]]),
+      modules: [
+        manifest("signage", "Signage", {
+          entrypoints: {
+            display: { artifact: "./dist/display/index.js", permission: "signage.use" },
+            server: "./dist/server/index.js",
+          },
+        }),
+        manifest("calendar", "Calendar", { storage: { buckets: [{ id: "files" }] } }),
+      ],
       now: () => new Date(NOW),
       people,
       platformOwners: { isActivePlatformOwner: async (userId: string) => userId === "u_owner" },
@@ -179,7 +208,14 @@ describe("the Dashboard's own requests (`@ekklesia/shell`)", () => {
     });
     for (const line of new Set(await lines("states.jsonl"))) {
       await tell("update.json", JSON.parse(line));
-      expect(await readPlatformUpdate(dashboard)).toEqual((await get()).body);
+      const { body, text } = await get();
+      // The page knows a module by its id, whatever it is said for.
+      const access = ({ module, ...others }: { module?: string }) =>
+        module === undefined ? others : { ...others, id: module };
+      for (const update of body.offer?.updates ?? []) {
+        update.newAccess = update.newAccess.map(access);
+      }
+      expect(await readPlatformUpdate(dashboard), text).toEqual(body);
     }
   });
 
@@ -241,8 +277,11 @@ describe("what there is", () => {
         migrations: expect.any(Number),
         repository: "https://github.com/example-org/platform",
         seconds: 90,
+        updates: [],
+        without: [],
       },
       oldProxy: updates.oldProxy,
+      only: null,
       others: 2,
       plan: null,
       running: null,
@@ -264,7 +303,7 @@ describe("what there is", () => {
         {
           modules: [
             { id: "signage", name: "Signage" },
-            { id: "calendar", name: "calendar" },
+            { id: "calendar", name: "Calendar" },
           ],
           reason: "MODULE",
         },
@@ -273,14 +312,64 @@ describe("what there is", () => {
     });
   });
 
+  it("says which modules are updated along, what they can do that they couldn't, and that they can wait", async () => {
+    await tell("update.json", await withUpdates());
+    const { body } = await harness().get();
+    expect(body.offer).toMatchObject({
+      updates: [
+        {
+          icon: "calendar",
+          id: "calendar",
+          name: "The calendar",
+          newAccess: [{ kind: "module", module: "signage", name: "Signage", required: false }],
+          repository: "https://github.com/example-org/calendar",
+          sha256: expect.stringMatching(/^[0-9a-f]{64}$/u),
+          version: "0.2.0",
+        },
+      ],
+      without: [],
+    });
+    expect(body.only).toEqual({
+      digest: expect.any(String),
+      migrations: expect.any(Number),
+      seconds: 90,
+    });
+  });
+
+  it("says which modules it leaves behind, and whether screens show them", async () => {
+    await tell("update.json", await told("ready", "without"));
+    const { without } = (await harness().get()).body.offer;
+    expect(without).toContainEqual({ id: "signage", name: "Signage", screens: true });
+    const both = (await lines("states.jsonl")).find(
+      (each) => each.match(/"change":"without"/gu)?.length === 2,
+    );
+    await tell("update.json", JSON.parse(both ?? ""));
+    expect((await harness().get()).body.offer.without).toEqual([
+      { id: "calendar", name: "Calendar", screens: false },
+      { id: "signage", name: "Signage", screens: true },
+    ]);
+  });
+
   it("is what is planned, under way and over", async () => {
     const running = { since: TONIGHT, step: "copying", version: "0.2.16" };
-    const last = { at: TONIGHT, id: PLAN, reason: "OFF", result: "missed", version: "0.2.16" };
+    const ended = { at: TONIGHT, version: "0.2.16" };
+    const missed = { ...ended, modules: [], reason: "OFF", result: "missed" };
+    const last = { ...missed, id: PLAN };
     await tell("update.json", { ...(await told("ready")), last, plan: planned, running });
     expect((await harness().get()).body).toMatchObject({
-      last: { at: TONIGHT, reason: "OFF", result: "missed", version: "0.2.16" },
+      last: missed,
       plan: { at: TONIGHT, id: PLAN, version: "0.2.16" },
       running,
+    });
+    // And over which modules it was undone, by name.
+    const undone = { ...ended, reason: "NOT_STARTED", result: "undone" };
+    await tell("update.json", {
+      ...(await told("ready")),
+      last: { ...undone, id: null, modules: ["signage"] },
+    });
+    expect((await harness().get()).body.last).toEqual({
+      ...undone,
+      modules: [{ id: "signage", name: "Signage" }],
     });
   });
 
@@ -296,6 +385,7 @@ describe("what there is", () => {
       lookedAt: null,
       offer: null,
       oldProxy: false,
+      only: null,
       others: 0,
       plan: null,
       running: null,
@@ -399,6 +489,33 @@ describe("asking", () => {
     ]);
     // It was recorded and asked in one, under its id. How it ends is heard of by whichever API there is then.
     expect(asking).toHaveBeenCalledExactlyOnceWith(body.id, expect.any(Function));
+  });
+
+  it("takes either of the two that are offered, and writes down what becomes of the modules", async () => {
+    const all = await withUpdates();
+    const only = "0".repeat(64);
+    await tell("update.json", { ...all, only: { ...all.only, digest: only } });
+    const plan = async (digest: string | undefined) => {
+      const { body, status } = await harness().post("/plan", { ...(await now()), digest });
+      expect(status).toBe(202);
+      expect(await asked()).toContain(`${body.id}.platform-now.${digest}.notice`);
+    };
+    await plan(all.offer?.digest);
+    await plan(only);
+    const left = await told("ready", "without");
+    await tell("update.json", left);
+    await plan(left.offer?.digest);
+    expect(
+      records.map(({ metadata }) => [
+        metadata?.offerSha256,
+        metadata?.modulesUpdated,
+        metadata?.modulesLeftOut,
+      ]),
+    ).toEqual([
+      [all.offer?.digest, 1, undefined],
+      [only, undefined, undefined],
+      [left.offer?.digest, undefined, 1],
+    ]);
   });
 
   it("gives whoever came meanwhile their two minutes, though the owner was told that nobody is there", async () => {
