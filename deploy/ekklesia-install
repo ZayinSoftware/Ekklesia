@@ -9546,8 +9546,7 @@ write_record() {
 # The installation record (ADR 0102 §3): for people and later slices. The installer never reads it
 # back; it works from its step markers and its labels. It holds no secret.
 record_content() {
-  local step state inputs first=1 entry service cpus memory image_id dependency history_line storage_section
-  local history_from history_to history_run
+  local step state inputs first=1 entry service cpus memory image_id dependency storage_section
   image_id="$(docker image inspect --format '{{.Id}}' "$image_tag" 2>/dev/null || true)"
   {
     printf '{\n  "format": %s,\n' "$RECORD_FORMAT"
@@ -9618,30 +9617,50 @@ record_content() {
       printf '\n    { "name": %s, "state": %s, "inputs": %s }' "$(json_string "$step")" "$(json_string "$state")" "$(json_string "$inputs")"
       first=0
     done
-    printf '\n  ],\n  "history": ['
-    first=1
-    if [[ -f "$state_directory/history" ]]; then
-      # `install <at>`, `restore <at>`, `upgrade <at> <from> <to> <restore point run>`,
-      # `restore-in-place <at> <run>`, or `undone` and `missed`, an update that didn't stay or didn't begin:
-      # `<at> <from> <to> <restore point run, or -> <why>`.
-      while read -r entry history_line history_from history_to history_run; do
-        ((first)) || printf ','
-        printf '\n    { "action": %s, "at": %s' "$(json_string "$entry")" "$(json_string "$history_line")"
-        if [[ "$entry" == upgrade ]]; then
-          printf ', "from": %s, "to": %s, "restorePoint": %s' "$(json_string "$history_from")" \
-            "$(json_string "$history_to")" "$(json_string "$history_run")"
-        elif [[ "$entry" == undone || "$entry" == missed ]]; then
-          printf ', "from": %s, "to": %s, "reason": %s' "$(json_string "$history_from")" \
-            "$(json_string "$history_to")" "$(json_string "${history_run##* }")"
-        elif [[ "$entry" == restore-in-place ]]; then
-          printf ', "run": %s' "$(json_string "$history_from")"
-        fi
-        printf ' }'
-        first=0
-      done <"$state_directory/history"
-    fi
-    printf '\n  ]\n}\n'
+    printf '\n  ],\n'
+    record_history
   }
+}
+
+# record_history: the record's last part, from its line `"history": [` to the end.
+record_history() {
+  local entry history_line history_from history_to history_run first=1
+  printf '  "history": ['
+  if [[ -f "$state_directory/history" ]]; then
+    # `install <at>`, `restore <at>`, `upgrade <at> <from> <to> <restore point run>`,
+    # `restore-in-place <at> <run>`, or `undone` and `missed`, an update that didn't stay or didn't begin:
+    # `<at> <from> <to> <restore point run, or -> <why>`.
+    while read -r entry history_line history_from history_to history_run; do
+      ((first)) || printf ','
+      printf '\n    { "action": %s, "at": %s' "$(json_string "$entry")" "$(json_string "$history_line")"
+      if [[ "$entry" == upgrade ]]; then
+        printf ', "from": %s, "to": %s, "restorePoint": %s' "$(json_string "$history_from")" \
+          "$(json_string "$history_to")" "$(json_string "$history_run")"
+      elif [[ "$entry" == undone || "$entry" == missed ]]; then
+        printf ', "from": %s, "to": %s, "reason": %s' "$(json_string "$history_from")" \
+          "$(json_string "$history_to")" "$(json_string "${history_run##* }")"
+      elif [[ "$entry" == restore-in-place ]]; then
+        printf ', "run": %s' "$(json_string "$history_from")"
+      fi
+      printf ' }'
+      first=0
+    done <"$state_directory/history"
+  fi
+  printf '\n  ]\n}\n'
+}
+
+# refresh_record_history: that part, rebuilt in place, as refresh_record_backups rebuilds its own: for what resolves
+# nothing else that the record holds, as an update that didn't begin.
+refresh_record_history() {
+  local record="$state_directory/installation.json" line content=""
+  [[ -f "$record" ]] || return 0
+  while IFS= read -r line; do
+    [[ "$line" != '  "history": ['* ]] || {
+      write_if_changed "$record" 600 root:root "${content}$(record_history)"
+      return
+    }
+    content+="${line}"$'\n'
+  done <"$record"
 }
 
 # run_step <name> <description> [<act>]: check (a recorded step with unchanged inputs that still
@@ -30329,7 +30348,7 @@ update_history_settle() {
   printf '%s' "$content" | write_file "$history" 600 root:root
   rm -f -- "$file"
   update_plan_unlock
-  write_record
+  refresh_record_history
   write_backup_report
 }
 
