@@ -146,6 +146,7 @@ const LEAVING = ["assign", "reload", "replace"] as const;
 
 beforeEach(() => {
   beginSteps();
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   container = document.createElement("div");
   document.body.append(container);
@@ -164,6 +165,7 @@ beforeEach(() => {
 });
 afterEach(async () => {
   await endSteps(() => root.unmount());
+  vi.useRealTimers();
   container.remove();
   // No page ever reloads by itself or goes elsewhere (ADR 0152 §10), whatever the server does.
   const gone = LEAVING.filter((way) => vi.mocked(window.location[way]).mock.calls.length > 0);
@@ -178,19 +180,20 @@ function required(testId: string): HTMLElement {
   return element;
 }
 const card = () => query("platform-update")?.textContent;
-const pause = (ms = 5) =>
-  act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, ms));
-  });
+/**
+ * Time passes only here. By the real clock a page that reads every few milliseconds reads again while it is
+ * still being drawn on a busy machine, and `act` never ends.
+ */
+const pause = (ms = 5) => act(() => vi.advanceTimersByTimeAsync(ms));
 /** What is on the page changes between two steps, never within one. */
 async function until(check: () => void): Promise<void> {
-  for (const end = Date.now() + 2_000; ; ) {
+  for (let looks = 1; ; looks++) {
     await pause();
     try {
       check();
       return;
     } catch (error) {
-      if (Date.now() > end) throw error;
+      if (looks === 400) throw error;
     }
   }
 }
