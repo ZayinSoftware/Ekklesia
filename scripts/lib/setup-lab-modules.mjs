@@ -30,6 +30,22 @@ async function ask(method, path, body) {
 
 /** Where each module keeps them, how one is added there, and how the module says which it has. */
 const modules = {
+  announcements: {
+    make: (title) => ({
+      content: {
+        layout: "beside",
+        link: "",
+        message: "Hello",
+        pictureId: null,
+        showFrom: null,
+        showUntil: null,
+        title,
+      },
+      id: randomUUID(),
+    }),
+    names: ({ announcements }) => announcements.map(({ work }) => work.draft.title),
+    path: "/items",
+  },
   calendar: {
     make: (name) => ({
       fields: {

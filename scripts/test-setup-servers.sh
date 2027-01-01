@@ -35,13 +35,13 @@
 #             (lab_github): its place on GitHub, and the signatures there. So before the upgrade one line of
 #             0.2.13 is changed, which says whose signatures count.
 #   back      A server is installed in the terminal, with the published release 0.2.14, the last whose modules
-#             share the platform's own database login, and every first-party module that is published. It goes to a
+#             share the platform's own database role, and every first-party module that is published. It goes to a
 #             release of this commit as in `upgrade`, its power fails once the modules run with logins of their own
 #             (ADR 0153), and 0.2.14's own installer goes back, with the one step that its operators have to do,
 #             and later forward again. Then a restore in place is cut off, and what it replaced is put back; an
 #             older backup is restored in place; and a module's removal is undone, because the power fails before
 #             it is decided. Each time everything is there that has to be, and the database itself says which
-#             logins there are and what each one reaches.
+#             roles there are, what each one reaches, and whose the modules' tables are.
 #
 # .github/workflows/setup-servers.yml runs all of them every night, and by hand; no pull request waits for
 # them. It needs what scripts/lib/setup-lab.sh says, about 12 GB of memory and 25 GB of disk, and half an
@@ -486,8 +486,8 @@ upgrade() {
 
 back() {
   local person="" log="${lab_evidence}/first-upgrade.log" older request
-  # Announcements has no release yet.
   published=0.2.14
+  modules+=("announcements 0.1.0 linux-x64-glibc https://github.com/ZayinSoftware/Announcements 5fca015d9df3b1da8190c4623d774b5dd88f754fd9b016c8b2eef383dbcfab54 prerelease")
   modules+=("signage 0.4.1 linux-x64-glibc https://github.com/ZayinSoftware/Signage 97b1ef659d779c59d7f87cdb25099d1426c5ecc92ab1eceaccfd9fa0ac0aadf9 prerelease")
   lab_github "$published"
   lab_names[hope.example.org]=first lab_names[files.hope.example.org]=first
@@ -526,7 +526,7 @@ back() {
   ! in_turn "$log" patiently /dev/stdout going_back first || lab_fail "release ${published} went back without the step that its operators are told of."
   grep -qxF "ekklesia-install: the services did not become healthy." "$log" || lab_fail "it could not go back: $(tail -n 20 "$log")"
   lab_run first 'docker logs --tail 40 ekklesia-main-api-1 2>&1' </dev/null | tee "$lab/said" >>"$log"
-  grep -m 1 "^Module signage: " "$lab/said" || lab_fail "release ${published}'s API didn't start for another reason: $(tail -n 5 "$lab/said")"
+  grep -m 1 -E "^Module (announcements|signage): " "$lab/said" || lab_fail "release ${published}'s API didn't start for another reason: $(tail -n 5 "$lab/said")"
   rights_again first >>"$log" 2>&1 || lab_fail "the rights could not be given again: $(tail -n 5 "$log")"
   log="${lab_evidence}/first-back-again.log"
   in_turn "$log" patiently /dev/stdout going_back first || lab_fail "it could not go back: $(tail -n 20 "$log")"

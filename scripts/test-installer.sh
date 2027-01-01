@@ -5501,13 +5501,18 @@ m_waits_unanswered() { # m_waits_unanswered <when>: every module has started, an
 m_running() {
   [[ "$(docker ps --filter "label=com.docker.compose.project=ekklesia-${m}" --filter "label=com.docker.compose.service=api" --format '{{.Status}}')" == *"(healthy)"* ]]
 }
-# The module's own database login (ADR 0153): open while the module is installed, otherwise closed.
+# The module's own database login (ADR 0153): open while the module is installed, otherwise closed. Its
+# tables belong to a role of their own all along, though every undoing puts them back as Core's owner role.
 expect_login() { # expect_login <open or closed> <when>
   local login
   login="$(m_database "SELECT CASE WHEN rolcanlogin AND rolpassword IS NOT NULL THEN 'open'
       WHEN NOT rolcanlogin AND rolpassword IS NULL THEN 'closed' ELSE 'neither' END
     FROM pg_authid WHERE shobj_description(oid, 'pg_authid') LIKE '%purpose=module; module=example; database=%'")"
   [[ "$login" == "$1" ]] || fail "the module's database login is ${login:-missing}, not $1, $2."
+  [[ "$(m_database "SELECT count(*) > 0 AND bool_and(shobj_description(relowner, 'pg_authid') IS NOT DISTINCT FROM
+        'ekklesia database role v1; purpose=module-tables; module=example; database=' || current_database())
+      FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relkind = 'r' AND starts_with(relname, 'example_')")" == t ]] ||
+    fail "the module's tables do not belong to the module, $2."
 }
 expect_login open "once its installation was made"
 none_told='"step":null,"reason":null,"blockedBy":null'

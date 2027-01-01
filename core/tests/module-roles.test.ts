@@ -12,6 +12,9 @@ import {
   moduleLoginRoleMarker,
   moduleLoginRoleName,
   moduleOfLoginMarker,
+  moduleOfTablesMarker,
+  moduleTablesRoleMarker,
+  moduleTablesRoleName,
   overlappingModules,
   owningModulePrefix,
 } from "../src/database/index.js";
@@ -91,6 +94,31 @@ describe("a module's database login (ADR 0153 §1 and §2)", () => {
 
   it("may have two pools' worth of sessions, so a restart isn't refused", () => {
     expect(MODULE_LOGIN_CONNECTION_LIMIT).toBe(2 * MODULE_POOL_CONNECTIONS);
+  });
+});
+
+describe("the owner of a module's tables (ADR 0153 §1)", () => {
+  it("is another role than the module's login, whatever the module is called", () => {
+    expect(moduleTablesRoleName("ekklesia", "signage")).toBe("ekklesia_tables_signage");
+    const long = "a".repeat(80);
+    const names = [
+      moduleTablesRoleName("ekklesia", `${long}b`),
+      moduleTablesRoleName("ekklesia", `${long}c`),
+      moduleLoginRoleName("ekklesia", `${long}b`),
+    ];
+    expect(new Set(names).size).toBe(names.length);
+    for (const name of names) {
+      expect(Buffer.byteLength(name, "utf8")).toBeLessThanOrEqual(63);
+    }
+  });
+
+  it("is never taken for a login, nor a login for it", () => {
+    const owner = moduleTablesRoleMarker("ekklesia", "signage-extra");
+    const login = moduleLoginRoleMarker("ekklesia", "signage-extra");
+    expect(moduleOfTablesMarker("ekklesia", owner)).toBe("signage-extra");
+    expect(moduleOfTablesMarker("another", owner)).toBeUndefined();
+    expect(moduleOfTablesMarker("ekklesia", login)).toBeUndefined();
+    expect(moduleOfLoginMarker("ekklesia", owner)).toBeUndefined();
   });
 });
 

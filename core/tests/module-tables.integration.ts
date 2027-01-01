@@ -6,6 +6,11 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import {
+  createDatabaseProvisioningSql,
+  databaseRoleMarker,
+  moduleTablesRoleName,
+} from "../src/database/index.js";
 
 /**
  * `deploy/scripts/module-tables.sh` (ADR 0143 §5, §6) on a real PostgreSQL: every module's tables copied
@@ -87,11 +92,11 @@ INSERT INTO "user" VALUES ('u1');`;
 
 const MODULES = `
 SET ROLE church_owner;
-INSERT INTO ekklesia_core_migrations(identity,module_id,checksum) VALUES ('people:0000_initial','people',repeat('a',64)),('people-notes:0000_initial','people-notes',repeat('b',64)),('calendar:0000_initial','calendar',repeat('c',64));
+INSERT INTO ekklesia_core_migrations(identity,module_id,checksum) VALUES ('people:0000_initial','people',repeat('a',64)),('roster:0000_initial','roster',repeat('b',64)),('calendar:0000_initial','calendar',repeat('c',64));
 CREATE TABLE calendar_events (id int PRIMARY KEY, title text);
 INSERT INTO calendar_events VALUES (1,'Sunday');
-CREATE TABLE people_notes_items (id serial PRIMARY KEY, body text);
-INSERT INTO people_notes_items(body) VALUES ('kept');
+CREATE TABLE roster_items (id serial PRIMARY KEY, body text);
+INSERT INTO roster_items(body) VALUES ('kept');
 CREATE TYPE people_mood AS ENUM ('calm','glad');
 CREATE DOMAIN people_code AS text CHECK (VALUE ~ '^[a-z]+$');
 CREATE TYPE people_pair AS (l int, r int);
@@ -109,7 +114,7 @@ CREATE TRIGGER people_t BEFORE UPDATE ON people_members FOR EACH ROW EXECUTE FUN
 CREATE VIEW people_view WITH (security_invoker) AS SELECT m.id, g."Odd ""Name" FROM people_members m LEFT JOIN people_groups g ON g.id=m.group_id;
 GRANT SELECT, INSERT, UPDATE, DELETE ON people_members, people_groups, calendar_events TO church_runtime;
 GRANT USAGE, SELECT ON SEQUENCE people_tickets TO church_runtime;
-GRANT UPDATE (body) ON people_notes_items TO church_sealer;
+GRANT UPDATE (body) ON roster_items TO church_sealer;
 REVOKE ALL ON FUNCTION people_touch(people_members), people_trigger() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION people_touch(people_members) TO church_runtime;
 REVOKE ALL ON TYPE people_mood FROM PUBLIC;
@@ -136,7 +141,7 @@ CREATE FUNCTION people_new_f() RETURNS int LANGUAGE sql AS 'SELECT 2';
 SELECT nextval('people_tickets');
 INSERT INTO ekklesia_core_migrations(identity,module_id,checksum) VALUES ('people:0001_email','people',repeat('d',64));
 UPDATE calendar_events SET title = 'Withdrawn';
-DELETE FROM people_notes_items;
+DELETE FROM roster_items;
 COMMIT;`;
 
 describe.sequential("the modules' tables, copied and put back (ADR 0143 §6)", () => {
@@ -211,7 +216,7 @@ describe.sequential("the modules' tables, copied and put back (ADR 0143 §6)", (
     const kept = await directory("alone");
     expect(await keep(kept)).toEqual({ output: "Modules' tables copied: 4.", status: 0 });
     const list = await readFile(path.join(kept, "list"), "utf8");
-    for (const table of ["people_members", "people_notes_items", "calendar_events"]) {
+    for (const table of ["people_members", "roster_items", "calendar_events"]) {
       expect(list).toContain(`TABLE DATA public ${table} `);
     }
     expect(list).toMatch(/TYPE public people_mood/u);
@@ -249,9 +254,9 @@ describe.sequential("the modules' tables, copied and put back (ADR 0143 §6)", (
     expect((await keep(kept)).status).toBe(0);
     expect((await readFile(path.join(kept, "history"), "utf8")).split("\n")).toEqual([
       `calendar:0000_initial@${sha("c")}`,
-      `people-notes:0000_initial@${sha("b")}`,
       `people:0000_initial@${sha("a")}`,
       `people:0001_email@${sha("d")}`,
+      `roster:0000_initial@${sha("b")}`,
       "",
     ]);
     // The change got no further.
@@ -343,5 +348,49 @@ describe.sequential("the modules' tables, copied and put back (ADR 0143 §6)", (
     await writeFile(path.join(kept, "copy"), whole);
     expect((await putBack(kept)).status).toBe(0);
     expect(await everything()).toBe(before);
+  }, 60_000);
+
+  it("puts back tables that belong to their modules, which provisioning then gives them again (ADR 0153 §6)", async () => {
+    // Core's roles and tables as provisioning knows them. Calendar was removed since, and left its table.
+    await psql(`ALTER TABLE "user" RENAME TO ekklesia_core_user;
+      ${(["owner", "runtime", "sealer"] as const)
+        .map((role) => `COMMENT ON ROLE church_${role} IS '${databaseRoleMarker("church", role)}';`)
+        .join("\n")}`);
+    const provision = () =>
+      psql(
+        createDatabaseProvisioningSql({
+          databaseName: "church",
+          moduleDatabaseSecret: "0123456789abcdef".repeat(4),
+          modulePrefixes: ["people_", "roster_"],
+          ownerPassword: "owner-password-0123456789",
+          runtimePassword: "runtime-password-0123456789",
+          sealerPassword: "sealer-password-0123456789",
+        }),
+      );
+    const owners = async () =>
+      (
+        await psql(`SELECT relname || ' ' || pg_get_userbyid(relowner) FROM pg_class
+          WHERE relname IN ('calendar_events', 'people_members', 'roster_items', 'ekklesia_core_user') ORDER BY 1`)
+      ).split("\n");
+    await provision();
+    const provisioned = await everything();
+    const theirs = [
+      `calendar_events ${moduleTablesRoleName("church", "calendar")}`,
+      "ekklesia_core_user church_owner",
+      `people_members ${moduleTablesRoleName("church", "people")}`,
+      `roster_items ${moduleTablesRoleName("church", "roster")}`,
+    ];
+    expect(await owners()).toEqual(theirs);
+
+    const kept = await directory("owned");
+    expect(await keep(kept)).toEqual({ output: "Modules' tables copied: 4.", status: 0 });
+    // Tried once already, in a transaction that was rolled back.
+    expect(await everything()).toBe(provisioned);
+    await psql(UPDATE.replace("SET ROLE church_owner;", ""));
+    expect((await putBack(kept)).status).toBe(0);
+    expect(await owners()).toEqual(theirs.map((row) => `${row.split(" ")[0]} church_owner`));
+    await provision();
+    expect(await owners()).toEqual(theirs);
+    expect(await everything()).toBe(provisioned);
   }, 60_000);
 });
