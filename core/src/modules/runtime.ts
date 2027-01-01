@@ -342,7 +342,7 @@ class StagedCapabilityRegistry {
     );
     const resolve = (capabilityId: CapabilityId): RegisteredCapability | undefined => {
       this.#assertAccess(module, capabilityId, "register");
-      return local.get(capabilityId) ?? this.#registered.get(capabilityId);
+      return local.get(capabilityId) ?? this.#registeredFor(module, capabilityId);
     };
     const capabilities: CapabilityRegistrar = Object.freeze({
       provide: (capabilityId: CapabilityId, implementation: unknown): void => {
@@ -418,7 +418,7 @@ class StagedCapabilityRegistry {
     const capabilities: CapabilityResolver = Object.freeze({
       resolve: (capabilityId: CapabilityId): RegisteredCapability | undefined => {
         this.#assertAccess(module, capabilityId, phase);
-        return this.#registered.get(capabilityId);
+        return this.#registeredFor(module, capabilityId);
       },
     });
     const accounts =
@@ -436,6 +436,16 @@ class StagedCapabilityRegistry {
       whenOpen: (work: () => Awaitable<void>) => hold.whenOpen(module.manifest.id, work),
       // A module without a database is typed by the SDK as having none (`servicesFor` checks which).
     }) as ModuleRuntimeContext<ModuleDatabaseExecutor>;
+  }
+
+  /** What a module gets of it: one that is there in a version it doesn't fit is, for it, not there (ADR 0176 §5). */
+  #registeredFor(
+    module: DiscoveredModule,
+    capabilityId: CapabilityId,
+  ): RegisteredCapability | undefined {
+    return module.linksOff?.some(({ id, kind }) => kind === "capability" && id === capabilityId)
+      ? undefined
+      : this.#registered.get(capabilityId);
   }
 
   publish(): CapabilityRegistry {

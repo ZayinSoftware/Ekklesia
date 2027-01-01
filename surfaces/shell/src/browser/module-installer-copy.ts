@@ -52,6 +52,11 @@ export function accessLine(access: Exclude<ModuleAccess, { readonly kind: "servi
   return access.kind === "module" ? { text: `Work with ${access.name}` } : ACCESS[access.kind];
 }
 
+/** A service that it newly talks to, where there is one line for it. */
+export function connectsTo(service: Extract<ModuleAccess, { readonly kind: "service" }>): string {
+  return `Connect to ${service.name}: ${service.purpose}`;
+}
+
 /** Why it can't be installed yet. */
 export function waitsFor(found: Exclude<FoundModule, { readonly state: "ready" }>): string {
   switch (found.state) {

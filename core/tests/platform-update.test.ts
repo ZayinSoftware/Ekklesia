@@ -58,6 +58,7 @@ const NOTHING: PlatformUpdate = {
   last: null,
   lookedAt: AT,
   offer: null,
+  only: null,
   plan: null,
   running: null,
   state: "current",
@@ -72,12 +73,31 @@ const ended = (change: Partial<NonNullable<PlatformUpdate["last"]>> = {}) => ({
   version: "0.2.16",
   ...change,
 });
+/** The last one, which also says over which modules it was undone. */
+const lastOne = (change: Partial<NonNullable<PlatformUpdate["last"]>> = {}) => ({
+  ...ended(change),
+  modules: change.modules ?? [],
+});
 
 describe("what the server tells of updating the platform", () => {
   it("is read as the installer writes it", async () => {
     const states = await fixture("states.jsonl");
+    // Of what a module's newer version says of itself, only what is known here (below).
+    const known = (line: string) =>
+      JSON.parse(line, (key, value) =>
+        key !== "to" || value?.module === undefined
+          ? value
+          : {
+              access: value.module.access,
+              icon: value.module.icon,
+              name: value.module.name,
+              repository: value.repository,
+              sha256: value.sha256,
+              version: value.module.version,
+            },
+      );
     for (const line of states) {
-      expect(parsePlatformUpdate(`${line}\n`), line).toEqual(JSON.parse(line));
+      expect(parsePlatformUpdate(`${line}\n`), line).toEqual(known(line));
     }
     // Every kind of them is among those the installer's own tests made.
     const told = states.map((line) => JSON.parse(line) as PlatformUpdate);
@@ -85,6 +105,10 @@ describe("what the server tells of updating the platform", () => {
       new Set(["current", "available", "preparing", "ready", "blocked"]),
     );
     expect(told.some(({ plan }) => plan !== null)).toBe(true);
+    expect(told.some(({ only }) => only !== null)).toBe(true);
+    expect(
+      new Set(told.flatMap(({ offer }) => offer?.offer.modules.map(({ change }) => change) ?? [])),
+    ).toEqual(new Set(["keep", "update", "without"]));
     expect(told.some(({ running }) => running !== null)).toBe(true);
     expect(new Set(told.flatMap((state) => state.ended.map(({ result }) => result)))).toEqual(
       new Set(["installed", "undone", "missed", "cancelled", "refused"]),
@@ -108,11 +132,19 @@ describe("what the server tells of updating the platform", () => {
     ],
     [
       "has a reason nobody knows",
-      { last: ended({ reason: "BROKEN" as "FAILED", result: "missed" }) },
+      { last: lastOne({ reason: "BROKEN" as "FAILED", result: "missed" }) },
     ],
-    ["was installed for a reason", { last: ended({ reason: "FAILED" }) }],
-    ["was undone for none", { last: ended({ result: "undone" }) }],
-    ["was undone for what only a plan has", { last: ended({ reason: "OFF", result: "undone" }) }],
+    ["was installed for a reason", { last: lastOne({ reason: "FAILED" }) }],
+    ["was undone for none", { last: lastOne({ result: "undone" }) }],
+    ["was undone for what only a plan has", { last: lastOne({ reason: "OFF", result: "undone" }) }],
+    [
+      "was installed and names a module that it was undone over",
+      { last: lastOne({ modules: ["signage"] }) },
+    ],
+    [
+      "was undone over what is no module",
+      { last: lastOne({ modules: ["../signage"], reason: "NOT_STARTED", result: "undone" }) },
+    ],
     ["has an end of nobody's plan", { ended: [{ ...ended(), id: null }] }],
     ["has an end nobody knows", { ended: [ended({ result: "lost" as "missed" })] }],
     ["was refused for no reason", { ended: [{ ...ended(), result: "refused", version: null }] }],
@@ -148,6 +180,89 @@ describe("what the server tells of updating the platform", () => {
     ]) {
       expect(parsePlatformUpdate(JSON.stringify(wrong)), JSON.stringify(wrong)).toBeUndefined();
     }
+  });
+
+  /** One with a module's update, and without; and the first of its modules, which is the one that is updated. */
+  const withModules = async () => {
+    const line = (await fixture("states.jsonl")).find(
+      (each) => !each.includes('"only":null') && each.includes('"change":"update"'),
+    );
+    const state = JSON.parse(line ?? "");
+    const [module, ...others] = state.offer.offer.modules;
+    return {
+      module,
+      read: (change: object, more: object = {}) =>
+        parsePlatformUpdate(
+          JSON.stringify({
+            ...state,
+            offer: {
+              ...state.offer,
+              offer: { ...state.offer.offer, modules: [{ ...module, ...change }, ...others] },
+            },
+            ...more,
+          }),
+        ),
+      state,
+    };
+  };
+
+  it("takes from a module's newer version what it knows", async () => {
+    const { module, read } = await withModules();
+    expect(module).toMatchObject({ change: "update", id: "calendar", version: "0.1.0" });
+    const to = (change: object) =>
+      read({ to: { ...module.to, ...change } })?.offer?.offer.modules[0]?.to;
+    const said = to({});
+    expect(said).toEqual({
+      access: [{ kind: "files" }, { kind: "module", module: "signage", required: false }],
+      icon: "calendar",
+      name: "The calendar",
+      repository: "https://github.com/example-org/calendar",
+      sha256: module.to.sha256,
+      version: "0.2.0",
+    });
+    // An icon that only newer versions have is none here, and another format of a module's offer is as good.
+    const { icon: _icon, ...plain } = said ?? {};
+    expect(to({ module: { ...module.to.module, icon: "telescope" } })).toEqual(plain);
+    expect(to({ format: 2, returns: undefined })).toEqual(said);
+    // What it can't do without is that it is this module, by a version and a package.
+    for (const wrong of [
+      { module: { ...module.to.module, id: "signage" } },
+      { module: { ...module.to.module, name: "" } },
+      { module: { ...module.to.module, version: "newest" } },
+      { module: { ...module.to.module, access: [{ module: "signage" }] } },
+      // Nor is there an offer of what nobody could be told: an unknown kind, or more of a known one.
+      { module: { ...module.to.module, access: [{ kind: "telephone", numbers: 2 }] } },
+      { module: { ...module.to.module, access: [{ kind: "names", of: "everyone" }] } },
+      { module: undefined },
+      { repository: "http://example.org/calendar" },
+      { sha256: "5" },
+    ]) {
+      expect(read({ to: { ...module.to, ...wrong } }), JSON.stringify(wrong)).toBeUndefined();
+    }
+  });
+
+  it("is nothing when what becomes of a module can't be so", async () => {
+    const { module, read, state } = await withModules();
+    expect(read({})).toBeDefined();
+    for (const wrong of [
+      { to: null },
+      { change: "keep" },
+      { change: "without" },
+      { change: "remove", to: null },
+    ]) {
+      expect(read(wrong), JSON.stringify(wrong)).toBeUndefined();
+    }
+    // "Only the platform" is there to leave out updates, and never what doesn't fit; and it is the same release.
+    const { only } = state;
+    expect(read({}, { only: null })).toBeDefined();
+    expect(read({ change: "keep", to: null })).toBeUndefined();
+    expect(read({ change: "without", to: null }, { only: null })).toBeDefined();
+    expect(read({ change: "without", to: null })).toBeUndefined();
+    expect(read({}, { only: state.offer })).toBeUndefined();
+    const other = { ...only.offer, to: { ...only.offer.to, version: "0.2.17" } };
+    expect(read({}, { only: { ...only, offer: other } })).toBeUndefined();
+    expect(read({}, { offer: null })).toBeUndefined();
+    expect(module.to).not.toBeNull();
   });
 
   it("is there only where the server listens", async () => {
@@ -392,7 +507,7 @@ describe("recording how an update ended", () => {
   });
 
   it("writes nothing down that nobody planned here, or of a server that tells nothing", async () => {
-    await says({ last: ended({ id: null }) });
+    await says({ last: lastOne({ id: null }) });
     await start().stop();
     await rm(path.join(directory, "told", "ready"));
     await start().stop();
@@ -444,7 +559,10 @@ describe("recording how an update ended", () => {
     await says({ ended: [BUSY] });
     const first = start();
     await vi.waitFor(() => expect(record.mock.calls.length).toBeGreaterThan(1));
-    await says({ ended: [BUSY, OFF], last: ended({ id: OTHER, reason: "OFF", result: "missed" }) });
+    await says({
+      ended: [BUSY, OFF],
+      last: lastOne({ id: OTHER, reason: "OFF", result: "missed" }),
+    });
     await vi.waitFor(() => expect(record.mock.calls.length).toBeGreaterThan(4));
     // Nothing is answered that isn't written down.
     expect(await asked()).toEqual([]);
@@ -483,8 +601,8 @@ describe("recording how an update ended", () => {
 
     it.each([
       null,
-      ended({ id: OTHER }),
-      ended({ id: null }),
+      lastOne({ id: OTHER }),
+      lastOne({ id: null }),
     ])("is unknown to the next API, once: the one before ended before it asked, or a restore came in between", async (last) => {
       await says({ last });
       await isGiven(UNKNOWN);
@@ -507,7 +625,7 @@ describe("recording how an update ended", () => {
       if (marker === "with") {
         await tell(PLAN, "done");
       }
-      await says({ last: ended(change) });
+      await says({ last: lastOne(change) });
       await isGiven({ ...how, metadata: { planId: PLAN, version: "0.2.16" } });
       expect([...audit.values()][0]?.outcome).toBe(how.outcome);
     });

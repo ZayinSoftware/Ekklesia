@@ -1675,8 +1675,10 @@ Platform-update details may differ from module-update details, but both use the 
 
 **The platform's own update** (ADR 0152) uses the same words everywhere:
 
-- **Available:** there is a newer version. **Getting ready:** the server prepares it, and everyone keeps working. **Ready:** it was checked on this server with the installed modules, and can start. **Scheduled:** it starts tonight, and can be cancelled. **Blocked:** something has to happen first, and the button leads there, such as to a module's own update.
+- **Available:** there is a newer version. **Getting ready:** the server prepares it, and everyone keeps working. **Ready:** it was checked on this server with the installed modules, and can start. **Scheduled:** it starts tonight, and can be cancelled. **Blocked:** something has to happen first, and the button leads there, such as to Backups.
 - A version is called ready only when nothing stands in its way.
+- **It brings the modules along** (ADR 0176): the button says *Update all* when it does, and the page names each module and what it can newly do. *Only* the platform's version is offered beside it where every module also works as it is.
+- **A module never blocks it.** When one doesn't work with the new version yet, the page advises against updating: *Better wait*, with **Wait** as the main button and **Update anyway** beside it. It names every module that would be off, says until when, and that nothing in it is lost. A module left out stays on Installed, *Waiting for its own update*.
 - The owner chooses **Now** or **Tonight**. Tonight is 3 AM in the church's time zone. A night on which it couldn't run isn't repeated by itself.
 - People who are working get notice first. An open page is never reloaded for them.
 - An update that didn't work is said in one sentence, with what is true now. *The old version is back, and everything saved is still there* is said only once that was checked. Until then the page says that the old version is being put back, or that the server needs help.

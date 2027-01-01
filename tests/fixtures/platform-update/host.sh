@@ -5,9 +5,13 @@
 #   facts           what its verified authorization says of updating to it, `update...` lines
 #   unpublished, no-answer, unauthorized, prerelease   its release does
 #   does-not-verify, does-not-build                    getting it ready fails there
-#   refuses         the installed modules that it refuses, one a line
 #   migrations      its own migrations, `<identity>@<SHA-256>` each
-# The installation, by files of $WORK: not-well, no-backups, backup-away, no-room, no-docker-room, elsewhere, moving.
+# The installation, by files of $WORK: not-well, no-backups, backup-away, no-room, no-docker-room, elsewhere, moving,
+# modules-offline (GitHub answers about no module).
+#
+# Its image is `ekklesia-main:release-0f3c2a1b-upgrade`, which a module's `refused-by` may name, and its catalog is the
+# installed one's.
+# One more file of a module: `plan-fails`, no migration plan can be made with it.
 #
 # Time goes on by itself, and by what is slept: $WORK/skew, in seconds. Of each sleep, `$WORK/sleeps` lines are done
 # first: what others do meanwhile.
@@ -51,7 +55,7 @@ module_release_versions="$(declare -f release_versions)"
 eval "module_$module_release_versions"
 release_versions() {
   if [[ "$1" != "$PLATFORM" ]]; then
-    module_release_versions "$@"
+    [[ ! -e "$WORK/modules-offline" ]] && module_release_versions "$@"
     return
   fi
   [[ ! -e "$WORK/offline" ]] || return 1
@@ -82,6 +86,7 @@ clone_verified_release() {
   mkdir -p "$1/deploy"
   cp -- "$WORK/compose.yaml" "$1/deploy/compose.yaml"
   cp -- "$WORK/Dockerfile" "$1/deploy/Dockerfile"
+  cp -- "$WORK/runner/deploy/module-catalog" "$1/deploy/module-catalog"
 }
 checkout_version() { printf '%s' "$release_version"; }
 
@@ -121,18 +126,16 @@ docker() {
 module_compose="$(declare -f compose)"
 eval "module_$module_compose"
 compose() {
-  local refused
+  local storage pending
   case "$*" in
   *" core/dist/cli/doctor.js --require "*) [[ ! -e "$WORK/not-well" ]] || { echo "  ✗ database.runtime  It can't be reached." && return 1; } ;;
-  *" core/dist/cli/validate-modules.js")
-    refused="$(cat -- "$WORK/platform/$release_version/refuses" 2>/dev/null)" || return 0
-    printf '[MODULE_INCOMPATIBLE] %s: It is made for another platform.\n' $refused
-    return 1
-    ;;
   "run --rm --no-deps -T migrations")
     [[ "${EKKLESIA_IMAGE-}" == *-upgrade ]] || { module_compose "$@" && return; }
-    echo "Migration plan (1 applied, $(cat -- "$WORK/platform/$release_version/migrations" 2>/dev/null | wc -l) pending, 0 approval-blocked, 0 retained):"
-    sed -n 's/^\(.*\)@\(.*\)$/- [pending] \1 sha256=\2/p' "$WORK/platform/$release_version/migrations" 2>/dev/null || true
+    storage="${EKKLESIA_MODULES_HOST_DIR:-$state_directory/modules}"
+    [[ -z "$(find "$storage" -name plan-fails -print -quit)" ]] || { echo "The database was not asked." && return 1; }
+    pending="$(cat -- "$WORK/platform/$release_version/migrations" 2>/dev/null; host_pending "$storage")"
+    echo "Migration plan (1 applied, $(grep -c . <<<"$pending") pending, 0 approval-blocked, 0 retained):"
+    sed -n 's/^\(.*\)@\(.*\)$/- [pending] \1 sha256=\2/p' <<<"$pending"
     ;;
   *) module_compose "$@" ;;
   esac
@@ -164,6 +167,8 @@ update_run() {
   case "$how" in
   undone)
     upgrade_journal_set undone "$(now_moment)" reason NOT_STARTED
+    # Over which modules it was, `<module> <version>` each: what update_modules_didnt_work leaves.
+    [[ ! -e "$WORK/unfit" ]] || upgrade_journal_set unfit "$(paste -sd ' ' <"$WORK/unfit")"
     previous_image_tag() { echo previous; }
     image_id() { echo "$1"; }
     update_undone

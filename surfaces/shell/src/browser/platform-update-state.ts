@@ -60,6 +60,14 @@ export interface UpdateQuestion {
   readonly changed: boolean;
 }
 
+/** Whether something else would be approved now than what was shown: with the modules, or without them. */
+function isAnother(shown: PlatformUpdateView, now: PlatformUpdateView | undefined): boolean {
+  return now?.offer?.digest !== shown.offer?.digest || now?.only?.digest !== shown.only?.digest;
+}
+
+/** `warn`: it advises against leaving a module behind, before `ask`. */
+export type UpdateDialog = "ask" | "warn" | "history";
+
 export interface PlatformUpdateTiming {
   /** Between two reads of something that was asked. */
   readonly askMs: number;
@@ -76,8 +84,8 @@ const NEAR_MS = 16 * 60_000;
 
 export interface PlatformUpdateControls {
   readonly state: PlatformUpdateState;
-  readonly dialog: "ask" | "history" | undefined;
-  /** What the window asks about, while it does. */
+  readonly dialog: UpdateDialog | undefined;
+  /** What the window asks about, or warns of, while it does. */
   readonly question: UpdateQuestion | undefined;
   /** Something was asked, and the server hasn't taken it yet. */
   readonly asking: boolean;
@@ -88,10 +96,13 @@ export interface PlatformUpdateControls {
   /** Why the last thing that was asked didn't happen: a code, for `askProblem`. */
   readonly problem: string | undefined;
   readonly look: "idle" | "looking" | "failed" | "too-soon";
-  /** `ask`, once more while it is open: about what there is now. */
-  readonly open: (dialog: "ask" | "history") => void;
+  /** `warn` comes first where there is something to warn of, and `ask` after it is about the same. */
+  readonly open: (dialog: UpdateDialog) => void;
+  /** Asks about what there is now, from the start. */
+  readonly askAnew: () => void;
   readonly close: () => void;
-  readonly update: (time: UpdateTime) => void;
+  /** To exactly the offer that was shown, by its digest. */
+  readonly update: (digest: string, time: UpdateTime) => void;
   readonly cancel: () => void;
   readonly lookAgain: () => void;
   readonly reload: () => void;
@@ -150,6 +161,12 @@ export function usePlatformUpdate(options: {
   const busy = useRef(false);
   const reads = useRef({ begun: 0, denied: 0, ended: 0 });
 
+  const startOver = useCallback(
+    (since: Date): void =>
+      setQuestion((shown) => (shown === undefined ? shown : { ...shown, since })),
+    [],
+  );
+
   const work = useMemo(() => {
     const signal = (): AbortSignal => (life.current ?? new AbortController()).signal;
     const wait = (ms: number): Promise<void> =>
@@ -197,7 +214,7 @@ export function usePlatformUpdate(options: {
         setMeanwhile(undefined);
         if (view.offer === null) {
           // Nothing to ask about any more, and the page says why.
-          setDialog((open) => (open === "ask" ? undefined : open));
+          setDialog((open) => (open === "history" ? open : undefined));
         }
         return view;
       } catch (error) {
@@ -379,9 +396,6 @@ export function usePlatformUpdate(options: {
       }
     };
 
-    const startOver = (since: Date): void =>
-      setQuestion((shown) => (shown === undefined ? shown : { ...shown, since }));
-
     const update = (digest: string, time: UpdateTime): Promise<void> =>
       once(async () => {
         const running = signal();
@@ -469,7 +483,7 @@ export function usePlatformUpdate(options: {
     };
 
     return { cancel, load, lookAgain, update };
-  }, [config, now, onChanged, onTimeZone, timing]);
+  }, [config, now, onChanged, onTimeZone, startOver, timing]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -493,8 +507,17 @@ export function usePlatformUpdate(options: {
   }, [away, work]);
 
   const view = state.kind === "ready" ? state.view : undefined;
-  const offer = view?.offer;
+  const askAnew = (): void => {
+    if (view?.offer) {
+      setQuestion({ since: now(), view: { ...view, offer: view.offer } });
+      setProblem(undefined);
+      setDialog(view.offer.without.length > 0 ? "warn" : "ask");
+      // Who else is there now, and whether this is still the offer.
+      void work.load();
+    }
+  };
   return {
+    askAnew,
     asking,
     cancel: () => {
       if (view?.plan) {
@@ -511,30 +534,29 @@ export function usePlatformUpdate(options: {
     lookAgain: useCallback(() => void work.lookAgain(), [work]),
     meanwhile,
     open: (opened) => {
+      if (opened !== "history" && !(opened === "ask" && dialog === "warn")) {
+        askAnew();
+        return;
+      }
       if (opened === "ask") {
-        if (view === undefined || !offer) {
-          return;
-        }
-        setQuestion({ since: now(), view: { ...view, offer } });
-        // Who else is there now, and whether this is still the offer.
-        void work.load();
+        startOver(now());
       }
       setProblem(undefined);
       setDialog(opened);
     },
     problem,
     question:
-      dialog === "ask" && question !== undefined
-        ? { ...question, changed: offer?.digest !== question.view.offer.digest }
+      dialog !== "history" && question !== undefined
+        ? { ...question, changed: isAnother(question.view, view) }
         : undefined,
     reload: useCallback(() => {
       setState({ kind: "loading" });
       void work.load();
     }, [work]),
     state,
-    update: (time) => {
-      if (question !== undefined && offer?.digest === question.view.offer.digest) {
-        void work.update(offer.digest, time);
+    update: (digest, time) => {
+      if (question !== undefined && !isAnother(question.view, view)) {
+        void work.update(digest, time);
       }
     },
   };

@@ -2476,7 +2476,8 @@ upgrade, `docker image rm` it. An image under that tag that this installation di
 build stops the plan, and is neither used nor removed. With the new image, changing nothing, the plan
 checks every installed module as the new release validates modules, and makes the new release's
 migration plan for the database, read-only: a module it refuses, a migration that needs approval, or
-a plan that cannot be made blocks the upgrade. It shows what the plan would apply, never what is
+a plan that cannot be made blocks the upgrade. What to do about a refused module is in
+[The modules in an update](#the-modules-in-an-update). It shows what the plan would apply, never what is
 applied already. With backups set up, it checks what the restore point needs: the backup service
 running, both repositories there, opening with this host's keys, as the ones the installation
 recorded, and room for it on this host. A backup run first copies the objects, module storage and the
@@ -2612,6 +2613,39 @@ goes to, so it holds no list of services. A service's labels in `deploy/compose.
 
 Every service that keeps running has a health check of its own: a start waits until each is healthy, and with some
 versions of Docker Compose one without fails it.
+
+##### The modules in an update
+
+ADR 0176. **An update can bring the modules along.** Then each installed module gets its newest version that the new
+release accepts, in the same change: with one backup, one trial, one decision, and one undo. From the Dashboard it does so
+by itself ([Updating from the Dashboard](#updating-from-the-dashboard)). At a terminal, `--with-modules` says it:
+
+```sh
+sudo /path/to/its/checkout/deploy/ekklesia-install upgrade --plan --with-modules --instance main
+```
+
+- **The plan has a line for each module:** it stays, it is updated and to which version, or it is taken out. The versions
+  that the confirmed run finds are the ones it installs, so plan and confirm in one run, or read its plan again.
+- **Without the option** every module stays as it is, and one that the new release refuses blocks the upgrade.
+- **A module that has no version for the new release is taken out until it has one,** and so is one that requires it. That is
+  what an owner's removal does ([Modules from the Dashboard](#modules-from-the-dashboard)): its data, files and settings
+  stay, and its access is kept. The Dashboard goes on listing it, and offers its version once there is one.
+- **Its places are changed after the copy on this host is made and before the new release is tried,** by the installed
+  release's installer. The copy has module storage, the pins and the kept access, so undoing the update brings back
+  the modules together with the database. Neither has an undo of its own.
+- A module that is turned off is updated like the others, and stays off.
+- An attended upgrade changes Core only, and refuses `--with-modules`.
+
+**When a module fits and still doesn't work with the new release,** because it doesn't start or its migration fails, the
+update is undone, and the command, its log and the page name the module. `update-offer/unfit` keeps which version didn't work with
+which release, for each release until the installation has it or a newer one. With `--with-modules`, and from the Dashboard,
+that version isn't tried with that release again: its next newest one is, or the one that is installed, or the update goes
+without the module. Without the option, `upgrade` tries every module as it is once more. A module that never finishes
+starting isn't named by anything: remove it, and update again.
+
+**What a module's new version asks for** (ADR 0143 §9) is shown before an owner approves it, in the installed release's own
+words. A version that asks for something that came with a newer release has none there, so it isn't brought along: an older
+one is, or the module stays as it is, or it waits for its own update, which the new release can put into words.
 
 ##### The waiting page
 
@@ -2999,11 +3033,19 @@ Dashboard open, and 15 minutes ahead for a planned one
 newest releases there are, takes the newest that the installed one can go to by itself, and, at low priority and
 with nothing stopped:
 - verifies it, clones it, builds its image and downloads every image it names;
+- looks for each installed module's newest version that the new release accepts, checks it as a module's own update
+  is checked, and keeps its package in `update-offer/modules`
+  ([The modules in an update](#the-modules-in-an-update));
 - asks everything that `upgrade --plan` asks: Doctor, the modules, the migrations, the room, the backup place.
   The last backup must be a good one;
 - writes the **offer**, `update-offer/offer.json`: both releases with their commits and manifests, every image,
-  every installed module with its package, and every migration. Its SHA-256 is what the owner approves, the
-  migrations included.
+  every installed module with its package and what becomes of it, and every migration. Its SHA-256 is what the owner
+  approves, the migrations included. When the release also accepts every module as it is, `update-offer/only.json`
+  is the offer without the modules' updates, and the page has it as *Only* that version.
+
+**No module stands in the way.** When one has no version for the new release, the page says so, advises to wait, and
+names every module that would be off. *Update anyway* goes without them, until each has a version. A module whose
+releases couldn't be asked for isn't called one without a version: then nothing is ready until they can be.
 
 Neither a backup nor a change of the modules waits for the build. What stands in the way is told as a fixed word;
 `journalctl -u 'ekklesia-*-prepare.service'` has it in full.
@@ -3011,7 +3053,8 @@ Neither a backup nor a change of the modules waits for the build. What stands in
 **The plan.** An approval is written to `update-offer/plan`, with its exact moment, and
 `ekklesia-<instance>-<id>-update.timer` is set to it: it doesn't depend on the API or on an open page. Until it
 begins, an owner can cancel it. Then everything is checked again and the offer is made again: unless it is the
-same, byte for byte, nothing is stopped and it is got ready anew. A backup or a change of modules that is under
+same, byte for byte, nothing is stopped and it is got ready anew. The modules' versions are the approved ones, also
+when a newer one has come out since. A backup or a change of modules that is under
 way is waited for. After two hours, or when the host was off for as long, it doesn't begin, and it isn't moved to
 another night: the history says `missed`, and why. The time is looked at once more right before the update's
 journal is written, because the checks take time too. "Now" that the host only hears of after two hours isn't
@@ -3023,10 +3066,11 @@ database is away. None is given up, however many there are: the oldest 64 are to
 the audit has those. One pass takes 64 requests; what is more stays asked, and systemd starts the next pass for it.
 
 **A release whose update was undone** isn't got ready again by itself, only when an owner asks, and at the soonest
-an hour later.
+an hour later. **One that was undone over a module** is got ready again at once, without that version of it
+([The modules in an update](#the-modules-in-an-update)).
 
-**What is kept** in `<STATE_ROOT>/<instance>/update-offer`, root's: `looked`, `found`, `offer.json`, `plan`, `last`,
-`ended`, `missed` (what the history doesn't have yet) and `withdrawn`. An update that is undone doesn't touch it. The Dashboard is told of it in
+**What is kept** in `<STATE_ROOT>/<instance>/update-offer`, root's: `looked`, `found`, `offer.json`, `only.json`,
+`modules/`, `plan`, `last`, `ended`, `missed` (what the history doesn't have yet), `unfit` and `withdrawn`. An update that is undone doesn't touch it. The Dashboard is told of it in
 `module-requests/told/update.json`, in fixed words, versions, digests and moments. `status` has an `Update:` line,
 and the installation report has the last 20 entries of the history.
 

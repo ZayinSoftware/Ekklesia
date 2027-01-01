@@ -525,6 +525,8 @@ describe("Core's action schemas", () => {
         "version:identifier",
         "offerSha256:identifier",
         "at:identifier",
+        "modulesUpdated:count",
+        "modulesLeftOut:count",
       ],
       "platform.update.result": ["planId:identifier", "version:identifier"],
       "platform_owner.grant": [],

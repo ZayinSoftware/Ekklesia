@@ -973,12 +973,7 @@ export function createApiApp(options: CreateApiAppOptions): Hono {
     app.route(
       "/",
       createPlatformUpdateRoutes({
-        moduleNames: new Map(
-          options.moduleLifecycle.snapshot.discoveredModules.map(({ manifest }) => [
-            manifest.id,
-            manifest.name,
-          ]),
-        ),
+        modules: options.moduleLifecycle.snapshot.discoveredModules,
         people,
         platformOwners: options.authorization.store,
         platformUpdate: options.platformUpdate,

@@ -61,10 +61,10 @@ the Core release it names. Everything is built and shown with made-up people.
 
 | | Where | What | Needs | Core release |
 | --- | --- | --- | --- | --- |
-| **1** | Core | Calls for protected information, the entry for every opening, manifest with kinds and tasks (53a to 53d). With them `"children": "serving"`, a setting for each way out, and what Core refuses (0169 §6) | 50, 51, 52 | 0.2.17 |
+| **1** | Core | Calls for protected information, the entry for every opening, and the manifest with kinds and tasks, its version 12 (53a to 53d) | 50, 51, 52 | 0.2.17 |
 | **2** | Calendar | Published events, dates and times for other modules, and what is canceled or moved. Nothing says that a draft exists | — | 0.2.17 |
 | **3** | People | People and households, **the settings that everybody has** (0169 §3), and the answers for a module that plans (0169 §4), both but for teams | 1 | 0.2.17 |
-| **4** | Core, People | Search in the whole church, without whoever isn't to be found (53e, 0169 §7) | 1, 3 | 0.2.18 |
+| **4** | Core, People | **Manifest version 13:** `"children": "serving"`, a setting for each way out, and what Core refuses (0169 §6). **Search in the whole church,** without whoever isn't to be found (53e, 0169 §7) | 1, 3 | 0.2.18 |
 | **5** | People | **Teams:** who is on them, on which somebody may serve, the permissions for one or all, and what other modules may ask (0169 §8) | 3, 4 | 0.2.18 |
 | **6** | People | *Young volunteers:* what the office records, and a guardian's agreement **in person** (0169 §5, §12) | 5 | 0.2.19 |
 | **7** | Core, People | Messages from modules, handles, one email for a shared address, the church's contact (0148, 0150, 0169 §9) | 3 | 0.2.19 |
@@ -96,9 +96,10 @@ Each line waits for the ones above it:
 
 - **In-person agreement comes first, the link later.** So Roster never waits for the guardian's link, and a church that switches it off loses nothing
   it needs.
-- **0.2.17 has the least room.** `"children": "serving"` (in 1) can come with 0.2.18, and nothing waits for it before step 5. Until then Core goes on
-  refusing every record about children. The People of 0.2.17 then runs on unchanged (0175), and its next version, which uses it, says that it needs
-  0.2.18.
+- **What these decisions add to the manifest comes with the step that builds it,** never ahead of what Core does with it. Version 12 (0.2.17) has only
+  the mark for ten years and redaction (0162 §3, 0169 §10). Version 13 comes with step 4. A use for a link (12, 0171), a public page (16, 0174) and an
+  open PDF (18, 0172) come with their own steps, as the next version where 13 is out already. Until step 4 Core goes on refusing every record about
+  children. The People of 0.2.17 then runs on unchanged (0175), and its next version, which uses 13, says that it needs 0.2.18.
 - **If a later release is too full,** this gives way, in this order: 14 to 16 from 0.2.20 or 0.2.21 to the next one, then 12 and 13 to 0.2.21, then
   Roster itself (9 to 11, with 7 and 8) to 0.2.20. All of it is there by 0.2.22, so that the independent test has it. If the page (17) can't be, the
   PDF for the website (18) is enough for real use (0169 §11).
@@ -109,8 +110,8 @@ Each line waits for the ones above it:
   release, or with 0.2.20, which brings that list: agreements that ended and settings made narrower (3, 6, 14, 15), whoever was taken off a team, or
   was on one that is no longer used or was deleted (5), the church's limit for an email (10), and a no to the website (16, 17). How much a restore can
   show, and who is asked again, comes with 0177, before real people's information. Until then the strictest row of 0169 §12 holds.
-- **Changes to shared contracts have one owner each:** the manifest and the protection calls (1), messages (7), the email blocks (8), and links with
-  the public name (12). The others wait for the release, and copy nothing.
+- **Changes to shared contracts have one owner each:** the manifest and the protection calls (1 and 4, and whichever step adds a field), messages (7),
+  the email blocks (8), and links with the public name (12). The others wait for the release, and copy nothing.
 - **Not part of this:** the native app, an Account for a volunteer (31 to 33 bring that with 0.2.23 by themselves), lists that take turns by
   themselves, reminders, a view for screens, other messages to or about children.
 

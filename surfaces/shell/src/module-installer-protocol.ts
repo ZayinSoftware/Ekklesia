@@ -150,7 +150,7 @@ function introduced(
   };
 }
 
-function parseAccess(value: unknown): ModuleAccess {
+export function parseAccess(value: unknown): ModuleAccess {
   const { kind: given } = (value ?? {}) as { readonly kind?: unknown };
   if (given === "service") {
     const { name, purpose, service } = exact(value, ["kind", "name", "purpose", "service"]);
