@@ -822,9 +822,10 @@ The Stage 1 review corrections
   - no display-pairing block in the sidebar or drawer, and no field focused on arrival;
   - the collapsed geometry left to the stylesheet;
   - the sticky phone header and the drawer opening from it.
-- `surfaces/shell/tests/displays-settings.test.tsx` covers Settings → Displays: the list, empty and
-  refused states, the Add display flow focusing each next step, Cancel, and revocation behind a product
-  dialog.
+- `surfaces/shell/tests/devices-settings.test.tsx` covers Settings → Devices (ADR 0138): the list by
+  room, empty and refused states, the Add device flow focusing each next step and keeping what was typed
+  through each refusal, a device's own page saving each field, removal behind a product dialog, and the
+  Rooms dialog, by keyboard, by menu, and by dragging.
 - `packages/ui/tests/tokens.test.ts` holds the checkbox and radio indicators to tokens: never
   `accent-color`, and the strong accent for the selected state.
 - None of these defects showed until the product was assembled, so a change to the shell's layout
@@ -908,16 +909,6 @@ proven here:
   - it opens a module as soon as one is set;
   - it returns to a code when revoked;
   - it never pairs on a server failure.
-- `surfaces/shell/tests/displays-settings.test.tsx` covers:
-  - active displays only, with status and what each shows;
-  - a newly paired display appearing without a reload, and never twice;
-  - **Change** moving a display between nothing and modules as the same display;
-  - a revoked display leaving the list at once;
-  - the platform setup address, and **Copy setup link**;
-  - **Add display** with zero display modules;
-  - the **Show on this screen** choice;
-  - a module display's request showing its fixed module;
-  - pairing still working when the module list cannot be read.
 - `surfaces/shell/tests/scroll-lock.test.ts` covers:
   - the root locked and its previous styles restored;
   - drags outside the drawer cancelled, and drags inside it allowed except past its ends;
@@ -2458,7 +2449,7 @@ the network for `pnpm install`, and takes about half an hour.
 **Historical, not current.** This is evidence that each earlier decision still holds as it was made.
 It is not part of `pnpm test:migrations:integration` or CI, and a pass says nothing about the current
 release. The current release's earlier-release evidence is the suites that still run in the current
-tree: `earlier-release-0017`, `-0019`, `-0023`, `-0024`, `-0025`, and `-account-reads`.
+tree: `earlier-release-0017`, `-0019`, `-0023`, `-0024`, `-0025`, `-0029`, `-0032`, and `-account-reads`.
 
 `earlier-release-0024` (#273, step 273e) needs the build of `586380d`, the `main` before migration
 0024, and skips itself without it:
@@ -2482,6 +2473,29 @@ EKKLESIA_EARLIER_CORE_DIST=/tmp/ekklesia-c144ed6/core/dist \
 
 `earlier-release-0029` (ADR 0142) needs the build of `0ad5369`, a `main` before migration 0029, in the
 same way.
+
+`earlier-release-0032` (ADR 0138) needs the build of `3ff57ef`, a `main` before migration 0032, and
+skips itself without it:
+
+```sh
+git worktree add --detach /tmp/ekklesia-3ff57ef 3ff57ef
+(cd /tmp/ekklesia-3ff57ef && pnpm install --frozen-lockfile && pnpm --filter "@ekklesia/core..." build)
+EKKLESIA_EARLIER_CORE_DIST=/tmp/ekklesia-3ff57ef/core/dist \
+  bash scripts/test-migrations-integration.sh core/tests/earlier-release-0032.integration.ts
+```
+
+### Devices, rooms, and names (migration 0032)
+
+- **`core/tests/rooms-and-device-names.integration.ts`**: what the migration does to devices that share
+  a name; what two names are compared by, in several scripts; one of two people getting a name both
+  choose at once; rooms ordered, archived, and never more than their limit; a waiting screen never
+  turned away because its name or room changed since; and one audit record for each change, by id and
+  never by name, with a direct SQL change beside a service's still recorded as unattributed.
+- **`core/tests/device-names.test.ts`**: what a name may be, and that the migration and every write since
+  compute what names are compared by with one expression.
+- **`apps/api/tests/device-pairing.integration.ts`**: the routes over HTTP. A screen added into a room,
+  renamed, and moved, with its credential and what it shows untouched; each refusal, changing nothing;
+  and every change refused to nobody, to a paired screen, and from another site.
 
 ### The church's name and branding (migration 0025)
 

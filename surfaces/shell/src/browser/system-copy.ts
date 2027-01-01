@@ -70,6 +70,62 @@ export function backupsFact(
   }
 }
 
+/** What is said and offered about "Back up now" (ADR 0167 §13). */
+export interface BackupNowWords {
+  /** The button's words. Without them there is no button: one waits, is under way, or can't be made here. */
+  readonly press?: string;
+  readonly words?: string;
+  /** One was asked for and has not begun, or one is under way: the page looks again soon. */
+  readonly moving?: "waiting" | "running";
+}
+
+/** A module change, an update or a check of a backup may keep it waiting, but none for this long as a rule. */
+const LONG_WAIT_MS = 30 * 60_000;
+
+export function backupNowWords(
+  system: Pick<InstallationSystem, "backupNow" | "backups">,
+  now: Date,
+): BackupNowWords {
+  const { backupNow, backups } = system;
+  if (backups.runningSince !== undefined) {
+    // The badge says it of the first one.
+    return backups.state === "first-running" && backups.lastSuccessAt === undefined
+      ? { moving: "running" }
+      : { moving: "running", words: "Backup running" };
+  }
+  if (backupNow.waitingSince !== undefined) {
+    const long = now.getTime() - Date.parse(backupNow.waitingSince) > LONG_WAIT_MS;
+    return {
+      moving: "waiting",
+      words: long ? `Still waiting to start. ${SYSTEM_ATTENTION_HINT}` : "Waiting to start",
+    };
+  }
+  if (
+    !backupNow.offered ||
+    backups.state === "not-set-up" ||
+    backups.state === "not-reported" ||
+    backups.state === "unreadable"
+  ) {
+    return {};
+  }
+  switch (backupNow.refused) {
+    case "elsewhere":
+      return { press: "Try again", words: "Not started. Another server has taken over." };
+    case "unfinished":
+      return {
+        press: "Try again",
+        words: `Not started. Something else isn't finished. ${SYSTEM_ATTENTION_HINT}`,
+      };
+    case "no-kit":
+      return { press: "Try again", words: "Not started. Make a recovery kit first." };
+    default:
+      return {
+        press:
+          backups.state === "failed" && backups.problem === "backup" ? "Try again" : "Back up now",
+      };
+  }
+}
+
 /** The first backup, for as long as it is not done and checked: nothing is protected before that. */
 export function firstBackup(backups: InstallationSystem["backups"]): string | undefined {
   switch (backups.state) {

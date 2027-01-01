@@ -658,6 +658,7 @@ describe("an owner", () => {
       "/api/v1/installation/presentation": () => ({ logo: null, name: null, sidebar: "name" }),
       "/api/v1/installation/settings/time-zone": () => ({ revision: 1, timeZone: null }),
       "/api/v1/installation/system": () => ({
+        backupNow: { offered: false },
         backups: { lastSuccessAt: "2026-12-30T09:00:00Z", state: "backed-up" },
         certificates: { state: "ok", validUntil: "2027-03-01T00:00:00Z" },
         channel: "release",

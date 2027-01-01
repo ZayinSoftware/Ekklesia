@@ -77,8 +77,8 @@ const ANCHORS = `ekklesia-main-${INSTALLATION.slice(0, 8)}-anchors`;
 const NIGHTLY = `ekklesia-main-${INSTALLATION.slice(0, 8)}-maintenance`;
 const MODULES = `ekklesia-main-${INSTALLATION.slice(0, 8)}-modules`;
 
-/** A fenceable instance whose three timers and the modules' path unit (ADR 0143) run, written and claimed
- * by it, and whose share is unmounted. */
+/** A fenceable instance whose three timers run, and the path units of the modules (ADR 0143) and of "Back up
+ * now" (ADR 0167 §13), written and claimed by it, and whose share is unmounted. */
 async function timed(): Promise<Installation> {
   const installation = await fenceable();
   await writeFile(path.join(installation.work, "bin", "systemctl"), SYSTEMCTL);
@@ -91,6 +91,7 @@ async function timed(): Promise<Installation> {
       '  for suffix in service timer; do backup_unit_header >"$systemd_directory/$base.$suffix"; echo >>"$systemd_directory/$base.$suffix"; done',
       '  : >"$WORK/active-$base.timer"',
       "done",
+      'backup_unit_header >"$systemd_directory/$base.path"; echo >>"$systemd_directory/$base.path"; : >"$WORK/active-$base.path"',
       'for suffix in service path timer; do backup_unit_header >"$systemd_directory/$(module_unit_base).$suffix"; echo >>"$systemd_directory/$(module_unit_base).$suffix"; done',
       ': >"$WORK/active-$(module_unit_base).timer"; : >"$WORK/active-$(module_unit_base).path"',
       'mkdir -p "$(module_units_directory)"; module_unit_base >"$(module_units_claim_file)"',
@@ -241,6 +242,7 @@ describe("fence: what it reports gone, systemd and the kernel answer is gone (re
       `disable --now --quiet ${ANCHORS}.timer`,
       "daemon-reload",
       `disable --now --quiet ${NIGHTLY}.timer`,
+      `disable --now --quiet ${NIGHTLY}.path`,
       "daemon-reload",
       `disable --quiet ${MODULES}.service`,
       `disable --now --quiet ${MODULES}.timer`,

@@ -1,5 +1,14 @@
 import { relations, sql } from "drizzle-orm";
-import { check, index, pgTable, text, timestamp, uniqueIndex, uuid } from "drizzle-orm/pg-core";
+import {
+  check,
+  index,
+  integer,
+  pgTable,
+  text,
+  timestamp,
+  uniqueIndex,
+  uuid,
+} from "drizzle-orm/pg-core";
 import { ekklesiaCoreUser } from "../identity/schema.js";
 
 /**
@@ -20,12 +29,53 @@ import { ekklesiaCoreUser } from "../identity/schema.js";
  * made (`core/src/authorization/evaluator.ts`).
  */
 
+/** What a device is (ADR 0138 §1): a browser showing a module's display, or a managed computer. Every
+ * device paired so far is a screen. */
+export const DEVICE_KINDS = Object.freeze(["screen", "computer"] as const);
+export type DeviceKind = (typeof DEVICE_KINDS)[number];
+
+/**
+ * The church's rooms (ADR 0138 §2): one flat, ordered list, which every device may be placed in.
+ *
+ * **A room is archived, never deleted.** Its devices move to no room, and its id keeps resolving, so a
+ * record that named it still can. An archived room gives its name up, and is never offered again.
+ */
+export const ekklesiaCoreRoom = pgTable(
+  "ekklesia_core_room",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    name: text("name").notNull(),
+    /** What the name is compared by (`nameKeyOf`), so "Foyer" and "foyer " are one room. */
+    nameKey: text("name_key").notNull(),
+    /** Where it stands in the list. Only the order means anything; an archived room keeps its last. */
+    position: integer("position").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    archivedAt: timestamp("archived_at", { withTimezone: true }),
+  },
+  (table) => [
+    uniqueIndex("ekklesia_core_room_name_idx")
+      .on(table.nameKey)
+      .where(sql`${table.archivedAt} is null`),
+    check("ekklesia_core_room_name_check", sql`length(${table.name}) between 1 and 80`),
+    check("ekklesia_core_room_position_check", sql`${table.position} >= 0`),
+  ],
+);
+
 export const ekklesiaCoreDevice = pgTable(
   "ekklesia_core_device",
   {
     id: uuid("id").primaryKey().defaultRandom(),
     /** Assigned by the approving administrator, never self-asserted by the unpaired device. */
     name: text("name").notNull(),
+    /**
+     * What the name is compared by (`nameKeyOf`), unique among devices that are not revoked (ADR
+     * 0138 §3). `null` for a device whose name another held first: it keeps working and keeps its
+     * name, and Settings → Devices asks for a new one.
+     */
+    nameKey: text("name_key"),
+    kind: text("kind").$type<DeviceKind>().notNull().default("screen"),
+    /** The room it is in, or `null`. */
+    roomId: uuid("room_id").references(() => ekklesiaCoreRoom.id, { onDelete: "restrict" }),
     /**
      * SHA-256 of the device's credential, hex encoded. The raw credential exists only in the
      * response that sets the cookie and in the device's own cookie jar; it is never stored, logged,
@@ -51,7 +101,13 @@ export const ekklesiaCoreDevice = pgTable(
     // hash — an index probe rather than a scan-and-compare, so there is no comparison to time.
     uniqueIndex("ekklesia_core_device_credential_hash_idx").on(table.credentialHash),
     index("ekklesia_core_device_revoked_idx").on(table.revokedAt),
+    // A revoked device gives its name up, so the index leaves it out.
+    uniqueIndex("ekklesia_core_device_name_idx")
+      .on(table.nameKey)
+      .where(sql`${table.revokedAt} is null`),
+    index("ekklesia_core_device_room_idx").on(table.roomId),
     check("ekklesia_core_device_name_check", sql`length(${table.name}) between 1 and 128`),
+    check("ekklesia_core_device_kind_check", sql`${table.kind} in ('screen', 'computer')`),
     check("ekklesia_core_device_credential_hash_check", sql`length(${table.credentialHash}) = 64`),
   ],
 );
@@ -123,6 +179,8 @@ export const ekklesiaCoreDevicePairingRequest = pgTable(
     /** Chosen by the approving administrator; carried here until the request is consumed and the
      * device row is created. */
     deviceName: text("device_name"),
+    /** The room the approving administrator chose, carried the same way. */
+    roomId: uuid("room_id").references(() => ekklesiaCoreRoom.id, { onDelete: "restrict" }),
     approvedAt: timestamp("approved_at", { withTimezone: true }),
     approvedByUserId: text("approved_by_user_id").references(() => ekklesiaCoreUser.id, {
       onDelete: "set null",
@@ -177,4 +235,5 @@ export const deviceSchema = {
   ekklesiaCoreDevicePermission,
   ekklesiaCoreDevicePermissionRelations,
   ekklesiaCoreDeviceRelations,
+  ekklesiaCoreRoom,
 };

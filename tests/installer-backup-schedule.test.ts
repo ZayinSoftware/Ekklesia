@@ -400,8 +400,11 @@ describe("the timer and its service", () => {
       `enable --now --quiet ${BASE}.timer`,
       `enable --now --quiet ${ANCHORS}.timer`,
       `enable --now --quiet ${CLAIMS}.timer`,
+      `enable --now --quiet ${BASE}.path`,
       `is-enabled -- ${BASE}.timer`,
       `is-active -- ${BASE}.timer`,
+      `is-enabled -- ${BASE}.path`,
+      `is-active -- ${BASE}.path`,
       `is-enabled -- ${ANCHORS}.timer`,
       `is-active -- ${ANCHORS}.timer`,
       `is-enabled -- ${CLAIMS}.timer`,
@@ -571,16 +574,28 @@ describe("the timer and its service", () => {
     expect(removal.output).toContain("REMOVED");
     expect(await installation.exists(`systemd/${BASE}.timer`)).toBe(false);
     expect(await installation.exists(`systemd/${BASE}.service`)).toBe(false);
+    expect(await installation.exists(`systemd/${BASE}.path`)).toBe(false);
+    // The Dashboard no longer offers what nothing answers.
+    expect(await installation.exists("state/backup-requests/told/ready")).toBe(false);
     expect(await installation.exists("etc/backup/maintenance-units")).toBe(false);
     // The runner with them: nothing is left that only they ran.
     expect(await installation.exists(RUNNER)).toBe(false);
     // The claims' pair last: until then, a stop another server's claim began is finished by its tick.
-    expect((await calls(installation)).slice(-6)).toEqual(
+    expect((await calls(installation)).slice(-7)).toEqual(
       [ANCHORS, BASE, CLAIMS].flatMap((base) => [
         `disable --now --quiet ${base}.timer`,
+        ...(base === BASE ? [`disable --now --quiet ${base}.path`] : []),
         "daemon-reload",
       ]),
     );
+    // One set up by a release from before "Back up now" (ADR 0167 §13), which has no path unit.
+    const earlier = await scheduled();
+    expect((await earlier.run(STEP)).code).toBe(0);
+    await rm(path.join(earlier.work, "systemd", `${BASE}.path`));
+    const removed = await earlier.run(`${SYSTEMD}\nremove_maintenance_units && echo REMOVED`);
+    expect(removed.output).toContain("REMOVED");
+    expect(await calls(earlier)).not.toContain(`disable --now --quiet ${BASE}.path`);
+    expect(await earlier.exists("etc/backup/maintenance-units")).toBe(false);
     const later = await scheduled();
     const nothing = await later.run(`${STEP}`, { answers: { BACKUP_SHARE: "later" } });
     expect(nothing.code, nothing.output).toBe(0);

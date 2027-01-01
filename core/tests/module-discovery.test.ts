@@ -286,11 +286,13 @@ describe("module discovery", () => {
     expect(RESERVED_TOP_LEVEL_NAMES).toEqual(["account", "api", "assets", "display", "settings"]);
     // A module's settings live at `/settings/<module-id>` (ADR 0061), beside the platform's own
     // Settings sections, so their names are reserved too. `accounts` and `access` from task 19a
-    // (ADR 0097 §1), before their pages ship; `email` with its page (ADR 0107 §1).
+    // (ADR 0097 §1), before their pages ship; `email` with its page (ADR 0107 §1); `devices` with
+    // its page, beside `displays`, whose address opens it (ADR 0138 §1).
     expect(RESERVED_SETTINGS_NAMES).toEqual([
       "access",
       "accounts",
       "branding",
+      "devices",
       "discover",
       "displays",
       "email",
@@ -305,6 +307,7 @@ describe("module discovery", () => {
       "api",
       "assets",
       "branding",
+      "devices",
       "discover",
       "display",
       "displays",

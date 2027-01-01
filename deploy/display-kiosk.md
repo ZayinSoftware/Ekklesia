@@ -6,7 +6,7 @@ on boot, stays paired, recovers from network and server outages on its own, and 
 copy of itself.
 
 Pairing and display identity belong to the platform (ADR 0036). An administrator approves a screen in
-**Settings → Displays** (ADR 0064).
+**Settings → Devices** (ADR 0138).
 
 ## What the screen needs
 
@@ -96,8 +96,8 @@ is always safer for a browser profile.
 ## Pairing
 
 1. Start the kiosk. With no credential it shows a **six-digit pairing code**.
-2. In the Dashboard, open **Settings → Displays**, choose **Add display**, enter the code, give the
-   screen a name, and approve.
+2. In the Dashboard, open **Settings → Devices**, choose **Add device**, enter the code, give the
+   screen a name and a room, and add it.
 3. Within a few seconds the screen collects its credential and starts showing content.
 4. In Signage → **Displays**, name the display and choose its group and audience.
 

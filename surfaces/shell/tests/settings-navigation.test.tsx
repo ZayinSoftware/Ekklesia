@@ -71,26 +71,33 @@ const ADMINISTRATOR: DashboardSettings = {
     { available: false, id: "archive", name: "Archive" },
     { available: true, id: "signage", name: "Signage" },
   ],
-  sections: ["branding", "displays", "discover", "system"],
+  sections: ["branding", "devices", "discover", "system"],
   systemUpdate: false,
   updates: 0,
 };
 
+const DEVICE_ID = "0e7f4f0a-8c1e-4f0e-9b7e-2a5b1c3d4e5f";
 const DEVICES = [
   {
     createdAt: "2026-10-01T09:00:00.000Z",
-    id: "device-1",
+    id: DEVICE_ID,
+    kind: "screen",
     lastSeenAt: new Date(Date.now() - 5 * 60_000).toISOString(),
     name: "Foyer TV",
+    needsNewName: false,
     permissions: ["signage.display"],
     revoked: false,
+    roomId: null,
   },
   {
     createdAt: "2026-08-01T09:00:00.000Z",
-    id: "device-2",
+    id: "9f1f0c52-3d1b-4b52-8f5e-6d0c5f0f7a11",
+    kind: "screen",
     name: "Old hall screen",
+    needsNewName: false,
     permissions: ["signage.display"],
     revoked: true,
+    roomId: null,
   },
 ];
 
@@ -113,7 +120,7 @@ const MAIL_READY = {
 /** The platform owner: every section the build ships, Email included (ADR 0107 §1). */
 const OWNER: DashboardSettings = {
   ...ADMINISTRATOR,
-  sections: ["branding", "email", "displays", "discover", "system"],
+  sections: ["branding", "email", "devices", "discover", "system"],
 };
 
 const LIFECYCLE = [
@@ -144,6 +151,7 @@ async function settle(): Promise<void> {
 
 /** What `GET /api/v1/installation/system` answers the owner: a release, with nothing to worry about. */
 const SYSTEM = {
+  backupNow: { offered: false },
   backups: { lastSuccessAt: "2026-12-20T03:15:00Z", state: "backed-up" },
   certificates: { state: "ok", validUntil: "2027-03-01T00:00:00Z" },
   channel: "release",
@@ -199,15 +207,15 @@ async function render(
     const visible = options.settings ?? ADMINISTRATOR;
     const sections = visible === "fails" ? ADMINISTRATOR.sections : visible.sections;
     if (url.endsWith("/api/v1/devices/display-modules")) {
-      return sections.includes("displays")
+      return sections.includes("devices")
         ? Response.json({
             modules: [{ moduleId: "signage", name: "Signage", permissionId: "signage.display" }],
           })
         : Response.json({ code: "AUTHORIZATION_DENIED" }, { status: 403 });
     }
     if (url.endsWith("/api/v1/devices")) {
-      return sections.includes("displays")
-        ? Response.json({ devices: options.devices ?? DEVICES })
+      return sections.includes("devices")
+        ? Response.json({ devices: options.devices ?? DEVICES, rooms: [] })
         : Response.json({ code: "AUTHORIZATION_DENIED" }, { status: 403 });
     }
     // Permission review (task 19d): nothing waits, for a viewer the Settings response lets review.
@@ -315,8 +323,8 @@ describe("the Settings landing page", () => {
     const home = required("settings-home");
     expect(home.querySelector("h1")?.textContent).toBe("Settings");
     // Each area is a summary of its state, read from what already exists (ADR 0064).
-    expect(required("settings-summary-displays-status").textContent).toBe("1 display paired");
-    expect(required("settings-summary-displays").textContent).toContain(
+    expect(required("settings-summary-devices-status").textContent).toBe("1 device paired");
+    expect(required("settings-summary-devices").textContent).toContain(
       "Foyer TV was last seen within the last hour.",
     );
     expect(required("settings-summary-modules-status").textContent).toBe("2 modules installed");
@@ -337,7 +345,7 @@ describe("the Settings landing page", () => {
         link.getAttribute("href"),
       ),
     ).toEqual([
-      "/settings/displays",
+      "/settings/devices",
       "/settings/discover/installed",
       "/settings/signage",
       "/settings/branding",
@@ -349,7 +357,7 @@ describe("the Settings landing page", () => {
     expect(query("settings-home-module-archive")).toBeNull();
     expect(
       [...container.querySelectorAll("main h2")].map((heading) => heading.textContent),
-    ).toEqual(["Displays", "Modules", "Branding", "System"]);
+    ).toEqual(["Devices", "Modules", "Branding", "System"]);
     // Nothing on it takes focus by itself.
     expect(document.activeElement?.tagName).not.toBe("INPUT");
     expect(titles.at(-1)).toBe("Settings");
@@ -368,7 +376,7 @@ describe("the Settings landing page", () => {
     });
     await settle();
 
-    expect(query("settings-summary-displays")).toBeNull();
+    expect(query("settings-summary-devices")).toBeNull();
     expect(required("settings-summary-modules-status").textContent).toBe("Module settings");
     expect(calls).not.toContain("/api/v1/devices");
     expect(calls).not.toContain("/api/v1/module-lifecycle");
@@ -378,8 +386,8 @@ describe("the Settings landing page", () => {
   it("says plainly when nothing is paired yet, and when a summary cannot be read", async () => {
     await render("/settings", { devices: [] });
     await settle();
-    expect(required("settings-summary-displays-status").textContent).toBe("No displays paired yet");
-    expect(required("settings-home-displays").textContent).toBe("Add a display");
+    expect(required("settings-summary-devices-status").textContent).toBe("No devices yet");
+    expect(required("settings-home-devices").textContent).toBe("Add a device");
   });
 
   it("says plainly when there is nothing for this person to change", async () => {
@@ -437,6 +445,27 @@ describe("the platform sections", () => {
     expect(current()).toEqual(["select-settings-discover"]);
     // Nothing links to the alias.
     expect(container.querySelector('a[href^="/settings/discover/browse"]')).toBeNull();
+  });
+
+  it("opens Devices at the earlier /settings/displays, respelled in place (ADR 0138)", async () => {
+    const { history } = await render("/settings/displays?return=%2Fsignage");
+    expect(`${history.pathname()}${history.search()}`).toBe("/settings/devices?return=%2Fsignage");
+    expect(history.entries).toHaveLength(1);
+    expect(required("settings-section-devices").querySelector("h1")?.textContent).toBe("Devices");
+    expect(required("settings-section-devices").querySelector("header a")?.textContent).toContain(
+      "Back to Signage",
+    );
+    expect(container.querySelector('a[href^="/settings/displays"]')).toBeNull();
+  });
+
+  it("opens a device's page beneath Devices, which stays the current item (ADR 0138 §1)", async () => {
+    const { history, titles } = await render(`/settings/devices/${DEVICE_ID}`);
+    expect(required("settings-device").querySelector("h1")?.textContent).toBe("Foyer TV");
+    expect(required("select-settings-devices").getAttribute("aria-current")).toBe("page");
+    // A tab's title reaches other tabs' lists and history, so it stays general.
+    expect(titles.at(-1)).toContain("Device");
+    expect(titles.at(-1)).not.toContain("Foyer TV");
+    expect(history.entries).toHaveLength(1);
   });
 
   it("opens Branding at the earlier /settings/general, respelled in place (ADR 0129)", async () => {
@@ -548,7 +577,7 @@ describe("the platform sections", () => {
       settings: {
         access: NO_SETTINGS_ACCESS,
         modules: [],
-        sections: ["displays"],
+        sections: ["devices"],
         systemUpdate: false,
         updates: 0,
       },
@@ -606,7 +635,7 @@ describe("module settings", () => {
         "email",
         "accounts",
         "access",
-        "displays",
+        "devices",
         "navigation",
         "discover",
         "system",
@@ -616,7 +645,7 @@ describe("module settings", () => {
     await settle();
 
     const hrefs = [...container.querySelectorAll("a")].map((link) => link.getAttribute("href"));
-    expect(hrefs).toContain("/settings/displays");
+    expect(hrefs).toContain("/settings/devices");
     // Roles & Access shipped with task 19b, Accounts with 19c, and the permission review with 19d.
     // Nothing waits, so the landing page counts nothing and links nowhere for it.
     expect(hrefs).toContain("/settings/access");
@@ -781,7 +810,7 @@ describe("Settings in the navigation", () => {
     ]);
     expect([...sub.querySelectorAll("a")].map((link) => link.textContent)).toEqual([
       "Branding",
-      "Displays",
+      "Devices",
       "Discover",
       "System",
       "Signage",
@@ -797,7 +826,7 @@ describe("Settings in the navigation", () => {
       settings: {
         access: NO_SETTINGS_ACCESS,
         modules: [{ available: true, id: "signage", name: "Signage" }],
-        sections: ["displays"],
+        sections: ["devices"],
         systemUpdate: false,
         updates: 0,
       },
@@ -805,7 +834,7 @@ describe("Settings in the navigation", () => {
 
     const sub = required("settings-subnavigation");
     expect([...sub.querySelectorAll("a")].map((link) => link.textContent)).toEqual([
-      "Displays",
+      "Devices",
       "Signage",
     ]);
   });
@@ -886,7 +915,7 @@ describe("Settings in the navigation", () => {
       [...drawer.querySelectorAll('[data-testid="settings-subnavigation"] a')].map(
         (link) => link.textContent,
       ),
-    ).toEqual(["Branding", "Displays", "Discover", "System", "Signage"]);
+    ).toEqual(["Branding", "Devices", "Discover", "System", "Signage"]);
     for (const link of drawer.querySelectorAll('[data-testid="settings-subnavigation"] a')) {
       expect((link as HTMLElement).style.minHeight).toBe("var(--ekklesia-control-height-lg)");
     }
@@ -921,27 +950,25 @@ describe("the sidebar is navigation only (ADR 0064)", () => {
 
   it.each([
     "/settings",
-    "/settings/displays",
+    "/settings/devices",
     "/signage",
     "/",
-  ])("offers pairing under Settings → Displays instead, without focusing anything on arrival at %s", async (path) => {
+  ])("offers pairing under Settings → Devices instead, without focusing anything on arrival at %s", async (path) => {
     await render(path);
     await settle();
     expect(document.activeElement?.tagName, path).not.toBe("INPUT");
     expect(container.querySelector("input"), path).toBeNull();
-    if (path === "/settings/displays") {
-      expect(required("settings-section-displays").querySelector("h1")?.textContent).toBe(
-        "Displays",
-      );
+    if (path === "/settings/devices") {
+      expect(required("settings-section-devices").querySelector("h1")?.textContent).toBe("Devices");
     }
   });
 
-  it("moves focus to the Displays page from the navigation, never into a field", async () => {
+  it("moves focus to the Devices page from the navigation, never into a field", async () => {
     await render("/settings");
-    await click(required("select-settings-displays"));
+    await click(required("select-settings-devices"));
     await settle();
     expect(document.activeElement).toBe(required("host-main-region"));
-    expect(required("add-display").textContent).toContain("Add display");
+    expect(required("add-device").textContent).toContain("Add device");
   });
 });
 
@@ -958,7 +985,7 @@ describe("collapsed navigation geometry (ADR 0064)", () => {
       "select-calendar",
       "select-settings",
       "select-settings-branding",
-      "select-settings-displays",
+      "select-settings-devices",
       "select-settings-discover",
       "select-settings-system",
       "select-module-settings-signage",
@@ -990,7 +1017,7 @@ describe("collapsed navigation geometry (ADR 0064)", () => {
 
 describe("the phone header (ADR 0064)", () => {
   it("is a sticky header holding the menu trigger and the open page's name", async () => {
-    await render("/settings/displays", { compact: true });
+    await render("/settings/devices", { compact: true });
 
     const header = required("mobile-header");
     expect(header.tagName).toBe("HEADER");
@@ -998,7 +1025,7 @@ describe("the phone header (ADR 0064)", () => {
     expect(header.contains(required("mobile-navigation-trigger"))).toBe(true);
     // A visual echo of the page title; the page's own h1 is what assistive technology reads.
     const title = required("mobile-header-title");
-    expect(title.textContent).toBe("Displays settings");
+    expect(title.textContent).toBe("Devices settings");
     expect(title.getAttribute("aria-hidden")).toBe("true");
     const trigger = required("mobile-navigation-trigger");
     expect(trigger.style.minHeight).toBe("var(--ekklesia-control-height-lg)");
@@ -1070,7 +1097,7 @@ describe("the phone drawer locks the page behind it (ADR 0065)", () => {
     required("host-main-region").dispatchEvent(drag);
     expect(drag.defaultPrevented).toBe(true);
 
-    await click(required("select-settings-displays"));
+    await click(required("select-settings-devices"));
     expect(query("navigation-drawer")).toBeNull();
     expect(rootOverflow()).toBe("");
     const after = new Event("touchmove", { bubbles: true, cancelable: true });

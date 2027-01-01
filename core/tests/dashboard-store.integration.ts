@@ -160,6 +160,7 @@ async function applyCoreMigrations(url: string, upTo?: number): Promise<void> {
       "core:0029_installation_time_zone",
       "core:0030_module_transaction_functions",
       "core:0031_session_client_reduced",
+      "core:0032_rooms_and_device_names",
     ]);
     await applyModuleMigrations({
       aggregate:

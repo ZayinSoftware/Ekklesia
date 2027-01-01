@@ -169,9 +169,9 @@ describe("the backup share suite's nightly timer", () => {
     };
     const mark = 1_798_380_000;
     expect(mark % 300).toBe(0);
-    // Set up right after a mark, or with two minutes left. Otherwise it waits for the mark to pass.
-    expect(await Promise.all([0, 1, 180, 181, 299].map((late) => slept(mark + late)))).toEqual([
-      0, 0, 0, 119, 1,
+    // Set up right after a mark, or with two and a half minutes left. Otherwise it waits for the mark to pass.
+    expect(await Promise.all([0, 1, 150, 151, 299].map((late) => slept(mark + late)))).toEqual([
+      0, 0, 0, 149, 1,
     ]);
   });
 });

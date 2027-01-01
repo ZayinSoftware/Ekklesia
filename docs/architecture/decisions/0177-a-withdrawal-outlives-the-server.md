@@ -155,7 +155,7 @@ the new one, and after 72 hours without a place in any case.
 **What has left can't be called back:** an email that was sent, a printed list, what somebody saw or saved, an event that a phone has already fetched.
 The page says that, with what it was if Ekklesia knows it. Lists of who may collect a child end by themselves (§7).
 
-- **Where nobody may learn what was answered,** such as on a guardian's page ([0169](https://github.com/ZayinSoftware/Ekklesia/pull/452) §12), **every
+- **Where nobody may learn what was answered,** such as on a guardian's page ([0169](0169-young-people-serve-by-name.md) §12), **every
   answer leaves the same line with the same effect,** a yes too: "this was answered again, so nothing from before counts any more". It has a reference
   and a number, can only close, and brings no yes back. The words, the wait and §4 are the same as well. A second kind of line, for an answer that
   takes nothing back, could be told apart later, and whoever reads that mailbox could tell a no from a yes.
@@ -198,7 +198,7 @@ people opens after a restore before one place was checked.
 - **It is called what it is.** The page never says "complete". It says: "Everything that was confirmed until Saturday, 18:40 is back: 214 withdrawals.
   One was interrupted. It is carried out now, and the person was told. **If you asked for something and got no confirmation, please ask again.**" The
   last sentence stands on the sign-in page and on everybody's own page for 30 days, **and on every page behind a link from an email**
-  ([0171](https://github.com/ZayinSoftware/Ekklesia/pull/452) §4), because many who serve and many guardians have no Account. Whoever may open
+  ([0171](0171-links-in-emails-without-an-account.md) §4), because many who serve and many guardians have no Account. Whoever may open
   something about people sees it at their first sign-in. Nobody has to answer it.
 
 - **Doubt can be added by anything, and taken away only by what can be read.** The mail of §4, or one person who says "the pages about people were

@@ -63,6 +63,7 @@ No real values are shown here — configure per environment and never commit the
 | `EKKLESIA_API_PORT` | Optional. Listen port, `0`–`65535` (`0` requests an OS-assigned port). Defaults to `3000`. |
 | `EKKLESIA_MODULES_DIR` | Optional. The installed-modules directory, as an absolute path ([ADR 0048](../architecture/decisions/0048-generic-image-and-installed-module-storage.md)). Unset means the checkout's own `modules/`, where a missing directory is simply zero modules. Set, the directory must exist: a relative, blank, or unreadable value, or a missing directory, stops startup before any database connection with a sanitized `MODULES_DIRECTORY_INVALID` or `MODULES_DIRECTORY_UNREADABLE` that never contains the value. The production image sets `/var/lib/ekklesia/modules`. Every operator command and Doctor read the same value. |
 | `EKKLESIA_MODULE_REQUESTS_DIR` | Optional, set by the installer for its own installations. The directory in which this server's installer is asked to change modules and answers, as an absolute path (ADR 0143). Unset means nothing on this server changes them. |
+| `EKKLESIA_BACKUP_REQUESTS_DIR` | Optional, set by the installer for its own installations. The directory in which this server is asked for a backup now and answers, as an absolute path (ADR 0167 §13). Unset means that nothing makes one, and the Dashboard doesn't offer it. |
 | `EKKLESIA_IDENTITY_SECRET` | At least 32 characters, high entropy (for example `openssl rand -base64 32`). Same requirement as Phase 4A. |
 | `EKKLESIA_IDENTITY_BASE_URL` | Exactly one canonical `http`/`https` origin — scheme, host, and non-default port only, with no path, trailing slash, query, fragment, credentials, or explicit default port. `https` is required in production; loopback and unspecified hosts are rejected in production. |
 | `EKKLESIA_IDENTITY_TRUSTED_ORIGINS` | Comma-separated list of canonical origins, validated identically to the base URL (no wildcards). Used for both Better Auth's own CSRF/origin checks and the API's CORS policy — there is only one trusted-origin list. The base URL's own origin is always trusted as well and need not be listed ([ADR 0045](../architecture/decisions/0045-split-dashboard-and-api-origins.md)). |
@@ -99,6 +100,7 @@ No real values are shown here — configure per environment and never commit the
 | `GET /api/v1/installation/settings`, `PUT /api/v1/installation/settings/{name,sidebar,logo}`, `DELETE /api/v1/installation/settings/logo` | Ekklesia | Settings → Branding (ADR 0102 §9, ADR 0129) and, for the sidebar choice, Settings → Navigation (ADR 0134): each field read and changed against its own revision, without a restart, and each change audited. The platform owner only; a change also needs a trusted `Origin`. See [Church identity and branding](#church-identity-and-branding-adr-0102-9). |
 | `GET /api/v1/installation/time-zone`, `GET\|PUT /api/v1/installation/settings/time-zone` | Ekklesia | The church's time zone (ADR 0142): public to read, set by the platform owner alone on Settings → System, and audited. See [The church's time zone](#the-churchs-time-zone-adr-0142). |
 | `GET /api/v1/installation/system` | Ekklesia | Settings → System (ADR 0130): the build's version, the installed modules, and whether backups and certificates are fine, from the installer's report. The platform owner only. See [Settings → System](#settings--system-adr-0130). |
+| `POST /api/v1/installation/backup` | Ekklesia | "Back up now" (ADR 0167 §13): asks this server for a backup without waiting for the night's. The platform owner only, from a trusted `Origin`, and recorded first. See [Back up now](#back-up-now). |
 | `GET\|POST\|PATCH\|PUT\|DELETE /api/v1/roles*`, `/api/v1/role-assignments*` | Ekklesia | Role and assignment administration, gated by `core.authorization.roles.manage` (roles) or `core.authorization.roles.assign` (assignments, held unscoped or at a scope, ADR 0095; either reads roles), and each change by ADR 0076 §6 (ADR 0091). A scoped assigner's listing answers `503 {"code":"SCOPE_COVERAGE_UNAVAILABLE"}` when their coverage cannot all be known from their own scopes. Nothing new is given while a permission it involves is suspended (`409 ROLE_PERMISSION_NOT_ACTIVE`, ADR 0091 §5). See [Authorization](authorization.md#role-and-assignment-http-api). |
 | `/api/v1/modules/<module-id>/*` | Installed modules | Every route an installed module registered during its `register` hook, gated by that route's own declared permission. See [Module HTTP routes](#module-http-routes). |
 | `GET /api/v1/module-realtime/<module-id>/<channel>` | Installed modules | Snapshot-first Server-Sent Events for one registered module-local channel, gated by that channel's declared permission. See [Module realtime](#module-realtime). |
@@ -1205,12 +1207,13 @@ still the right choice when the response must be computed, transformed, or autho
 There are no signed **write** URLs: uploads go through a module route, where the module can validate
 what it is accepting.
 
-## Display device pairing and management
+## Device pairing, management, and rooms
 
 Host-owned, and reachable by no module
 ([ADR 0036](../architecture/decisions/0036-managed-device-identity-and-pairing.md),
-[ADR 0065](../architecture/decisions/0065-display-setup-phone-forms-and-drawer-scroll-lock.md)). Two
-sibling prefixes: `/api/v1/device-pairing` and `/api/v1/devices`.
+[ADR 0065](../architecture/decisions/0065-display-setup-phone-forms-and-drawer-scroll-lock.md),
+[ADR 0138](../architecture/decisions/0138-devices-rooms-and-managed-computers.md)). Three sibling
+prefixes: `/api/v1/device-pairing`, `/api/v1/devices`, and `/api/v1/rooms`.
 
 A new screen starts at the platform's own display page, `/display/setup`, which every installation
 serves, whatever modules are installed. It pairs a **platform display** with no module; the
@@ -1232,11 +1235,25 @@ sets, never the code):
 | route | purpose |
 | --- | --- |
 | `POST /api/v1/device-pairing/lookups` | Body `{code}`. Shows the module and permission a screen is asking for — both `null` for a platform display — before approving. |
-| `POST /api/v1/device-pairing/approvals` | Body `{code, deviceName, moduleId?}`. The administrator names the screen; the screen never names itself. `moduleId`, for a platform display, is the running display module it shows; its declared display permission is granted. A module display's own request cannot be given a different module. |
-| `GET /api/v1/devices` | Paired devices: name, permissions, created, last seen, revoked. Never a credential. |
+| `POST /api/v1/device-pairing/approvals` | Body `{code, deviceName, moduleId?, roomId?}`. The administrator names the screen; the screen never names itself. `409 DEVICE_NAME_TAKEN` or `ROOM_NOT_FOUND` leaves the code waiting for another choice. `moduleId`, for a platform display, is the running display module it shows; its declared display permission is granted. A module display's own request cannot be given a different module. |
+| `GET /api/v1/devices` | `{devices, rooms}`. Each device: `id`, `kind` (`screen` or `computer`), `name`, `needsNewName`, `roomId` or `null`, permissions, created, last seen, revoked. Each room: `{id, name}`, in the order people arranged. Never a credential. |
 | `GET /api/v1/devices/display-modules` | `{modules: [{moduleId, name, permissionId}]}`: the running modules a display can be set to show. |
 | `PUT /api/v1/devices/:deviceId/display` | Body `{moduleId}` (a running display module, or `null`). Sets what the display shows: its other active permissions are revoked (kept as history) and that module's declared display permission is granted. Same identity, name, and credential. `404` for a revoked or unknown display. |
+| `PUT /api/v1/devices/:deviceId/name` | Body `{name}`. Returns `{name}` as it was kept. `409 DEVICE_NAME_TAKEN` when another active device has it. |
+| `PUT /api/v1/devices/:deviceId/room` | Body `{roomId}`, or `null` for no room. Returns `{roomId}`. `409 ROOM_NOT_FOUND` when the room is archived or unknown. |
 | `POST /api/v1/devices/:deviceId/revoke` | `204`. Server-side revocation, checked on every principal resolution. |
+| `POST /api/v1/rooms` | Body `{name}`. `201 {room: {id, name}}`, last in the order. `409 ROOM_NAME_TAKEN` or `ROOM_LIMIT_REACHED`. |
+| `PUT /api/v1/rooms/order` | Body `{roomIds}`: every current room once, in the new order. `204`, or `409 ROOM_ORDER_STALE` when the rooms are no longer those; nothing is applied in part. |
+| `PUT /api/v1/rooms/:roomId/name` | Body `{name}`. Returns `{name}`. `409 ROOM_NAME_TAKEN`. |
+| `POST /api/v1/rooms/:roomId/archive` | `204`. Takes the room off the list; its devices stay paired, in no room. |
+
+A name is kept as typed, in Unicode NFC, with its outer spaces removed and each inner run of spaces
+made one. Two names are the same when they differ only in letter case or spacing: `Foyer TV` and
+`foyer tv` are one name, for devices and, apart from them, for rooms. A revoked device's name and an
+archived room's are free again. Devices that shared a name before ADR 0138 keep it and keep working:
+all but the one paired first are listed with `needsNewName: true` until no other device has their
+name; none is renamed for them. An unknown or revoked device, and an unknown or archived room, is
+`404`.
 
 The pairing code travels in request **bodies**, never a path or query, so it does not land in access
 logs, browser history, or a `Referer`. Expired, consumed, mistyped, and never-existed codes all
@@ -1371,7 +1388,8 @@ owner's alone**, through the one owner gate, behind the cross-site refusal, and 
 | --- | --- |
 | `version`, `channel` | The build (ADR 0082): a release's version, or a development build's with its revision, and which it is. |
 | `modules` | Each installed module's `id`, `name`, `version`, `state` (`running`, `disabled` or `blocked`, as this process left it) and `restartRequired`, by name. |
-| `backups` | `state` (below); `problem`, `backup` or `check`, with `failed` and `overdue`; `lastSuccessAt` when a backup has succeeded. |
+| `backups` | `state` (below); `problem`, `backup` or `check`, with `failed` and `overdue`; `lastSuccessAt` when a backup has succeeded; `runningSince` while one is under way. |
+| `backupNow` | `offered`, whether this server makes a backup when it is asked; `waitingSince`, or `refused` with why ([below](#back-up-now)). |
 | `certificates` | `state`: `ok`, `attention` or `not-reported`; `validUntil`, the earliest expiry, when known. |
 | `setup` | Whether this server opens the guided setup for an owner who asks here ([below](#opening-the-guided-setup)). |
 
@@ -1428,6 +1446,35 @@ the owner: the setup's page asks for the password or the recovery kit again for 
 
 `apps/api/tests/installation-setup-routes.test.ts`, `core/tests/setup-opener.test.ts` and
 `tests/installer-setup.test.ts` cover the three sides.
+
+### Back up now
+
+A platform owner can have the server make a backup at once (ADR 0167 §13). It is the same run as the
+night's, and doesn't stand for it.
+
+`POST /api/v1/installation/backup` takes no body and answers `202`, with `{"state":"waiting"}`, or
+`{"state":"running"}` when a backup is under way already: then that one is what was asked for, and nothing
+is asked or recorded again. It asks for no password, because it gives nothing out.
+
+| Refused with | When |
+| --- | --- |
+| `403 AUTHORIZATION_DENIED` | Not an active platform owner, or not from the Dashboard's own origin. |
+| `409 BACKUP_UNAVAILABLE` | This server doesn't listen: a manual deployment, one installed before, or one with no place for backups. |
+| `503 BACKUP_REQUEST_FAILED` | The request could not be recorded in the audit, or left for the server. |
+
+What becomes of it is in `GET /api/v1/installation/system`: `backupNow.waitingSince` until the backup
+begins, then `backups.runningSince`, then the backup's own result. `backupNow.refused` says why none was
+made: `elsewhere` (another server is in charge of this installation), `unfinished` (somebody has to
+finish something else on this server first, such as an upgrade begun at a terminal), or `no-kit` (there is no recovery kit yet). A backup
+under way changes nothing about how well the installation is protected; only its result does.
+
+`settings.backup.run` is recorded before the server is asked. The API leaves an empty file in
+`EKKLESIA_BACKUP_REQUESTS_DIR`'s `asked`, and reads `told`, which only root writes;
+`deploy/ekklesia-install` does the rest ([Back up now](../../deploy/README.md#back-up-now)).
+
+`apps/api/tests/installation-backup-routes.test.ts`, `core/tests/backup-requests.test.ts` and
+`tests/installer-backup-now.test.ts` cover the three sides, and the shell's `backup-now.test.tsx` the
+button.
 
 ## Outbound email
 

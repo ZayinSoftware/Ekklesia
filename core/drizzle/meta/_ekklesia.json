@@ -193,6 +193,12 @@
       "destructive": {
         "mode": "none"
       }
+    },
+    {
+      "tag": "0032_rooms_and_device_names",
+      "destructive": {
+        "mode": "none"
+      }
     }
   ]
 }
