@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The whole sitting once without anybody, in a real browser, a part at a time; each part ends with what `check` finds.
-#   rehearse.sh browser | begin | good | broken | cut <seconds> | after-cut | all | tonight | check
+#   rehearse.sh browser | begin | good | broken | cut <seconds> [version] | after-cut | all | tonight | check
 set -Euo pipefail
 here="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 source "$here/kit.conf"
@@ -73,9 +73,12 @@ begin)
 good) kit next 0.2.91; kit look; ready 0.2.91 && press Update Update; check ;;
 broken) kit next 0.2.92; kit look; ready 0.2.92 && press Update Update; check; walk desktop go:/settings/system pause:800 say ;;
 cut)
-  kit hour; kit next 0.2.93; kit look; ready 0.2.93 || exit 1
+  version="${3:-0.2.93}"
+  kit hour; kit next "$version"; kit look; ready "$version" || exit 1
   rows >"$work/rows.before"
-  walk desktop go:/settings/system pause:700 click:Update pause:700 click:Update pause:1500
+  shown="$(walk desktop go:/settings/system pause:800 say)"
+  button="$(grep -oE 'Try again|Update all|Update( |$)' <<<"$shown" | head -1 | xargs)"
+  walk desktop go:/settings/system pause:700 "click:$button" pause:700 say "click:${4:-Update}" pause:1500
   for _ in $(seq 1 400); do [[ "$(kit state)" != away ]] || break; sleep 0.3; done
   say "away; the power goes in $2 seconds"; sleep "$2"; say "off"
   if [[ -n "${CUT:-}" ]]; then "$CUT"; else echo b >/proc/sysrq-trigger; fi ;;
