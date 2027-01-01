@@ -622,10 +622,11 @@ Dashboard UI is addressed at `/<module-id>` — `/calendar` for this one
 top-level URL space as the platform's own pages, so a few ids are **reserved** and Core refuses a
 module that declares one (`MODULE_ID_RESERVED`, reported by discovery, `pnpm modules:validate`, and
 package verification): `account`, `api`, `assets`, `display`, and `settings` at the top level;
-`access`, `accounts`, `branding`, `discover`, `displays`, `general`, `navigation`, and `system`, the
-platform's own Settings sections (`access` and `accounts` reserved by
+`access`, `accounts`, `branding`, `devices`, `discover`, `displays`, `email`, `general`,
+`navigation`, and `system`, the platform's own Settings sections (`access` and `accounts` reserved by
 [ADR 0097](../architecture/decisions/0097-settings-accounts-and-access.md) before their pages ship;
-`general` kept since its page joined Branding, [ADR 0129](../architecture/decisions/0129-settings-general-joins-branding.md));
+`general` kept since its page joined Branding, [ADR 0129](../architecture/decisions/0129-settings-general-joins-branding.md),
+and `displays` since its page became Devices, [ADR 0138](../architecture/decisions/0138-devices-rooms-and-managed-computers.md));
 and `setup`, the platform's own display page.
 The same refusal covers `ekklesia`, `ekklesia-core`, and any id beginning `ekklesia-core-`: a module's
 table prefix comes from its id, and those would overlap the platform's own tables (`ekklesia_core_…`).

@@ -573,7 +573,7 @@ describe("Ekklesia shell — browser authentication", () => {
       // The church's time zone, for the module about to be shown (ADR 0142).
       "/api/v1/installation/time-zone",
       // Nothing else: the sidebar is navigation only, so the shell no longer asks for the device
-      // list on every page. Displays are Settings → Displays' own business (ADR 0064).
+      // list on every page. Devices are Settings → Devices' own business (ADR 0138).
     ]);
   });
 

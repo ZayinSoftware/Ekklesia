@@ -22,6 +22,9 @@
   change, a public address opens only once what runs then has passed its checks (§5).
 - Amended by [0167](0167-changes-reach-the-backup-within-seconds.md) §12 (2026-12-30), once it is built: a change
   of modules is marked in the copy of changes, so that a restore never lands in the middle of one.
+- Amended by [0176](0176-an-update-brings-the-modules-along.md) §1 to §3 (2026-12-30), once it is built: an update
+  of the platform can bring modules along, with offers made for the new version, and can take one out that has no
+  version for it, which then waits for its own update under Installed (§2, §4, §8).
 - Date: 2026-12-26
 - Amends:
   - [0106](0106-dependencies-decide-order-not-a-pull-request-limit.md) rule 9 and ROADMAP §23: when

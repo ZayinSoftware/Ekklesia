@@ -14,7 +14,7 @@ import { DisplayNotice, PairingScreen } from "./PairingScreen.js";
  * It asks the platform who this screen is (`/api/v1/device-pairing/self`):
  *
  * - **Not paired** (or revoked): it shows a pairing code, asking to be paired as a platform display
- *   with no module. An administrator adds it in Settings → Displays, naming it and, optionally,
+ *   with no module. An administrator adds it in Settings → Devices, naming it and, optionally,
  *   choosing which installed module it shows.
  * - **Paired, set to show a module:** it opens that module's display page, which takes over from
  *   there exactly as a screen that had opened it directly.
@@ -112,7 +112,7 @@ export function DisplaySetupApp(props: DisplaySetupAppProps): ReactElement {
     return (
       <PairingScreen
         config={config}
-        hint="Enter this code in Settings → Displays → Add display. Waiting for approval…"
+        hint="Enter this code in Settings → Devices → Add device. Waiting for approval…"
         moduleId={undefined}
         onRetry={() => setAttempt((value) => value + 1)}
       />

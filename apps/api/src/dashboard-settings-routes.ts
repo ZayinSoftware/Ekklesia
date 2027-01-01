@@ -26,7 +26,7 @@ import {
   getAuthorizedPrincipal,
   requirePermission,
 } from "./authorization-middleware.js";
-import { moduleUpdate } from "./module-installer-routes.js";
+import { countModuleUpdates } from "./module-installer-routes.js";
 
 export const DASHBOARD_SETTINGS_PATH = "/api/v1/dashboard/settings";
 
@@ -93,9 +93,10 @@ const SECTION_ACCESS: Readonly<
   Record<Exclude<SettingsSectionName, "accounts" | "access">, PermissionId | "platform-owner">
 > = Object.freeze({
   branding: "platform-owner",
+  // Pairing, naming, moving and removing devices, and the rooms they are in (ADR 0138).
+  devices: CORE_DEVICES_MANAGE,
   // Finding, installing, turning on and off, and updating modules: deciding which modules run.
   discover: CORE_MODULES_LIFECYCLE_MANAGE,
-  displays: CORE_DEVICES_MANAGE,
   email: "platform-owner",
   // How modules are organized in everyone's Dashboard (ADR 0067): the permission ADR 0027
   // created for exactly that, never a module's.
@@ -149,10 +150,10 @@ export function createDashboardSettingsRoutes(options: CreateDashboardSettingsRo
     if (requests === undefined || !(await requests.listens())) {
       return 0;
     }
-    const findings = await requests.findings();
-    return options.snapshot.discoveredModules.filter(
-      ({ manifest }) => moduleUpdate(findings, manifest) !== undefined,
-    ).length;
+    return countModuleUpdates(
+      await requests.findings(),
+      options.snapshot.discoveredModules.map(({ manifest }) => manifest),
+    );
   };
 
   /** What can't be read is no reason to have no navigation. System says that it can't be. */

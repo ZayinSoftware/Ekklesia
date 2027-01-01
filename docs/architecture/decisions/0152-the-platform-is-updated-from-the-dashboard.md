@@ -19,6 +19,10 @@
 - Amended by [0167](0167-changes-reach-the-backup-within-seconds.md) §12 (2026-12-30), once it is built: an update
   is marked in the copy of changes, the service that copies them isn't there during a trial (§5, §6), and the
   room an update needs counts what waits for the copy (§7).
+- Amended by [0176](0176-an-update-brings-the-modules-along.md) (2026-12-30), once it is built: a module that the
+  new version doesn't accept no longer stands in the way of it, and an update can bring the modules along (§3,
+  §14); and after one that failed over a module, the next goes without that version, and doesn't wait an hour
+  (§2, §8).
 - Date: 2026-12-28
 - Amends (each keeps its text and has a cross-reference to this ADR):
   - [0102](0102-stage-2-5a-installation-and-operational-setup.md) §5: who confirms an upgrade, which

@@ -140,7 +140,7 @@ function validatedModulePages(modulePages: readonly string[]): readonly string[]
  *
  * Fixed routes over one frozen snapshot: never a static directory, never a path or file name taken
  * from the request, and never the source map. The page answers at `/`, anywhere inside a Dashboard
- * platform page (`/settings/displays/add` as much as `/settings`), and anywhere inside an installed
+ * platform page (`/settings/devices/<id>` as much as `/settings`), and anywhere inside an installed
  * module's page (`/signage/timelines` as much as `/signage`, so the module's own sub-pages need no
  * server change later) — always with the **same** bytes and the same validator, because the path
  * selects a page inside the shell rather than a file here; that is what lets a refreshed or

@@ -138,6 +138,7 @@ const serve = vi.fn(async (input: RequestInfo | URL, init?: RequestInit): Promis
             version: "0.1.0",
           },
         ],
+        left: [],
         lookedAt: null,
         open: null,
         owner: true,

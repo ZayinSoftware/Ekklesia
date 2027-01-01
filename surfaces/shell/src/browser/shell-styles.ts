@@ -761,14 +761,16 @@ export const SHELL_STYLESHEET = `
   user-select: none;
 }
 
-.ek-shell-arrange__icon {
+.ek-shell-arrange__icon,
+.ek-shell-row__icon {
   align-items: center;
   color: ${designToken("text.secondary")};
   display: inline-flex;
   flex: 0 0 auto;
 }
 
-.ek-shell-arrange__icon--group {
+.ek-shell-arrange__icon--group,
+.ek-shell-row__icon {
   background: ${designToken("background.inset")};
   border-radius: ${designToken("radius.md")};
   height: ${designToken("control.height-md")};
@@ -776,7 +778,8 @@ export const SHELL_STYLESHEET = `
   width: ${designToken("control.height-md")};
 }
 
-.ek-shell-arrange__copy {
+.ek-shell-arrange__copy,
+.ek-shell-row__copy {
   display: grid;
   flex: 1 1 auto;
   gap: ${designToken("spacing.2xs")};
@@ -791,13 +794,15 @@ export const SHELL_STYLESHEET = `
   min-width: 0;
 }
 
-.ek-shell-arrange__name {
+.ek-shell-arrange__name,
+.ek-shell-row__name {
   color: ${designToken("text.primary")};
   font-weight: ${designToken("typography.weight-medium")};
   overflow-wrap: anywhere;
 }
 
-.ek-shell-arrange__pages {
+.ek-shell-arrange__pages,
+.ek-shell-row__details {
   color: ${designToken("text.secondary")};
   font-size: ${designToken("typography.size-sm")};
   overflow-wrap: anywhere;
@@ -866,90 +871,118 @@ export const SHELL_STYLESHEET = `
   color: ${designToken("state.selected-foreground")};
 }
 
-/* Settings → Displays: one card per paired screen, wrapping onto two lines on a phone. */
-.ek-shell-display-list {
-  display: grid;
-  gap: ${designToken("spacing.sm")};
+/* A list in one pane, one line between its rows (DESIGN.md P4). A row is its parts in that order; its
+   name, icon, and details share the rules of Settings → Navigation's rows, above. */
+.ek-shell-rows {
+  background: ${designToken("background.surface")};
+  border: ${designToken("border.width")} solid ${designToken("border.base")};
+  border-radius: ${designToken("radius.lg")};
+  box-sizing: border-box;
   list-style: none;
   margin: 0;
+  min-width: 0;
   padding: 0;
 }
 
-.ek-shell-display-card {
+.ek-shell-rows > li + li:not(.ek-shell-rows__drop) {
+  border-top: ${designToken("border.width")} solid ${designToken("border.divider")};
+}
+
+/* Where a dragged row would land: over the line between two rows, taking no room of its own. */
+.ek-shell-rows__drop {
+  border-radius: ${designToken("radius.pill")};
+  border-top: 0.1875rem solid ${designToken("accent.base")};
+  margin-bottom: -0.1875rem;
+  position: relative;
+}
+
+.ek-shell-rows[data-dragging="true"],
+.ek-shell-rows[data-dragging="true"] .ek-shell-arrange__handle {
+  cursor: grabbing;
+  user-select: none;
+}
+
+.ek-shell-row {
   align-items: center;
-  border: ${designToken("border.width")} solid ${designToken("border.base")};
-  border-radius: ${designToken("radius.md")};
   box-sizing: border-box;
   display: flex;
-  flex-wrap: wrap;
-  gap: ${designToken("spacing.sm")} ${designToken("spacing.md")};
+  gap: ${designToken("spacing.md")};
+  min-width: 0;
   padding: ${designToken("spacing.md")};
+  position: relative;
 }
 
-.ek-shell-display-card__icon {
-  align-items: center;
-  background: ${designToken("background.inset")};
-  border-radius: ${designToken("radius.md")};
-  color: ${designToken("text.secondary")};
-  display: inline-flex;
+.ek-shell-row > .ek-badge,
+.ek-shell-row__open {
   flex: 0 0 auto;
-  height: ${designToken("control.height-md")};
-  justify-content: center;
-  width: ${designToken("control.height-md")};
 }
 
-.ek-shell-display-card__copy {
-  display: grid;
-  flex: 1 1 12rem;
-  gap: ${designToken("spacing.2xs")};
+.ek-shell-row__open {
+  color: ${designToken("text.muted")};
+  display: inline-flex;
+}
+
+/* A row its name opens: the link covers the row, so anywhere in it opens it, and the focus ring goes
+   around what the link covers. */
+.ek-shell-row__link::after {
+  border-radius: ${designToken("radius.lg")};
+  content: "";
+  inset: 0;
+  position: absolute;
+}
+
+.ek-shell-row:has(> .ek-shell-row__copy > .ek-shell-row__link):hover {
+  background: ${designToken("state.hover-background")};
+  border-radius: ${designToken("radius.lg")};
+}
+
+.ek-shell-row__link.ek-focusable:focus-visible {
+  outline: none;
+}
+
+.ek-shell-row__link:focus-visible::after {
+  outline: ${designToken("state.focus-visible-width")} solid ${designToken("accent.focus")};
+  outline-offset: ${designToken("state.focus-visible-offset")};
+}
+
+/* A row that starts with a drag handle and ends with a menu, which bring their own space. */
+.ek-shell-row--movable {
+  gap: ${designToken("spacing.sm")};
+  min-height: ${designToken("control.height-lg")};
+  padding: ${designToken("spacing.xs")} ${designToken("spacing.2xs")} ${designToken("spacing.xs")} 0;
+}
+
+.ek-shell-row--movable[data-dragging="true"] {
+  opacity: 0.6;
+}
+
+/* Settings → Devices: a room's name being typed, in its row or under the list, wrapping on a phone. */
+.ek-shell-room-form {
+  align-items: center;
+  display: flex;
+  flex: 1 1 auto;
+  flex-wrap: wrap;
+  gap: ${designToken("spacing.sm")};
   min-width: 0;
 }
 
-.ek-shell-display-card__title {
-  align-items: center;
-  display: flex;
-  flex-wrap: wrap;
-  gap: ${designToken("spacing.sm")};
+.ek-shell-row > .ek-shell-room-form {
+  padding: ${designToken("spacing.2xs")} ${designToken("spacing.sm")} ${designToken("spacing.2xs")} ${designToken("spacing.md")};
 }
 
-.ek-shell-display-card__name {
-  color: ${designToken("text.primary")};
-  font-weight: ${designToken("typography.weight-bold")};
-  overflow-wrap: anywhere;
+.ek-shell-room-form__field {
+  flex: 1 1 10rem;
+  min-width: 0;
+  width: auto;
 }
 
-.ek-shell-display-card__showing {
-  color: ${designToken("text.primary")};
-  font-size: ${designToken("typography.size-sm")};
-  margin: 0;
+.ek-shell-room-form__error {
+  flex: 1 0 100%;
 }
 
-.ek-shell-display-card__actions {
-  display: flex;
-  flex: 0 0 auto;
-  flex-wrap: wrap;
-  gap: ${designToken("spacing.xs")};
-}
-
-/* A display just approved, waiting for its screen to collect its credential. */
-.ek-shell-display-card--pending {
-  border-style: dashed;
-}
-
-.ek-shell-display-card__facts {
-  color: ${designToken("text.secondary")};
-  font-size: ${designToken("typography.size-sm")};
-  margin: 0;
-}
-
-/* Settings → Displays' setup steps (ADR 0065). The address wraps anywhere, so a long hostname never
-   pushes a phone sideways, and selects whole for copying by hand. */
-.ek-shell-setup__lead {
-  color: ${designToken("text.primary")};
-  margin: 0;
-}
-
-/* The step-by-step version, folded away until someone asks for it. */
+/* The setup address and steps in Add device (ADR 0065). The address wraps anywhere, so a long hostname
+   never pushes a phone sideways, and selects whole for copying by hand. The step-by-step version is
+   folded away until someone asks for it. */
 .ek-shell-setup__more > summary {
   border-radius: ${designToken("radius.sm")};
   color: ${designToken("accent.strong")};
@@ -975,11 +1008,6 @@ export const SHELL_STYLESHEET = `
 .ek-shell-setup-link {
   display: grid;
   gap: ${designToken("spacing.2xs")};
-}
-
-.ek-shell-setup-link__module {
-  color: ${designToken("text.secondary")};
-  font-size: ${designToken("typography.size-sm")};
 }
 
 .ek-shell-setup-link__row {

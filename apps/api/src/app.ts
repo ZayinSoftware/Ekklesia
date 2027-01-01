@@ -21,7 +21,7 @@ import type {
   RoleStore,
 } from "@ekklesia/core/authorization";
 import type { DashboardStore } from "@ekklesia/core/dashboard";
-import type { DeviceStore } from "@ekklesia/core/devices";
+import type { DeviceStore, RoomStore } from "@ekklesia/core/devices";
 import type { BuildIdentity, InstallationReportReading } from "@ekklesia/core/diagnostics";
 import { type EkklesiaIdentityRuntime, IdentityRuntimeError } from "@ekklesia/core/identity";
 import type { InstallationStore } from "@ekklesia/core/installation";
@@ -178,6 +178,8 @@ export interface CreateApiAppOptions {
    */
   readonly devices?: {
     readonly store: DeviceStore;
+    /** The rooms devices are in (ADR 0138 §2). */
+    readonly rooms: RoomStore;
     /** Whether the deployment is reached over https, so the device cookies can assert `Secure`
      * without becoming unusable on a plaintext development origin. */
     readonly secureCookies: boolean;
@@ -756,6 +758,7 @@ export function createApiApp(options: CreateApiAppOptions): Hono {
         evaluator: options.authorization.evaluator,
         moduleUi: options.moduleUi,
         registry: options.authorization.registry,
+        rooms: options.devices.rooms,
         runtime,
         secureCookies: options.devices.secureCookies,
         trustedOrigins: allowedOrigins,

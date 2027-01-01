@@ -4913,7 +4913,7 @@ module_build="$(mktemp -d)"
 git clone --quiet --depth 1 "file://${repository_root}" "${module_build}/src"
 DOCKER_BUILDKIT=1 docker build --file scripts/lib/build-module-package.Dockerfile "${label[@]}" \
   --build-arg SOURCE_REVISION="$revision" \
-  --build-arg NEWER_VERSIONS="0.1.5+with-migration+with-work+does-not-start 0.1.6+with-work 0.2.0 0.3.0+with-migration" \
+  --build-arg NEWER_VERSIONS="0.1.5+with-migration+with-work+does-not-start 0.1.6+with-work 0.2.0 0.3.0+with-migration 0.4.0+alone" \
   --output "type=local,dest=${module_build}/out" "${module_build}/src" \
   >"${module_build}/build.log" 2>&1 || {
   tail -n 30 "${module_build}/build.log" >&2
@@ -4924,9 +4924,9 @@ module_file=example-0.1.0-any.tar.gz
 [[ -f "${module_build}/out/${module_file}" ]] || fail "the module package is not ${module_file}."
 module_sha256="$(sha256sum "${module_build}/out/${module_file}" | awk '{ print $1 }')"
 hrun sh -c 'cat >"$1"' x "${stage}/${module_file}" <"${module_build}/out/${module_file}"
-# Newer versions of it (newer-example-module.mjs): the last two change it, without a migration and with one.
+# Newer versions of it (newer-example-module.mjs): 0.2.0 and 0.3.0 change it, without a migration and with one.
 hrun mkdir "${stage}/newer-modules"
-for version in 0.1.5 0.1.6 0.2.0 0.3.0; do
+for version in 0.1.5 0.1.6 0.2.0 0.3.0 0.4.0; do
   hrun sh -c 'cat >"$1"' x "${stage}/newer-modules/example-${version}-any.tar.gz" \
     <"${module_build}/out/example-${version}-any.tar.gz" || fail "module example ${version} was not packaged."
 done
@@ -5518,7 +5518,7 @@ expect_told "a look" done "$none_told"
 expect_output "another signer" "module example 0.1.3's release was refused: its release authorization did not verify (AUTHORIZATION_REFUSED"
 expect_output "a package not covered" "module example 0.1.2's release was refused: its release authorization did not verify (AUTHORIZATION_MISMATCH"
 expect_output "a package the image refuses" "module example 0.1.1's package was refused by the image's checks; it is not offered."
-hrun grep -q '"modules":\[\]}$' "${m_requests}/told/modules.json" || fail "a release that was refused is offered."
+hrun grep -q '"modules":\[\],"left":\[\]}$' "${m_requests}/told/modules.json" || fail "a release that was refused is offered."
 output_has_text "$api" docker ps --quiet --no-trunc || fail "a look stopped the API."
 pass "a look asks about every module of the catalog, offers no release whose authorization or package is refused, and stops nothing; what the API writes that is no request is removed, and it cannot write what it is told"
 
@@ -5775,6 +5775,42 @@ m_running || fail "the API is not healthy once a decided update was finished."
 installer m-after-finished-update 3 install --answers "${stage}/answers/m-install.env"
 expect_output "an install after a finished update" "modules: done, and verified again"
 pass "an update cut off once it was decided is finished, with what was entered in the meantime"
+
+# What an update of the platform does before anyone is asked (ADR 0176): it looks for each module's version
+# that goes with the new release, and has that release check them together, which loads what each says of its
+# tables. 0.4.0 refuses to say it where anything of an installation is in reach (newer-example-module.mjs). The
+# release in hand here is the installed one. The same checks beside the installation show that 0.4.0 does look.
+github_publish_module 0.4.0
+hrun sh -c 'cat >"$1"' x "${stage}/modules-for-release.sh" <<'EOF'
+source deploy/ekklesia-install
+module_look_due() {
+  local kept="${state_directory}/update-offer/modules"
+  modules_for "$kept" "$checkout" "$(recorded_composition revision)" "$image_tag"
+  release_checks=$((release_checks + 100))
+  modules_look
+  modules_fit || die "what becomes of the modules could not be said."
+  sed 's/^/It fits: /' "$kept/fit"
+  in_module_set "$kept/set" migrate node core/dist/cli/validate-modules.js || true
+  rm -rf -- "${kept%/*}"
+  return 1
+}
+main "$@"
+EOF
+m_untouched() { # everything of M but what the installer writes down for itself
+  hrun cat "$m_record"
+  host tree "$m_storage"
+  m_stored
+  docker ps --all --no-trunc --filter "label=com.docker.compose.project=ekklesia-${m}" --format '{{.Names}} {{.ID}} {{.State}}' | sort
+}
+before="$(m_untouched)"
+output="$(hrun bash "${stage}/modules-for-release.sh" maintenance modules --answers "${stage}/answers/m-install.env" 2>&1)" || {
+  printf '%s\n' "$output" | tail -n 40 >&2
+  fail "the modules for another release could not be looked for."
+}
+expect_output "a module's version for another release" "It fits: example update 0.4.0"
+expect_output "the same checks beside the installation" "[MODULE_SCHEMA_IMPORT_FAILED] example"
+[[ "$(m_untouched)" == "$before" ]] || fail "looking for the modules that go with another release changed the installation."
+pass "the modules that go with another release of the platform are looked for and checked together out of reach of the installation's credentials, files and network, and nothing of it changes"
 
 step "First use: the password breach check, and the initial owner"
 hrun grep -qx 'password-breach-check=off' "${etc_root}/${m}/first-use" ||

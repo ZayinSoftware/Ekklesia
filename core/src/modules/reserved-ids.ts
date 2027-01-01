@@ -29,21 +29,22 @@ export const RESERVED_TOP_LEVEL_NAMES = Object.freeze([
 
 /**
  * The platform's own Settings sections (`/settings/<name>`): Branding, Email (how the installation
- * sends email, ADR 0107), Accounts and Roles & Access (ADR 0097 §1), Displays, Navigation (how modules
- * are organized in the Dashboard, ADR 0067), Discover (finding, installing, and managing modules), and
- * System; and `general`, whose page joined Branding (ADR 0129) and whose address opens it, so it stays
- * reserved: no module takes a link people already have. Every other `/settings/<name>` is
- * a module's settings. Discover's own pages live beneath it (`/settings/discover/…`), so they cannot
+ * sends email, ADR 0107), Accounts and Roles & Access (ADR 0097 §1), Devices (ADR 0138 §1),
+ * Navigation (how modules are organized in the Dashboard, ADR 0067), Discover (finding, installing,
+ * and managing modules), and System; and the two earlier sections whose addresses open the one that
+ * took them over, `general` (Branding, ADR 0129) and `displays` (Devices), so they stay reserved: no
+ * module takes a link people already have. Every other `/settings/<name>` is a module's settings. Discover's own pages live beneath it (`/settings/discover/…`), so they cannot
  * collide with a module and need no reservation of their own.
  *
  * `accounts` and `access` were reserved by task 19a, before their pages ship: an installation with a
  * module of either id refuses it at startup from that release on (ADR 0097 §1). `email` was reserved
- * with its page, by ADR 0107 (D1), with the same consequence.
+ * with its page, by ADR 0107 (D1), with the same consequence, and `devices` with its page too.
  */
 export const RESERVED_SETTINGS_NAMES = Object.freeze([
   "access",
   "accounts",
   "branding",
+  "devices",
   "discover",
   "displays",
   "email",
