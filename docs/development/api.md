@@ -115,7 +115,7 @@ No real values are shown here — configure per environment and never commit the
 | `GET /display/<module-id>` | Ekklesia | Stable, full-viewport display page with no Dashboard chrome. Requires the module-owned permission declared beside `entrypoints.display`. See [Module display host](#module-display-host). |
 | `GET /api/v1/module-displays/<module-id>` | Ekklesia | Protected descriptor for one display page: exact artifact, module API/realtime roots, and presentation-only permission hints. Requires that display's module-owned permission. See [Module display host](#module-display-host). |
 | `GET /api/v1/module-lifecycle` | Ekklesia | Which installed modules are enabled, what this process actually did with each, and whether a restart is pending. Requires `core.modules.lifecycle.manage` (baseline `restricted`). See [Module lifecycle](#module-lifecycle). |
-| `/api/v1/module-installer` and beneath it | Ekklesia | Discover and Installed: which modules there are, and asking this server to install, update or remove one. See [Installing, updating and removing modules](#installing-updating-and-removing-modules). |
+| `/api/v1/module-installer` and beneath it | Ekklesia | Discover and Installed: which modules there are, and asking this server to install, update, take back or remove one. See [Installing, updating and removing modules](#installing-updating-and-removing-modules). |
 | `/api/v1/platform-update` and beneath it | Ekklesia | Settings → System: the newer version this server has prepared, and asking it to update now, at a chosen moment, or not. A platform owner's alone. See [Updating the platform](#updating-the-platform). |
 | `GET /api/v1/server-notice` | Ekklesia | What an open Dashboard is told about the server: that it goes away soon, and which build of the Dashboard it serves. Requires `core.modules.ui.read` (baseline `authenticated`). See [What an open Dashboard is told](#what-an-open-dashboard-is-told). |
 | `PUT /api/v1/module-lifecycle/<module-id>/enabled` | Ekklesia | Enable or disable one installed module. Takes effect at the next API start. Requires `core.modules.lifecycle.manage` and a trusted `Origin`. See [Module lifecycle](#module-lifecycle). |
@@ -838,6 +838,7 @@ nothing: it leaves this server a request, and reads what the server says
 | `POST …/modules/<id>/restart` | the same | Starts the API again, after a module was turned on or off with `PUT /api/v1/module-lifecycle/<id>/enabled` |
 | `POST …/modules/<id>/install` | a platform owner | `{"digest"}`: installs exactly the offer with that digest, which `found` gave, or the `found` of one that is `left` |
 | `POST …/modules/<id>/update` | a platform owner | `{"digest"}`: updates to exactly the offer with that digest, which the module's `update` gave |
+| `POST …/modules/<id>/back` | a platform owner | `{"digest"}`: goes back to exactly the version with that digest, which the module's `back` gave |
 | `POST …/modules/<id>/remove` | a platform owner | Removes the module and keeps its data. One that is `left` isn't waited for any more |
 
 Each `POST` needs a trusted `Origin`, answers `202` with the request's `id`, and is refused with:
@@ -846,8 +847,8 @@ Each `POST` needs a trusted `Origin`, answers `202` with the request's `id`, and
 | --- | --- |
 | `400 INVALID_REQUEST` | The body is anything but a digest. |
 | `403 AUTHORIZATION_DENIED` | The viewer may not, or the request isn't the Dashboard's own. |
-| `404 MODULE_NOT_INSTALLED` | Nothing of that name to update, remove or restart for. |
-| `409 OFFER_CHANGED` | The module has no offer, or another one by now. |
+| `404 MODULE_NOT_INSTALLED` | Nothing of that name to update, take back, remove or restart for. |
+| `409 OFFER_CHANGED` | The module has no offer, or nothing to go back to, or another one by now. |
 | `409 MODULE_CHANGE_OPEN` | A change is waiting or being made. |
 | `409 MODULE_INSTALLER_UNAVAILABLE` | This server doesn't listen: a manual deployment, or one without systemd. |
 | `503 MODULE_REQUEST_FAILED` | The request could not be recorded in the audit, or left for the server. |
@@ -858,12 +859,17 @@ Each `POST` needs a trusted `Origin`, answers `202` with the request's `id`, and
   `externalConnections`. Nothing checks or enforces that statement.
 - `update`: the newer version, the approval it takes (`digest`, `sha256`, `repository`, `migrations`), and
   what the new version can do (`access`), each with `isNew`. A service with another name or purpose than
-  before is new. `null` when there is no newer version.
+  before is new. `back` says whether the owner can go back to the installed version afterwards. `null` when
+  there is no newer version.
+- `back`, of an installed module: the version its last update replaced, `until` when it was there, and the
+  approval that going back takes (`digest`, `sha256`, `repository`). `null` when there is no way back. Its
+  `accessReturns` and `accessWaits` say who can use it then, as below, by what that version declares.
 - `accessGiven` and `accessWaits`, of an installed module: somebody besides an owner can use it now; and
   some of its access waits in Permission review.
 - `accessReturns` and `accessWaits`, of one that isn't installed: whether whoever could use it before it
   was removed can again (`all`, `part` or `none`), by what its new release declares; and whether some of
-  its access will wait then ([who can use a module](authorization.md)).
+  its access will wait then ([who can use a module](authorization.md)). Of a `back`, `accessReturns` is about
+  what people lost with the update: `none` when nobody lacks any of it.
 
 **What a module that isn't installed waits for:** `ready` is one that can be installed now. `needs-module`
 names what has to be there first. `needs-platform` is one whose newest release needs a newer platform, and
@@ -877,7 +883,8 @@ name is all of it, and `told`, which only root writes. The request is recorded f
 by whichever API runs next, once for each request (`core/src/modules/module-request-results.ts`).
 
 `core/tests/module-requests.test.ts` and `apps/api/tests/module-installer-routes.test.ts` cover this side,
-`tests/installer-modules.test.ts` and `tests/installer-module-updates.test.ts` the server's, and
+`tests/installer-modules.test.ts`, `tests/installer-module-updates.test.ts` and
+`tests/installer-module-back.test.ts` the server's, and
 `core/tests/module-tables.integration.ts` the copy of the modules' tables.
 
 ### Updating the platform

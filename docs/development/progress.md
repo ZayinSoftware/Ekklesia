@@ -972,15 +972,15 @@ the platform's Branding, Email, Devices, Navigation, Discover, and System; and
 each module's settings at `/settings/<module-id>`. **Settings → Discover**
 ([ADR 0143](../architecture/decisions/0143-modules-are-installed-from-the-dashboard.md)) shows every
 module there is for this installation, and a platform owner installs one there; **Installed**, beneath
-it, updates a module, turns it off and on, or removes it and keeps its data. Configuring a module is its
-own Settings page. **Settings → Devices** sets up, pairs, and removes screens, whatever modules are
-installed: a new screen opens the platform's own `/display/setup` and shows a code; *Add device* names
-it and, optionally, puts it in a room and chooses which installed module it shows. The list is by room,
-with what each screen shows and when it was last seen; each device has a page of its own, where its
-name, its room, and what it shows change
-([ADR 0065](../architecture/decisions/0065-display-setup-phone-forms-and-drawer-scroll-lock.md),
-[ADR 0138](../architecture/decisions/0138-devices-rooms-and-managed-computers.md)). It was
-**Settings → Displays** before, and that address still opens it.
+it, updates a module, goes back to the version before when nobody loses work, turns it off and on, or
+removes it and keeps its data. Configuring a module is its own Settings page. **Settings → Devices** sets
+up, pairs, and removes screens, whatever modules are installed: a new screen opens the platform's own
+`/display/setup` and shows a code; *Add device* names it and, optionally, puts it in a room and chooses
+which installed module it shows. The list is by room, with what each screen shows and when it was last
+seen; each device has a page of its own, where its name, its room, and what it shows change ([ADR
+0065](../architecture/decisions/0065-display-setup-phone-forms-and-drawer-scroll-lock.md), [ADR
+0138](../architecture/decisions/0138-devices-rooms-and-managed-computers.md)). It was **Settings →
+Displays** before, and that address still opens it.
 **Settings → Navigation** organizes the Dashboard for everyone
 ([ADR 0067](../architecture/decisions/0067-administrator-owned-navigation-groups.md)): an
 administrator creates named groups with an optional icon from the platform's set, and places
@@ -1057,14 +1057,15 @@ checks one thing, anywhere or in one of your own areas. It is not recorded, and 
 milestone) has two parts. On the server, `ekklesia-install maintenance modules` looks at the releases of
 the catalog's modules about once a day. It checks each one's release authorization, package and
 migration plan, and keeps the newest that suits as an offer. It installs exactly the offer it is asked
-for, updates a module to it, or removes a module and keeps its data. Every module's tables are copied
-first, and a change that fails puts them back. One that a power cut interrupts is finished or undone when
-the host is back. The API answers nobody until the change is decided, what a module changes in its files
-or in people's access waits until then too, and nothing undoes it from then on: there is no way back from
-an update yet. The API stops at once when it is told to, even while an open page keeps asking. **Settings →
-Discover** and **Installed** ask for it: the owner sees in plain words what a module can do, and follows
-the change to its end, also over the seconds the API is away. Whoever could use a module can again once it
-is back, and a permission that waited for a decision waits on ([Modules from the
+for, updates a module to it, takes back the version before an update that had no migration and says it
+can be undone, or removes a module and keeps its data. Every module's tables are copied first, and a
+change that fails puts them back. One that a power cut interrupts is finished or undone when the host is
+back. The API answers nobody until the change is decided, what a module changes in its files or in
+people's access waits until then too, and nothing undoes it from then on. The API stops at once when it
+is told to, even while an open page keeps asking. **Settings → Discover** and **Installed** ask for it:
+the owner sees in plain words what a module can do, and follows the change to its end, also over the
+seconds the API is away. Whoever could use a module can again once it is back, and a permission that
+waited for a decision waits on ([Modules from the
 Dashboard](../../deploy/README.md#modules-from-the-dashboard)).
 
 **The platform's own update** ([ADR

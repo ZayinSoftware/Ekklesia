@@ -672,6 +672,8 @@ use, with
   module-offers/              each module's newest release that suits, checked, root, 700
   module-access/              the access that comes back with a module that was removed, root, 700
   modules-left/               what an update left behind until the module has its own, root, 700
+  module-back/                the version a module's last update replaced, while an owner can go
+                              back to it, root, 700
   module-change.journal       only while a module is being installed, updated or removed: its journal,
   module-change/              root, 600, and what it needs to finish or to put everything back
   history                     each install and upgrade, and when, root, 600
@@ -2969,8 +2971,22 @@ once the cause is gone, a full disk or a database that isn't healthy, it ends by
 of the tables is in there.
 
 **Updating.** Nothing updates by itself. An update puts the approved version in the place of the one that is
-installed. Once it is decided there is no way back to the old version. The Dashboard says so before the
-owner updates.
+installed.
+
+**Going back after an update.** An owner can take back the version before when the update applied no migration
+and the new version names that one in its manifest as able to work with whatever it stores
+([`dataReadableBy`](../docs/module-development/README.md#manifest-version-11-rows-outside-services-and-going-back)).
+After any other update there is no way back, and the Dashboard says so before the owner updates.
+- Once such an update is decided, the version it replaced is kept in
+  `<STATE_ROOT>/<instance>/module-back/<module>`, with the permissions that were active then.
+- Going back is a change like any other: the kept files are checked against their package, everything
+  installed is checked with them, and the steps above follow. It puts the package back, and nothing else:
+  what people entered since stays.
+- Who lost access with the update has it again: the kept permissions are given back by name. What already
+  waited for review waits on. The window says either one before the owner decides.
+- It ends with the module's next update, its removal, an update of the platform, or a restore: a backup doesn't hold
+  the version before. It isn't offered while another module needs the newer version.
+- Going back leaves nothing to go back to. The newer version is offered as an update again.
 
 **Who can use it.** Removing a module suspends its permissions, and the roles that list them keep them.
 - Right before a removal, the permissions that are active are written to

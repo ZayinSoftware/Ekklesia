@@ -69,7 +69,7 @@
 # move:backup, :checked, :releasing, :released, :cancelled, :cancelling and :returning,
 # claims:taken (a takeover in charge, still isolated), claims-stop:containers, :locked, :noted and :recorded
 # (a server stopping because another is in charge),
-# module-change:opened, :stopped, :changed, :migrated, :started, :recording, :undoing and :undone,
+# module-change:opened, :stopped, :changed, :migrated, :started, :aside, :recording, :undoing and :undone,
 # modules-places:update and :out (each module an update of the platform brings along, or leaves behind),
 # and tunnel:provisioned (a managed tunnel's client finished, its connector token not yet stored).
 # EKKLESIA_INSTALL_FAULT=cloudflare:<point> kills a managed tunnel's API client at one of its own points
@@ -11164,15 +11164,16 @@ modules_record_problem() {
   done
 }
 
-# installed_module_check <id> <metadata sha256>: 0 intact, 1 not the recorded package, 10 a link or
-# not a directory (never handed to the verifier); any other status means the check itself could not
-# run, never that the module is intact.
+# installed_module_check <id> <metadata sha256> [<directory it is in, module storage unless given>]: 0
+# intact, 1 not the recorded package, 10 a link or not a directory (never handed to the verifier); any
+# other status means the check itself could not run, never that the module is intact.
 installed_module_check() {
-  local status=0 directory="$state_directory/modules/$1"
+  local status=0 storage="${3:-$state_directory/modules}" directory
+  directory="$storage/$1"
   # A link is never bind-mounted: the mount would follow it to wherever it points.
-  [[ -d "$directory" && ! -L "$directory" && ! -L "$state_directory/modules" ]] || return 10
+  [[ -d "$directory" && ! -L "$directory" && ! -L "$storage" ]] || return 10
   docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
-    -v "$state_directory/modules/$1:/module:ro" --entrypoint node "$image_tag" \
+    -v "$directory:/module:ro" --entrypoint node "$image_tag" \
     core/dist/cli/verify-module-package.js --installed /module --metadata-sha256 "$2" \
     >"$state_directory/logs/module-${1}-installed.log" 2>&1 || status=$?
   return "$status"
@@ -24702,7 +24703,8 @@ act_in_place_set_aside() {
     rm -rf -- "${state_directory:?}/modules"
     install -d -m 755 -o root -g root -- "$state_directory/modules"
     # Which access comes back with a removed module was said of the data set aside (ADR 0143 §8).
-    rm -rf -- "$(module_access_directory)"
+    # And so was what an update left to go back to (§7).
+    rm -rf -- "$(module_access_directory)" "$(module_back_directory)"
     in_place_progress modules kept
     say "    Module storage: moved to $(in_place_kept_modules)."
   fi
@@ -31291,8 +31293,11 @@ upgrade_check_blocked=()
 # waits behind the door, a restart of the host included. A removed module's tables stay, as ADR 0048
 # has it.
 #
-# **An update** can't be gone back from once it is decided, since the copy goes with the decision (ADR 0143
-# §7).
+# **Going back** after an update that was decided never puts the copy back: that one goes with the decision, and what
+# people entered since stays. It puts the version before in its place again, as a change of its own, with an offer of
+# its own. It is there only when the update applied no migration and the newer version says that the one before can
+# work with whatever it stores (`dataReadableBy`), and only until something else changes (ADR 0143 §7). That version is
+# kept in `<STATE_ROOT>/<instance>/module-back/<module>`.
 #
 # **Access.** Whoever could use a module can again once it is back, and nobody else (ADR 0143 §8). Which
 # of its permissions are active is kept right before it is removed, in
@@ -31308,7 +31313,7 @@ upgrade_check_blocked=()
 
 readonly MODULE_REQUESTS_TARGET=/run/ekklesia/module-requests
 readonly MODULE_ID_WORDS='[a-z][a-z0-9]*(-[a-z0-9]+)*'
-readonly MODULE_REQUEST_NAME="^[0-9a-f]{32}\\.(look|(remove|restart)\\.${MODULE_ID_WORDS}|(install|update)\\.${MODULE_ID_WORDS}\\.[0-9a-f]{64})\$"
+readonly MODULE_REQUEST_NAME="^[0-9a-f]{32}\\.(look|(remove|restart)\\.${MODULE_ID_WORDS}|(install|update|back)\\.${MODULE_ID_WORDS}\\.[0-9a-f]{64})\$"
 # More than anyone clicks; what is beyond it is removed unread.
 readonly MODULE_REQUESTS_MOST=64
 readonly MODULE_TOLD_DAYS=7
@@ -31345,6 +31350,7 @@ module_started_file() { printf '%s/started' "$(module_asked_directory)"; }
 # The permissions of a removed module that come back with it, one a line; empty when none was active.
 module_access_directory() { printf '%s/module-access' "$state_directory"; }
 module_access_file() { printf '%s/%s' "$(module_access_directory)" "$1"; }
+module_back_directory() { printf '%s/module-back' "$state_directory"; }
 module_change_directory() { printf '%s/module-change' "$state_directory"; }
 module_change_file() { printf '%s/module-change.journal' "$state_directory"; }
 # The migrations approved with the change, `<identity>@<SHA-256>` each.
@@ -31984,8 +31990,9 @@ module_fetch() {
     chown -R root:root -- "$next/module"
     chmod -R a+rX,go-w -- "$next/module"
     sed -n 's/^module=//p' <<<"$output" | write_file "$next/description.json" 600 root:root
-    printf 'version=%s\ntarget=%s\nrepository=%s\nsha256=%s\nprerelease=%s\nplatform=%s\n' "$version" "$target" \
-      "$repository" "$module_digest" "$prerelease" "$(module_platform)" | write_file "$next/release" 600 root:root
+    printf 'version=%s\ntarget=%s\nrepository=%s\nsha256=%s\nprerelease=%s\nplatform=%s\nreadable-by=%s\n' "$version" \
+      "$target" "$repository" "$module_digest" "$prerelease" "$(module_platform)" \
+      "$(sed -n 's/^readable-by=//p' <<<"$output")" | write_file "$next/release" 600 root:root
     rm -rf -- "$kept"
     mv -T -- "$next" "$kept"
     say "Module ${id} ${version} was verified, and is kept to be offered."
@@ -32007,7 +32014,7 @@ module_fetch() {
 # module_offer_content <module> [<identity>@<SHA-256>]...: the offer of the version kept of that module, with
 # its own of these migrations, which a plan says would be applied.
 module_offer_content() {
-  local id="$1" kept installed migration migrations="" permission returns=""
+  local id="$1" kept installed migration migrations="" permission returns="" back=""
   shift
   kept="$(module_offers_directory)/${id}"
   installed="$(installed_module_version "$id")"
@@ -32016,11 +32023,27 @@ module_offer_content() {
     migrations+="${migrations:+,}{\"id\":\"${migration%%@*}\",\"sha256\":\"${migration##*@}\"}"
   done
   if [[ -z "$installed" && -f "$(module_access_file "$id")" ]]; then
-    while IFS= read -r permission; do returns+="${returns:+,}\"${permission}\""; done <"$(module_access_file "$id")"
+    returns="$(json_permissions <"$(module_access_file "$id")")"
   fi
-  printf '{"format":1,"module":%s,"repository":"%s","sha256":"%s","prerelease":%s,"replaces":%s,"migrations":[%s],"returns":[%s]}\n' \
+  [[ -n "$migrations" ]] || ! module_leaves_back "$id" || back=',"back":true'
+  printf '{"format":1,"module":%s,"repository":"%s","sha256":"%s","prerelease":%s,"replaces":%s,"migrations":[%s],"returns":[%s]%s}\n' \
     "$(cat -- "$kept/description.json")" "$(marker_get "$kept/release" repository)" "$(marker_get "$kept/release" sha256)" \
-    "$(marker_get "$kept/release" prerelease)" "$(json_or_null "$installed")" "$migrations" "$returns"
+    "$(marker_get "$kept/release" prerelease)" "$(json_or_null "$installed")" "$migrations" "$returns" "$back"
+}
+# json_permissions: the permissions on standard input, one a line, as what is in a JSON list of them.
+json_permissions() {
+  local permission permissions=""
+  while IFS= read -r permission; do permissions+="${permissions:+,}\"${permission}\""; done
+  printf '%s' "$permissions"
+}
+# module_leaves_back <module>: whether the version kept of it says that the installed one can work with whatever it
+# stores (`dataReadableBy`): then the owner can go back after an update that applies no migration (ADR 0143 §7). Not
+# after one that a release of the platform brings along: that one can't be gone back from.
+module_leaves_back() {
+  local installed
+  installed="$(installed_module_version "$1")"
+  [[ -n "$installed" && -z "$modules_revision" &&
+    " $(marker_get "$(module_offers_directory)/${1}/release" readable-by) " == *" ${installed} "* ]]
 }
 
 # module_finding <module>: what is told of it (module-offer.ts, ModuleFinding), from what is kept and
@@ -32050,10 +32073,50 @@ module_finding() {
   done
 }
 
+# --- The version before an update ---
+# After an update that the owner can go back from (module_leaves_back), the version before is kept in
+# `<STATE_ROOT>/<instance>/module-back/<module>`: `module`, its directory as module storage had it; `access`, its
+# permissions that were active; and `release`, its pin, what the modules record held of it, the pin that replaced
+# it, when, and the platform. It is for exactly what is installed now: the module's or the platform's next
+# update, the module's removal, or a restore, and it is gone (ADR 0143 §7).
+
+# module_back_stands <module>: what is kept of it is still for the version and the platform there are.
+module_back_stands() {
+  local release pin
+  release="$(module_back_directory)/${1}/release"
+  pin="$(installed_module_pin "$1")"
+  [[ -n "$pin" && "$(marker_get "$release" replaced-by)" == "$pin" && "$(marker_get "$release" platform)" == "$(module_platform)" ]]
+}
+
+# module_back_finding <module>: what is told of going back to the version kept of it (module-offer.ts, ModuleBack),
+# or nothing, as while another module needs the version that is installed. Writes the offer, as module_finding
+# does. Fails when it can't be said.
+module_back_finding() {
+  local id="$1" kept repository version sha256 declared
+  kept="$(module_back_directory)/${id}"
+  rm -f -- "$kept/offer.json"
+  module_set "$(module_set_directory)" "${id}=${kept}/module" && plan_module_set "$id" || return 1
+  [[ "$module_plan" == clean ]] && ((${#module_migrations[@]} == 0)) || return 0
+  declared="$(module_declared_permissions "$kept/module")" && [[ "$declared" == "["*"]" ]] || return 1
+  read -r _ version _ repository sha256 _ <<<"$(marker_get "$kept/release" pin)"
+  printf '{"format":1,"module":"%s","version":"%s","replaces":"%s","until":"%s","repository":"%s","sha256":"%s","permissions":%s,"returns":[%s]}\n' \
+    "$id" "$version" "$(installed_module_version "$id")" "$(marker_get "$kept/release" until)" "$repository" "$sha256" \
+    "$declared" "$(json_permissions <"$kept/access")" | write_file "$kept/offer.json" 600 root:root
+  printf '{"digest":"%s","offer":%s}' "$(sha256sum -- "$kept/offer.json" | awk '{ print $1 }')" "$(cat -- "$kept/offer.json")"
+}
+
+# module_declared_permissions <directory>: the permissions that the module there declares, as Core compares them
+# (ModulePermission): who can use it once it is back follows from them. From its manifest alone.
+module_declared_permissions() {
+  docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+    -v "$1:/module:ro" --entrypoint node "$image_tag" core/dist/cli/describe-module-package.js --installed /module |
+    sed -n 's/^permissions=//p'
+}
+
 # tell_module_findings: every module's finding, made again. Fails when one could not be; the others are
 # told all the same.
 tell_module_findings() {
-  local entry id finding findings="" left="" problem=0 looked complete listed catalog=()
+  local entry id finding findings="" back="" left="" problem=0 looked complete listed catalog=()
   listed="$(module_catalog)" || return 1
   # Read whole first: what is run for one module would read the rest of a list it is given.
   mapfile -t catalog <<<"$listed"
@@ -32069,6 +32132,20 @@ tell_module_findings() {
     # What a removal kept is over once the module is there again.
     [[ -z "$(installed_module_pin "$id")" ]] || module_change_open || rm -f -- "$(module_access_file "$id")"
   done
+  for entry in "$(module_back_directory)"/*; do
+    id="${entry##*/}"
+    [[ -d "$entry" && "$id" =~ ^${MODULE_ID_WORDS}$ ]] || continue
+    if ! module_back_stands "$id"; then
+      module_change_open || rm -rf -- "$entry"
+      continue
+    fi
+    finding="$(module_back_finding "$id")" || {
+      note "what going back to module ${id}'s version before would change could not be planned (see above); it is not offered now."
+      problem=1
+      continue
+    }
+    [[ -z "$finding" ]] || back+="${back:+,}${finding}"
+  done
   # What an update of the platform left behind waits until it is there again.
   for entry in "$(modules_left_directory)"/*; do
     id="${entry##*/}"
@@ -32081,9 +32158,9 @@ tell_module_findings() {
   done
   looked="$(marker_get "$(module_looked_file)" at)"
   complete="$(marker_get "$(module_looked_file)" complete)"
-  [[ -z "${looked}${left}" ]] ||
-    printf '{"format":1,"lookedAt":%s,"completeAt":%s,"modules":[%s],"left":[%s]}\n' "$(json_or_null "$looked")" \
-      "$(json_or_null "$complete")" "$findings" "$left" | write_file "$(module_told_directory)/modules.json" 640 0:1000
+  [[ -z "${looked}${left}${back}" ]] ||
+    printf '{"format":1,"lookedAt":%s,"completeAt":%s,"modules":[%s],"back":[%s],"left":[%s]}\n' "$(json_or_null "$looked")" \
+      "$(json_or_null "$complete")" "$findings" "$back" "$left" | write_file "$(module_told_directory)/modules.json" 640 0:1000
   module_change_open || rm -rf -- "$(module_change_directory)"
   return "$problem"
 }
@@ -32147,6 +32224,7 @@ module_change_words() {
   case "$(recorded_module_change verb)" in
   install) printf 'module %s being installed' "$(recorded_module_change module)" ;;
   update) printf 'module %s being updated' "$(recorded_module_change module)" ;;
+  back) printf 'module %s going back to the version before' "$(recorded_module_change module)" ;;
   remove) printf 'module %s being removed' "$(recorded_module_change module)" ;;
   *) printf 'the API starting again with module %s turned on or off' "$(recorded_module_change module)" ;;
   esac
@@ -32291,7 +32369,7 @@ module_package_digest() { sha256sum -- "$1/ekklesia.package.json" | awk '{ print
 
 # module_prepare_offer: the approved offer, ready to be put in module storage.
 module_prepare_offer() {
-  local kept version target incoming size pin
+  local kept version target incoming size pin back=""
   kept="$(module_offers_directory)/${module_name}"
   incoming="$(module_change_directory)/incoming"
   # The offer, made again from what is kept and what is installed now: the owner approved exactly it.
@@ -32313,11 +32391,51 @@ module_prepare_offer() {
   module_check_set "$version"
   rm -rf -- "$(module_set_directory)"
   ((${#module_migrations[@]} == 0)) || printf '%s\n' "${module_migrations[@]}" >"$(module_approved_file)"
+  if ((${#module_migrations[@]} == 0)) && module_leaves_back "$module_name"; then
+    module_keep_access "updated"
+    back=yes
+  fi
   # Durable before the journal names them.
   sync --file-system "$(module_change_directory)"
   pin="$(module_kept_pin "$module_name")" || die "module ${module_name}'s pin could not be made."
   module_begin "pin=${pin}
-package=$(module_package_digest "$incoming/$module_name")"
+package=$(module_package_digest "$incoming/$module_name")${back:+
+back=${back}}"
+}
+
+# module_prepare_back: the version before, as the owner approved going back to it. Checked once more, file by file,
+# against what was recorded of it when it was installed, and then by the platform's own checks.
+module_prepare_back() {
+  local kept version pin incoming size
+  kept="$(module_back_directory)/${module_name}"
+  incoming="$(module_change_directory)/incoming"
+  [[ -n "$(installed_module_pin "$module_name")" ]] ||
+    module_refuse NOT_INSTALLED "" "module ${module_name} is not installed."
+  module_back_stands "$module_name" ||
+    module_refuse OFFER_CHANGED "" "module ${module_name} has no version before that it could go back to."
+  # The offer, made again, as for an update.
+  module_back_finding "$module_name" >/dev/null || die "what going back to module ${module_name}'s version before would change could not be planned."
+  [[ "$module_plan" != needs || "$module_blocked" == "$module_name" ]] ||
+    module_refuse REQUIRED "$module_blocked" "module ${module_blocked} needs the version of module ${module_name} that is installed."
+  [[ -f "$kept/offer.json" && "$(sha256sum -- "$kept/offer.json" | awk '{ print $1 }')" == "$module_digest_asked" ]] ||
+    module_refuse OFFER_CHANGED "" "what was approved for module ${module_name} is not what there is now."
+  pin="$(marker_get "$kept/release" pin)"
+  valid_module_pin "$pin" || die "the pin kept of module ${module_name}'s version before is none."
+  version="$(awk '{ print $2 }' <<<"$pin")"
+  say "Taking module ${module_name} $(installed_module_version "$module_name") back to ${version}, as the owner approved it: offer ${module_digest_asked}."
+  size="$(du -sk -- "$kept/module" | awk '{ print $1 }')"
+  module_room_for "$size"
+  # A copy: what is kept is still there if this is undone.
+  install -d -m 755 -o root -g root -- "$incoming"
+  cp -a -- "$kept/module" "$incoming/$module_name"
+  installed_module_check "$module_name" "$(marker_get "$kept/release" package)" "$incoming" ||
+    module_refuse CHECK_FAILED "" "what is kept of module ${module_name} ${version} is not what was installed."
+  module_check_set "$version"
+  rm -rf -- "$(module_set_directory)"
+  # Durable before the journal names it.
+  sync --file-system "$(module_change_directory)"
+  module_begin "pin=${pin}
+package=$(marker_get "$kept/release" package)"
 }
 
 # module_active_permissions <module>: its permissions that authorize now, one a line.
@@ -32332,6 +32450,13 @@ module_active_permissions() {
   [[ "$active" == none ]] || tr ' ' '\n' <<<"$active"
 }
 
+# module_keep_access <what it isn't, when this can't be read>: with the change, which of the module's permissions
+# are active now: they come back with this version of it (ADR 0143 §8).
+module_keep_access() {
+  module_active_permissions "$module_name" >"$(module_change_directory)/access" ||
+    module_refuse BUSY "" "which of module ${module_name}'s permissions are active could not be read, so it is not ${1}."
+}
+
 module_prepare_remove() {
   [[ -n "$(installed_module_pin "$module_name")" ]] ||
     module_refuse NOT_INSTALLED "" "module ${module_name} is not installed."
@@ -32341,8 +32466,7 @@ module_prepare_remove() {
   [[ "$module_plan" != needs ]] ||
     module_refuse REQUIRED "$module_blocked" "module ${module_blocked} needs module ${module_name}, which is not removed before it."
   module_room_for 0
-  module_active_permissions "$module_name" >"$(module_change_directory)/access" ||
-    module_refuse BUSY "" "which of module ${module_name}'s permissions are active could not be read, so it is not removed."
+  module_keep_access "removed"
   # Durable before the journal: its removal alone says what comes back with it.
   sync --file-system "$(module_change_directory)"
   say "Removing module ${module_name} $(installed_module_version "$module_name"), as the owner asked. Its data is kept."
@@ -32618,6 +32742,7 @@ module_go_on() {
   sync -- "$(module_change_file)" "$state_directory"
   fault_point module-change decided
   module_settle_access
+  module_settle_back
   rm -rf -- "$(module_change_directory)"
   sync -- "$state_directory"
   fault_point module-change final
@@ -32625,7 +32750,7 @@ module_go_on() {
   module_open_door
   fault_point module-change answering
   case "$module_verb" in
-  install | update) write_modules_changed "$module_name" "$(recorded_module_change pin)" "$(recorded_module_change package)" ;;
+  install | update | back) write_modules_changed "$module_name" "$(recorded_module_change pin)" "$(recorded_module_change package)" ;;
   remove) write_modules_changed "$module_name" "" "" ;;
   esac
   fault_point module-change recorded
@@ -32638,7 +32763,7 @@ module_began() { [[ -n "$(recorded_module_change began)" ]] || module_change_set
 module_ended() { [[ -z "$(recorded_module_change began)" ]] || module_change_set ended "$1"; }
 
 # module_settle_access: who may use the module from now on (ADR 0143 §8), before anybody is answered. A
-# removal keeps what is to come back with the module. An installation gives back exactly what its offer
+# removal keeps what is to come back with the module. An installation, or going back, gives back exactly what its offer
 # named: by name, and only what a permission had and still declares (ADR 0089). The module runs without
 # it, so a failure is no reason to keep everyone waiting.
 module_settle_access() {
@@ -32650,7 +32775,8 @@ module_settle_access() {
     [[ ! -f "$(module_change_directory)/access" ]] || mv -T -- "$(module_change_directory)/access" "$kept"
     sync -- "$(module_access_directory)"
     ;;
-  install)
+  install | back)
+    [[ "$module_verb" == install ]] || kept="$(module_back_directory)/${module_name}/access"
     [[ -s "$kept" ]] || return 0
     while IFS= read -r permission; do selected+=(--permission "$permission"); done <"$kept"
     for attempt in 1 2 3; do
@@ -32662,6 +32788,35 @@ module_settle_access() {
     note "who could use module ${module_name} before could not be given access again. Permission review in the Dashboard lists what waits, with the command for each."
     ;;
   esac
+}
+
+# module_settle_back: what the owner can go back to from now on: the version that an update set aside, where its offer
+# said so, and nothing after any other change of the module. Cut off anywhere, it is done again: what is moved here
+# already is no longer in the change's own directory.
+module_settle_back() {
+  local kept next aside
+  [[ "$module_verb" != restart ]] || return 0
+  kept="$(module_back_directory)/${module_name}"
+  next="$(module_back_directory)/.${module_name}.next"
+  aside="$(module_change_directory)/previous/${module_name}"
+  if [[ "$(recorded_module_change back)" == yes ]]; then
+    if [[ -d "$aside" ]]; then
+      rm -rf -- "$next"
+      install -d -m 700 -o root -g root -- "$(module_back_directory)" "$next"
+      mv -T -- "$aside" "$next/module"
+      fault_point module-change aside
+    fi
+    # Kept already.
+    [[ -d "$next/module" ]] || return 0
+    [[ ! -f "$(module_change_directory)/access" ]] || mv -fT -- "$(module_change_directory)/access" "$next/access"
+    read_recorded_packages
+    printf 'pin=%s\npackage=%s\nreplaced-by=%s\nuntil=%s\nplatform=%s\n' "$(installed_module_pin "$module_name")" \
+      "$(recorded_digest_of "$module_name")" "$(recorded_module_change pin)" "$(recorded_module_change started)" "$(module_platform)" |
+      write_file "$next/release" 600 root:root
+  fi
+  rm -rf -- "$kept"
+  [[ ! -d "$next" ]] || mv -T -- "$next" "$kept"
+  [[ ! -d "$(module_back_directory)" ]] || sync -- "$(module_back_directory)"
 }
 
 # module_close: the change is over, one way or the other. What it held goes before the journal, so an
@@ -32713,7 +32868,7 @@ module_put_back() {
   fault_point module-change undoing
   module_stop_api
   case "$module_verb" in
-  install | update)
+  install | update | back)
     # What came in goes out, unless it is what was there: an update that had not set it aside yet.
     if [[ "$module_verb" == install || -d "$removed" ]]; then
       install -d -m 700 -o root -g root -- "$(module_change_directory)/undone"

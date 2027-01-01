@@ -1579,17 +1579,27 @@ describe("a command started while the host looks for modules", () => {
 describe("what is told, as Core reads it", () => {
   it("is what Core's reader is tested with: every kind of finding", async () => {
     const host = await ModuleHost.create(
-      [SIGNAGE, CALENDAR],
-      ["signage", "calendar", "countdown", "people", "rota"],
+      [SIGNAGE, CALENDAR, { id: "songs" }],
+      ["signage", "calendar", "countdown", "people", "rota", "songs"],
     );
-    await host.write("permissions", "calendar.read active\ncalendar.events.write active\n");
+    await host.write(
+      "permissions",
+      "calendar.read active\ncalendar.events.write active\nsongs.read active\n",
+    );
+    await host.release({ id: "songs", version: "0.2.0", readableBy: ["0.1.0"] });
+    expect(await host.install("songs", "update")).toMatchObject(DONE);
     // As modules_change_places leaves it: tests/installer-modules-for-release.test.ts.
     await host.write(
       "state/modules-left/rota",
       '{"id":"rota","name":"Rota","description":"Who does what.","version":"0.4.0","icon":"calendar"}\n',
     );
     expect(await host.change("remove", "calendar")).toMatchObject(DONE);
-    await host.release({ ...SIGNAGE, version: "0.5.0", release: ["prerelease"] });
+    await host.release({
+      ...SIGNAGE,
+      version: "0.5.0",
+      readableBy: ["0.3.0", "0.4.0"],
+      release: ["prerelease"],
+    });
     await host.write(
       "etc/composition",
       `kind=release\nrevision=${REVISION}\ninstalled-as-prerelease=true\n`,

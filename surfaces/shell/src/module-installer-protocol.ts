@@ -17,7 +17,7 @@ export type { NamedModule } from "./protocol-values.js";
 
 /**
  * How Discover and Installed read which modules there are, and ask the server to install one, update it,
- * remove it, or start again with it turned on or off (ADR 0143; the routes are
+ * take it back to the version before, remove it, or start again with it turned on or off (ADR 0143; the routes are
  * `apps/api/src/module-installer-routes.ts`).
  *
  * Part of the shell's protocol boundary, as `installation-protocol.ts` is, with its requests and its
@@ -59,6 +59,24 @@ export interface ModuleUpdate extends ApprovedPackage {
   readonly version: string;
   /** What the new version can do. `isNew`: the one that is here can't. */
   readonly access: readonly (ModuleAccess & { readonly isNew: boolean })[];
+  /** Whether the owner can go back to the one that is here afterwards. */
+  readonly back: boolean;
+}
+
+/** What becomes of who could use a module, once it is installed again or back on the version before. */
+interface ReturningAccess {
+  /** Whether whoever could use it then can again: `all` of it, or not all (`part`); `none` when nobody could,
+   * or nobody lacks any of it now. */
+  readonly accessReturns: "all" | "part" | "none";
+  /** Whether some access to it then waits for review. */
+  readonly accessWaits: boolean;
+}
+
+/** The version before an update, which the owner can go back to. */
+export interface ModuleBack extends Omit<ApprovedPackage, "migrations">, ReturningAccess {
+  readonly version: string;
+  /** When it was replaced. */
+  readonly until: string;
 }
 
 export interface InstalledModule extends IntroducedModule {
@@ -75,16 +93,12 @@ export interface InstalledModule extends IntroducedModule {
   readonly accessWaits: boolean;
   readonly neededBy: readonly NamedModule[];
   readonly update: ModuleUpdate | null;
+  readonly back: ModuleBack | null;
 }
 
-export interface ModuleOffer extends IntroducedModule, ApprovedPackage {
+export interface ModuleOffer extends IntroducedModule, ApprovedPackage, ReturningAccess {
   readonly state: "ready";
   readonly access: readonly ModuleAccess[];
-  /** Whether whoever could use it before it was removed can again: `all` of it, or not all (`part`);
-   * `none` when nobody could. */
-  readonly accessReturns: "all" | "part" | "none";
-  /** Whether some access to it then waits for review. */
-  readonly accessWaits: boolean;
 }
 
 /** A module that isn't installed: one to install, or one that waits for something else. */
@@ -100,7 +114,7 @@ export interface LeftModule extends IntroducedModule {
   readonly found: FoundModule | null;
 }
 
-export type ModuleChangeVerb = "install" | "update" | "remove" | "restart";
+export type ModuleChangeVerb = "install" | "update" | "back" | "remove" | "restart";
 
 /** Where something that was asked of the server stands. */
 export interface ModuleRequest {
@@ -176,23 +190,60 @@ export function parseAccess(value: unknown): ModuleAccess {
   });
 }
 
-function parsePackage(given: Record<string, unknown>): ApprovedPackage {
+function parseSource(given: Record<string, unknown>): Omit<ApprovedPackage, "migrations"> {
   return {
     digest: text(given.digest),
-    migrations: count(given.migrations),
     repository: webAddress(given.repository),
     sha256: text(given.sha256),
   };
 }
 
+function parsePackage(given: Record<string, unknown>): ApprovedPackage {
+  return { ...parseSource(given), migrations: count(given.migrations) };
+}
+
 function parseUpdate(value: unknown): ModuleUpdate {
-  const given = exact(value, ["access", "digest", "migrations", "repository", "sha256", "version"]);
+  const given = exact(value, [
+    "access",
+    "back",
+    "digest",
+    "migrations",
+    "repository",
+    "sha256",
+    "version",
+  ]);
   return Object.freeze({
     ...parsePackage(given),
     access: list((entry) => {
       const { isNew, ...access } = (entry ?? {}) as Record<string, unknown>;
       return Object.freeze({ ...parseAccess(access), isNew: flag(isNew) });
     }, given.access),
+    back: flag(given.back),
+    version: text(given.version),
+  });
+}
+
+function parseReturning(given: Record<string, unknown>): ReturningAccess {
+  return {
+    accessReturns: oneOf(["all", "part", "none"] as const, given.accessReturns),
+    accessWaits: flag(given.accessWaits),
+  };
+}
+
+function parseBack(value: unknown): ModuleBack {
+  const given = exact(value, [
+    "accessReturns",
+    "accessWaits",
+    "digest",
+    "repository",
+    "sha256",
+    "until",
+    "version",
+  ]);
+  return Object.freeze({
+    ...parseSource(given),
+    ...parseReturning(given),
+    until: time(given.until),
     version: text(given.version),
   });
 }
@@ -201,6 +252,7 @@ function parseInstalled(value: unknown): InstalledModule {
   const { introduction, rest } = introduced(value, [
     "accessGiven",
     "accessWaits",
+    "back",
     "neededBy",
     "on",
     "restartRequired",
@@ -212,6 +264,7 @@ function parseInstalled(value: unknown): InstalledModule {
     ...introduction,
     accessGiven: flag(rest.accessGiven),
     accessWaits: flag(rest.accessWaits),
+    back: orNull(parseBack, rest.back),
     neededBy: list(parseNamed, rest.neededBy),
     on: flag(rest.on),
     restartRequired: flag(rest.restartRequired),
@@ -237,9 +290,8 @@ function parseFound(value: unknown): FoundModule {
       return Object.freeze({
         ...introduction,
         ...parsePackage(rest),
+        ...parseReturning(rest),
         access: list(parseAccess, rest.access),
-        accessReturns: oneOf(["all", "part", "none"] as const, rest.accessReturns),
-        accessWaits: flag(rest.accessWaits),
         state: "ready",
       });
     }
@@ -288,7 +340,7 @@ export function parseModuleRequest(value: unknown): ModuleRequest {
     reason: orNull(text, given.reason),
     state: oneOf(["waiting", "working", "done", "failed"] as const, given.state),
     step: orNull(text, given.step),
-    verb: oneOf(["look", "install", "update", "remove", "restart"] as const, given.verb),
+    verb: oneOf(["look", "install", "update", "back", "remove", "restart"] as const, given.verb),
   });
 }
 
@@ -384,6 +436,15 @@ export function askToUpdate(
   digest: string,
 ): Promise<string> {
   return ask(config, modulePath(moduleId, "update"), { digest });
+}
+
+/** Goes back to the version before, which `digest` names. */
+export function askToGoBack(
+  config: EkklesiaHostConfig,
+  moduleId: string,
+  digest: string,
+): Promise<string> {
+  return ask(config, modulePath(moduleId, "back"), { digest });
 }
 
 export function askToRemove(config: EkklesiaHostConfig, moduleId: string): Promise<string> {

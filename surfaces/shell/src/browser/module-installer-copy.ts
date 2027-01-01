@@ -19,7 +19,7 @@ import type { ShellIconName } from "./shell-icons.js";
 
 /** What an owner can do to a module here. `return`: installs the version that one which an update of the
  * system left behind has waited for, which is its update to whoever reads this. */
-export type ModuleActionKind = "install" | "return" | "update" | "remove" | "on" | "off";
+export type ModuleActionKind = "install" | "return" | "update" | "back" | "remove" | "on" | "off";
 
 /** "Countdown", "Countdown and Songs", "Countdown, Songs and Teams". */
 export function together(modules: readonly NamedModule[]): string {
@@ -128,6 +128,13 @@ export const ACTION_COPY: Readonly<
     }
   >
 > = Object.freeze({
+  back: {
+    ask: () => "Go back to the last version?",
+    busy: (name) => `Taking ${name} back`,
+    button: "Go back",
+    doing: "Going back",
+    failed: (name) => `${name} couldn’t go back`,
+  },
   install: {
     ask: (name) => `Install ${name}?`,
     busy: (name) => `Installing ${name}`,
@@ -162,12 +169,13 @@ export const ACTION_COPY: Readonly<
 
 export const REMOVE_KEEPS = "What you wrote is kept, and comes back if you install it again.";
 
-/** Said before installing a module that people could use when it was removed. */
+/** Said before installing a module that people could use when it was removed, and before going back gives
+ * somebody what its update took. */
 export const ACCESS_RETURNS: Readonly<Record<"all" | "part", string>> = Object.freeze({
   all: "Everyone who could use it before can use it again.",
   part: "Some people can’t do everything they could before.",
 });
-/** …before and after installing it. */
+/** …before and after it. */
 export const ACCESS_WAITS = "Some access waits for review.";
 
 /** Who can use a module that was just installed, as the server has it now; nothing when it is given to
@@ -180,7 +188,16 @@ export function whoCanUse(module: InstalledModule | undefined): string | undefin
   return lines.length === 0 ? undefined : lines.join(" ");
 }
 
-/** Said before an update. */
+/** In a module's menu, where "Go back" alone could mean the page. */
+export const GO_BACK = "Go back to last version";
+
+/** "Calendar returns to the version you had until Tuesday. Nothing you entered is lost." */
+export function goesBackTo(name: string, until: string, now: Date, locale?: string): string {
+  const when = sinceWhen(new Date(until), now, locale);
+  return `${name} returns to the version you had until ${when}. Nothing you entered is lost.`;
+}
+
+/** Said before an update that nobody can go back from. */
 export const NO_WAY_BACK = "You can’t go back to the old version after this update.";
 
 /** The Dashboard's short absence, and what happens on the screens meanwhile. */
@@ -213,6 +230,7 @@ export interface ChangeProgress {
 
 /** What puts a version of the module in place, which then starts. */
 const PUTTING: Readonly<Partial<Record<ModuleActionKind, string>>> = Object.freeze({
+  back: "Putting it back",
   install: "Adding it",
   return: "Updating it",
   update: "Updating it",
@@ -270,6 +288,8 @@ function notStarted(action: ModuleActionKind, name: string): string {
       return `It didn’t start, so ${name} is off again. Nothing was lost.`;
     case "update":
       return `${name} is back on the version you had. Nothing was lost.`;
+    case "back":
+      return `It didn’t start, so ${name} is still on the newer version. Nothing was lost.`;
     case "on":
       return "It didn’t start, so it’s off again.";
     default:
@@ -301,7 +321,7 @@ export function failureCopy(
       return {
         again: false,
         text:
-          action === "update"
+          action === "update" || action === "back"
             ? `${other} needs the version you have. ${NOTHING_CHANGED}`
             : blockedBy === null
               ? `${other} needs it.`

@@ -20,6 +20,7 @@ import {
   isOpenModuleRequest,
   type LeftModule,
   type ModuleAccess,
+  type ModuleBack,
   type ModuleConfigurationStore,
   type ModuleFinding,
   type ModuleFindings,
@@ -55,7 +56,8 @@ import { serviceAuditContext } from "./request-audit-context.js";
 
 /**
  * Discover and Installed (ADR 0143): which modules there are and what they can do, and asking this
- * server to install one, update it, remove it, or start again with it turned on or off.
+ * server to install one, update it, take it back to the version before, remove it, or start again with it
+ * turned on or off.
  *
  * The API does none of it. It leaves the server one fixed request (`ModuleRequests`), and reads what the
  * server found and where a request stands.
@@ -96,6 +98,26 @@ export interface ModuleUpdateView extends ApprovedPackageView {
   readonly version: string;
   /** What the new version can do, and which of it the installed one can't. */
   readonly access: readonly (ModuleAccessView & { readonly isNew: boolean })[];
+  /** Whether the owner can go back to the installed version afterwards. */
+  readonly back: boolean;
+}
+
+/** What becomes of who could use a module, once it is installed again or back on the version before (ADR 0143 §8). */
+interface ReturningAccessView {
+  /** Whether whoever could use it then can again: `all` of it, or not all (`part`); `none` when nobody could,
+   * or nobody lacks any of it now. */
+  readonly accessReturns: ReturningHolders["returns"];
+  /** Whether some access to it then waits for review. */
+  readonly accessWaits: boolean;
+}
+
+/** The version before an update, which the owner can go back to (ADR 0143 §7). */
+export interface ModuleBackView
+  extends Omit<ApprovedPackageView, "migrations">,
+    ReturningAccessView {
+  readonly version: string;
+  /** When it was replaced. */
+  readonly until: string;
 }
 
 interface IntroducedModuleView extends NamedModuleView {
@@ -121,20 +143,17 @@ export interface InstalledModuleView extends IntroducedModuleView {
   readonly neededBy: readonly NamedModuleView[];
   /** The newer version it can be updated to. */
   readonly update: ModuleUpdateView | null;
+  readonly back: ModuleBackView | null;
 }
 
 /** A module that isn't installed, as the last look found it. */
 export type FoundModuleView = IntroducedModuleView &
   (
-    | (ApprovedPackageView & {
-        readonly state: "ready";
-        readonly access: readonly ModuleAccessView[];
-        /** Whether whoever could use it before it was removed can again once it is installed: `all` of
-         * it, or not all (`part`); `none` when nobody could. */
-        readonly accessReturns: ReturningHolders["returns"];
-        /** Whether some access to it then waits for review. */
-        readonly accessWaits: boolean;
-      })
+    | (ApprovedPackageView &
+        ReturningAccessView & {
+          readonly state: "ready";
+          readonly access: readonly ModuleAccessView[];
+        })
     | { readonly state: "needs-module"; readonly needs: readonly NamedModuleView[] }
     | { readonly state: "needs-platform" | "needs-release" }
   );
@@ -241,6 +260,14 @@ function moduleUpdate(
     .find(({ offer }) => offer.module.id === id && offer.replaces === version);
 }
 
+/** The version before that an installed module can go back to, while the version that replaced it is installed. */
+function moduleBack(
+  findings: ModuleFindings | undefined,
+  { id, version }: Pick<DiscoveredModule["manifest"], "id" | "version">,
+): ModuleBack | undefined {
+  return findings?.back.find(({ offer }) => offer.module === id && offer.replaces === version);
+}
+
 /** The modules that an update of the platform left behind, and that aren't there again: the server looks
  * again after a change, and until then the ones that are here are as this process has them. */
 function leftModules(
@@ -262,6 +289,23 @@ export function countModuleUpdates(
       findings?.modules.some((finding) => isReady(finding) && findingModuleId(finding) === id),
     ),
   ].length;
+}
+
+/** What an owner approves: this package, by the digest of the offer it was shown with. */
+interface OfferedPackage {
+  readonly digest: string;
+  readonly version: string;
+  readonly sha256: string;
+}
+
+function offeredBy(finding: ModuleFinding | undefined): OfferedPackage | undefined {
+  return finding === undefined || !isReady(finding)
+    ? undefined
+    : {
+        digest: finding.digest,
+        sha256: finding.offer.sha256,
+        version: finding.offer.module.version,
+      };
 }
 
 /** The digest from `{ "digest": … }`, and nothing beside it. */
@@ -345,9 +389,25 @@ export function createModuleInstallerRoutes(options: CreateModuleInstallerRoutes
         ...viewOfAccess(access, named),
         isNew: isNew(access),
       })),
+      back: finding.offer.back === true,
       version: finding.offer.module.version,
     };
   };
+  const viewOfReturning = (holders: ReturningHolders | undefined): ReturningAccessView => ({
+    accessReturns: holders?.returns ?? "none",
+    accessWaits: holders?.waits ?? false,
+  });
+  const viewOfBack = (
+    { digest, offer }: ModuleBack,
+    holders: ReturningHolders | undefined,
+  ): ModuleBackView => ({
+    ...viewOfReturning(holders),
+    digest,
+    repository: offer.repository,
+    sha256: offer.sha256,
+    until: offer.until,
+    version: offer.version,
+  });
   const viewOfRequest = (
     id: string,
     { at, blockedBy, module, reason, state, step, verb }: ModuleRequestStatus,
@@ -372,6 +432,7 @@ export function createModuleInstallerRoutes(options: CreateModuleInstallerRoutes
 
   const installed = async (
     findings: ModuleFindings | undefined,
+    returning: ReadonlyMap<string, ReturningHolders>,
     named: (id: string) => NamedModuleView,
   ): Promise<readonly InstalledModuleView[]> => {
     const [configuration, settings, holders] = await Promise.all([
@@ -395,11 +456,13 @@ export function createModuleInstallerRoutes(options: CreateModuleInstallerRoutes
         }
         const { icon } = moduleManifestNavigation(manifest);
         const update = moduleUpdate(findings, manifest);
+        const back = moduleBack(findings, manifest);
         const { given = true, waits = false } = holders.get(view.moduleId) ?? {};
         return {
           ...introduce({ ...manifest, ...(icon === undefined ? {} : { icon }) }),
           accessGiven: given,
           accessWaits: waits,
+          back: back === undefined ? null : viewOfBack(back, returning.get(view.moduleId)),
           neededBy: [...access]
             .filter(([, needs]) => needs.includes(view.moduleId))
             .map(([id]) => named(id))
@@ -422,13 +485,11 @@ export function createModuleInstallerRoutes(options: CreateModuleInstallerRoutes
     switch (finding.state) {
       case "ready": {
         const { module } = finding.offer;
-        const { returns = "none", waits = false } = returning.get(module.id) ?? {};
         return {
           ...introduce(module),
           ...viewOfPackage(finding),
+          ...viewOfReturning(returning.get(module.id)),
           access: module.access.map((access) => viewOfAccess(access, named)),
-          accessReturns: returns,
-          accessWaits: waits,
           state: "ready",
         };
       }
@@ -468,9 +529,22 @@ export function createModuleInstallerRoutes(options: CreateModuleInstallerRoutes
         openRequest(true),
       ]);
       const named = namesIn(modules, left);
+      const coming = available
+        ? [
+            ...modules
+              .filter(isReady)
+              .map(({ offer: { module, returns } }) => ({ module, returns })),
+            ...[...manifests.values()].flatMap((manifest) => {
+              const offer = moduleBack(findings, manifest)?.offer;
+              return offer === undefined
+                ? []
+                : [{ module: { ...offer, id: offer.module }, returns: offer.returns }];
+            }),
+          ]
+        : [];
       const returning = await options.review.returningHolders(
         new Map(
-          (available ? modules.filter(isReady) : []).map(({ offer: { module, returns } }) => [
+          coming.map(({ module, returns }) => [
             module.id,
             { declares: observeModulePermissions(module), returns },
           ]),
@@ -485,7 +559,7 @@ export function createModuleInstallerRoutes(options: CreateModuleInstallerRoutes
           available,
           completeAt: findings?.completeAt ?? null,
           found: views.filter(({ id }) => !leftIds.has(id)),
-          installed: await installed(available ? findings : undefined, named),
+          installed: await installed(available ? findings : undefined, returning, named),
           left: left
             .map((module) => ({
               ...introduce(module),
@@ -569,41 +643,51 @@ export function createModuleInstallerRoutes(options: CreateModuleInstallerRoutes
    * once more, against its own copy. */
   const askForPackage = async (
     c: Context,
-    verb: "install" | "update",
+    verb: "install" | "update" | "back",
     module: string,
-    offered: () => Promise<ModuleFinding | undefined>,
+    offered: () => Promise<OfferedPackage | undefined>,
   ) => {
     const digest = await readDigest(c);
     if (digest === undefined) {
       return c.json({ code: "INVALID_REQUEST" }, 400);
     }
     return inTurn(async () => {
-      const finding = await offered();
-      if (finding === undefined || !isReady(finding) || finding.digest !== digest) {
+      const offer = await offered();
+      if (offer?.digest !== digest) {
         return c.json({ code: "OFFER_CHANGED" }, 409);
       }
-      const { module: approved, sha256 } = finding.offer;
       return ask(
         c,
         { digest, module, verb },
-        { ...recordedModuleVersion(approved.version), packageSha256: sha256 },
+        { ...recordedModuleVersion(offer.version), packageSha256: offer.sha256 },
       );
     }, c);
   };
   routes.post(`${MODULE_PATH}/install`, ...asking, requireOwner, (c) => {
     const module = c.req.param("moduleId");
     return askForPackage(c, "install", module, async () =>
-      (await found()).modules.find((finding) => findingModuleId(finding) === module),
+      offeredBy((await found()).modules.find((finding) => findingModuleId(finding) === module)),
     );
   });
-  routes.post(`${MODULE_PATH}/update`, ...asking, requireOwner, (c) => {
-    const module = c.req.param("moduleId");
-    const manifest = manifests.get(module);
-    return manifest === undefined
-      ? c.json({ code: "MODULE_NOT_INSTALLED" }, 404)
-      : askForPackage(c, "update", module, async () =>
-          moduleUpdate(await requests.findings(), manifest),
-        );
+  /** The same, for a module that is installed: another version of it. */
+  const changesTo = (
+    verb: "update" | "back",
+    offered: (
+      findings: ModuleFindings | undefined,
+      manifest: DiscoveredModule["manifest"],
+    ) => OfferedPackage | undefined,
+  ) =>
+    routes.post(`${MODULE_PATH}/${verb}`, ...asking, requireOwner, (c) => {
+      const module = c.req.param("moduleId");
+      const manifest = manifests.get(module);
+      return manifest === undefined
+        ? c.json({ code: "MODULE_NOT_INSTALLED" }, 404)
+        : askForPackage(c, verb, module, async () => offered(await requests.findings(), manifest));
+    });
+  changesTo("update", (findings, manifest) => offeredBy(moduleUpdate(findings, manifest)));
+  changesTo("back", (findings, manifest) => {
+    const back = moduleBack(findings, manifest);
+    return back === undefined ? undefined : { digest: back.digest, ...back.offer };
   });
 
   const askAbout = (c: Context, request: ModuleRequest, isThere: () => Promise<boolean>) =>

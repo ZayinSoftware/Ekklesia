@@ -29,6 +29,7 @@ import { ModuleChangeDialog } from "./ModuleChangeDialog.js";
 import { ModuleIcon } from "./module-icon.js";
 import {
   ACTION_COPY,
+  GO_BACK,
   installedBadge,
   leftState,
   lookLine,
@@ -285,7 +286,7 @@ function InstalledRow(props: {
   const badge = installedBadge(module, view.installed);
   const go = (destination: DashboardDestination) => () => history.push(dashboardPath(destination));
   const changeable = view.owner && view.available;
-  const { update } = module;
+  const { back, update } = module;
   const items: ActionMenuItem[] = [
     ...(settings.modules.some(({ available, id }) => id === module.id && available)
       ? [
@@ -319,6 +320,17 @@ function InstalledRow(props: {
           } as const,
         ]
       : []),
+    ...(back === null || !changeable
+      ? []
+      : [
+          {
+            icon: "goBack",
+            id: "back",
+            label: GO_BACK,
+            onSelect: () => controls.ask({ kind: "back", module: { ...module, back } }),
+            testId: `back-${module.id}`,
+          } as const,
+        ]),
     {
       icon: "power",
       id: "switch",
@@ -468,6 +480,7 @@ export function ModulesPage(props: ModulesPageProps): ReactElement {
         <ModuleChangeDialog
           controls={controls}
           dialog={dialog}
+          now={now}
           onOpen={(moduleId) =>
             hasPage(moduleId) ? go({ kind: "module", moduleId, path: "" }) : undefined
           }

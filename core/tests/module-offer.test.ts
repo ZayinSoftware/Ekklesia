@@ -3,7 +3,11 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { parseModuleManifest } from "@ekklesia/contracts";
 import { afterEach, describe, expect, it } from "vitest";
-import { describeInspection } from "../src/cli/describe-module-package.js";
+import {
+  describeInspection,
+  describeInstalledModule,
+  installedModuleDirectory,
+} from "../src/cli/describe-module-package.js";
 import {
   describeModule,
   inspectModulePackage,
@@ -275,15 +279,58 @@ describe("inspecting a module package without running it (ADR 0143 §4)", () => 
       version: "0.1.0",
     });
     expect(await readdir(extractTo)).toContain("ekklesia.module.json");
-    const [identity, suits, module] = describeInspection(inspection);
+    const [identity, suits, readableBy, module] = describeInspection(inspection);
     expect(identity).toBe("identity=example 0.1.0 any");
     expect(suits).toBe("suits=yes");
+    // The first version has none before it, and neither has any whose manifest is from before version 11.
+    expect(readableBy).toBe("readable-by=");
     expect(JSON.parse(module?.slice("module=".length) ?? "")).toMatchObject({
       access: [],
       id: "example",
       target: "any",
       version: "0.1.0",
     });
+  });
+
+  it("says which earlier versions can work with whatever a module stores (ADR 0143 §7)", async () => {
+    const { inspection } = await inspected();
+    expect(inspection.suits).toBe(true);
+    const later = parseModuleManifest({
+      ...versions[1].manifest,
+      dataReadableBy: ["0.0.8", "0.0.9"],
+    });
+    expect(describeInspection({ ...inspection, manifest: later, suits: true })).toContain(
+      "readable-by=0.0.8 0.0.9",
+    );
+  });
+
+  it("says what a version that was installed declares, from its directory alone (ADR 0143 §8)", async () => {
+    const { extractTo, inspection } = await inspected({
+      manifest: (made) => ({
+        ...made,
+        permissions: [{ baseline: "restricted", description: "See them.", id: "example.see" }],
+      }),
+      serverSource: 'throw new Error("run");\n',
+    });
+    const stated = JSON.parse(describeInspection(inspection).at(-1)?.slice("module=".length) ?? "");
+    expect(stated.permissions).toMatchObject([{ id: "example.see" }]);
+    expect(await describeInstalledModule(extractTo)).toBe(
+      `permissions=${JSON.stringify(stated.permissions)}`,
+    );
+    await writeFile(path.join(extractTo, "ekklesia.module.json"), "{}");
+    await expect(describeInstalledModule(extractTo)).rejects.toThrow();
+  });
+
+  it("takes a directory only when that is all it is given", () => {
+    expect(installedModuleDirectory(["--installed", "/module"])).toBe("/module");
+    for (const other of [
+      ["--installed"],
+      ["/module"],
+      ["--installed", "/module", "--sha256"],
+      ["/package/example.tar.gz", "--sha256", "a"],
+    ]) {
+      expect(installedModuleDirectory(other)).toBeUndefined();
+    }
   });
 
   it("introduces a module that needs another platform, and extracts nothing", async () => {
@@ -351,7 +398,9 @@ describe("inspecting a module package without running it (ADR 0143 §4)", () => 
     });
     expect(inspection.suits).toBe(true);
     expect(await readdir(extractTo)).toContain("ekklesia.module.json");
-    expect(JSON.parse(describeInspection(inspection)[2]?.slice("module=".length) ?? "")).toEqual(
+    expect(
+      JSON.parse(describeInspection(inspection).at(-1)?.slice("module=".length) ?? ""),
+    ).toEqual(
       expect.objectContaining({
         access: [
           { kind: "module", module: "calendar", required: true },
@@ -422,6 +471,27 @@ const offer: ModuleOffer = {
   migrations: [{ id: "announcements:0000_first", sha256: digest }],
   returns: ["announcements.read"],
 };
+const update: ModuleOffer = {
+  ...offer,
+  replaces: "0.0.9",
+  migrations: [],
+  returns: [],
+  back: true,
+};
+const back = {
+  digest,
+  offer: {
+    format: 1,
+    module: "songs",
+    version: "0.1.0",
+    replaces: "0.2.0",
+    until: "2026-12-26T18:30:00Z",
+    repository: "https://github.com/ZayinSoftware/Songs",
+    sha256: digest,
+    permissions: [READ],
+    returns: ["songs.read"],
+  },
+};
 const findings = {
   format: 1,
   lookedAt: "2026-12-27T00:10:00Z",
@@ -431,6 +501,7 @@ const findings = {
     { state: "needs-platform", module: { id: "calendar", name: "Calendar", version: "0.3.0" } },
     { state: "needs-release", module: { id: "rota", name: "Rota", version: "0.4.0" } },
   ],
+  back: [back],
   left: [
     { id: "rota", name: "Rota", version: "0.3.0" },
     { id: "songs", name: "Songs", description: "What to sing.", version: "0.1.0", icon: "music" },
@@ -450,6 +521,7 @@ const status = {
 describe("reading what the installer wrote", () => {
   it("reads an offer, what a look found, and a request's status, as they are", () => {
     expect(parseModuleOffer(JSON.stringify(offer))).toEqual(offer);
+    expect(parseModuleOffer(JSON.stringify(update))).toEqual(update);
     expect(parseModuleFindings(JSON.stringify(findings))).toEqual(findings);
     expect(parseModuleRequestStatus(JSON.stringify(status))).toEqual(status);
   });
@@ -469,6 +541,7 @@ describe("reading what the installer wrote", () => {
       "needs-platform",
       "needs-release",
     ]);
+    expect(read?.back.map(({ offer }) => offer.module)).toEqual(["songs"]);
     expect(read?.left.map(({ id }) => id)).toEqual(["rota"]);
     const statuses = (await written("statuses.jsonl")).trimEnd().split("\n");
     const reasons = new Set<string | null | undefined>();
@@ -490,6 +563,7 @@ describe("reading what the installer wrote", () => {
     ["a repository elsewhere", { ...offer, repository: "https://example.org/a/b" }],
     ["a digest that isn't one", { ...offer, sha256: "AB" }],
     ["access that isn't a permission", { ...offer, returns: ["Everything"] }],
+    ["a way back that is said not to be there", { ...offer, back: false }],
     [
       "a permission that isn't declared whole",
       { ...offer, module: { ...offer.module, permissions: [{ ...READ, scopes: undefined }] } },
@@ -509,19 +583,12 @@ describe("reading what the installer wrote", () => {
     expect(parseModuleOffer(JSON.stringify(given))).toBeUndefined();
   });
 
-  it("reads what is told before the first look, and by an installer from before modules were left", () => {
-    const before = {
-      format: 1,
-      lookedAt: null,
-      completeAt: null,
-      modules: [],
-      left: findings.left,
-    };
+  it("reads what is told before the first look, and by an installer that knows neither back nor left", () => {
+    const before = { ...findings, lookedAt: null, completeAt: null, modules: [] };
     expect(parseModuleFindings(JSON.stringify(before))).toEqual(before);
-    expect(parseModuleFindings(JSON.stringify({ ...findings, left: undefined }))).toEqual({
-      ...findings,
-      left: [],
-    });
+    expect(
+      parseModuleFindings(JSON.stringify({ ...findings, back: undefined, left: undefined })),
+    ).toEqual({ ...findings, back: [], left: [] });
   });
 
   it("lists a module that was left behind with an icon this platform can't draw, without it", () => {
@@ -530,7 +597,23 @@ describe("reading what the installer wrote", () => {
     expect(parseModuleFindings(JSON.stringify(told))?.left).toEqual([rota]);
   });
 
+  it("refuses a version to go back to that isn't said whole", () => {
+    for (const wrong of [
+      { ...back, digest: "ab" },
+      { ...back, offer: { ...back.offer, format: 2 } },
+      { ...back, offer: { ...back.offer, until: "yesterday" } },
+      { ...back, offer: { ...back.offer, version: "the last one" } },
+      { ...back, offer: { ...back.offer, path: "/var/lib" } },
+      { ...back, offer: { ...back.offer, returns: undefined } },
+    ]) {
+      expect(parseModuleFindings(JSON.stringify({ ...findings, back: [wrong] }))).toBeUndefined();
+    }
+  });
+
   it("refuses findings that name a module twice, or that are not whole", () => {
+    expect(
+      parseModuleFindings(JSON.stringify({ ...findings, back: [back, back] })),
+    ).toBeUndefined();
     expect(
       parseModuleFindings(
         JSON.stringify({ ...findings, left: [findings.left[0], findings.left[0]] }),

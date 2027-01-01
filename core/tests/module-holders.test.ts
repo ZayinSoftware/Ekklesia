@@ -216,11 +216,74 @@ describe("who can use a module that is installed again", () => {
     ).toEqual({ returns: "all", waits: false });
   });
 
-  it("says nothing of a module that was never here, or that has nothing suspended", () => {
+  it("says nothing of a module that was never here", () => {
     const module = { declares: [declares(SING)], returns: [] };
     expect(returning([], [], module)).toBeUndefined();
     expect(returning([away("people.see")], [grant("people.see")], module)).toBeUndefined();
-    expect(returning([{ ...away(SING), state: "active" }], [], module)).toBeUndefined();
+  });
+});
+
+/** The installed version's records are there, and the version before is what is declared next. */
+describe("who can use a module that goes back to the version before its update", () => {
+  const here = (permissionId: string, approved: Declared = {}): PermissionRecord => ({
+    ...away(permissionId, approved),
+    state: "active",
+  });
+  const given = [grant(SING), grant(LEAD)];
+  const before = { declares: [declares(SING), declares(LEAD)], returns: both };
+
+  it("says nothing comes back when nobody lacks anything", () => {
+    const nothing = { returns: "none", waits: false };
+    expect(returning([here(SING), here(LEAD)], given, before)).toEqual(nothing);
+    expect(returning([here(SING), here(LEAD)], given, { ...before, returns: [] })).toEqual(nothing);
+  });
+
+  it("is everyone again when the update had a permission no more", () => {
+    expect(returning([here(SING), away(LEAD)], given, before)).toEqual({
+      returns: "all",
+      waits: false,
+    });
+    // Nobody was given that one.
+    expect(returning([here(SING), away(LEAD)], [grant(SING)], before)).toEqual({
+      returns: "none",
+      waits: false,
+    });
+  });
+
+  it("gives back nothing that already waited before the update", () => {
+    const waited = { ...before, returns: [SING] };
+    expect(returning([here(SING), away(LEAD)], given, waited)).toEqual({
+      returns: "none",
+      waits: true,
+    });
+    // Beside something that does come back.
+    expect(returning([away(SING), away(LEAD)], given, waited)).toEqual({
+      returns: "all",
+      waits: true,
+    });
+  });
+
+  it("asks about what the update narrowed, which is never given back by itself", () => {
+    const [team, choir] = ["songs.team", "songs.choir"];
+    const wider = {
+      declares: [declares(SING), declares(LEAD, { scopes: [team, choir] })],
+      returns: both,
+    };
+    expect(
+      returning([here(SING), here(LEAD, { scopes: [team] })], [grant(LEAD, choir)], wider),
+    ).toEqual({ returns: "none", waits: true });
+  });
+
+  it("doesn't count what came with the update as had before", () => {
+    // Accepted since, and the version before declares less: nobody had it then.
+    const scopes = ["songs.team"];
+    expect(
+      returning(
+        [here(SING, { scopes }), away(LEAD)],
+        [grant(SING, "songs.team"), grant(LEAD)],
+        before,
+      ),
+    ).toEqual({ returns: "all", waits: false });
   });
 });
 

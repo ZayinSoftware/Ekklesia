@@ -865,6 +865,8 @@ if (MODE === "release") {
     "0.1.6": { bytes: await newerModule("0.1.6"), variation: { draft: true } },
     // The module's updates, without and with a migration: published when the test comes to them.
     "0.2.0": { bytes: await newerModule("0.2.0"), variation: { draft: true } },
+    // One that the version before can go on after.
+    "0.2.1": { bytes: await newerModule("0.2.1"), variation: { draft: true } },
     "0.3.0": { bytes: await newerModule("0.3.0"), variation: { draft: true } },
     // One that looks around when it is looked at with another release of the platform.
     "0.4.0": { bytes: await newerModule("0.4.0"), variation: { draft: true } },

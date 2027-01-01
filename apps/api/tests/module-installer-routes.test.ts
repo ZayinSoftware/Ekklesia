@@ -22,6 +22,7 @@ import {
   type ModuleRequestStatus,
 } from "@ekklesia/core/modules";
 import {
+  askToGoBack,
   askToInstall,
   askToLook,
   askToRemove,
@@ -174,6 +175,23 @@ const FINDINGS = {
   ],
 };
 
+const SEE = { ...READ, description: "See it", id: "countdown.see", scopes: [] };
+/** What an update of Countdown left to go back to. */
+const BACK = {
+  digest: "b".repeat(64),
+  offer: {
+    format: 1,
+    module: "countdown",
+    permissions: [SEE],
+    replaces: "0.4.0",
+    repository: "https://github.com/example-org/countdown",
+    returns: [SEE.id],
+    sha256: "7".repeat(64),
+    until: "2026-12-26T18:30:00Z",
+    version: "0.3.0",
+  },
+};
+
 let directory: string;
 let records: SecurityAuditRecordInput[];
 const follow = vi.fn();
@@ -301,6 +319,7 @@ function harness(
 
 const INSTALL = "/modules/announcements/install";
 const UPDATE = "/modules/countdown/update";
+const GO_BACK = "/modules/countdown/back";
 
 describe("what there is", () => {
   it("is every installed module, and every other one the last look found", async () => {
@@ -339,6 +358,7 @@ describe("what there is", () => {
         {
           accessGiven: true,
           accessWaits: false,
+          back: null,
           description: "What Countdown is for.",
           id: "countdown",
           name: "Countdown",
@@ -359,6 +379,7 @@ describe("what there is", () => {
                 required: false,
               },
             ],
+            back: false,
             digest: DIGEST,
             migrations: 1,
             repository: "https://github.com/example-org/countdown",
@@ -370,6 +391,7 @@ describe("what there is", () => {
         {
           accessGiven: true,
           accessWaits: false,
+          back: null,
           description: "What Signage is for.",
           id: "signage",
           name: "Signage",
@@ -458,6 +480,35 @@ describe("what there is", () => {
     expect(body.found).toEqual([]);
   });
 
+  it("says what a module can go back to, while the version that replaced it is installed", async () => {
+    const { get } = harness();
+    const countdown = async () => {
+      const { installed } = (await get()).body as ModuleInstallerResponse;
+      return installed.find(({ id }) => id === "countdown");
+    };
+    expect((await countdown())?.back).toBeNull();
+    await told({ back: [BACK] });
+    expect(await countdown()).toMatchObject({
+      back: {
+        accessReturns: "none",
+        accessWaits: false,
+        digest: BACK.digest,
+        repository: "https://github.com/example-org/countdown",
+        sha256: "7".repeat(64),
+        until: "2026-12-26T18:30:00Z",
+        version: "0.3.0",
+      },
+      // The update that is offered says so, or it doesn't.
+      update: { back: false },
+    });
+    const update = ready("countdown", "Countdown", "0.4.0", [], { version: "0.5.0" });
+    await told({
+      modules: [{ ...update, offer: { ...update.offer, back: true } }],
+      back: [{ ...BACK, offer: { ...BACK.offer, replaces: "0.4.1" } }],
+    });
+    expect(await countdown()).toMatchObject({ back: null, update: { back: true } });
+  });
+
   it("says who can use a removed module once it is back, by what its new release declares", async () => {
     const returns = [READ.id];
     const modules = [
@@ -482,6 +533,39 @@ describe("what there is", () => {
     ];
     // Only of what isn't installed.
     expect(returning).toHaveBeenCalledWith(new Map([["announcements", { declares, returns }]]));
+  });
+
+  it("says who can use a module once it has gone back, by what the version before declares", async () => {
+    const { id, ...declaration } = SEE;
+    const declares = [
+      {
+        declaration: { ...declaration, moduleVersion: "0.3.0" },
+        moduleId: "countdown",
+        permissionId: id,
+      },
+    ];
+    const seen = async (
+      returns: readonly string[],
+      holders: { readonly returns: "all" | "part" | "none"; readonly waits: boolean },
+    ) => {
+      await told({ modules: [], back: [{ ...BACK, offer: { ...BACK.offer, returns } }] });
+      const returning = vi.fn(async () => new Map([["countdown", holders]]));
+      const { body } = await harness({ returning }).get();
+      // Asked with exactly what the owner approves.
+      expect(returning).toHaveBeenCalledWith(new Map([["countdown", { declares, returns }]]));
+      return (body as ModuleInstallerResponse).installed.find(
+        (module) => module.id === "countdown",
+      );
+    };
+    expect(await seen([SEE.id], { returns: "all", waits: false })).toMatchObject({
+      back: { accessReturns: "all", accessWaits: false },
+    });
+    // What waited before the update isn't among what is given back, so it waits on.
+    expect(await seen([], { returns: "none", waits: true })).toMatchObject({
+      // That is about going back: what is there now has nothing that waits.
+      accessWaits: false,
+      back: { accessReturns: "none", accessWaits: true },
+    });
   });
 
   it("says who can use an installed module as it is now", async () => {
@@ -622,7 +706,9 @@ describe("a module that an update of the platform left behind (ADR 0176)", () =>
 describe("who may ask", () => {
   it("lets whoever may turn modules on and off read, look and restart, and only an owner change what is installed", async () => {
     const { get, post } = harness();
+    await told({ back: [BACK] });
     const attempts = {
+      back: () => post(GO_BACK, { digest: BACK.digest }, "helper"),
       install: () => post(INSTALL, { digest: DIGEST }, "helper"),
       remove: () => post("/modules/countdown/remove", undefined, "helper"),
       update: () => post(UPDATE, { digest: DIGEST }, "helper"),
@@ -636,7 +722,7 @@ describe("who may ask", () => {
     for (const who of ["member", "nobody"]) {
       expect((await get("", who)).status, who).toBe(403);
       expect((await get(`/requests/${"a".repeat(32)}`, who)).status, who).toBe(403);
-      for (const route of ["/look", INSTALL, UPDATE, "/modules/countdown/remove"]) {
+      for (const route of ["/look", INSTALL, UPDATE, GO_BACK, "/modules/countdown/remove"]) {
         expect((await post(route, { digest: DIGEST }, who)).status, `${who} ${route}`).toBe(403);
       }
       expect((await post("/modules/countdown/restart", undefined, who)).status, who).toBe(403);
@@ -653,7 +739,7 @@ describe("who may ask", () => {
     const elsewhere = { "sec-fetch-site": "cross-site" };
     expect((await get("", "owner", elsewhere)).status).toBe(403);
     expect((await post("/look", undefined, "owner", elsewhere)).status).toBe(403);
-    for (const route of ["/look", INSTALL, UPDATE, "/modules/countdown/remove"]) {
+    for (const route of ["/look", INSTALL, UPDATE, GO_BACK, "/modules/countdown/remove"]) {
       const response = await post(route, { digest: DIGEST }, "owner", {
         origin: "https://evil.example.test",
       });
@@ -701,6 +787,36 @@ describe("asking", () => {
           packageSha256: PACKAGE,
           requestId: body.id,
           version: "0.5.0",
+        },
+        targetId: "countdown",
+      },
+    ]);
+  });
+
+  it("goes back to exactly the version that was approved, and only where there is one", async () => {
+    const { post } = harness();
+    expect(await post(GO_BACK, { digest: BACK.digest })).toMatchObject({
+      body: { code: "OFFER_CHANGED" },
+      status: 409,
+    });
+    await told({ back: [BACK] });
+    // The digest of the update isn't one of going back.
+    expect((await post(GO_BACK, { digest: DIGEST })).status).toBe(409);
+    expect((await post("/modules/announcements/back", { digest: BACK.digest })).status).toBe(404);
+    expect((await post(GO_BACK, {})).status).toBe(400);
+    expect(await asked()).toEqual([]);
+    expect(records).toEqual([]);
+    const { body, status } = await post(GO_BACK, { digest: BACK.digest });
+    expect(status).toBe(202);
+    expect(await asked()).toEqual([`${body.id}.back.countdown.${BACK.digest}`]);
+    expect(records).toMatchObject([
+      {
+        action: "module.change.request",
+        metadata: {
+          change: "back",
+          packageSha256: "7".repeat(64),
+          requestId: body.id,
+          version: "0.3.0",
         },
         targetId: "countdown",
       },
@@ -873,6 +989,7 @@ describe("asking", () => {
 describe("the Dashboard's own requests (`@ekklesia/shell`)", () => {
   it("read all of what these routes answer, and ask for each change", async () => {
     const { dashboard } = harness();
+    await told({ back: [BACK] });
     const view = await readModuleInstaller(dashboard);
     expect(view.found.map(({ id, state }) => [id, state])).toEqual([
       ["announcements", "ready"],
@@ -883,11 +1000,12 @@ describe("the Dashboard's own requests (`@ekklesia/shell`)", () => {
       ["countdown", "0.5.0"],
       ["signage", undefined],
     ]);
+    expect(view.installed.map(({ back }) => back?.version)).toEqual(["0.3.0", undefined]);
 
-    const told = path.join(directory, "told");
     for (const [ask, file] of [
       [() => askToInstall(dashboard, "announcements", DIGEST), `install.announcements.${DIGEST}`],
       [() => askToUpdate(dashboard, "countdown", DIGEST), `update.countdown.${DIGEST}`],
+      [() => askToGoBack(dashboard, "countdown", BACK.digest), `back.countdown.${BACK.digest}`],
       [() => askToRemove(dashboard, "countdown"), "remove.countdown"],
       [() => askToRestart(dashboard, "countdown"), "restart.countdown"],
       [() => askToLook(dashboard), "look"],
@@ -900,7 +1018,7 @@ describe("the Dashboard's own requests (`@ekklesia/shell`)", () => {
       await tell(id, { state: "done", step: null });
       await rm(path.join(directory, "asked", `${id}.${file}`));
       expect(await readModuleRequest(dashboard, id)).toMatchObject({ state: "done", step: null });
-      await rm(path.join(told, id));
+      await rm(path.join(directory, "told", id));
     }
   });
 });

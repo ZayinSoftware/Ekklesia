@@ -15,6 +15,7 @@ import {
   awayLine,
   changeProgress,
   failureCopy,
+  goesBackTo,
   NO_WAY_BACK,
   REMOVE_KEEPS,
   removeFirst,
@@ -155,6 +156,7 @@ export function WhatsNew(props: {
 function AskDialog(props: {
   readonly action: ModuleAction;
   readonly changed: boolean;
+  readonly now: Date;
   readonly view: ModuleInstaller;
   readonly onBegin: (action: ModuleAction) => void;
   readonly onDismiss: () => void;
@@ -192,6 +194,9 @@ function AskDialog(props: {
   const offer = action.kind === "install" || action.kind === "return" ? action.module : undefined;
   const approved =
     offer !== undefined ? offer : action.kind === "update" ? action.module.update : undefined;
+  const back = action.kind === "back" ? action.module.back : undefined;
+  const source = approved ?? back;
+  const returning = offer ?? back;
   const stopping =
     kind === "off"
       ? (installed?.neededBy ?? []).filter(({ id }) =>
@@ -199,7 +204,13 @@ function AskDialog(props: {
         )
       : [];
   const description =
-    kind === "remove" ? REMOVE_KEEPS : stopping.length > 0 ? stopsToo(stopping) : undefined;
+    kind === "remove"
+      ? REMOVE_KEEPS
+      : back !== undefined
+        ? goesBackTo(module.name, back.until, props.now)
+        : stopping.length > 0
+          ? stopsToo(stopping)
+          : undefined;
   return (
     <Dialog
       actions={
@@ -225,7 +236,9 @@ function AskDialog(props: {
     >
       {props.changed ? (
         <InlineNotice tone="info">
-          <span data-testid="module-change-changed">There’s a newer one now. Look again.</span>
+          <span data-testid="module-change-changed">
+            {kind === "back" ? "This changed meanwhile." : "There’s a newer one now."} Look again.
+          </span>
         </InlineNotice>
       ) : undefined}
       {approved === undefined || kind === "install" ? undefined : <WhatsNew update={approved} />}
@@ -235,17 +248,17 @@ function AskDialog(props: {
           iconOf={iconOf}
         />
       )}
-      {action.kind === "update" ? (
+      {action.kind === "update" && !action.module.update.back ? (
         <Note icon="noWayBack" testId="module-change-no-way-back">
           {NO_WAY_BACK}
         </Note>
       ) : undefined}
-      {offer !== undefined && offer.accessReturns !== "none" ? (
+      {returning !== undefined && returning.accessReturns !== "none" ? (
         <Note icon="accessNames" testId="module-change-returns">
-          {ACCESS_RETURNS[offer.accessReturns]}
+          {ACCESS_RETURNS[returning.accessReturns]}
         </Note>
       ) : undefined}
-      {offer?.accessWaits === true ? (
+      {returning?.accessWaits === true ? (
         <Note icon="accessAccounts" testId="module-change-waits">
           {ACCESS_WAITS}
         </Note>
@@ -259,13 +272,15 @@ function AskDialog(props: {
           {AFTER_RESTART}
         </Note>
       )}
-      {approved === undefined ? undefined : (
+      {source === undefined ? undefined : (
         <Details
           rows={[
-            ["Version", approved.version],
-            ["From", approved.repository],
-            ["Checksum", approved.sha256],
-            ["Database changes", String(approved.migrations)],
+            ["Version", source.version],
+            ["From", source.repository],
+            ["Checksum", source.sha256],
+            ...(approved === undefined
+              ? []
+              : [["Database changes", String(approved.migrations)] as const]),
           ]}
           testId="module-change-details"
         />
@@ -432,6 +447,7 @@ function FailedDialog(props: {
 export function ModuleChangeDialog(props: {
   readonly controls: ModuleInstallerControls;
   readonly dialog: ModuleDialog;
+  readonly now: Date;
   readonly view: ModuleInstaller;
   /** Opens the module, when the Dashboard has a page for it. */
   readonly onOpen: (moduleId: string) => (() => void) | undefined;
@@ -448,6 +464,7 @@ export function ModuleChangeDialog(props: {
           action={dialog.action}
           changed={dialog.changed === true}
           key="ask"
+          now={props.now}
           onBegin={controls.begin}
           onDismiss={controls.closeDialog}
           view={view}
