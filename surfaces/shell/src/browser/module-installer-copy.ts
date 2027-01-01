@@ -169,12 +169,13 @@ export const ACTION_COPY: Readonly<
 
 export const REMOVE_KEEPS = "What you wrote is kept, and comes back if you install it again.";
 
-/** Said before installing a module that people could use when it was removed. */
+/** Said before installing a module that people could use when it was removed, and before going back gives
+ * somebody what its update took. */
 export const ACCESS_RETURNS: Readonly<Record<"all" | "part", string>> = Object.freeze({
   all: "Everyone who could use it before can use it again.",
   part: "Some people can’t do everything they could before.",
 });
-/** …before and after installing it. */
+/** …before and after it. */
 export const ACCESS_WAITS = "Some access waits for review.";
 
 /** Who can use a module that was just installed, as the server has it now; nothing when it is given to

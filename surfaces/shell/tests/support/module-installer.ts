@@ -74,6 +74,8 @@ export const UPDATE = {
 
 /** What the last update of a module left to go back to. */
 export const LAST_VERSION = {
+  accessReturns: "none",
+  accessWaits: false,
   digest: "b".repeat(64),
   repository: "https://github.com/example-org/countdown",
   sha256: "7".repeat(64),

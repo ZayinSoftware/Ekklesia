@@ -32073,16 +32073,25 @@ module_back_stands() {
 # or nothing, as while another module needs the version that is installed. Writes the offer, as module_finding
 # does. Fails when it can't be said.
 module_back_finding() {
-  local id="$1" kept repository version sha256
+  local id="$1" kept repository version sha256 declared
   kept="$(module_back_directory)/${id}"
   rm -f -- "$kept/offer.json"
   module_set "$(module_set_directory)" "${id}=${kept}/module" && plan_module_set "$id" || return 1
   [[ "$module_plan" == clean ]] && ((${#module_migrations[@]} == 0)) || return 0
+  declared="$(module_declared_permissions "$kept/module")" && [[ "$declared" == "["*"]" ]] || return 1
   read -r _ version _ repository sha256 _ <<<"$(marker_get "$kept/release" pin)"
-  printf '{"format":1,"module":"%s","version":"%s","replaces":"%s","until":"%s","repository":"%s","sha256":"%s","returns":[%s]}\n' \
+  printf '{"format":1,"module":"%s","version":"%s","replaces":"%s","until":"%s","repository":"%s","sha256":"%s","permissions":%s,"returns":[%s]}\n' \
     "$id" "$version" "$(installed_module_version "$id")" "$(marker_get "$kept/release" until)" "$repository" "$sha256" \
-    "$(json_permissions <"$kept/access")" | write_file "$kept/offer.json" 600 root:root
+    "$declared" "$(json_permissions <"$kept/access")" | write_file "$kept/offer.json" 600 root:root
   printf '{"digest":"%s","offer":%s}' "$(sha256sum -- "$kept/offer.json" | awk '{ print $1 }')" "$(cat -- "$kept/offer.json")"
+}
+
+# module_declared_permissions <directory>: the permissions that the module there declares, as Core compares them
+# (ModulePermission): who can use it once it is back follows from them. From its manifest alone.
+module_declared_permissions() {
+  docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+    -v "$1:/module:ro" --entrypoint node "$image_tag" core/dist/cli/describe-module-package.js --installed /module |
+    sed -n 's/^permissions=//p'
 }
 
 # tell_module_findings: every module's finding, made again. Fails when one could not be; the others are

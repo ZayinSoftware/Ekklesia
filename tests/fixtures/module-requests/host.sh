@@ -127,6 +127,10 @@ validate_module_set() {
 }
 installed_module_check() { [[ ! -e "${3:-$state_directory/modules}/$1/changed" ]]; }
 module_package_identity() { cat -- "$1/ekklesia.package.json"; }
+module_declared_permissions() {
+  [[ ! -e "$WORK/no-declaration" ]] || return 1
+  sed -n -E 's/^.*"permissions":(\[.*\])\}$/\1/p' "$1/description.json"
+}
 module_introduction() { sed -E 's/,"target".*$/}/' "$1/description.json"; }
 
 # --- Compose ---

@@ -523,9 +523,15 @@ describe.sequential("the administrator's review (ADR 0093)", () => {
           ),
         );
       const everything = { calendar: [], people: [NOTES], songs: [SING, SEE], teams: [LEAD] };
-      expect(await returning(everything)).toEqual({});
+      const nothing = { returns: "none", waits: false };
+      expect(await returning(everything)).toEqual({
+        people: nothing,
+        songs: nothing,
+        teams: nothing,
+      });
       await install.reconcile([...core, declared(NOTES)], "startup-without");
       expect(await returning(everything)).toEqual({
+        people: nothing,
         songs: { returns: "all", waits: false },
         teams: { returns: "all", waits: false },
       });
@@ -629,6 +635,27 @@ describe.sequential("the administrator's review (ADR 0093)", () => {
         [SING, "dormant"],
       ]);
       expect(await install.holds(ada, SING)).toBe(false);
+      expect(await install.holds(sam, LEAD, `${team}:1`)).toBe(false);
+      expect(await install.holds(lee, PLAN, `${team}:1`)).toBe(true);
+
+      // Going back to the first: songs.sing comes back, and what the second narrowed is asked about.
+      expect(
+        (await review.returningHolders(new Map([["songs", newer(first)]]))).get("songs"),
+      ).toEqual({
+        returns: "all",
+        waits: true,
+      });
+      await install.reconcile(first, "startup-back");
+      await reactivatePermissionRecords(install.owner, {
+        observed: first,
+        selection: { permissionIds: returns },
+      });
+      const again = reviewOf(first, ["songs"]);
+      expect((await again.moduleHolders()).get("songs")).toEqual({ given: true, waits: true });
+      expect((await again.list()).map(({ kind, permission }) => [permission, kind])).toEqual([
+        [LEAD, "expansion"],
+      ]);
+      expect(await install.holds(ada, SING)).toBe(true);
       expect(await install.holds(sam, LEAD, `${team}:1`)).toBe(false);
       expect(await install.holds(lee, PLAN, `${team}:1`)).toBe(true);
     } finally {

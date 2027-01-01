@@ -173,8 +173,8 @@ export interface PermissionReview {
   /** For each installed module, by id: who can use it now (ADR 0143 §8). One without a permission on
    * record isn't in the answer. */
   moduleHolders(): Promise<ReadonlyMap<string, ModuleHolders>>;
-  /** For each of these modules that aren't installed: who can use it once it is. One that has nothing
-   * suspended isn't in the answer. */
+  /** For each of these modules, which aren't installed or would go back to the version before: who can use it
+   * once that is done. One without a permission on record isn't in the answer. */
   returningHolders(
     modules: ReadonlyMap<string, ReturningModule>,
   ): Promise<ReadonlyMap<string, ReturningHolders>>;

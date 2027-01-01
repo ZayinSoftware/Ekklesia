@@ -9,6 +9,7 @@ import {
   failed,
   ModuleHost,
   REVISION,
+  readPermission,
   SIGNAGE,
 } from "./module-host-test-support.js";
 
@@ -70,7 +71,7 @@ const installs = async (host: ModuleHost, version: string) => {
 describe("what an update leaves to go back to", () => {
   it("is the version before, when it can go on with everything the newer one stores", async () => {
     const host = await updated();
-    await host.release(NEWER);
+    await host.release({ ...NEWER, says: { permissions: [] } });
     expect((await looked(host)).modules).toMatchObject([{ offer: { back: true } }]);
     expect(await back(host)).toEqual([]);
     const request = await host.ask("update", "calendar", await host.offer("calendar"));
@@ -88,6 +89,8 @@ describe("what an update leaves to go back to", () => {
           until: expect.stringMatching(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/u),
           repository: "https://github.com/example-org/calendar",
           sha256: digest("e"),
+          // What that version declares, not the one that is there.
+          permissions: [readPermission("calendar")],
           returns: ["calendar.read", "calendar.events.write"],
         },
       },
@@ -109,6 +112,19 @@ describe("what an update leaves to go back to", () => {
     expect(await host.install("calendar", "update")).toMatchObject(DONE);
     expect(await back(host)).toEqual([]);
     expect(await host.installation.exists(KEPT)).toBe(false);
+  });
+
+  it("isn't offered while what the version before declares can't be read, and is again once it can", async () => {
+    const host = await updated(NEWER);
+    await host.release({ ...SIGNAGE, version: "0.5.0" });
+    await writeFile(host.path("no-declaration"), "");
+    const findings = await looked(host);
+    expect(findings.back).toEqual([]);
+    // What is told of the other modules doesn't wait for it.
+    expect(findings.modules).toMatchObject([{ offer: { module: { id: "signage" } } }]);
+    await rm(host.path("no-declaration"));
+    await looked(host);
+    expect(await back(host)).toEqual(["calendar 0.1.0 from 0.2.0"]);
   });
 
   it("is never said of a module that isn't installed", async () => {

@@ -63,8 +63,17 @@ export interface ModuleUpdate extends ApprovedPackage {
   readonly back: boolean;
 }
 
+/** What becomes of who could use a module, once it is installed again or back on the version before. */
+interface ReturningAccess {
+  /** Whether whoever could use it then can again: `all` of it, or not all (`part`); `none` when nobody could,
+   * or nobody lacks any of it now. */
+  readonly accessReturns: "all" | "part" | "none";
+  /** Whether some access to it then waits for review. */
+  readonly accessWaits: boolean;
+}
+
 /** The version before an update, which the owner can go back to. */
-export interface ModuleBack extends Omit<ApprovedPackage, "migrations"> {
+export interface ModuleBack extends Omit<ApprovedPackage, "migrations">, ReturningAccess {
   readonly version: string;
   /** When it was replaced. */
   readonly until: string;
@@ -87,14 +96,9 @@ export interface InstalledModule extends IntroducedModule {
   readonly back: ModuleBack | null;
 }
 
-export interface ModuleOffer extends IntroducedModule, ApprovedPackage {
+export interface ModuleOffer extends IntroducedModule, ApprovedPackage, ReturningAccess {
   readonly state: "ready";
   readonly access: readonly ModuleAccess[];
-  /** Whether whoever could use it before it was removed can again: `all` of it, or not all (`part`);
-   * `none` when nobody could. */
-  readonly accessReturns: "all" | "part" | "none";
-  /** Whether some access to it then waits for review. */
-  readonly accessWaits: boolean;
 }
 
 /** A module that isn't installed: one to install, or one that waits for something else. */
@@ -219,10 +223,26 @@ function parseUpdate(value: unknown): ModuleUpdate {
   });
 }
 
+function parseReturning(given: Record<string, unknown>): ReturningAccess {
+  return {
+    accessReturns: oneOf(["all", "part", "none"] as const, given.accessReturns),
+    accessWaits: flag(given.accessWaits),
+  };
+}
+
 function parseBack(value: unknown): ModuleBack {
-  const given = exact(value, ["digest", "repository", "sha256", "until", "version"]);
+  const given = exact(value, [
+    "accessReturns",
+    "accessWaits",
+    "digest",
+    "repository",
+    "sha256",
+    "until",
+    "version",
+  ]);
   return Object.freeze({
     ...parseSource(given),
+    ...parseReturning(given),
     until: time(given.until),
     version: text(given.version),
   });
@@ -270,9 +290,8 @@ function parseFound(value: unknown): FoundModule {
       return Object.freeze({
         ...introduction,
         ...parsePackage(rest),
+        ...parseReturning(rest),
         access: list(parseAccess, rest.access),
-        accessReturns: oneOf(["all", "part", "none"] as const, rest.accessReturns),
-        accessWaits: flag(rest.accessWaits),
         state: "ready",
       });
     }

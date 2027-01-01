@@ -5,7 +5,7 @@ import { ModulesPage } from "../src/browser/ModulesPages.js";
 import { SHELL_STYLESHEET } from "../src/browser/shell-styles.js";
 import type { DiscoverView } from "../src/dashboard-routes.js";
 import { type DashboardSettings, NO_SETTINGS_ACCESS } from "../src/host-protocol.js";
-import type { InstalledModule } from "../src/module-installer-protocol.js";
+import type { InstalledModule, ModuleBack } from "../src/module-installer-protocol.js";
 import {
   createModuleServer,
   INSTALLED,
@@ -875,6 +875,42 @@ describe("going back to the version before an update", () => {
     await click("installed-actions-countdown");
     expect(query("back-countdown")).toBeNull();
     expect(onModulesChanged).toHaveBeenCalledOnce();
+  });
+
+  it.each<
+    [string, Pick<ModuleBack, "accessReturns" | "accessWaits">, string | null, string | null]
+  >([
+    ["nobody lacks anything", { accessReturns: "none", accessWaits: false }, null, null],
+    [
+      "the update took access that comes back",
+      { accessReturns: "all", accessWaits: false },
+      "Everyone who could use it before can use it again.",
+      null,
+    ],
+    [
+      "some of that doesn't",
+      { accessReturns: "part", accessWaits: false },
+      "Some people can’t do everything they could before.",
+      null,
+    ],
+    [
+      "what already waited isn't given back",
+      { accessReturns: "none", accessWaits: true },
+      null,
+      "Some access waits for review.",
+    ],
+    [
+      "some comes back and some waits on",
+      { accessReturns: "all", accessWaits: true },
+      "Everyone who could use it before can use it again.",
+      "Some access waits for review.",
+    ],
+  ])("says who can use it then before anybody decides, when %s", async (_label, access, returns, waits) => {
+    const server = withCountdown({ back: { ...LAST_VERSION, ...access } });
+    await ask(server);
+    const note = (testId: string) => query(testId)?.textContent ?? null;
+    expect([note("module-change-returns"), note("module-change-waits")]).toEqual([returns, waits]);
+    expect(server.asked).toEqual([]);
   });
 
   it("says that nothing was lost when it didn't work, and what is there now", async () => {

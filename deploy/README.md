@@ -2980,6 +2980,8 @@ After any other update there is no way back, and the Dashboard says so before th
 - Going back is a change like any other: the kept files are checked against their package, everything
   installed is checked with them, and the steps above follow. It puts the package back, and nothing else:
   what people entered since stays.
+- Who lost access with the update has it again: the kept permissions are given back by name. What already
+  waited for review waits on. The window says either one before the owner decides.
 - It ends with the module's next update, its removal, an update of the platform, or a restore: a backup doesn't hold
   the version before. It isn't offered while another module needs the newer version.
 - Going back leaves nothing to go back to. The newer version is offered as an update again.

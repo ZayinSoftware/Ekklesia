@@ -102,8 +102,19 @@ export interface ModuleUpdateView extends ApprovedPackageView {
   readonly back: boolean;
 }
 
+/** What becomes of who could use a module, once it is installed again or back on the version before (ADR 0143 §8). */
+interface ReturningAccessView {
+  /** Whether whoever could use it then can again: `all` of it, or not all (`part`); `none` when nobody could,
+   * or nobody lacks any of it now. */
+  readonly accessReturns: ReturningHolders["returns"];
+  /** Whether some access to it then waits for review. */
+  readonly accessWaits: boolean;
+}
+
 /** The version before an update, which the owner can go back to (ADR 0143 §7). */
-export interface ModuleBackView extends Omit<ApprovedPackageView, "migrations"> {
+export interface ModuleBackView
+  extends Omit<ApprovedPackageView, "migrations">,
+    ReturningAccessView {
   readonly version: string;
   /** When it was replaced. */
   readonly until: string;
@@ -138,15 +149,11 @@ export interface InstalledModuleView extends IntroducedModuleView {
 /** A module that isn't installed, as the last look found it. */
 export type FoundModuleView = IntroducedModuleView &
   (
-    | (ApprovedPackageView & {
-        readonly state: "ready";
-        readonly access: readonly ModuleAccessView[];
-        /** Whether whoever could use it before it was removed can again once it is installed: `all` of
-         * it, or not all (`part`); `none` when nobody could. */
-        readonly accessReturns: ReturningHolders["returns"];
-        /** Whether some access to it then waits for review. */
-        readonly accessWaits: boolean;
-      })
+    | (ApprovedPackageView &
+        ReturningAccessView & {
+          readonly state: "ready";
+          readonly access: readonly ModuleAccessView[];
+        })
     | { readonly state: "needs-module"; readonly needs: readonly NamedModuleView[] }
     | { readonly state: "needs-platform" | "needs-release" }
   );
@@ -386,7 +393,15 @@ export function createModuleInstallerRoutes(options: CreateModuleInstallerRoutes
       version: finding.offer.module.version,
     };
   };
-  const viewOfBack = ({ digest, offer }: ModuleBack): ModuleBackView => ({
+  const viewOfReturning = (holders: ReturningHolders | undefined): ReturningAccessView => ({
+    accessReturns: holders?.returns ?? "none",
+    accessWaits: holders?.waits ?? false,
+  });
+  const viewOfBack = (
+    { digest, offer }: ModuleBack,
+    holders: ReturningHolders | undefined,
+  ): ModuleBackView => ({
+    ...viewOfReturning(holders),
     digest,
     repository: offer.repository,
     sha256: offer.sha256,
@@ -417,6 +432,7 @@ export function createModuleInstallerRoutes(options: CreateModuleInstallerRoutes
 
   const installed = async (
     findings: ModuleFindings | undefined,
+    returning: ReadonlyMap<string, ReturningHolders>,
     named: (id: string) => NamedModuleView,
   ): Promise<readonly InstalledModuleView[]> => {
     const [configuration, settings, holders] = await Promise.all([
@@ -446,7 +462,7 @@ export function createModuleInstallerRoutes(options: CreateModuleInstallerRoutes
           ...introduce({ ...manifest, ...(icon === undefined ? {} : { icon }) }),
           accessGiven: given,
           accessWaits: waits,
-          back: back === undefined ? null : viewOfBack(back),
+          back: back === undefined ? null : viewOfBack(back, returning.get(view.moduleId)),
           neededBy: [...access]
             .filter(([, needs]) => needs.includes(view.moduleId))
             .map(([id]) => named(id))
@@ -469,13 +485,11 @@ export function createModuleInstallerRoutes(options: CreateModuleInstallerRoutes
     switch (finding.state) {
       case "ready": {
         const { module } = finding.offer;
-        const { returns = "none", waits = false } = returning.get(module.id) ?? {};
         return {
           ...introduce(module),
           ...viewOfPackage(finding),
+          ...viewOfReturning(returning.get(module.id)),
           access: module.access.map((access) => viewOfAccess(access, named)),
-          accessReturns: returns,
-          accessWaits: waits,
           state: "ready",
         };
       }
@@ -515,9 +529,22 @@ export function createModuleInstallerRoutes(options: CreateModuleInstallerRoutes
         openRequest(true),
       ]);
       const named = namesIn(modules, left);
+      const coming = available
+        ? [
+            ...modules
+              .filter(isReady)
+              .map(({ offer: { module, returns } }) => ({ module, returns })),
+            ...[...manifests.values()].flatMap((manifest) => {
+              const offer = moduleBack(findings, manifest)?.offer;
+              return offer === undefined
+                ? []
+                : [{ module: { ...offer, id: offer.module }, returns: offer.returns }];
+            }),
+          ]
+        : [];
       const returning = await options.review.returningHolders(
         new Map(
-          (available ? modules.filter(isReady) : []).map(({ offer: { module, returns } }) => [
+          coming.map(({ module, returns }) => [
             module.id,
             { declares: observeModulePermissions(module), returns },
           ]),
@@ -532,7 +559,7 @@ export function createModuleInstallerRoutes(options: CreateModuleInstallerRoutes
           available,
           completeAt: findings?.completeAt ?? null,
           found: views.filter(({ id }) => !leftIds.has(id)),
-          installed: await installed(available ? findings : undefined, named),
+          installed: await installed(available ? findings : undefined, returning, named),
           left: left
             .map((module) => ({
               ...introduce(module),

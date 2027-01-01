@@ -3,7 +3,11 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { parseModuleManifest } from "@ekklesia/contracts";
 import { afterEach, describe, expect, it } from "vitest";
-import { describeInspection } from "../src/cli/describe-module-package.js";
+import {
+  describeInspection,
+  describeInstalledModule,
+  installedModuleDirectory,
+} from "../src/cli/describe-module-package.js";
 import {
   describeModule,
   inspectModulePackage,
@@ -300,6 +304,35 @@ describe("inspecting a module package without running it (ADR 0143 §4)", () => 
     );
   });
 
+  it("says what a version that was installed declares, from its directory alone (ADR 0143 §8)", async () => {
+    const { extractTo, inspection } = await inspected({
+      manifest: (made) => ({
+        ...made,
+        permissions: [{ baseline: "restricted", description: "See them.", id: "example.see" }],
+      }),
+      serverSource: 'throw new Error("run");\n',
+    });
+    const stated = JSON.parse(describeInspection(inspection).at(-1)?.slice("module=".length) ?? "");
+    expect(stated.permissions).toMatchObject([{ id: "example.see" }]);
+    expect(await describeInstalledModule(extractTo)).toBe(
+      `permissions=${JSON.stringify(stated.permissions)}`,
+    );
+    await writeFile(path.join(extractTo, "ekklesia.module.json"), "{}");
+    await expect(describeInstalledModule(extractTo)).rejects.toThrow();
+  });
+
+  it("takes a directory only when that is all it is given", () => {
+    expect(installedModuleDirectory(["--installed", "/module"])).toBe("/module");
+    for (const other of [
+      ["--installed"],
+      ["/module"],
+      ["--installed", "/module", "--sha256"],
+      ["/package/example.tar.gz", "--sha256", "a"],
+    ]) {
+      expect(installedModuleDirectory(other)).toBeUndefined();
+    }
+  });
+
   it("introduces a module that needs another platform, and extracts nothing", async () => {
     const { extractTo, inspection } = await inspected({
       manifest: (made) => ({
@@ -455,6 +488,7 @@ const back = {
     until: "2026-12-26T18:30:00Z",
     repository: "https://github.com/ZayinSoftware/Songs",
     sha256: digest,
+    permissions: [READ],
     returns: ["songs.read"],
   },
 };

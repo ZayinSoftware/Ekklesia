@@ -175,15 +175,17 @@ const FINDINGS = {
   ],
 };
 
+const SEE = { ...READ, description: "See it", id: "countdown.see", scopes: [] };
 /** What an update of Countdown left to go back to. */
 const BACK = {
   digest: "b".repeat(64),
   offer: {
     format: 1,
     module: "countdown",
+    permissions: [SEE],
     replaces: "0.4.0",
     repository: "https://github.com/example-org/countdown",
-    returns: ["countdown.see"],
+    returns: [SEE.id],
     sha256: "7".repeat(64),
     until: "2026-12-26T18:30:00Z",
     version: "0.3.0",
@@ -488,6 +490,8 @@ describe("what there is", () => {
     await told({ back: [BACK] });
     expect(await countdown()).toMatchObject({
       back: {
+        accessReturns: "none",
+        accessWaits: false,
         digest: BACK.digest,
         repository: "https://github.com/example-org/countdown",
         sha256: "7".repeat(64),
@@ -529,6 +533,39 @@ describe("what there is", () => {
     ];
     // Only of what isn't installed.
     expect(returning).toHaveBeenCalledWith(new Map([["announcements", { declares, returns }]]));
+  });
+
+  it("says who can use a module once it has gone back, by what the version before declares", async () => {
+    const { id, ...declaration } = SEE;
+    const declares = [
+      {
+        declaration: { ...declaration, moduleVersion: "0.3.0" },
+        moduleId: "countdown",
+        permissionId: id,
+      },
+    ];
+    const seen = async (
+      returns: readonly string[],
+      holders: { readonly returns: "all" | "part" | "none"; readonly waits: boolean },
+    ) => {
+      await told({ modules: [], back: [{ ...BACK, offer: { ...BACK.offer, returns } }] });
+      const returning = vi.fn(async () => new Map([["countdown", holders]]));
+      const { body } = await harness({ returning }).get();
+      // Asked with exactly what the owner approves.
+      expect(returning).toHaveBeenCalledWith(new Map([["countdown", { declares, returns }]]));
+      return (body as ModuleInstallerResponse).installed.find(
+        (module) => module.id === "countdown",
+      );
+    };
+    expect(await seen([SEE.id], { returns: "all", waits: false })).toMatchObject({
+      back: { accessReturns: "all", accessWaits: false },
+    });
+    // What waited before the update isn't among what is given back, so it waits on.
+    expect(await seen([], { returns: "none", waits: true })).toMatchObject({
+      // That is about going back: what is there now has nothing that waits.
+      accessWaits: false,
+      back: { accessReturns: "none", accessWaits: true },
+    });
   });
 
   it("says who can use an installed module as it is now", async () => {

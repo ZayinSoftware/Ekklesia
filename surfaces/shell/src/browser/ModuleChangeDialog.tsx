@@ -196,6 +196,7 @@ function AskDialog(props: {
     offer !== undefined ? offer : action.kind === "update" ? action.module.update : undefined;
   const back = action.kind === "back" ? action.module.back : undefined;
   const source = approved ?? back;
+  const returning = offer ?? back;
   const stopping =
     kind === "off"
       ? (installed?.neededBy ?? []).filter(({ id }) =>
@@ -252,12 +253,12 @@ function AskDialog(props: {
           {NO_WAY_BACK}
         </Note>
       ) : undefined}
-      {offer !== undefined && offer.accessReturns !== "none" ? (
+      {returning !== undefined && returning.accessReturns !== "none" ? (
         <Note icon="accessNames" testId="module-change-returns">
-          {ACCESS_RETURNS[offer.accessReturns]}
+          {ACCESS_RETURNS[returning.accessReturns]}
         </Note>
       ) : undefined}
-      {offer?.accessWaits === true ? (
+      {returning?.accessWaits === true ? (
         <Note icon="accessAccounts" testId="module-change-waits">
           {ACCESS_WAITS}
         </Note>

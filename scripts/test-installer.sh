@@ -5750,7 +5750,8 @@ hrun grep -q '^pin=example 0\.2\.1 any ' "$m_record" || fail "the record does no
 m_database "INSERT INTO example_records (id, value) VALUES (gen_random_uuid(), 'entered with the newer version')"
 stored_before="$(m_stored)"
 [[ "$stored_before" =~ ^[0-9a-f]{32}$ ]] || fail "what the module has stored could not be read."
-back="$(hrun sed -n -E 's/.*"back":\[\{"digest":"([0-9a-f]{64})","offer":\{"format":1,"module":"example","version":"0\.2\.0".*/\1/p' "${m_requests}/told/modules.json")"
+# With what that version declares, by which the window says who can use it then.
+back="$(hrun sed -n -E 's/.*"back":\[\{"digest":"([0-9a-f]{64})","offer":\{"format":1,"module":"example","version":"0\.2\.0".*"permissions":\[\{"id":"example\..*/\1/p' "${m_requests}/told/modules.json")"
 [[ -n "$back" ]] || fail "the version before the update is not told as one to go back to."
 m_ask "back.example.${back}"
 fault=module-change:checked

@@ -13,9 +13,10 @@ import {
 } from "./permission-records.js";
 
 /**
- * Who can use a module, as the Dashboard's installer says it (ADR 0143 §8): an installed one now, and a
- * removed one once it is installed again. Nothing here decides access. Both answers apply the rules that
- * do: the startup comparison, the reactivation the installer asks for, and a record's impact. Pure.
+ * Who can use a module, as the Dashboard's installer says it (ADR 0143 §8): an installed one now, a removed
+ * one once it is installed again, and one that goes back to the version before. Nothing here decides
+ * access. Every answer applies the rules that do: the startup comparison, the reactivation the installer
+ * asks for, and a record's impact. Pure.
  */
 
 export interface ModuleHolders {
@@ -25,17 +26,18 @@ export interface ModuleHolders {
   readonly waits: boolean;
 }
 
-/** A removed module, and the release of it that would be installed. */
+/** A removed module, or an installed one that would go back to the version before its update, and the version
+ * of it that would then be installed. */
 export interface ReturningModule {
-  /** The permissions that were active when it was removed: what is given back, by name. */
+  /** The permissions that were active when it was removed, or updated: what is given back, by name. */
   readonly returns: readonly string[];
   readonly declares: readonly ObservedPermission[];
 }
 
 export interface ReturningHolders {
   /** What everyone besides the platform owners who could use it when it was removed has again: `all` of
-   * it, or not all (`part`, also when it is nothing). `none`: nobody could. Judged with the roles and
-   * grants there are now. */
+   * it, or not all (`part`, also when it is nothing). `none`: nobody could, or nobody lacks any of it now.
+   * Judged with the roles and grants there are now. */
   readonly returns: "all" | "part" | "none";
   /** As in `ModuleHolders`, once it is installed. */
   readonly waits: boolean;
@@ -149,9 +151,12 @@ function takesAway(before: PermissionImpact, after: PermissionImpact | undefined
 }
 
 /**
- * Who can use a removed module once this release of it is installed; `undefined` when none of its
- * permissions is suspended. The release may declare less than the one that was removed, or more: so its
- * records are first made what the next start makes them, then what the installer's reactivation does.
+ * Who can use a module once this version of it is installed again; `undefined` when no permission of it is on
+ * record. The version may declare less than the one that was there, or more: so its records are first made
+ * what the next start makes them, then what the installer's reactivation does.
+ *
+ * All that a removed module has is suspended. One that goes back has what its update suspended, and only that
+ * is had again: who has a permission now doesn't lack it.
  */
 export function returningHolders(
   moduleId: string,
@@ -160,7 +165,7 @@ export function returningHolders(
   managedScopeTypes: ReadonlySet<string>,
 ): ReturningHolders | undefined {
   const own = facts.records.filter((record) => record.moduleId === moduleId);
-  if (own.every((record) => record.state === "active")) {
+  if (own.length === 0) {
     return undefined;
   }
   const others = facts.records.filter((record) => record.moduleId !== moduleId);
@@ -205,7 +210,11 @@ export function returningHolders(
       .filter((record) => record.state === "active")
       .map((record) => [record.permissionId, impactOf(record, record.approved, haveNow)]),
   );
+  const suspended = new Set(
+    own.filter(({ state }) => state !== "active").map(({ permissionId }) => permissionId),
+  );
   const held = had
+    .filter(({ permissionId }) => suspended.has(permissionId))
     .map((record) => ({
       before: impactOf(record, record.approved, hadThen),
       now: has.get(record.permissionId),

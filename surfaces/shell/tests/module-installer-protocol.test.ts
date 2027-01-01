@@ -138,6 +138,14 @@ describe("reading", () => {
       { ...VIEW, installed: [{ ...INSTALLED.signage, back: undefined }] },
       { ...VIEW, installed: [{ ...INSTALLED.signage, back: true }] },
       { ...VIEW, installed: [{ ...INSTALLED.signage, back: { ...LAST_VERSION, until: "once" } }] },
+      {
+        ...VIEW,
+        installed: [{ ...INSTALLED.signage, back: { ...LAST_VERSION, accessReturns: "some" } }],
+      },
+      {
+        ...VIEW,
+        installed: [{ ...INSTALLED.signage, back: { ...LAST_VERSION, accessWaits: undefined } }],
+      },
       { ...VIEW, installed: [{ ...INSTALLED.signage, back: { ...LAST_VERSION, access: [] } }] },
       // It is a link: nothing but a web address.
       updated({ repository: "javascript:alert(1)" }),

@@ -862,12 +862,14 @@ Each `POST` needs a trusted `Origin`, answers `202` with the request's `id`, and
   before is new. `back` says whether the owner can go back to the installed version afterwards. `null` when
   there is no newer version.
 - `back`, of an installed module: the version its last update replaced, `until` when it was there, and the
-  approval that going back takes (`digest`, `sha256`, `repository`). `null` when there is no way back.
+  approval that going back takes (`digest`, `sha256`, `repository`). `null` when there is no way back. Its
+  `accessReturns` and `accessWaits` say who can use it then, as below, by what that version declares.
 - `accessGiven` and `accessWaits`, of an installed module: somebody besides an owner can use it now; and
   some of its access waits in Permission review.
 - `accessReturns` and `accessWaits`, of one that isn't installed: whether whoever could use it before it
   was removed can again (`all`, `part` or `none`), by what its new release declares; and whether some of
-  its access will wait then ([who can use a module](authorization.md)).
+  its access will wait then ([who can use a module](authorization.md)). Of a `back`, `accessReturns` is about
+  what people lost with the update: `none` when nobody lacks any of it.
 
 **What a module that isn't installed waits for:** `ready` is one that can be installed now. `needs-module`
 names what has to be there first. `needs-platform` is one whose newest release needs a newer platform, and

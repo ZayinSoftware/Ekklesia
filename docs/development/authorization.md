@@ -1201,13 +1201,17 @@ were active when it was removed there. The owner approves them with the module, 
 list from then on. The server reads which permissions are active with
 `permission-records.js --active --module <id>`, which changes nothing.
 
-**Who can use a module** is what the Dashboard says before and after installing one
+**A module that goes back to the version before its update** gets back the permissions that were active at
+the update, in the same way.
+
+**Who can use a module** is what the Dashboard says before and after installing one, and before going back
 (`core/src/authorization/module-holders.ts`). Both answers apply the rules of the start and of a
 reactivation; neither is a second set of them:
 - **Before:** `returningHolders` works out the records as they will be with what the release to install
   declares, which may be less or more than the removed one did. `returns` is `all` when whoever could use
   the module has all of it again, `part` when somebody has less, and `none` when nobody could. `waits`
-  says whether a decision that concerns somebody will wait.
+  says whether a decision that concerns somebody will wait. Before going back, `returns` is only about
+  the permissions that the update suspended, so it is `none` when nobody lacks anything.
 - **After:** `moduleHolders` reads the records as they are, so an access that couldn't be given back shows
   as that. `given`: somebody besides an owner can use it.
 

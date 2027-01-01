@@ -130,6 +130,8 @@ export interface ModuleBackOffer {
   readonly repository: string;
   /** Its package's SHA-256. */
   readonly sha256: string;
+  /** What it declares: who can use it once it is back follows from it. */
+  readonly permissions: readonly ModulePermission[];
   /** The permissions given back with it: those that were active when it was replaced (ADR 0143 §8). */
   readonly returns: readonly string[];
 }
@@ -439,6 +441,7 @@ const readBack: Read<ModuleBack> = (value) => {
     "until",
     "repository",
     "sha256",
+    "permissions",
     "returns",
   ]);
   return {
@@ -451,6 +454,7 @@ const readBack: Read<ModuleBack> = (value) => {
       until: instant(offer.until),
       repository: matching(REPOSITORY)(offer.repository),
       sha256: digest(offer.sha256),
+      permissions: listOf(readPermission)(offer.permissions),
       returns: listOf(permission)(offer.returns),
     },
   };
