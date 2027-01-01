@@ -92,35 +92,32 @@ describe("the readiness check, sent to a proxy's own address", () => {
   it.each([
     ["a host name", NAME, NAME],
     ["an address alone", ADDRESS, false],
-  ] as const)(
-    "asks there for an installation reached by %s",
-    async (_what, installation, serverName) => {
-      const { code, lines } = await check(installation);
-      expect(lines).toEqual([
-        `ok     the Dashboard at https://${installation}, naming the API's origin`,
-        `ok     the API's readiness at https://${installation}, with its database`,
-      ]);
-      expect(code).toBe(0);
-      // It is asked as a browser would ask: by what the installation is reached at, never by the proxy's address.
-      expect(asked).toEqual([
-        { host: installation, path: "/", serverName },
-        { host: installation, path: "/api/v1/health/ready", serverName },
-      ]);
-    },
-  );
+  ] as const)("asks there for an installation reached by %s", async (_what, installation, serverName) => {
+    const { code, lines } = await check(installation);
+    expect(lines).toEqual([
+      `ok     the Dashboard at https://${installation}, naming the API's origin`,
+      `ok     the API's readiness at https://${installation}, with its database`,
+    ]);
+    expect(code).toBe(0);
+    // It is asked as a browser would ask: by what the installation is reached at, never by the proxy's address.
+    expect(asked).toEqual([
+      { host: installation, path: "/", serverName },
+      { host: installation, path: "/api/v1/health/ready", serverName },
+    ]);
+  });
 
-  it.each([["elsewhere.example.org"], ["192.0.2.11"]])(
-    "refuses a certificate that isn't for %s, whatever address it was sent to",
-    async (installation) => {
-      const { code, lines } = await check(installation);
-      expect(code).toBe(1);
-      expect(lines).toEqual([
-        `failed the Dashboard at https://${installation}: the certificate could not be verified`,
-        `failed the API's readiness at https://${installation}: the certificate could not be verified`,
-      ]);
-      expect(asked).toEqual([]);
-    },
-  );
+  it.each([
+    ["elsewhere.example.org"],
+    ["192.0.2.11"],
+  ])("refuses a certificate that isn't for %s, whatever address it was sent to", async (installation) => {
+    const { code, lines } = await check(installation);
+    expect(code).toBe(1);
+    expect(lines).toEqual([
+      `failed the Dashboard at https://${installation}: the certificate could not be verified`,
+      `failed the API's readiness at https://${installation}: the certificate could not be verified`,
+    ]);
+    expect(asked).toEqual([]);
+  });
 
   it("refuses a certificate for the proxy's own address alone", async () => {
     server.setSecureContext({
