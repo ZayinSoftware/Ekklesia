@@ -5,14 +5,19 @@ import {
   DatabaseRoleError,
   databaseRoleNames,
   POSTGRES_IDENTIFIER_MAX_BYTES,
+  sqlLiteral,
   truncateUtf8,
   utf8Length,
 } from "./roles.js";
 
 /**
- * Each module's own database login (ADR 0153 §1 to §3). The API uses it for that module's statements
- * and for nothing else. It holds that module's tables and the functions through which Core takes part
- * in a module's transaction, and it owns nothing.
+ * Each module's two database roles (ADR 0153 §1 to §3, §5).
+ *
+ * - **Its login:** the API uses it for that module's statements and for nothing else. It may read and
+ *   write that module's tables and execute the functions through which Core takes part in a module's
+ *   transaction, and it owns nothing.
+ * - **The owner of its tables,** functions and types, which can't sign in. The module's migrations run
+ *   as it.
  *
  * It protects against mistakes and SQL injection. Modules run in the API's process (ADR 0084 §3), so
  * it is no protection against a module written to do harm.
@@ -102,19 +107,49 @@ export function owningModulePrefix(name: string, prefixes: readonly string[]): s
   return fitting.size === 1 ? [...fitting][0] : undefined;
 }
 
-/** `<database>_module_<module id>`, or, when PostgreSQL would cut that off, its beginning and eight hex
- * digits of its SHA-256. The marker settles which module and database a role belongs to. */
-export function moduleLoginRoleName(databaseName: string, moduleId: string): string {
-  const plain = `${assertDatabaseName(databaseName)}_module_${assertModuleId(moduleId)}`;
+/** A module's two roles (ADR 0153 §1): the login the API uses for its statements, and the owner of its
+ * tables, functions and types, which can't sign in. */
+type ModuleRolePurpose = "module" | "module-tables";
+
+const roleNameInfix: Readonly<Record<ModuleRolePurpose, string>> = Object.freeze({
+  module: "_module_",
+  "module-tables": "_tables_",
+});
+
+/** What a shortened name ends in: `_` and eight hex digits. */
+const SHORTENED_TAIL_BYTES = 9;
+
+/** `<database>_module_<module id>` or `<database>_tables_<module id>`, or, when PostgreSQL would cut that
+ * off, its beginning and eight hex digits of its SHA-256. The marker settles which module and database a
+ * role belongs to. */
+function moduleRoleName(
+  databaseName: string,
+  moduleId: string,
+  purpose: ModuleRolePurpose,
+): string {
+  const plain = `${assertDatabaseName(databaseName)}${roleNameInfix[purpose]}${assertModuleId(moduleId)}`;
   if (utf8Length(plain) <= POSTGRES_IDENTIFIER_MAX_BYTES) {
     return plain;
   }
-  const tail = `_${createHash("sha256").update(plain, "utf8").digest("hex").slice(0, 8)}`;
-  return `${truncateUtf8(plain, POSTGRES_IDENTIFIER_MAX_BYTES - tail.length)}${tail}`;
+  const hash = createHash("sha256").update(plain, "utf8").digest("hex").slice(0, 8);
+  return `${truncateUtf8(plain, POSTGRES_IDENTIFIER_MAX_BYTES - SHORTENED_TAIL_BYTES)}_${hash}`;
 }
 
+/** What every marker of a module's role of this kind starts with. */
+const markerPrefix = (purpose: ModuleRolePurpose): string =>
+  `${DATABASE_ROLE_MARKER_PREFIX}purpose=${purpose}; module=`;
+
+export const moduleLoginRoleName = (databaseName: string, moduleId: string): string =>
+  moduleRoleName(databaseName, moduleId, "module");
+
+export const moduleTablesRoleName = (databaseName: string, moduleId: string): string =>
+  moduleRoleName(databaseName, moduleId, "module-tables");
+
 /** What every module login's marker starts with. */
-export const MODULE_LOGIN_MARKER_PREFIX = `${DATABASE_ROLE_MARKER_PREFIX}purpose=module; module=`;
+export const MODULE_LOGIN_MARKER_PREFIX = markerPrefix("module");
+
+/** What the marker of every owner of a module's tables starts with. */
+export const MODULE_TABLES_MARKER_PREFIX = markerPrefix("module-tables");
 
 /** The marker of a module's login. Only a superuser can write it, and Core's functions read the module
  * from it, never from what they are told (ADR 0153 §4). */
@@ -122,16 +157,54 @@ export function moduleLoginRoleMarker(databaseName: string, moduleId: string): s
   return `${MODULE_LOGIN_MARKER_PREFIX}${assertModuleId(moduleId)}; database=${assertDatabaseName(databaseName)}`;
 }
 
-/** The module a marker names, when it is a module login's of this database. */
-export function moduleOfLoginMarker(databaseName: string, marker: string): string | undefined {
-  if (!marker.startsWith(MODULE_LOGIN_MARKER_PREFIX)) {
+/** The marker of the role that owns a module's tables. */
+export function moduleTablesRoleMarker(databaseName: string, moduleId: string): string {
+  return `${MODULE_TABLES_MARKER_PREFIX}${assertModuleId(moduleId)}; database=${assertDatabaseName(databaseName)}`;
+}
+
+/**
+ * {@link moduleTablesRoleName} and {@link moduleTablesRoleMarker} as SQL expressions over a module id,
+ * for the modules only the database knows of: those that were removed and left tables. `moduleId` is an
+ * SQL expression, whose value is a module id from the migration history.
+ */
+export function moduleTablesRoleSql(
+  databaseName: string,
+  moduleId: string,
+): { readonly name: string; readonly marker: string } {
+  const start = `${assertDatabaseName(databaseName)}${roleNameInfix["module-tables"]}`;
+  const plain = `(${sqlLiteral(start)} || ${moduleId})`;
+  // A module id is ASCII, so only the part before it can hold a character that must not be split.
+  const room = POSTGRES_IDENTIFIER_MAX_BYTES - SHORTENED_TAIL_BYTES;
+  const shortened = `${sqlLiteral(truncateUtf8(start, room))} || pg_catalog.left(${moduleId}, ${Math.max(0, room - utf8Length(start))})`;
+  const hash = `pg_catalog.left(pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(${plain}, 'UTF8')), 'hex'), 8)`;
+  return {
+    marker: `(${sqlLiteral(MODULE_TABLES_MARKER_PREFIX)} || ${moduleId} || ${sqlLiteral(`; database=${databaseName}`)})`,
+    name: `(CASE WHEN pg_catalog.octet_length(${plain}) <= ${POSTGRES_IDENTIFIER_MAX_BYTES} THEN ${plain} ELSE ${shortened} || '_' || ${hash} END)`,
+  };
+}
+
+function moduleOfMarker(
+  prefix: string,
+  markerOf: (databaseName: string, moduleId: string) => string,
+  databaseName: string,
+  marker: string,
+): string | undefined {
+  if (!marker.startsWith(prefix)) {
     return undefined;
   }
-  const moduleId = marker.slice(MODULE_LOGIN_MARKER_PREFIX.length).split(";", 1)[0] ?? "";
-  return moduleIdPattern.test(moduleId) && marker === moduleLoginRoleMarker(databaseName, moduleId)
+  const moduleId = marker.slice(prefix.length).split(";", 1)[0] ?? "";
+  return moduleIdPattern.test(moduleId) && marker === markerOf(databaseName, moduleId)
     ? moduleId
     : undefined;
 }
+
+/** The module a marker names, when it is a module login's of this database. */
+export const moduleOfLoginMarker = (databaseName: string, marker: string): string | undefined =>
+  moduleOfMarker(MODULE_LOGIN_MARKER_PREFIX, moduleLoginRoleMarker, databaseName, marker);
+
+/** The module a marker names, when it is that of the owner of a module's tables in this database. */
+export const moduleOfTablesMarker = (databaseName: string, marker: string): string | undefined =>
+  moduleOfMarker(MODULE_TABLES_MARKER_PREFIX, moduleTablesRoleMarker, databaseName, marker);
 
 /** The secret as the installer writes it: 32 random bytes, as 64 lowercase hexadecimal digits. */
 export function assertModuleDatabaseSecret(secret: unknown): string {

@@ -1093,15 +1093,17 @@ again. A version that asks for something the installed release has no words for 
 before ([The modules in an update](../../deploy/README.md#the-modules-in-an-update)).
 
 **A database user for each module** ([ADR 0153](../architecture/decisions/0153-a-database-user-for-each-module.md))
-is built for what modules do while they run. Each installed module signs in to PostgreSQL as itself, over
-a small pool of its own, and PostgreSQL refuses it every table but its own. What Core does inside a module's
+is built for what modules do while they run, and for their migrations. Each installed module signs in to
+PostgreSQL as itself, over a small pool of its own, and PostgreSQL refuses it every table but its own. What Core does inside a module's
 transaction (giving and taking back access because of a relationship, reading an Account's state in an
 event handler, acknowledging an event) is one database function each, which takes the module from that
 login. Two modules whose tables' names could be either's are refused, so whose a table is never depends on
-what is installed. `provision` makes, repairs and closes the logins, the installer runs it whenever a
-module comes or goes, and Doctor checks them ([Database roles](database-roles.md)). A module's migrations
-still run as the owner role, and Core doesn't yet record which module asks another for something: those are
-the next parts. This protects against mistakes and SQL injection. It isn't isolation, because modules still run in the
+what is installed. `provision` makes, repairs and closes the logins, the installer runs it whenever a module comes or
+goes, and Doctor checks them ([Database roles](database-roles.md)). A module's tables belong to a role of
+their own, and its migrations run as that role, still in one transaction with every other: they can't read or
+change another module's tables, or Core's. Undoing a change of modules, a restore and an upgrade hand the
+tables over by provisioning, without reading a row. Core doesn't yet record which module asks another for
+something: that is the next part. This protects against mistakes and SQL injection. It isn't isolation, because modules still run in the
 API's process.
 
 ## Stage 2: accounts, access, and data protection

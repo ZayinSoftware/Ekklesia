@@ -5,6 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Client } from "pg";
 import { afterEach, describe, expect, it } from "vitest";
+import { moduleTablesRoleName } from "../src/database/index.js";
 import {
   applyModuleMigrations,
   createPostgresMigrationDatabase,
@@ -18,6 +19,7 @@ import type {
 } from "../src/modules/migration-discovery.js";
 import { createMigrationModule } from "./support/migration-module-fixture.js";
 import {
+  asTablesOwner,
   createRestrictedDatabase,
   dropRestrictedDatabase,
   privilegesFor,
@@ -33,6 +35,10 @@ import {
  * presents one module (`example`) whose single migration is the case. #196's checkpoint 2 items 1
  * (a module migration changing Core's objects) and 2 (a migration ending the transaction) are the
  * "guard" and "transaction control" cases: both fail without P3.
+ *
+ * With separate roles a module's migrations run as the owner of that module's tables (ADR 0153 §5), so
+ * PostgreSQL refuses most of what these guards are for before they look. They are what stands in the way
+ * where one role does everything, so the cases about Core's objects run both ways.
  */
 
 const coreMigrationsDirectory = path.join(
@@ -135,23 +141,28 @@ function withCoreFixture(
   });
 }
 
+/** Whether each role is its own, or the role that migrates owns everything and does everything. */
+type Roles = "separate" | "one";
+
 async function apply(
   database: RestrictedDatabase,
   aggregate: ModuleMigrationAggregate,
+  roles: Roles = "separate",
 ): Promise<unknown> {
   return applyModuleMigrations({
     aggregate,
     database: createPostgresMigrationDatabase(database.ownerUrl),
-    privileges: privilegesFor(database.runtimeUrl, ["example_"]),
+    ...(roles === "one" ? {} : { privileges: privilegesFor(database.runtimeUrl, ["example_"]) }),
   });
 }
 
 async function refused(
   database: RestrictedDatabase,
   aggregate: ModuleMigrationAggregate,
+  roles: Roles = "separate",
 ): Promise<MigrationRunnerError> {
   try {
-    await apply(database, aggregate);
+    await apply(database, aggregate, roles);
   } catch (error) {
     expect(error).toBeInstanceOf(MigrationRunnerError);
     return error as MigrationRunnerError;
@@ -202,15 +213,22 @@ async function coreCatalog(database: RestrictedDatabase): Promise<string> {
 
 const MODULE_IDENTITY = "example:0000_case";
 
+const tablesRole = (database: RestrictedDatabase) => moduleTablesRoleName(database.name, "example");
+
 async function expectModuleRefused(
   sql: string,
   code: MigrationRunnerErrorCode,
   build?: (database: RestrictedDatabase) => Promise<string>,
+  roles: Roles = "separate",
 ): Promise<MigrationRunnerError> {
   const database = await installation();
   const caseSql = build === undefined ? sql : await build(database);
   const before = await coreCatalog(database);
-  const error = await refused(database, await inventory([{ sql: caseSql, tag: "0000_case" }]));
+  const error = await refused(
+    database,
+    await inventory([{ sql: caseSql, tag: "0000_case" }]),
+    roles,
+  );
   expect(error.code).toBe(code);
   await expectNothingCommitted(database, MODULE_IDENTITY);
   expect(await coreCatalog(database)).toBe(before);
@@ -265,7 +283,12 @@ describe.sequential("a module migration may not change Core's objects (P3, #196 
   const runtimeRole = (database: RestrictedDatabase) =>
     privilegesFor(database.runtimeUrl).runtimeRole;
 
-  it.each([
+  const cases: [
+    string,
+    (database: RestrictedDatabase) => Promise<string>,
+    /** What only the guard finds with separate roles too: the module may make it, but not keep it. */
+    "guard"?,
+  ][] = [
     [
       "disables the audit's triggers, deletes its records, and re-enables them",
       async () =>
@@ -305,6 +328,7 @@ describe.sequential("a module migration may not change Core's objects (P3, #196 
       "alters default privileges",
       async (database: RestrictedDatabase) =>
         `ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT ON TABLES TO "${runtimeRole(database)}";\n`,
+      "guard",
     ],
     [
       "adds a column to a Core table",
@@ -314,6 +338,7 @@ describe.sequential("a module migration may not change Core's objects (P3, #196 
       "adds an overload of a Core function",
       async () =>
         "CREATE FUNCTION ekklesia_core_security_audit_append(text) RETURNS void LANGUAGE sql AS $$ SELECT $$;\n",
+      "guard",
     ],
     [
       "renames a Core table and creates a lookalike",
@@ -343,9 +368,26 @@ describe.sequential("a module migration may not change Core's objects (P3, #196 
       "creates a child table of a Core table",
       async () => "CREATE TABLE example_child () INHERITS (ekklesia_core_dashboard_group);\n",
     ],
-  ])("refuses a module migration that %s", async (_label, build) => {
-    const error = await expectModuleRefused("", "MIGRATION_CORE_OBJECTS_CHANGED", build);
+  ];
+
+  it.each(
+    cases,
+  )("refuses a module migration that %s, where one role does everything", async (_label, build) => {
+    const error = await expectModuleRefused("", "MIGRATION_CORE_OBJECTS_CHANGED", build, "one");
     expect(error.moduleId).toBe("example");
+  });
+
+  it.each(
+    cases,
+  )("refuses a module migration that %s, with separate roles", async (_label, build, found) => {
+    const error = await expectModuleRefused(
+      "",
+      found === "guard" ? "MIGRATION_CORE_OBJECTS_CHANGED" : "MIGRATION_EXECUTION_FAILED",
+      build,
+    );
+    expect(found === "guard" ? error.moduleId : error.migrationIdentity).toBe(
+      found === "guard" ? "example" : MODULE_IDENTITY,
+    );
   });
 
   it.each([
@@ -411,7 +453,22 @@ describe.sequential("a module migration may not change Core's objects (P3, #196 
     expect(error.migrationIdentity).toBe(MODULE_IDENTITY);
   });
 
-  it("lets a module migration change a captured Core table, and Core's capture records it at commit: the stated limit (§7)", async () => {
+  it.each([
+    [
+      "a captured Core table",
+      "INSERT INTO ekklesia_core_verification (id, identifier, value, expires_at) VALUES ('p3-module', 'reset-password:p3-module', 'p3moduleaccount', now() + interval '1 hour');\n",
+    ],
+    ["another Core table", "DELETE FROM ekklesia_core_dashboard_placement WHERE false;\n"],
+    ["Core's accounts, by reading them", "SELECT id FROM ekklesia_core_user LIMIT 1;\n"],
+  ])("refuses a module migration that reaches what is in %s, with separate roles", async (_label, sql) => {
+    const error = await expectModuleRefused(
+      `CREATE TABLE example_records (id int);\n${sql}`,
+      "MIGRATION_EXECUTION_FAILED",
+    );
+    expect(error.migrationIdentity).toBe(MODULE_IDENTITY);
+  });
+
+  it("lets a module migration change what is in Core's tables where one role does everything, and Core's capture records it at commit: the stated limit (§7)", async () => {
     const database = await installation();
     const count = () =>
       scalar<number>(
@@ -423,32 +480,13 @@ describe.sequential("a module migration may not change Core's objects (P3, #196 
       database,
       await inventory([
         {
-          sql: "CREATE TABLE example_records (id int);\nINSERT INTO ekklesia_core_verification (id, identifier, value, expires_at) VALUES ('p3-module', 'reset-password:p3-module', 'p3moduleaccount', now() + interval '1 hour');\n",
+          sql: "CREATE TABLE example_records (id int);\nINSERT INTO ekklesia_core_verification (id, identifier, value, expires_at) VALUES ('p3-module', 'reset-password:p3-module', 'p3moduleaccount', now() + interval '1 hour');\nDELETE FROM ekklesia_core_dashboard_placement WHERE false;\n",
           tag: "0000_case",
         },
       ]),
+      "one",
     );
     expect(await count()).toBe(1);
-  });
-
-  it("does not detect data changes to Core's tables: the stated limit (§7)", async () => {
-    const database = await installation();
-    await apply(
-      database,
-      await inventory([
-        {
-          sql: "CREATE TABLE example_records (id int);\nDELETE FROM ekklesia_core_dashboard_placement WHERE false;\n",
-          tag: "0000_case",
-        },
-      ]),
-    );
-    expect(
-      await scalar<number>(
-        database.ownerUrl,
-        "SELECT count(*)::int AS value FROM ekklesia_core_migrations WHERE identity = $1",
-        [MODULE_IDENTITY],
-      ),
-    ).toBe(1);
   });
 });
 
@@ -465,16 +503,11 @@ CREATE CONSTRAINT TRIGGER example_late AFTER INSERT ON public.example_records DE
         WHERE tgrelid = 'public.ekklesia_core_security_audit'::regclass AND tgenabled = 'D'`,
     );
 
-  /** An installation with the module's table, and the leftover planted as the owner. */
+  /** An installation with the module's table, and the leftover planted as the module. */
   async function withLeftover(): Promise<RestrictedDatabase> {
     const database = await installation();
     await apply(database, await inventory(MODULE_TABLE));
-    const owner = await connect(database.ownerUrl);
-    try {
-      await owner.query(LEFTOVER);
-    } finally {
-      await owner.end();
-    }
+    await asTablesOwner(database, "example", LEFTOVER);
     return database;
   }
 
@@ -484,7 +517,8 @@ CREATE CONSTRAINT TRIGGER example_late AFTER INSERT ON public.example_records DE
       database,
       withCoreFixture(
         await inventory(MODULE_TABLE),
-        "INSERT INTO public.example_records VALUES (1);\n",
+        // As the module, whose table it is: Core's owner role holds nothing on it by itself.
+        `SET LOCAL ROLE "${tablesRole(database)}";\nINSERT INTO public.example_records VALUES (1);\nRESET ROLE;\n`,
       ),
     );
     expect(error.code).toBe("MIGRATION_OBJECTS_NOT_ALLOWED");
@@ -497,7 +531,7 @@ CREATE CONSTRAINT TRIGGER example_late AFTER INSERT ON public.example_records DE
       ),
     ).toBe(0);
     expect(
-      await scalar<number>(database.ownerUrl, "SELECT count(*)::int AS value FROM example_records"),
+      await scalar<number>(database.adminUrl, "SELECT count(*)::int AS value FROM example_records"),
     ).toBe(0);
     expect(await disabledAuditTriggers(database)).toBe(0);
   });
@@ -514,11 +548,15 @@ CREATE CONSTRAINT TRIGGER example_late AFTER INSERT ON public.example_records DE
   it("refuses one on a Core table that isn't Core's, by Core's trigger manifest and not the table's name", async () => {
     // The audit's integrity check covers only the tables it protects, so only the manifest finds this.
     const database = await installation();
+    await asTablesOwner(
+      database,
+      "example",
+      "CREATE FUNCTION example_late() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NULL; END $$",
+    );
     const owner = await connect(database.ownerUrl);
     try {
       await owner.query(
-        `CREATE FUNCTION example_late() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NULL; END $$;
-CREATE CONSTRAINT TRIGGER example_late AFTER INSERT ON public.ekklesia_core_dashboard_placement DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION example_late();`,
+        `CREATE CONSTRAINT TRIGGER example_late AFTER INSERT ON public.ekklesia_core_dashboard_placement DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION example_late();`,
       );
     } finally {
       await owner.end();
@@ -669,12 +707,7 @@ describe.sequential("a module migration may create only what the allow list admi
 
   it("refuses only what the run added: an object already present is Doctor's to report (ADR 0084 §4)", async () => {
     const database = await installation();
-    const owner = await connect(database.ownerUrl);
-    try {
-      await owner.query("CREATE VIEW example_legacy AS SELECT 1 AS id");
-    } finally {
-      await owner.end();
-    }
+    await asTablesOwner(database, "example", "CREATE VIEW example_legacy AS SELECT 1 AS id");
     const error = await refused(
       database,
       await inventory([
@@ -742,12 +775,11 @@ describe.sequential("protections intact at commit (P3)", () => {
 describe.sequential("an interrupted run commits nothing (P3)", () => {
   it("leaves no history row and no module object when the connection is ended mid-migration", async () => {
     const database = await installation();
-    const marker = `p3_${randomBytes(6).toString("hex")}`;
     const running = apply(
       database,
       await inventory([
         {
-          sql: `CREATE TABLE example_records (id int);\nSELECT pg_sleep(30) AS ${marker};\n`,
+          sql: "CREATE TABLE example_records (id int);\nSELECT pg_sleep(30);\n",
           tag: "0000_case",
         },
       ]),
@@ -762,8 +794,7 @@ describe.sequential("an interrupted run commits nothing (P3)", () => {
       for (let attempt = 0; attempt < 100 && !ended; attempt += 1) {
         const result = await owner.query(
           `SELECT pg_terminate_backend(pid) AS ended FROM pg_stat_activity
-            WHERE datname = current_database() AND query LIKE $1 AND pid <> pg_backend_pid()`,
-          [`%${marker}%`],
+            WHERE datname = current_database() AND wait_event = 'PgSleep'`,
         );
         ended = result.rows.some((row) => row.ended === true);
         if (!ended) {

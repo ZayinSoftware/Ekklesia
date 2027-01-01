@@ -16,7 +16,7 @@
 #     migration of a module that was applied by then (`<identity>@<SHA-256>`, one a line). Then it is put
 #     back once, in a transaction that is rolled back, so nothing is changed before the way back is known
 #     to work.
-#   - put-back: in one transaction, as the owner role: every object of the modules' dropped, the copy's
+#   - put-back: in one transaction, as Core's owner role: every object of the modules' dropped, the copy's
 #     put in its place, and what was applied since the copy removed from the modules' part of the history.
 #     The history is then exactly the kept one, or nothing is changed. What was to be applied says nothing
 #     here: only what was in the history before does.
@@ -27,8 +27,12 @@
 # is read or written to the disk.
 #
 # **Nothing else changes.** What depends on a dropped object goes with it, and then the transaction
-# makes sure that everything that is no module's is still there; otherwise it changes nothing. Who may
-# use the modules' tables comes back with them, so nothing has to be done after it.
+# makes sure that everything that is no module's is still there; otherwise it changes nothing. Core's owner
+# role may drop them, for it owns the schema they are in.
+#
+# **Who may use the modules' tables comes back with them, but not whose they are:** they belong to Core's
+# owner role, and provision-database.sh, which has to run next, gives them to their modules again (ADR
+# 0153 §6). Until it has, no migration is applied, and Doctor says so.
 #
 # It runs inside `postgres`, over the container's own socket, like restore-database.sh. pg_restore opens
 # the SQL it writes with \restrict, so psql runs no meta-command the copy might carry.

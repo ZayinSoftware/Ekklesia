@@ -139,24 +139,27 @@ same_objects() {
   pass "$1: all $(wc -l <"$2") files are as they were, and there are no others"
 }
 
-# logins <server> <shared | own | left> <when>: which database logins the modules have, what each reaches, and
-# whether it can sign in with its password (ADR 0153 §1, §6): none, for the platform uses every table; its own, for
-# its own tables alone, which the platform doesn't reach; or one that is left over, and reaches nothing.
+# logins <server> <shared | own | left> <when>: which database roles the modules have, what each reaches, whose the
+# modules' tables are, and whether a login works with its password (ADR 0153 §1, §6). None, for the platform uses
+# every table; its own, for its own tables alone, which the platform doesn't reach; or what is left over, and
+# reaches nothing.
 logins() {
-  local said="${lab_evidence}/$1-logins.log" what id told platform expected=""
+  local said="${lab_evidence}/$1-logins.log" what whose id told platform expected=""
   case "$2" in
-  shared) platform=all what="no login" ;;
-  own) platform=none what="signs in, connects to ekklesia, all of its own tables, none of the others, 0 objects, 0 memberships" ;;
-  left) platform=all what="signs in, connects to nothing, none of its own tables, none of the others, 0 objects, 0 memberships" ;;
+  shared) platform=all what="no login" whose="of ekklesia_owner, no role of its own" ;;
+  own) platform=none what="signs in, connects to ekklesia, all of its own tables, none of the others, 0 objects, 0 memberships" \
+    whose="of ekklesia_tables_ID; its role does not sign in, connects to nothing, all of its own tables, none of the others, owns something, 0 memberships, given to ekklesia_owner" ;;
+  left) platform=all what="signs in, connects to nothing, none of its own tables, none of the others, 0 objects, 0 memberships" \
+    whose="of ekklesia_owner; its role does not sign in, connects to nothing, none of its own tables, none of the others, owns nothing, 0 memberships, given to nobody" ;;
   esac
-  for id in calendar signage; do expected+="${id}: ${what}"$'\n'; done
+  for id in announcements calendar signage; do expected+="${id}: ${what}"$'\n'"${id}'s tables: ${whose/ID/"$id"}"$'\n'; done
   expected+="platform: ${platform} of the modules' tables"
-  told="$({ printf '%s\n' "\\set modules 'calendar,signage'" && cat "${BASH_SOURCE[0]%/*}/setup-lab-logins.sql"; } | database "$1")" ||
-    lab_fail "$3: the database doesn't say which logins there are."
+  told="$({ printf '%s\n' "\\set modules 'announcements,calendar,signage'" && cat "${BASH_SOURCE[0]%/*}/setup-lab-logins.sql"; } | database "$1")" ||
+    lab_fail "$3: the database doesn't say which roles there are."
   printf '%s\n%s\n' "==> $3" "$told" | tee -a "$said"
-  [[ "$(LC_ALL=C sort <<<"$told")" == "$(LC_ALL=C sort <<<"$expected")" ]] || lab_fail "$3: the logins are not as they should be."
+  [[ "$(LC_ALL=C sort <<<"$told")" == "$(LC_ALL=C sort <<<"$expected")" ]] || lab_fail "$3: the modules' database roles are not as they should be."
   if [[ "$2" != shared ]]; then
-    for id in calendar signage; do
+    for id in announcements calendar signage; do
       for told in ekklesia postgres; do
         what=refused
         [[ "$2 ${told}" != "own ekklesia" ]] || what="signed in"
@@ -165,7 +168,7 @@ logins() {
       done
     done
   fi
-  pass "$3: every module's login, and what it reaches, is as it should be"
+  pass "$3: every module's database roles, what they reach, and whose its tables are, is as it should be"
 }
 
 # signs_in <server> <module> <database> <signed in | refused>: a try over the network, with the password that Core

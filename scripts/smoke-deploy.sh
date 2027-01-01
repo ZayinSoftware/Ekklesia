@@ -1038,6 +1038,16 @@ expect_module_login_open() {
     fail "the module's database login has a membership, or owns something."
 }
 
+# expect_module_tables <when>: the module's tables belong to a role of their own, which can't sign in and
+# which only the owner role may act as (ADR 0153 §1).
+expect_module_tables() {
+  local owners
+  owners="$(psql_as_superuser "SELECT string_agg(DISTINCT pg_get_userbyid(relowner), ',') FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relkind = 'r' AND starts_with(relname, replace('${module_id}', '-', '_') || '_')")"
+  [[ -n "$owners" && "$owners" != *,* &&
+    "$(psql_as_superuser "SELECT shobj_description(r.oid, 'pg_authid') LIKE '%purpose=module-tables; module=${module_id}; database=ekklesia' AND NOT r.rolcanlogin AND (SELECT string_agg(pg_get_userbyid(m.member), ',') FROM pg_auth_members AS m WHERE m.roleid = r.oid) = 'ekklesia_owner' FROM pg_roles AS r WHERE r.rolname = '${owners}'")" == t ]] ||
+    fail "the module's tables do not belong to a role of the module's own, $1: ${owners:-it has none}."
+}
+
 # expect_module_login_closed: the login of a module that is not installed can't sign in, and has no
 # password.
 expect_module_login_closed() {
@@ -1197,6 +1207,8 @@ if [[ "$topology" == split ]]; then
     expect_module_login_open
     "${compose[@]}" run --rm --no-deps migrations node core/dist/cli/apply-migrations.js >/dev/null ||
       fail "applying the installed module's migration failed."
+    # Its migration ran as that role, so nothing had to be handed over.
+    expect_module_tables "once its migration was applied"
     plan="$(plan_output)"
     grep -q "^- \\[applied\\] ${module_id}:" <<<"$plan" ||
       fail "the plan does not list the installed module's migration as applied."
@@ -1360,6 +1372,7 @@ if [[ "$topology" == split ]]; then
       module_storage "rm -rf /modules/${module_id}"
       provision_roles || fail "provisioning without the removed module failed."
       expect_module_login_closed
+      expect_module_tables "once the module was removed"
     }
     restart_api remove_module
     module_check absent || fail "the removed module is still running."

@@ -12,6 +12,7 @@ import {
   createDatabaseProvisioningSql,
   createPrivilegeReconciliationSql,
   databaseRoleNames,
+  moduleTablesRoleName,
   readDatabaseRoleDiagnosis,
   sqlIdentifier,
 } from "../src/database/index.js";
@@ -29,6 +30,7 @@ import type { ModuleMigrationAggregate } from "../src/modules/index.js";
 import { createMigrationModule } from "./support/migration-module-fixture.js";
 import {
   adminDatabaseUrl,
+  asTablesOwner,
   assertRestrictedRuntime,
   createRestrictedDatabase,
   databaseUrl,
@@ -801,11 +803,14 @@ CREATE TYPE video_kind AS ENUM ('a', 'b');
     });
     database = await provisioned("owner_rights", modules);
     // The rest is what a module migration could leave behind before P3, whose runner now refuses
-    // each of these (migration-runner-safety.integration.ts). Planted here as the owner, then the
-    // grants reconciled as the runner reconciles them, so Doctor's detection (D10) still has every
-    // kind to report on an installation that has them.
-    await withClient(database.ownerUrl, async (client) => {
-      await client.query(`
+    // each of these (migration-runner-safety.integration.ts). Planted here as the owner of the
+    // module's tables, and as Core's owner role what only that one can make, then the grants
+    // reconciled as the runner reconciles them, so Doctor's detection (D10) still has every kind to
+    // report on an installation that has them.
+    await asTablesOwner(
+      database,
+      "video",
+      `
 -- A definer function, callable and as a trigger.
 CREATE FUNCTION video_disable_audit() RETURNS void LANGUAGE sql SECURITY DEFINER
   AS 'ALTER TABLE public.ekklesia_core_security_audit DISABLE TRIGGER ekklesia_core_security_audit_refuse_delete';
@@ -829,13 +834,18 @@ CREATE FUNCTION video_writer() RETURNS int LANGUAGE plpgsql VOLATILE
 CREATE FUNCTION video_key(int) RETURNS int LANGUAGE plpgsql IMMUTABLE
   AS 'BEGIN PERFORM public.video_writer(); RETURN $1; END';
 CREATE INDEX video_indexed_key ON video_indexed (video_key(id));
--- Shadowing, and kinds a module may not create.
-CREATE FUNCTION lower(character varying) RETURNS text LANGUAGE sql AS 'SELECT ''shadowed''';
+-- Kinds a module may not create.
 CREATE FUNCTION video_always(character varying, character varying) RETURNS boolean LANGUAGE sql AS 'SELECT true';
 CREATE OPERATOR = (LEFTARG = character varying, RIGHTARG = character varying, FUNCTION = video_always);
 CREATE CAST (video_kind AS integer) WITH INOUT;
 CREATE AGGREGATE video_any(boolean) (SFUNC = boolor_statefunc, STYPE = boolean);
 CREATE DOMAIN video_positive AS integer CHECK (VALUE > 0);
+`,
+    );
+    await withClient(database.ownerUrl, async (client) => {
+      await client.query(`
+-- Shadowing, and what only Core's owner role can make.
+CREATE FUNCTION lower(character varying) RETURNS text LANGUAGE sql AS 'SELECT ''shadowed''';
 CREATE FUNCTION ekklesia_core_lookalike() RETURNS int LANGUAGE sql AS 'SELECT 1';
 CREATE TRIGGER video_on_core AFTER INSERT ON public.ekklesia_core_user FOR EACH ROW EXECUTE FUNCTION video_whoami();
 `);
@@ -879,7 +889,7 @@ CREATE TRIGGER video_on_core AFTER INSERT ON public.ekklesia_core_user FOR EACH 
     ).toBe(false);
   });
 
-  it("withholds every grant from objects that run with the owner's privileges", async () => {
+  it("withholds every grant from objects that run with their owner's privileges", async () => {
     const video = moduleUrlFor(database.runtimeUrl, "video");
     for (const statement of [
       "SELECT video_disable_audit()",
@@ -895,8 +905,9 @@ CREATE TRIGGER video_on_core AFTER INSERT ON public.ekklesia_core_user FOR EACH 
     }
   });
 
-  it("cannot stop a definer trigger, a rule, a cascade, or an expression index running as the owner, once one is there: Doctor's report is the defense", async () => {
+  it("cannot stop a definer trigger, a cascade, or an expression index running as the owner of the module's tables, once one is there; it reaches nothing of Core's (ADR 0153 §5)", async () => {
     const video = moduleUrlFor(database.runtimeUrl, "video");
+    const tablesOwner = moduleTablesRoleName(database.name, "video");
     await withClient(video, async (client) => {
       await client.query("BEGIN");
       try {
@@ -908,15 +919,12 @@ CREATE TRIGGER video_on_core AFTER INSERT ON public.ekklesia_core_user FOR EACH 
           ),
         ).rejects.toMatchObject({ code: "42501" });
         await client.query("ROLLBACK TO SAVEPOINT direct");
-        // ...but the module's rule does it for anyone who writes its table.
-        await client.query("INSERT INTO video_ruled VALUES (1)");
-        // It can't read that history either, so the rule's key says that the row is there.
-        await client.query("SAVEPOINT forged");
+        // ...nor does the module's rule, which runs with the rights of its table's owner.
         await expect(client.query("INSERT INTO video_ruled VALUES (1)")).rejects.toMatchObject({
-          code: "23505",
+          code: "42501",
         });
-        await client.query("ROLLBACK TO SAVEPOINT forged");
-        // A definer trigger, and an ordinary trigger reached through a cascade, run as the owner.
+        await client.query("ROLLBACK TO SAVEPOINT direct");
+        // A definer trigger, and an ordinary trigger reached through a cascade, run as that owner.
         await client.query("INSERT INTO video_clips VALUES (1, 'x')");
         await client.query("INSERT INTO video_parent VALUES (1)");
         await client.query("INSERT INTO video_child VALUES (1, 1)");
@@ -927,8 +935,8 @@ CREATE TRIGGER video_on_core AFTER INSERT ON public.ekklesia_core_user FOR EACH 
           )
         ).rows;
         expect(who).toEqual([
-          { what: "cascade", who: database.roles.owner },
-          { what: "definer-trigger", who: database.roles.owner },
+          { what: "cascade", who: tablesOwner },
+          { what: "definer-trigger", who: tablesOwner },
         ]);
         // Shadowing reaches every caller with a varchar argument. The unprefixed function wins
         // resolution but holds no EXECUTE after reconciliation, so it breaks the call instead of
@@ -955,7 +963,7 @@ CREATE TRIGGER video_on_core AFTER INSERT ON public.ekklesia_core_user FOR EACH 
       async (client) =>
         (await client.query("SELECT DISTINCT who FROM video_log WHERE what = 'index'")).rows,
     );
-    expect(indexed).toEqual([{ who: database.roles.owner }]);
+    expect(indexed).toEqual([{ who: tablesOwner }]);
   });
   it("blocks migrations:apply only where it breaks the audit's protections: a trigger on a Core table, until it is removed (P3)", async () => {
     // P3 refuses only what a run adds; these were already there. Every other kind is Doctor's to
