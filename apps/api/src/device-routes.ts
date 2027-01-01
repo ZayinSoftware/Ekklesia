@@ -1,10 +1,16 @@
 import { type PermissionId, safeParseEkklesiaDeviceId } from "@ekklesia/contracts";
 import { CORE_DEVICES_MANAGE } from "@ekklesia/core/authorization";
 import type { SecurityAuditBoundaryRecorder } from "@ekklesia/core/audit";
-import type { DeviceStore } from "@ekklesia/core/devices";
-import { DEVICE_CREDENTIAL_TTL_MS, DeviceStoreError } from "@ekklesia/core/devices";
+import type { DeviceStore, RoomStore } from "@ekklesia/core/devices";
+import {
+  DEVICE_CREDENTIAL_TTL_MS,
+  DeviceStoreError,
+  type DeviceStoreErrorCode,
+  normalizeDeviceName,
+  normalizeRoomName,
+} from "@ekklesia/core/devices";
 import type { ModuleUiPublicationRegistry } from "@ekklesia/core/modules";
-import type { Context, Hono } from "hono";
+import type { Context, Hono, MiddlewareHandler } from "hono";
 import { Hono as HonoApp } from "hono";
 import { getCookie, setCookie } from "hono/cookie";
 import {
@@ -18,15 +24,16 @@ import { moduleDisplayPageUrl } from "./module-display-path.js";
 import { requestAuditContext, serviceAuditContext } from "./request-audit-context.js";
 
 /**
- * Host-owned device identity transport: pairing a display, and managing what has been paired
- * (ADR 0036).
+ * Host-owned device identity transport: pairing a display, managing what has been paired (ADR 0036),
+ * and the rooms devices are in (ADR 0138).
  *
- * Both prefixes are siblings of `/api/v1/modules/...` and cannot collide with any module route.
+ * Every prefix is a sibling of `/api/v1/modules/...` and cannot collide with any module route.
  * Nothing here is reachable by module code, and no module-facing contract mentions any of it — a
  * module receives a principal and its permissions, and never learns that pairing exists.
  */
 export const DEVICE_PAIRING_PREFIX = "/api/v1/device-pairing";
 export const DEVICES_PREFIX = "/api/v1/devices";
+export const ROOMS_PREFIX = "/api/v1/rooms";
 
 /**
  * The device's two cookies, deliberately named nothing like Better Auth's session cookie.
@@ -44,6 +51,7 @@ export const DEVICE_PAIRING_POLL_INTERVAL_MS = 3_000;
 
 export interface DeviceRoutesOptions extends AuthorizationMiddlewareOptions {
   readonly devices: DeviceStore;
+  readonly rooms: RoomStore;
   /** The security audit's boundary recorder, for refused pairing steps (ADR 0080 §3). */
   readonly audit?: { readonly recorder: SecurityAuditBoundaryRecorder };
   /** The same eligible/running publication registry the display routes use. It is the only source
@@ -60,9 +68,41 @@ function noStore(c: Context): void {
   c.header("Cache-Control", "no-store");
 }
 
-function sanitizedFailure(c: Context, status: 400 | 403 | 404 | 503, code: string): Response {
+function sanitizedFailure(c: Context, status: 400 | 403 | 404 | 409 | 503, code: string): Response {
   noStore(c);
   return c.json({ code }, status);
+}
+
+/** The store's refusals a person can act on: someone else has the name, or the rooms are not what the
+ * page showed. Each is told apart, so the page can say which. */
+const CONFLICTS: ReadonlySet<DeviceStoreErrorCode> = new Set([
+  "DEVICE_NAME_TAKEN",
+  "ROOM_LIMIT_REACHED",
+  "ROOM_NAME_TAKEN",
+  "ROOM_NOT_FOUND",
+  "ROOM_ORDER_STALE",
+]);
+
+/** `missing` is the code that says the thing the request's own path names is not there. */
+function storeFailure(
+  c: Context,
+  error: unknown,
+  missing: "DEVICE_NOT_FOUND" | "ROOM_NOT_FOUND",
+): Response {
+  if (error instanceof DeviceStoreError && error.code === missing) {
+    return sanitizedFailure(c, 404, "NOT_FOUND");
+  }
+  // Anything else, a change whose audit record could not be written included, left everything exactly
+  // as it was (ADR 0080 §5).
+  return error instanceof DeviceStoreError && CONFLICTS.has(error.code)
+    ? sanitizedFailure(c, 409, error.code)
+    : sanitizedFailure(c, 503, "DEVICE_LOOKUP_UNAVAILABLE");
+}
+
+const ROOM_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
+
+function readRoomId(value: unknown): string | undefined {
+  return typeof value === "string" && ROOM_ID.test(value) ? value : undefined;
 }
 
 async function readJsonObject(c: Context): Promise<Record<string, unknown> | undefined> {
@@ -329,6 +369,9 @@ export function createDeviceRoutes(options: DeviceRoutesOptions): Hono {
    * module's declared display permission, never one the request names. A screen that asked from a
    * module's own display page already names its module; a different `moduleId` is refused, so its
    * permission can never be swapped for another module's.
+   *
+   * `roomId`, optional, is the room the screen is in (ADR 0138 §2). A name another device has, or a
+   * room that is gone, is `409` and leaves the screen waiting for another choice.
    */
   routes.post(
     `${DEVICE_PAIRING_PREFIX}/approvals`,
@@ -338,12 +381,14 @@ export function createDeviceRoutes(options: DeviceRoutesOptions): Hono {
     async (c: Context) => {
       const body = await readJsonObject(c);
       const code = body === undefined ? undefined : readString(body, "code", 16);
-      const deviceName = body === undefined ? undefined : readString(body, "deviceName", 128);
+      const deviceName = normalizeDeviceName(body?.deviceName);
+      const roomId = readRoomId(body?.roomId);
       if (
         body === undefined ||
         code === undefined ||
         !/^[0-9]{6}$/u.test(code) ||
-        deviceName === undefined
+        deviceName === undefined ||
+        ("roomId" in body && roomId === undefined)
       ) {
         return sanitizedFailure(c, 400, "INVALID_REQUEST");
       }
@@ -369,6 +414,7 @@ export function createDeviceRoutes(options: DeviceRoutesOptions): Hono {
           deviceName,
           ...(display === undefined ? {} : { display }),
           now: now(),
+          ...(roomId === undefined ? {} : { roomId }),
         });
         if (!approved) {
           // Expired, already approved, already consumed, or never existed. One answer for all of
@@ -391,15 +437,17 @@ export function createDeviceRoutes(options: DeviceRoutesOptions): Hono {
           { moduleId: approved.moduleId ?? null, permissionId: approved.permissionId ?? null },
           200,
         );
-      } catch {
-        return sanitizedFailure(c, 503, "DEVICE_PAIRING_UNAVAILABLE");
+      } catch (error) {
+        return error instanceof DeviceStoreError && CONFLICTS.has(error.code)
+          ? sanitizedFailure(c, 409, error.code)
+          : sanitizedFailure(c, 503, "DEVICE_PAIRING_UNAVAILABLE");
       }
     },
   );
 
   /**
    * The modules a display can be set to show (ADR 0065): every running module with a display, by
-   * name, with the display permission showing it requires, for Settings → Displays' "Show on this
+   * name, with the display permission showing it requires, for Settings → Devices' "Show on this
    * screen" choice and to name what each paired display shows.
    *
    * Administrative, like the device list beside it: `core.devices.manage`, and never anonymous, so
@@ -518,18 +566,166 @@ export function createDeviceRoutes(options: DeviceRoutesOptions): Hono {
     },
   );
 
+  /**
+   * The administrator behind a change, with what its audit record says of the request; or the response
+   * that refuses it. `requireManage` admits only a person, so the refusal is unreachable: stated
+   * rather than assumed, so a device could never be recorded as having made one of these changes.
+   */
+  const administrator = async (c: Context) => {
+    const principal = getAuthorizedPrincipal(c);
+    return principal.kind === "authenticated"
+      ? {
+          audit: await serviceAuditContext(c, options.runtime, principal.userId),
+          changedBy: principal.userId,
+        }
+      : undefined;
+  };
+  const change: readonly [MiddlewareHandler, MiddlewareHandler, MiddlewareHandler] = [
+    requireOrigin,
+    mutationBodyLimit,
+    requireManage,
+  ];
+
+  /** Gives a device another name (ADR 0138 §3): `{ "name": … }`. */
+  routes.put(`${DEVICES_PREFIX}/:deviceId/name`, ...change, async (c: Context) => {
+    const parsed = safeParseEkklesiaDeviceId(c.req.param("deviceId"));
+    const name = normalizeDeviceName((await readJsonObject(c))?.name);
+    if (!parsed.success || name === undefined) {
+      return sanitizedFailure(c, 400, "INVALID_REQUEST");
+    }
+    const by = await administrator(c);
+    if (by === undefined) {
+      return sanitizedFailure(c, 403, "AUTHORIZATION_DENIED");
+    }
+    try {
+      await options.devices.renameDevice({ ...by, deviceId: parsed.data, name, now: now() });
+      noStore(c);
+      return c.json({ name }, 200);
+    } catch (error) {
+      return storeFailure(c, error, "DEVICE_NOT_FOUND");
+    }
+  });
+
+  /** Puts a device in a room (ADR 0138 §2): `{ "roomId": "<id>" }`, or `{ "roomId": null }` for none. */
+  routes.put(`${DEVICES_PREFIX}/:deviceId/room`, ...change, async (c: Context) => {
+    const parsed = safeParseEkklesiaDeviceId(c.req.param("deviceId"));
+    const body = await readJsonObject(c);
+    const roomId = readRoomId(body?.roomId);
+    if (!parsed.success || body === undefined || (roomId === undefined && body.roomId !== null)) {
+      return sanitizedFailure(c, 400, "INVALID_REQUEST");
+    }
+    const by = await administrator(c);
+    if (by === undefined) {
+      return sanitizedFailure(c, 403, "AUTHORIZATION_DENIED");
+    }
+    try {
+      await options.devices.moveDevice({ ...by, deviceId: parsed.data, roomId });
+      noStore(c);
+      return c.json({ roomId: roomId ?? null }, 200);
+    } catch (error) {
+      return storeFailure(c, error, "DEVICE_NOT_FOUND");
+    }
+  });
+
+  /** Adds a room at the end of the list (ADR 0138 §2): `{ "name": … }`. */
+  routes.post(ROOMS_PREFIX, ...change, async (c: Context) => {
+    const name = normalizeRoomName((await readJsonObject(c))?.name);
+    if (name === undefined) {
+      return sanitizedFailure(c, 400, "INVALID_REQUEST");
+    }
+    const by = await administrator(c);
+    if (by === undefined) {
+      return sanitizedFailure(c, 403, "AUTHORIZATION_DENIED");
+    }
+    try {
+      const room = await options.rooms.createRoom({ ...by, name, now: now() });
+      noStore(c);
+      return c.json({ room }, 201);
+    } catch (error) {
+      return storeFailure(c, error, "ROOM_NOT_FOUND");
+    }
+  });
+
+  /**
+   * Puts the rooms in this order: `{ "roomIds": [every room's id, once] }`. An order made from a list
+   * that has changed since is `409`, never applied in part.
+   */
+  routes.put(`${ROOMS_PREFIX}/order`, ...change, async (c: Context) => {
+    const body = await readJsonObject(c);
+    const roomIds = Array.isArray(body?.roomIds) ? body.roomIds.map(readRoomId) : [undefined];
+    if (!roomIds.every((roomId) => roomId !== undefined)) {
+      return sanitizedFailure(c, 400, "INVALID_REQUEST");
+    }
+    try {
+      await options.rooms.orderRooms({ roomIds });
+      noStore(c);
+      return c.body(null, 204);
+    } catch (error) {
+      return storeFailure(c, error, "ROOM_NOT_FOUND");
+    }
+  });
+
+  routes.put(`${ROOMS_PREFIX}/:roomId/name`, ...change, async (c: Context) => {
+    const roomId = readRoomId(c.req.param("roomId"));
+    const name = normalizeRoomName((await readJsonObject(c))?.name);
+    if (roomId === undefined || name === undefined) {
+      return sanitizedFailure(c, 400, "INVALID_REQUEST");
+    }
+    const by = await administrator(c);
+    if (by === undefined) {
+      return sanitizedFailure(c, 403, "AUTHORIZATION_DENIED");
+    }
+    try {
+      await options.rooms.renameRoom({ ...by, name, roomId });
+      noStore(c);
+      return c.json({ name }, 200);
+    } catch (error) {
+      return storeFailure(c, error, "ROOM_NOT_FOUND");
+    }
+  });
+
+  /** Takes a room off the list for good. Its devices are in no room from then on, and everything that
+   * named it still can (ADR 0138 §2). */
+  routes.post(`${ROOMS_PREFIX}/:roomId/archive`, ...change, async (c: Context) => {
+    const roomId = readRoomId(c.req.param("roomId"));
+    if (roomId === undefined) {
+      return sanitizedFailure(c, 400, "INVALID_REQUEST");
+    }
+    const by = await administrator(c);
+    if (by === undefined) {
+      return sanitizedFailure(c, 403, "AUTHORIZATION_DENIED");
+    }
+    try {
+      await options.rooms.archiveRoom({ ...by, now: now(), roomId });
+      noStore(c);
+      return c.body(null, 204);
+    } catch (error) {
+      return storeFailure(c, error, "ROOM_NOT_FOUND");
+    }
+  });
+
+  /**
+   * Every device, and the rooms in their order (ADR 0138 §1), for the one page that shows both. The
+   * rooms are read second: a device's room can only have left the list since, which put the device in
+   * no room, so a `roomId` that is not among `rooms` means exactly that.
+   */
   routes.get(DEVICES_PREFIX, requireManage, async (c: Context) => {
     try {
       const devices = await options.devices.listDevices();
+      const rooms = await options.rooms.listRooms();
       noStore(c);
       return c.json(
         {
+          rooms,
           devices: devices.map((device) => ({
             createdAt: device.createdAt.toISOString(),
             id: device.id,
+            kind: device.kind,
             name: device.name,
+            needsNewName: device.needsNewName,
             permissions: device.permissions,
             revoked: device.revokedAt !== undefined,
+            roomId: device.roomId ?? null,
             ...(device.lastSeenAt === undefined
               ? {}
               : { lastSeenAt: device.lastSeenAt.toISOString() }),

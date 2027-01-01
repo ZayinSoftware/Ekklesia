@@ -913,7 +913,9 @@ describe("Ekklesia API Hono application", () => {
       expect(trusted.headers.get("access-control-allow-methods")).toBe(
         "GET,POST,PUT,PATCH,DELETE,OPTIONS",
       );
-      expect(trusted.headers.get("access-control-allow-headers")).toBe("Content-Type");
+      expect(trusted.headers.get("access-control-allow-headers")).toBe(
+        "Content-Type,ekklesia-account",
+      );
       const untrusted = await preflight(untrustedOrigin);
       expect(untrusted.headers.get("access-control-allow-origin")).toBeNull();
       expect(untrusted.headers.get("access-control-expose-headers")).toBeNull();
@@ -1139,7 +1141,7 @@ describe("split Dashboard and API origins (ADR 0045)", () => {
 
     expect(response.headers.get("access-control-allow-origin")).toBe(trustedOrigin);
     expect(response.headers.get("access-control-allow-headers")?.toLowerCase()).toBe(
-      "content-type",
+      "content-type,ekklesia-account",
     );
     expect(response.headers.get("access-control-expose-headers")).toBeNull();
   });

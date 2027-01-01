@@ -2,6 +2,7 @@ import { designToken } from "@ekklesia/design-tokens";
 import {
   Badge,
   Button,
+  type EkklesiaStatusTone,
   EmptyState,
   ErrorState,
   InlineNotice,
@@ -19,6 +20,7 @@ import type { DashboardSettings, EkklesiaHostConfig } from "../host-protocol.js"
 import type {
   FoundModule,
   InstalledModule,
+  LeftModule,
   ModuleInstaller,
 } from "../module-installer-protocol.js";
 import { ActionMenu, type ActionMenuItem } from "./ActionMenu.js";
@@ -28,9 +30,10 @@ import { ModuleIcon } from "./module-icon.js";
 import {
   ACTION_COPY,
   installedBadge,
+  leftState,
   lookLine,
-  NEEDS_SYSTEM_UPDATE,
-  needsModules,
+  UPDATE_READY,
+  waitsFor,
 } from "./module-installer-copy.js";
 import {
   type ModuleInstallerControls,
@@ -89,7 +92,7 @@ function ModuleState(props: {
 }
 
 function ModuleCard(props: {
-  readonly module: FoundModule | InstalledModule;
+  readonly module: FoundModule | InstalledModule | LeftModule;
   readonly children: ReactNode;
 }): ReactElement {
   const { description, icon, id, name } = props.module;
@@ -120,27 +123,28 @@ function FoundModuleEnd(props: {
   if (controls.change?.kind === "install" && controls.change.module.id === module.id) {
     return <ModuleState icon="busy">{ACTION_COPY.install.doing}</ModuleState>;
   }
-  switch (module.state) {
-    case "needs-platform":
-      return <ModuleState>{NEEDS_SYSTEM_UPDATE}</ModuleState>;
-    case "needs-module":
-      return <ModuleState>{needsModules(module.needs)}</ModuleState>;
-    case "ready":
-      return props.owner ? (
-        <Button
-          aria-label={`Install ${module.name}`}
-          data-testid={`install-${module.id}`}
-          disabled={controls.change !== undefined}
-          onClick={() => controls.ask({ kind: "install", module })}
-          variant="primary"
-        >
-          {ACTION_COPY.install.button}
-        </Button>
-      ) : (
-        <ModuleState>An owner can install it</ModuleState>
-      );
+  if (module.state !== "ready") {
+    return <ModuleState>{waitsFor(module)}</ModuleState>;
   }
+  return props.owner ? (
+    <Button
+      aria-label={`Install ${module.name}`}
+      data-testid={`install-${module.id}`}
+      disabled={controls.change !== undefined}
+      onClick={() => controls.ask({ kind: "install", module })}
+      variant="primary"
+    >
+      {ACTION_COPY.install.button}
+    </Button>
+  ) : (
+    <ModuleState>An owner can install it</ModuleState>
+  );
 }
+
+const byName = (
+  left: { readonly id: string; readonly name: string },
+  right: { readonly id: string; readonly name: string },
+): number => left.name.localeCompare(right.name) || left.id.localeCompare(right.id);
 
 /** What is said of the search for releases, and asking for it now. */
 function LookLine(props: {
@@ -177,9 +181,7 @@ function DiscoverModules(props: {
   readonly view: ModuleInstaller;
 }): ReactElement {
   const { controls, view } = props;
-  const modules = [...view.found, ...view.installed].sort(
-    (left, right) => left.name.localeCompare(right.name) || left.id.localeCompare(right.id),
-  );
+  const modules = [...view.found, ...view.installed, ...view.left].sort(byName);
   const line = lookLine("browse", view, controls.look === "failed", props.now);
   return (
     <>
@@ -194,6 +196,8 @@ function DiscoverModules(props: {
             <ModuleCard key={module.id} module={module}>
               {"on" in module ? (
                 <ModuleState icon="saved">Installed</ModuleState>
+              ) : "found" in module ? (
+                <ModuleState>{leftState(module)}</ModuleState>
               ) : (
                 <FoundModuleEnd controls={controls} module={module} owner={view.owner} />
               )}
@@ -210,6 +214,66 @@ function DiscoverModules(props: {
   );
 }
 
+const removeItem = (
+  controls: ModuleInstallerControls,
+  module: InstalledModule | LeftModule,
+): ActionMenuItem => ({
+  danger: true,
+  icon: "remove",
+  id: "remove",
+  label: ACTION_COPY.remove.button,
+  onSelect: () => controls.ask({ kind: "remove", module }),
+  testId: `remove-${module.id}`,
+});
+
+function ModuleRow(props: {
+  readonly module: InstalledModule | LeftModule;
+  readonly controls: ModuleInstallerControls;
+  /** How it stands, unless it is being changed. */
+  readonly badges: readonly { readonly label: string; readonly tone: EkklesiaStatusTone }[];
+  readonly items: ActionMenuItem[];
+  readonly onUpdate?: () => void;
+}): ReactElement {
+  const { badges, controls, items, module, onUpdate } = props;
+  const change = controls.change?.module.id === module.id ? controls.change : undefined;
+  return (
+    <li className="ek-shell-module-row" data-testid={`installed-module-${module.id}`}>
+      <ModuleTile icon={module.icon} />
+      <div className="ek-shell-module-row__copy">
+        <h2>
+          <bdi dir="auto">{module.name}</bdi>
+        </h2>
+        {(change === undefined ? badges : []).map(({ label, tone }) => (
+          <Badge key={label} tone={tone}>
+            {label}
+          </Badge>
+        ))}
+      </div>
+      {change !== undefined ? (
+        <ModuleState icon="busy">{ACTION_COPY[change.kind].doing}</ModuleState>
+      ) : onUpdate === undefined ? undefined : (
+        <Button
+          aria-label={`Update ${module.name}`}
+          data-testid={`update-${module.id}`}
+          disabled={controls.change !== undefined}
+          onClick={onUpdate}
+          variant="primary"
+        >
+          {ACTION_COPY.update.button}
+        </Button>
+      )}
+      {items.length === 0 ? undefined : (
+        <ActionMenu
+          disabled={controls.change !== undefined}
+          items={items}
+          label={`${module.name} actions`}
+          testId={`installed-actions-${module.id}`}
+        />
+      )}
+    </li>
+  );
+}
+
 function InstalledRow(props: {
   readonly module: InstalledModule;
   readonly controls: ModuleInstallerControls;
@@ -218,7 +282,6 @@ function InstalledRow(props: {
   readonly view: ModuleInstaller;
 }): ReactElement {
   const { controls, history, module, settings, view } = props;
-  const change = controls.change?.module.id === module.id ? controls.change : undefined;
   const badge = installedBadge(module, view.installed);
   const go = (destination: DashboardDestination) => () => history.push(dashboardPath(destination));
   const changeable = view.owner && view.available;
@@ -263,53 +326,43 @@ function InstalledRow(props: {
       onSelect: () => controls.ask({ kind: module.on ? "off" : "on", module }),
       testId: `switch-${module.id}`,
     },
-    ...(changeable
-      ? [
-          {
-            danger: true,
-            icon: "remove",
-            id: "remove",
-            label: ACTION_COPY.remove.button,
-            onSelect: () => controls.ask({ kind: "remove", module }),
-            testId: `remove-${module.id}`,
-          } as const,
-        ]
-      : []),
+    ...(changeable ? [removeItem(controls, module)] : []),
   ];
   return (
-    <li className="ek-shell-module-row" data-testid={`installed-module-${module.id}`}>
-      <ModuleTile icon={module.icon} />
-      <div className="ek-shell-module-row__copy">
-        <h2>
-          <bdi dir="auto">{module.name}</bdi>
-        </h2>
-        {change !== undefined || badge === undefined ? undefined : (
-          <Badge tone={badge.tone}>{badge.label}</Badge>
-        )}
-        {change !== undefined || update === null ? undefined : (
-          <Badge tone="info">Update ready</Badge>
-        )}
-      </div>
-      {change !== undefined ? (
-        <ModuleState icon="busy">{ACTION_COPY[change.kind].doing}</ModuleState>
-      ) : update === null || !changeable ? undefined : (
-        <Button
-          aria-label={`Update ${module.name}`}
-          data-testid={`update-${module.id}`}
-          disabled={controls.change !== undefined}
-          onClick={() => controls.ask({ kind: "update", module: { ...module, update } })}
-          variant="primary"
-        >
-          {ACTION_COPY.update.button}
-        </Button>
-      )}
-      <ActionMenu
-        disabled={controls.change !== undefined}
-        items={items}
-        label={`${module.name} actions`}
-        testId={`installed-actions-${module.id}`}
-      />
-    </li>
+    <ModuleRow
+      badges={[
+        ...(badge === undefined ? [] : [badge]),
+        ...(update === null ? [] : [{ label: UPDATE_READY, tone: "info" } as const]),
+      ]}
+      controls={controls}
+      items={items}
+      module={module}
+      {...(update === null || !changeable
+        ? {}
+        : { onUpdate: () => controls.ask({ kind: "update", module: { ...module, update } }) })}
+    />
+  );
+}
+
+/** One that an update of the system left behind: it isn't there, but what was written with it is. */
+function LeftRow(props: {
+  readonly module: LeftModule;
+  readonly controls: ModuleInstallerControls;
+  readonly view: ModuleInstaller;
+}): ReactElement {
+  const { controls, module, view } = props;
+  const offer = module.found?.state === "ready" ? module.found : undefined;
+  const changeable = view.owner && view.available;
+  return (
+    <ModuleRow
+      badges={[{ label: leftState(module), tone: offer === undefined ? "neutral" : "info" }]}
+      controls={controls}
+      items={changeable ? [removeItem(controls, module)] : []}
+      module={module}
+      {...(offer === undefined || !changeable
+        ? {}
+        : { onUpdate: () => controls.ask({ kind: "return", module: offer }) })}
+    />
   );
 }
 
@@ -321,8 +374,8 @@ function InstalledModules(props: {
   readonly view: ModuleInstaller;
 }): ReactElement {
   const { controls, view } = props;
-  const { installed } = view;
-  return installed.length === 0 ? (
+  const modules = [...view.installed, ...view.left].sort(byName);
+  return modules.length === 0 ? (
     <EmptyState
       action={
         <Button
@@ -336,9 +389,13 @@ function InstalledModules(props: {
   ) : (
     <>
       <ul className="ek-shell-module-list" data-testid="installed-modules">
-        {installed.map((module) => (
-          <InstalledRow {...props} key={module.id} module={module} />
-        ))}
+        {modules.map((module) =>
+          "on" in module ? (
+            <InstalledRow {...props} key={module.id} module={module} />
+          ) : (
+            <LeftRow controls={controls} key={module.id} module={module} view={view} />
+          ),
+        )}
       </ul>
       {view.available ? (
         <LookLine controls={controls}>

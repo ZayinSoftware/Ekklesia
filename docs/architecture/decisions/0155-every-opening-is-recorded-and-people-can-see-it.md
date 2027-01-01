@@ -7,6 +7,10 @@
 - §11 amended by [0162](0162-governance-protects-the-church.md) §10 (2026-12-31), once it is built: the 72 hours also run from the last answer of a
   place while no entry waits, so that a server that was replaced has an end that the new one can know. They don't get shorter.
 - Date: 2026-12-28. Fourth version.
+- §5 amended by [0171](0171-links-in-emails-without-an-account.md) (2026-12-30), once it is built: an entry can say
+  that something was opened or answered with the link that was sent to a certain person.
+- §10 amended by [0169](0169-young-people-serve-by-name.md) (2026-12-30), once it is built: entries that name people
+  on a roster stay for 10 years, for everybody.
 - Records the maintainer's directions of 2026-12-28 (UTC):
   - **00:54:** access to sensitive information is recorded every time it is used;
   - **01:40**, the privacy brief: every person can see how their protected information was opened, no entry

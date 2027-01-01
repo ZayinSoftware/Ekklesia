@@ -11,7 +11,8 @@
  * /                         Overview
  * /settings                 Settings
  * /settings/<section>       a platform Settings section: general, branding, accounts, access,
- *                           displays, navigation, system
+ *                           devices, navigation, system
+ * /settings/devices/<device-id>            one device's page (ADR 0138 §1)
  * /settings/accounts/<account-id>          an Account's details (ADR 0097 design §3.3)
  * /settings/accounts/~/<encoded>           the same, for an identifier that isn't plain (ADR 0100)
  * /settings/access/accounts/<account-id>   an Account's access (ADR 0097 design §3.5)
@@ -71,7 +72,7 @@ export const SETTINGS_SECTIONS = Object.freeze([
   "email",
   "accounts",
   "access",
-  "displays",
+  "devices",
   "navigation",
   "discover",
   "system",
@@ -96,7 +97,7 @@ export const SETTINGS_SECTION_NAMES = Object.freeze([
   "email",
   "accounts",
   "access",
-  "displays",
+  "devices",
   "navigation",
   "discover",
   "system",
@@ -111,9 +112,11 @@ export type SettingsSectionName = (typeof SETTINGS_SECTION_NAMES)[number];
  * an address people already have.
  *
  * - `general`: the church's name, on a page of its own until it joined Branding (ADR 0129).
+ * - `displays`: the paired screens, which are devices like any other since rooms and names came to
+ *   them (ADR 0138 §1).
  */
 export const SETTINGS_SECTION_ALIASES: Readonly<Record<string, SettingsPageSection>> =
-  Object.freeze({ general: "branding" });
+  Object.freeze({ displays: "devices", general: "branding" });
 
 /** The sections that are one page each. Discover is a group of views instead. */
 export type SettingsPageSection = Exclude<SettingsSection, "discover">;
@@ -162,6 +165,8 @@ export type DashboardRoute =
   | { readonly kind: "settings-section"; readonly section: SettingsPageSection }
   | { readonly kind: "discover"; readonly view: DiscoverView }
   | { readonly kind: "module-settings"; readonly moduleId: string }
+  /** One device's own page (ADR 0138 §1), by its server-chosen UUID. */
+  | { readonly kind: "device"; readonly deviceId: string }
   | { readonly kind: "account" }
   | { readonly kind: "account-section"; readonly section: AccountSection }
   /** One Account's details, under Settings → Accounts (ADR 0097 design §3.3). The id is opaque,
@@ -328,6 +333,12 @@ function parseSettingsPath(rest: readonly string[]): DashboardRoute {
   if (name === "accounts" && rest.length > 1) {
     return parseAccountReference(rest.slice(1), "account-details");
   }
+  if (name === "devices" && rest.length > 1) {
+    const device = rest[1] === undefined ? undefined : decodeSegment(rest[1]);
+    return rest.length === 2 && device !== undefined && SERVER_ID.test(device)
+      ? { deviceId: device, kind: "device" }
+      : { kind: "not-found" };
+  }
   if (name === "discover") {
     if (rest.length === 1) {
       return { kind: "discover", view: "browse" };
@@ -362,7 +373,8 @@ function parseSettingsPath(rest: readonly string[]): DashboardRoute {
     : { kind: "module-settings", moduleId: name };
 }
 
-const ROLE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
+/** An id the server chose: a lowercase UUID, which a role and a device each have. */
+const SERVER_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
 
 /** The segment that opens the encoded namespace beneath an Account page's prefix (ADR 0100 §8).
  * Not plain, so no plain identifier, and no later sub-page of one, can be spelled the same. */
@@ -447,7 +459,7 @@ function parseAccessPath(rest: readonly string[]): DashboardRoute {
     if (role === "new") {
       return { kind: "access-role-new" };
     }
-    return ROLE_ID.test(role) ? { kind: "access-role", roleId: role } : { kind: "not-found" };
+    return SERVER_ID.test(role) ? { kind: "access-role", roleId: role } : { kind: "not-found" };
   }
   if (first === "review") {
     if (rest.length === 1) {
@@ -491,6 +503,8 @@ export function dashboardPath(route: DashboardDestination): string {
       return route.view === "browse" ? "/settings/discover" : `/settings/discover/${route.view}`;
     case "module-settings":
       return `/settings/${encodeURIComponent(route.moduleId)}`;
+    case "device":
+      return `/settings/devices/${route.deviceId}`;
     case "account":
       return "/account";
     case "account-section":

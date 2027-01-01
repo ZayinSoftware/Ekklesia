@@ -198,7 +198,7 @@ describe("the Dashboard opens on the page its URL names", () => {
   });
 
   it("shows a host-owned not-found page for an address inside the Dashboard it does not know", async () => {
-    for (const path of ["/settings/displays/add", "/calendar/events", "/account/profile"]) {
+    for (const path of ["/settings/devices/add", "/calendar/events", "/account/profile"]) {
       await act(async () => {
         root.unmount();
       });

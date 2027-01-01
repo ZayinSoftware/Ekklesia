@@ -12,7 +12,7 @@ import { act, beginSteps, endSteps } from "./support/react-steps.js";
 
 const apiBaseUrl = "https://ekklesia.example.test";
 const NOW = new Date("2026-12-20T06:15:00Z");
-const OWNER: readonly SettingsSection[] = ["branding", "email", "displays", "discover", "system"];
+const OWNER: readonly SettingsSection[] = ["branding", "email", "devices", "discover", "system"];
 
 let container: HTMLDivElement;
 let root: Root;
@@ -49,7 +49,18 @@ const LOGO = { mediaType: "image/png", url: `${apiBaseUrl}/api/v1/installation/l
 /** An installation that has everything. */
 const DONE = {
   backups: { lastSuccessAt: "2026-12-20T03:15:00Z", state: "backed-up" } as Record<string, unknown>,
-  devices: [{ id: "device-1", name: "Foyer TV", permissions: [], revoked: false }],
+  devices: [
+    {
+      createdAt: "2026-10-01T09:00:00.000Z",
+      id: "0e7f4f0a-8c1e-4f0e-9b7e-2a5b1c3d4e5f",
+      kind: "screen",
+      name: "Foyer TV",
+      needsNewName: false,
+      permissions: [],
+      revoked: false,
+      roomId: null,
+    },
+  ],
   logo: LOGO as typeof LOGO | null,
   mail: { source: "dashboard", status: "ready" },
   modules: [
@@ -75,7 +86,7 @@ async function render(
   const it = { ...DONE, ...has };
   const calls: string[] = [];
   const answers: Record<string, () => Response> = {
-    "/api/v1/devices": () => Response.json({ devices: it.devices }),
+    "/api/v1/devices": () => Response.json({ devices: it.devices, rooms: [] }),
     "/api/v1/installation/mail": () =>
       Response.json({ editable: true, revision: null, settings: null, ...it.mail }),
     "/api/v1/installation/system": () =>
@@ -124,7 +135,7 @@ describe("the Overview", () => {
     expect(left()).toEqual([
       ["Church name and logo", "/settings/branding"],
       ["Email", "/settings/email"],
-      ["Displays", "/settings/displays"],
+      ["Devices", "/settings/devices"],
       ["Modules", "/settings/discover"],
     ]);
     expect(query("overview-backups")).toBeNull();

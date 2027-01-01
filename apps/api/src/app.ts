@@ -22,7 +22,7 @@ import type {
 } from "@ekklesia/core/authorization";
 import type { BackupRequests } from "@ekklesia/core/backup";
 import type { DashboardStore } from "@ekklesia/core/dashboard";
-import type { DeviceStore } from "@ekklesia/core/devices";
+import type { DeviceStore, RoomStore } from "@ekklesia/core/devices";
 import type { BuildIdentity, InstallationReportReading } from "@ekklesia/core/diagnostics";
 import { type EkklesiaIdentityRuntime, IdentityRuntimeError } from "@ekklesia/core/identity";
 import type { InstallationStore } from "@ekklesia/core/installation";
@@ -86,8 +86,10 @@ import { mountModuleRealtimeRoutes } from "./module-realtime-routes.js";
 import type { ModulePermissionScopeTypes } from "./module-request-authorization.js";
 import { createModuleUiInventoryRoutes } from "./module-ui-inventory.js";
 import { createModuleUiRoutes } from "./module-ui-routes.js";
+import { createPeopleAtWork } from "./people-at-work.js";
 import { createPermissionCatalogRoutes } from "./permission-catalog-routes.js";
 import { createPermissionReviewRoutes } from "./permission-review-routes.js";
+import { FROM_ACCOUNT_HEADER } from "./platform-owner-gate.js";
 import {
   createPlatformUpdateRoutes,
   type PlatformUpdateOptions,
@@ -95,6 +97,7 @@ import {
 import { getRequestId, requestIdMiddleware } from "./request-id.js";
 import { createRoleRoutes } from "./role-routes.js";
 import type { ScopeDirectoryAccess } from "./scope-directory-access.js";
+import { createServerNoticeRoutes } from "./server-notice-routes.js";
 
 export interface CreateApiAppAuthorizationOptions {
   readonly evaluator: AuthorizationEvaluator;
@@ -180,6 +183,8 @@ export interface CreateApiAppOptions {
    */
   readonly devices?: {
     readonly store: DeviceStore;
+    /** The rooms devices are in (ADR 0138 §2). */
+    readonly rooms: RoomStore;
     /** Whether the deployment is reached over https, so the device cookies can assert `Secure`
      * without becoming unusable on a plaintext development origin. */
     readonly secureCookies: boolean;
@@ -516,7 +521,7 @@ export function createApiApp(options: CreateApiAppOptions): Hono {
   const corsMiddleware = withCanonicalVary(
     withExposureOnlyToAllowedOrigins(
       cors({
-        allowHeaders: ["Content-Type"],
+        allowHeaders: ["Content-Type", FROM_ACCOUNT_HEADER],
         allowMethods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
         credentials: true,
         exposeHeaders: [...BROWSER_READABLE_RESPONSE_HEADERS],
@@ -764,6 +769,7 @@ export function createApiApp(options: CreateApiAppOptions): Hono {
         evaluator: options.authorization.evaluator,
         moduleUi: options.moduleUi,
         registry: options.authorization.registry,
+        rooms: options.devices.rooms,
         runtime,
         secureCookies: options.devices.secureCookies,
         trustedOrigins: allowedOrigins,
@@ -801,9 +807,29 @@ export function createApiApp(options: CreateApiAppOptions): Hono {
         ? {}
         : { moduleRequests: options.moduleInstaller.requests }),
       platformOwners: options.authorization.store,
+      ...(options.platformUpdate === undefined
+        ? {}
+        : { platformUpdateRequests: options.platformUpdate.requests }),
       registry: options.authorization.registry,
       runtime,
       snapshot: options.moduleLifecycle.snapshot,
+    }),
+  );
+
+  // What everyone who has the Dashboard open is told: that the server goes away soon, and whether there is a newer
+  // Dashboard (ADR 0152 §10). See `./server-notice-routes.js`.
+  const people = createPeopleAtWork();
+  app.route(
+    "/",
+    createServerNoticeRoutes({
+      assets: options.dashboardHostAssets,
+      evaluator: options.authorization.evaluator,
+      people,
+      registry: options.authorization.registry,
+      ...(options.platformUpdate === undefined
+        ? {}
+        : { requests: options.platformUpdate.requests }),
+      runtime,
     }),
   );
 
@@ -953,6 +979,7 @@ export function createApiApp(options: CreateApiAppOptions): Hono {
             manifest.name,
           ]),
         ),
+        people,
         platformOwners: options.authorization.store,
         platformUpdate: options.platformUpdate,
         runtime,

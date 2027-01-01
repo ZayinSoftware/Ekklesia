@@ -4,6 +4,8 @@
 #
 #   well      one installation runs, with every service it has, and its Doctor finds it ready
 #   closed    setup is gone: its container is not there, and nothing listens where it did
+#   resting   no backup that comes by itself is under way, nor the check of one: while they run, what they work
+#             with is there too
 #   secrets   none of the lines in /run/lab-known, which it removes, and none of the installation's own
 #             passwords and keys is anywhere but where they belong. More of those places are arguments.
 #
@@ -59,6 +61,15 @@ closed() {
   ! grep -qE ':8443 ' <<<"$listens" || no "something listens where setup did"
   ! grep -qE '^ekklesia-setup' <<<"$made" || no "a container of setup is there"
   echo closed
+}
+
+resting() {
+  local units
+  units="$(systemctl list-units --all --plain --no-legend 'ekklesia-*-maintenance.service')" ||
+    no "it can't be told whether a backup runs"
+  units="$(awk '$3 != "inactive" && $3 != "failed" { print $1 }' <<<"$units")"
+  [[ -z "$units" ]] || no "still at work: ${units//$'\n'/, }"
+  echo resting
 }
 
 # Where passwords and keys belong. Each is root's alone, which is looked at too.
@@ -177,9 +188,9 @@ secrets() {
 }
 
 case "${1-}" in
-well | closed | secrets) "$@" ;;
+well | closed | resting | secrets) "$@" ;;
 *)
-  echo "usage: setup-lab-server.sh well | closed | secrets [where one belongs ...]" >&2
+  echo "usage: setup-lab-server.sh well | closed | resting | secrets [where one belongs ...]" >&2
   exit 2
   ;;
 esac

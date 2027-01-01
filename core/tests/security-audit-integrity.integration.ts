@@ -110,8 +110,11 @@ const releasedSql = (async () =>
     "utf8",
   )) +
   // Migration 0031 replaces 0012's client-kind function: a kind describes itself (ADR 0081 §1).
+  (await readFile(path.join(coreMigrationsDirectory, "0031_session_client_reduced.sql"), "utf8")) +
+  // Migration 0032 replaces 0017's capture function for the device and module tables, and adds rooms
+  // to it (ADR 0138 §12).
   (await readFile(
-    path.join(coreMigrationsDirectory, "0031_session_client_reduced.sql"),
+    path.join(coreMigrationsDirectory, "0032_rooms_and_device_names.sql"),
     "utf8",
   )))();
 
@@ -503,9 +506,10 @@ describe("the release is the reference (#189)", () => {
         // capture, the session ending) and the session refusal: 5 triggers, 4 functions, and the status
         // table. Migration 0024 adds the creation rule on the Account table: 1 trigger, 1 function.
         // Migration 0030 adds Core's part of a module's transaction: 14 functions (ADR 0153 §4).
-        triggersChecked: 65,
+        // Migration 0032 (ADR 0138) adds the two triggers on rooms, one table.
+        triggersChecked: 67,
         functionsChecked: 79,
-        tablesChecked: 33,
+        tablesChecked: 34,
         problems: [],
       });
       // Each live function, its recorded digest, and the release's constant are the same.

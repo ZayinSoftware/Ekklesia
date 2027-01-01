@@ -37,7 +37,7 @@ import { ShellIcon, type ShellIconName } from "./shell-icons.js";
  * title is read and focus starts in it.
  */
 
-function Details(props: {
+export function Details(props: {
   readonly rows: readonly (readonly [label: string, value: string])[];
   readonly testId: string;
 }): ReactElement {
@@ -59,7 +59,7 @@ function Details(props: {
   );
 }
 
-function Note(props: {
+export function Note(props: {
   readonly children: ReactNode;
   readonly icon: ShellIconName;
   readonly testId?: string;
@@ -133,7 +133,9 @@ function Access(props: {
 }
 
 /** Its release's own page, which says what changed. */
-function WhatsNew(props: { readonly update: ModuleUpdate }): ReactElement {
+export function WhatsNew(props: {
+  readonly update: Pick<ModuleUpdate, "repository" | "version">;
+}): ReactElement {
   const { repository, version } = props.update;
   return (
     <a
@@ -160,8 +162,10 @@ function AskDialog(props: {
   const { action, view } = props;
   const { kind, module } = action;
   const copy = ACTION_COPY[kind];
+  // `undefined` too for one that an update of the system left behind: it isn't there.
+  const installed = "on" in action.module ? action.module : undefined;
   // Asked of the server, a module others need would only be refused.
-  if (action.kind === "remove" && action.module.neededBy.length > 0) {
+  if (kind === "remove" && installed !== undefined && installed.neededBy.length > 0) {
     return (
       <Dialog
         actions={
@@ -171,7 +175,7 @@ function AskDialog(props: {
         }
         className="ek-shell-module-dialog"
         data-testid="module-change-blocked"
-        description={removeFirst(action.module.neededBy)}
+        description={removeFirst(installed.neededBy)}
         onDismiss={props.onDismiss}
         open
         title={`${module.name} can’t be removed yet`}
@@ -179,18 +183,15 @@ function AskDialog(props: {
     );
   }
   const iconOf = (id: string): string | undefined =>
-    [...view.installed, ...view.found].find((other) => other.id === id)?.icon;
-  const installed = action.kind === "install" ? undefined : action.module;
+    [...view.installed, ...view.left, ...view.found].find((other) => other.id === id)?.icon;
   // Undoing a decision that never took effect leaves the server as it runs.
   const undoes = installed?.restartRequired === true && (kind === "on") !== installed.on;
   const switches = kind === "on" || kind === "off";
-  const restarts = !switches || (view.available && !undoes);
+  const nothingRuns = kind === "remove" && installed === undefined;
+  const restarts = !nothingRuns && (!switches || (view.available && !undoes));
+  const offer = action.kind === "install" || action.kind === "return" ? action.module : undefined;
   const approved =
-    action.kind === "install"
-      ? action.module
-      : action.kind === "update"
-        ? action.module.update
-        : undefined;
+    offer !== undefined ? offer : action.kind === "update" ? action.module.update : undefined;
   const stopping =
     kind === "off"
       ? (installed?.neededBy ?? []).filter(({ id }) =>
@@ -227,7 +228,7 @@ function AskDialog(props: {
           <span data-testid="module-change-changed">There’s a newer one now. Look again.</span>
         </InlineNotice>
       ) : undefined}
-      {action.kind === "update" ? <WhatsNew update={action.module.update} /> : undefined}
+      {approved === undefined || kind === "install" ? undefined : <WhatsNew update={approved} />}
       {approved === undefined ? undefined : (
         <Access
           access={approved.access.map((access) => ({ isNew: false, ...access }))}
@@ -239,12 +240,12 @@ function AskDialog(props: {
           {NO_WAY_BACK}
         </Note>
       ) : undefined}
-      {action.kind === "install" && action.module.accessReturns !== "none" ? (
+      {offer !== undefined && offer.accessReturns !== "none" ? (
         <Note icon="accessNames" testId="module-change-returns">
-          {ACCESS_RETURNS[action.module.accessReturns]}
+          {ACCESS_RETURNS[offer.accessReturns]}
         </Note>
       ) : undefined}
-      {action.kind === "install" && action.module.accessWaits ? (
+      {offer?.accessWaits === true ? (
         <Note icon="accessAccounts" testId="module-change-waits">
           {ACCESS_WAITS}
         </Note>
@@ -253,7 +254,7 @@ function AskDialog(props: {
         <Note icon="briefly" testId="module-change-away">
           {awayLine(kind, { screens: installed?.on === true && installed.screens })}
         </Note>
-      ) : undoes ? undefined : (
+      ) : undoes || nothingRuns ? undefined : (
         <Note icon="briefly" testId="module-change-later">
           {AFTER_RESTART}
         </Note>

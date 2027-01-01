@@ -27,6 +27,10 @@
     "./module-icons": {
       "types": "./dist/module-icons.d.ts",
       "import": "./dist/module-icons.js"
+    },
+    "./waiting-page": {
+      "types": "./dist/waiting/index.d.ts",
+      "import": "./dist/waiting/index.js"
     }
   },
   "scripts": {

@@ -69,6 +69,7 @@
 # claims:taken (a takeover in charge, still isolated), claims-stop:containers, :locked, :noted and :recorded
 # (a server stopping because another is in charge),
 # module-change:opened, :stopped, :changed, :migrated, :started, :recording, :undoing and :undone,
+# modules-places:update and :out (each module an update of the platform brings along, or leaves behind),
 # and tunnel:provisioned (a managed tunnel's client finished, its connector token not yet stored).
 # EKKLESIA_INSTALL_FAULT=cloudflare:<point> kills a managed tunnel's API client at one of its own points
 # instead (deploy/scripts/cloudflare-tunnel.mjs), such as cloudflare:tunnel:answered.
@@ -1447,8 +1448,10 @@ plan_hostname_claim() {
 # api and object-storage never join a network shared with unrelated containers: object storage's own
 # endpoints answer any peer (#357). The installation keeps `<project>_ingress`, internal, on a /24 of
 # 10.249.0.0/16 chosen when its host names are claimed (the deploy smokes take 10.249.20-219, and
-# compose.proxy.yaml's `edge` 10.249.250), and the operator connects only their proxy to it, at the
-# one address outside the range Docker hands out. The API trusts that address alone to name clients.
+# compose.proxy.yaml's `edge` 10.249.250), and the operator connects only their proxy to it, at an
+# address outside the range Docker hands out. The API trusts that address alone to name clients. The API
+# has a fixed one there, too: it holds that address in turn with the waiting page (ADR 0152 §9), so a proxy
+# that looked its name up once finds either.
 readonly INGRESS_OCTET_FIRST=220
 readonly INGRESS_OCTET_LAST=249
 
@@ -1457,6 +1460,11 @@ ingress_address() {
   local subnet
   subnet="$(recorded_network ingress-subnet)"
   printf '%s.254' "${subnet%.0/24}"
+}
+api_address() {
+  local subnet
+  subnet="$(recorded_network ingress-subnet)"
+  printf '%s.252' "${subnet%.0/24}"
 }
 
 # cidr_bounds <a.b.c.d[/len]>: its first and last address, as integers.
@@ -1539,6 +1547,7 @@ services:
   api:
     networks:
       ingress:
+        ipv4_address: $(api_address)
         aliases:
           - api.${project}
     environment: *ekklesia-client-address
@@ -1728,6 +1737,7 @@ services:
   api:
     networks:
       ingress:
+        ipv4_address: $(api_address)
         aliases:
           - api.${project}
     environment: *ekklesia-client-address
@@ -5017,6 +5027,7 @@ services:
   api:
     networks:
       ingress:
+        ipv4_address: $(api_address)
         aliases:
           - api.${project}
     environment: *ekklesia-client-address
@@ -5540,11 +5551,16 @@ act_tunnel_services() {
   services="$(compose config --services 2>/dev/null)" || die "Compose could not list the services."
   # shellcheck disable=SC2046 # one argument per service
   compose_up services $(grep -vx tunnel <<<"$services") || die "the services did not become healthy."
+  act_connector
+}
+
+# act_connector [<options of `up`>]: the tunnel's connector, last: it runs unless the tunnel is closed.
+act_connector() {
   if [[ -n "$tunnel_closed" ]]; then
     stop_connector
   else
     images_on_disk compose tunnel
-    compose up --detach --no-deps tunnel >>"$state_directory/logs/services.log" 2>&1 ||
+    compose up --detach --no-deps "$@" tunnel >>"$state_directory/logs/services.log" 2>&1 ||
       die "the tunnel's connector could not be created."
   fi
 }
@@ -6345,6 +6361,7 @@ services:
   api:
     networks:
       ingress:
+        ipv4_address: $(api_address)
         aliases:
           - api.${project}
     environment: *ekklesia-client-address
@@ -8345,10 +8362,16 @@ dns_image_record_content() {
   printf 'tag=%s\ntree=%s\nid=%s' "$1" "$(dns_build_tree)" "$(docker image inspect --format '{{.Id}}' "$1" 2>/dev/null)"
 }
 
-# ensure_dns_image: the routing service's build for DNS-01, made once for its tree: from the commit's
-# deploy/caddy-dns/ alone (`git archive`), in the installation's limited builder; then checked to list
-# exactly the modules its `modules` file names, and recorded.
+# ensure_dns_image: the build of the tree installed, there and recorded.
 ensure_dns_image() {
+  build_dns_image
+  write_if_changed "$(dns_image_record)" 644 root:root "$(dns_image_record_content "$(dns_image_tag)")"
+}
+
+# build_dns_image: the routing service's build for DNS-01, made once for its tree: from the commit's
+# deploy/caddy-dns/ alone (`git archive`), in the installation's limited builder; then checked to list
+# exactly the modules its `modules` file names.
+build_dns_image() {
   local tag tree context log oom_before oom_after
   tree="$(dns_build_tree)" || die "the commit installed holds no ${DNS_BUILD_DIRECTORY}; nothing was built."
   tag="$(dns_image_tag)"
@@ -8385,7 +8408,6 @@ ensure_dns_image() {
   fi
   [[ "$(dns_image_modules "$tag")" == "$(dns_build_modules | LC_ALL=C sort)" ]] ||
     die "the routing service's DNS build ${tag} does not list exactly the modules ${DNS_BUILD_DIRECTORY}/modules names; nothing was started."
-  write_if_changed "$(dns_image_record)" 644 root:root "$(dns_image_record_content "$tag")"
 }
 
 # verify_dns_image: the recorded build is the tree's, still this installation's, and the image recorded.
@@ -8917,15 +8939,17 @@ proxy_ca_copy() { printf '%s/proxy-ca.crt' "$(routes_directory)"; }
 # ingress_check <network> [<address> [<CA file>]]: the readiness check, from the installation's own
 # image. With the network `socket`, it goes through the routing endpoint instead (PROXY=other): as root,
 # the socket's owner, with no network, the installation CA trusted, and the host itself named as the
-# client, as a proxy on the socket would name its client. A CA file given is trusted besides the public
-# CAs: the managed proxy's test roots, in the installer suite alone.
+# client, as a proxy on the socket would name its client; in place of an address, the endpoint's directory
+# may be given. A CA file given is trusted besides the public CAs: the managed proxy's test roots, in the
+# installer suite alone, or its site CA.
 ingress_check() {
   local network="$1" address="${2-}" given_ca="${3-}" dashboard="https://${answers[HOSTNAME]}" mounts ca="" socket="" forwarded="" user=()
   [[ "${answers[ORIGINS]}" != split ]] || dashboard="https://${answers[DASHBOARD_HOSTNAME]}"
   mounts=(-v "$scripts_directory/ingress-check.mjs:/check/ingress-check.mjs:ro")
   if [[ "$network" == socket ]]; then
     network=none
-    mounts+=(-v "$(routing_endpoint_directory):/check/endpoint:ro")
+    mounts+=(-v "${address:-$(routing_endpoint_directory)}:/check/endpoint:ro")
+    address=""
     ca=/check/endpoint/ca.crt
     socket="/check/endpoint/${ROUTING_SOCKET_NAME}"
     forwarded=127.0.0.1
@@ -10923,8 +10947,8 @@ fetch_modules() {
 inputs_modules() { printf '%s\n' "${module_pins[@]}" | digest_of; }
 
 # module_package_command <command> <packages> <staging> <arguments...>: one of the image's own commands
-# for module packages (core/dist/cli), alone: no network, no capability, a read-only root, and nothing
-# of the installation. It reads /package, and writes only /staging.
+# for module packages (core/dist/cli), or of the release's in hand (modules_for), alone: no network, no
+# capability, a read-only root, and nothing of the installation. It reads /package, and writes only /staging.
 module_package_command() {
   local command="$1" packages="$2" staging="$3"
   shift 3
@@ -10933,7 +10957,7 @@ module_package_command() {
     --cap-drop ALL --security-opt no-new-privileges \
     -e EKKLESIA_MODULE_VERIFIER_SCRATCH_DIR=/run/ekklesia-verifier \
     -v "$packages:/package:ro" -v "$staging:/staging" \
-    --entrypoint node "$image_tag" "core/dist/cli/${command}.js" "$@"
+    --entrypoint node "${modules_image:-$image_tag}" "core/dist/cli/${command}.js" "$@"
 }
 
 # module_package_identity <directory>: an extracted package's own `<id> <version> <target>`, from its
@@ -13161,11 +13185,16 @@ act_services() {
     update_start_services
     return 0
   fi
-  if [[ "${answers[PROXY]}" == tunnel ]]; then
-    act_tunnel_services
+  if update_by_trial && update_proxy_kept; then
+    update_replace_proxy
     return 0
   fi
-  compose_up services || die "the services did not become healthy."
+  if [[ "${answers[PROXY]}" == tunnel ]]; then
+    act_tunnel_services
+  else
+    compose_up services || die "the services did not become healthy."
+  fi
+  update_proxy_forget
 }
 
 verify_services() {
@@ -19765,6 +19794,7 @@ quiesce_stop() {
     fi
     failed=""
     compose stop --timeout "$QUIESCE_STOP_SECONDS" "$service" >/dev/null 2>&1 || failed=1
+    [[ "$service" != api ]] || waiting_page waiting_page_stand
     # Docker is given a moment to start it again.
     without_lock sleep "$QUIESCE_SETTLE_SECONDS"
     for earlier in "${@:3}"; do
@@ -19955,13 +19985,19 @@ start_quiesced_writers() {
   local file stopped restarting service
   file="$(quiesced_file)"
   # An update whose restore point did not come about: nothing is on trial, so they answer again.
-  if update_by_trial && [[ "$(recorded_upgrade step)" == restore-point && -e "$(module_door_file)" ]]; then
+  if update_by_trial && [[ "$(recorded_upgrade step)" == restore-point && -e "$(module_door_file)" ]] &&
+    ! waiting_page_stands; then
     module_open_door
   fi
   stopped=" $(marker_get "$file" stopped) "
   restarting=" $(marker_get "$file" restarting) "
   for service in audit api; do
     [[ "$stopped" == *" ${service} "* ]] || continue
+    if [[ "$service" == api ]] && waiting_page_stands; then
+      [[ "$restarting" == *" api "* ]] || module_start_api_unseen ||
+        die "$(writer_title api) did not start again after the quiesced backup $(marker_get "$file" run); the next tick tries again."
+      module_open_door
+    fi
     if [[ "$restarting" == *" ${service} "* ]]; then
       # The very container, which its restart policy keeps restarting from here, as before the run.
       compose start "$service" >"$state_directory/logs/quiesce.log" 2>&1 ||
@@ -28060,10 +28096,10 @@ upgrade_finish() {
 # this server and answered; and the working places, logs and journals of the installer itself, the running
 # one's checkout among them. Everything else there goes back, also what this release has no name for.
 # tests/installer-update-copy.test.ts holds every name the installer uses there to one or the other.
-readonly -a UPDATE_STAYS=(upgrade upgrade.answers upgrade-copy upgrade-trial.lock update-offer releases logs quiesced backup-status
+readonly -a UPDATE_STAYS=(upgrade upgrade.answers upgrade-copy upgrade-trial.lock upgrade-proxy update-offer releases logs quiesced backup-status
   backup-staging backup-check backup-prune backup-keys anchors-staging anchors.lock build-context build-dns
   module-staging module-packages module-offers module-requests setup claims claims-server claims-waiting
-  claims.lock start maintenance managed-proxy)
+  claims.lock start maintenance managed-proxy waiting)
 
 # What an update may add to the database before it is decided is taken to be at most the database again: a
 # migration that rewrites every table. And this much stays free (KiB).
@@ -28226,6 +28262,7 @@ update_copy_make() {
   settings="$(update_settings_digest "$etc_directory" "$state_directory")" &&
     [[ "$settings" == "$(update_settings_digest "$directory/etc" "$directory/state")" ]] ||
     die "the copy of the installation's configuration and records is not what it was copied from."
+  update_proxy_note "$directory/proxy.yaml" || die "the proxy that runs could not be written down."
   # Synced with the journal's line, which only counts with it.
   update_note_containers "$(update_containers_file)" && sync -- "$(update_containers_file)" "$directory" ||
     die "which containers of the installation run could not be written down."
@@ -28459,6 +28496,10 @@ update_images() {
     docker_on_disk "$image" ||
       die "the image ${image}, which release ${release_version} needs, could not be downloaded; nothing was changed."
   done < <(update_image_names "$1")
+  managed_dns || return 0
+  # The managed proxy's own build takes the network and minutes, as the platform's image does.
+  local checkout="$1" dns_build_tree_cached=""
+  build_dns_image
 }
 update_image_names() {
   sed -nE 's/^( *image:|FROM) +([^ ]+@sha256:[0-9a-f]{64})( .*)?$/\2/p' "$1"/deploy/compose*.yaml "$1/deploy/Dockerfile" |
@@ -28473,6 +28514,7 @@ update_run() {
   update_stand_by
   update_tell_step
   say ""
+  waiting_page waiting_page_prepare updating backup "$(update_seconds)"
   say "==> Updating instance ${instance} to release ${release_version}. The Dashboard and its API stop now."
   module_attempt update_ways_back
   if ((attempt_status == 0 && !update_stopping)); then
@@ -28601,6 +28643,7 @@ update_try() {
   mapfile -t -O "${#options[@]}" options < <(upgrade_answers_options)
   say "==> Trying release $(recorded_upgrade to), before anybody is answered."
   update_tell_step
+  waiting_page waiting_page_say updating installing
   # Every process of the trial inherits this lock, and so says how long there still is one.
   exec {trial_lock}>>"$(update_trial_lock_file)"
   if ! flock -n "$trial_lock"; then
@@ -28688,6 +28731,8 @@ update_go_on() {
 # older database could be put over what they entered (ADR 0152 §5 step 8).
 update_keep() {
   [[ "$(recorded_upgrade step)" == decided ]] || return 0
+  waiting_page waiting_page_say updated
+  update_proxy_keep
   update_copy_drop
   fault_point update copy-gone
   update_ways_out
@@ -28808,7 +28853,7 @@ update_install_run() {
   step_number=0
   step_total="${#UPDATE_TRIAL_STEPS[@]}"
   for step in "${UPDATE_TRIAL_STEPS[@]}"; do
-    [[ "$step" != services ]] || ((upgrading)) || update_went_back
+    [[ "$step" != services ]] || ((upgrading)) || update_answers_again
     # Before anything of it is started.
     [[ "$step" != data-services ]] || update_backup_overlay
     install_step "$step"
@@ -28876,8 +28921,13 @@ update_start_services() {
       die "service ${network%%/*} could not be kept from the network ${network#*/}."
   done
   for service in "${services[@]}"; do
-    docker start "$(update_container "$service")" >/dev/null || update_unwell NOT_STARTED "service ${service} did not start."
+    if [[ "$service" == api ]] && waiting_page_stands; then
+      waiting_page_start_api
+    else
+      docker start "$(update_container "$service")" >/dev/null
+    fi || update_unwell NOT_STARTED "service ${service} did not start."
   done
+  waiting_page waiting_page_say updating checking
   for service in "${services[@]}"; do
     until update_service_ready "$service"; do
       restarts="$(docker inspect --format '{{.RestartCount}}' "$(update_container "$service")" 2>/dev/null)" || restarts=0
@@ -28886,6 +28936,7 @@ update_start_services() {
         compose logs --no-log-prefix --tail 20 "$service" >&2 2>/dev/null || true
         update_unwell NOT_STARTED "service ${service} did not become ready."
       fi
+      [[ "$service" != api ]] || waiting_page_follow "$restarts"
       without_lock sleep 1
       waited=$((waited + 1))
     done
@@ -28916,6 +28967,7 @@ update_services_ready() {
 update_doctor() {
   local overlay
   update_services_ready || update_unwell NOT_STARTED "a service is not ready any more."
+  update_try_proxy
   ensure_release_work
   overlay="$release_work/trial.yaml"
   printf 'services:\n  migrate:\n    networks:\n      egress: !reset null\n' >"$overlay"
@@ -28940,6 +28992,268 @@ update_session_kept() {
   }
 }
 
+# --- The installation's own proxy (ADR 0152 §4, §5) ---
+# With PROXY=other, tunnel or caddy people come in through services of the installation's own. A trial leaves them
+# alone: they show the waiting page. The new release's routing service is only tried beside the one that runs
+# (update_try_proxy), and has to answer as that one does.
+#
+# It takes that one's place after the decision, once everybody is answered. The one before could be made again until
+# then: which containers they were, as Compose has them, with the images by their ids, is noted with the copy; at the
+# decision that and the files they read move to <STATE_ROOT>/<instance>/upgrade-proxy, root's alone:
+#   proxy.yaml   those services, for Compose; the networks and volumes are there and not made by it
+#   etc/         what they read of <ETC_ROOT>/<instance>
+#   said         what the check through them said before they were replaced
+#   old          they were put back, since the new ones didn't answer as they did. They run until another install run
+#                or update replaces them; System says so (update_report_content)
+readonly -a UPDATE_PROXY_SERVICES=(routing routing-remote tunnel-gate tunnel-guard tunnel announce)
+# How long one may take to be healthy, and one that is healthy to answer as it should: people wait for it.
+readonly UPDATE_PROXY_SECONDS=60
+readonly UPDATE_PROXY_ANSWER_SECONDS=15
+# How long the one that runs may finish what it is doing. It lets nobody in meanwhile, and a screen, or whoever has the
+# Dashboard open, holds a connection for hours: without this, each change of the proxy would take Docker's ten seconds.
+readonly UPDATE_PROXY_STOP_SECONDS=1
+update_proxy_directory() { printf '%s/upgrade-proxy' "$state_directory"; }
+update_proxy_kept() { [[ -s "$(update_proxy_directory)/proxy.yaml" ]]; }
+update_proxy_old() { update_proxy_kept && [[ -e "$(update_proxy_directory)/old" ]]; }
+update_proxy_forget() { rm -rf -- "$(update_proxy_directory)"; }
+
+# update_proxy_note <file>: the proxy's services that there are, as the installed release's Compose files have them.
+# Where those of an earlier release still run, they are noted already.
+update_proxy_note() {
+  local service id overlay services=()
+  ! update_proxy_kept || return 0
+  overlay="${1}.overlay"
+  printf 'services:\n' >"$overlay" || return 1
+  for service in "${UPDATE_PROXY_SERVICES[@]}"; do
+    id="$(update_container "$service")" || return 1
+    [[ -n "$id" ]] || continue
+    services+=("$service")
+    printf '  %s:\n    image: %s\n    depends_on: !reset {}\n' "$service" "$(docker inspect --format '{{.Image}}' "$id")" >>"$overlay" || return 1
+  done
+  if ((${#services[@]} == 0)); then
+    rm -f -- "$overlay"
+    return 0
+  fi
+  compose --file "$overlay" config "${services[@]}" | awk '
+    /^[^ ]/ { part = $1; if (part == "services:" || part == "networks:" || part == "volumes:" || part == "name:") print; next }
+    part == "services:" { print }
+    part == "networks:" || part == "volumes:" { if (/^  [^ ]/) print; else if (/^    name: /) { print; print "    external: true" } }' |
+    write_file "$1" 600 root:root || return 1
+  rm -f -- "$overlay"
+  [[ -s "$1" ]]
+}
+
+# update_proxy_keep: at the decision, before the copy goes. What was noted counts once its file is there, the last.
+update_proxy_keep() {
+  local noted directory file name
+  noted="$(update_copy_directory)/proxy.yaml" directory="$(update_proxy_directory)"
+  if update_proxy_kept; then
+    rm -f -- "$directory/old" "$directory/said"
+    return 0
+  fi
+  [[ -s "$noted" ]] || return 0
+  rm -rf -- "$directory" && install -d -m 700 -o root -g root -- "$directory" "$directory/etc" ||
+    die "the proxy that runs could not be kept to go back to."
+  while IFS= read -r file; do
+    name="${file#"${etc_directory}/"}"
+    install -d -m 700 -o root -g root -- "$(dirname -- "$directory/etc/$name")" &&
+      cp -a -- "$(update_copy_directory)/etc/$name" "$directory/etc/$name" ||
+      die "what the proxy that runs reads could not be kept to go back to."
+  done < <(update_proxy_files "$noted")
+  sync --file-system "$directory" && cp -a -- "$noted" "$directory/proxy.yaml.next" &&
+    mv -fT -- "$directory/proxy.yaml.next" "$directory/proxy.yaml" && sync -- "$directory" ||
+    die "the proxy that runs could not be kept to go back to."
+}
+# update_proxy_files <noted services>: what they read of the configuration, one a line.
+update_proxy_files() { sed -n 's/^ *source: //p' "$1" | grep "^${etc_directory}/" | sort -u; }
+
+# update_proxy_says <running|tried>: what the readiness check through that one says; it names no address. Fails
+# unless that is an answer: the check ran to its end, and says of both that it asks for what the proxy answered. A
+# proxy that doesn't answer, or a check that couldn't ask, is never the same as another one.
+update_proxy_says() {
+  local said status=0
+  said="$(update_proxy_asked "$1")" || status=$?
+  printf '%s\n' "$said"
+  ((status < 2)) && [[ "$(grep -c '' <<<"$said")" == 2 ]] && ! grep -qvE "$UPDATE_PROXY_ANSWER" <<<"$said"
+}
+# As deploy/scripts/ingress-check.mjs says it. A certificate that can't be verified is an answer, too: where the one
+# that runs has the same trouble, an update may be what puts it right.
+readonly UPDATE_PROXY_ANSWER='^(ok     .+|failed .+: (it answered [1-5][0-9][0-9]( .*)?|the certificate could not be verified))$'
+update_proxy_asked() {
+  case "${answers[PROXY]}:$1" in
+  caddy:running) managed_ingress_check ;;
+  caddy:tried) ingress_check "$(ingress_network)" "$(update_try_address)" "$(managed_test_roots)" ;;
+  other:running) ingress_check socket ;;
+  other:tried) ingress_check socket "$release_work/proxy" ;;
+  tunnel:running) check_tunnel_listener ;;
+  tunnel:tried) tunnel_ingress_check "$(ingress_network)" "$(update_try_address)" ;;
+  *) return 2 ;;
+  esac
+}
+
+# update_try_address: on the ingress network, beside the API's own; Docker never hands it out.
+update_try_address() {
+  local subnet
+  subnet="$(recorded_network ingress-subnet)"
+  printf '%s.251' "${subnet%.0/24}"
+}
+
+# update_try_overlay: the routing service as the release's Compose files have it, but for what the running one has
+# to itself: its address, its ports (`compose run` publishes none), its way out, its socket, and the certificates'
+# store, which it reads and never writes.
+update_try_overlay() {
+  local bind
+  printf 'services:\n  routing:\n    restart: "no"\n    depends_on: !reset {}\n    networks:\n      ingress:\n        ipv4_address: %s\n' \
+    "$(update_try_address)"
+  case "${answers[PROXY]}" in
+  caddy) printf '      public: !reset null\n    tmpfs:\n      - /data/ekklesia\n    volumes:\n      - acme-data:/data:ro\n' ;;
+  other)
+    install -m 644 -o root -g root -- "$etc_directory/tls/ca.crt" "$release_work/proxy/ca.crt" || return 1
+    printf '    volumes:\n      - %s:%s\n' "$release_work/proxy" "$ROUTING_CONTAINER_ENDPOINT"
+    ;;
+  tunnel)
+    bind="$(printf '\tbind %s' "$(routing_origin_address)")"
+    BIND="$bind" TRIED="$(update_try_address)" awk '$0 == ENVIRON["BIND"] { print "\tbind " ENVIRON["TRIED"]; next } { print }' \
+      "$(routing_directory)/Caddyfile" >"$release_work/proxy/Caddyfile" || return 1
+    printf '      tunnel-origin: !reset null\n    volumes:\n      - %s:/etc/caddy/Caddyfile:ro\n' "$release_work/proxy/Caddyfile"
+    ;;
+  esac
+}
+
+# update_tried_name, update_tried_proxy: the name that the new release's proxy is tried under, and the containers that
+# have it, one id a line. A name proves nothing, so none is removed that doesn't say that it is this installation's.
+update_tried_name() { printf '%s-routing-tried' "$project"; }
+update_tried_proxy() { docker ps --all --quiet --no-trunc --filter "name=^$(update_tried_name)\$"; }
+update_tried_remove() {
+  local ids id
+  ids="$(update_tried_proxy)" || die "Docker could not list what the new release's proxy is tried as."
+  for id in $ids; do
+    if update_ours container "$id"; then
+      docker rm --force "$id" >/dev/null 2>&1 || true
+      ! update_there "$id" || die "the new release's proxy, tried, could not be removed."
+    elif update_there "$id"; then
+      die "container ${id:0:12}, which doesn't say that it is this installation's, has the name $(update_tried_name). It was left as it is: rename it, or remove it."
+    fi
+  done
+}
+
+# update_try_proxy: the new release's routing service, beside the one that runs: it has to answer, and to say of the
+# installation's host names what that one says, whatever that is while nobody is answered. It stays for a moment only.
+update_try_proxy() {
+  local id="" said="" waited=0 ready=0 same=0 running
+  case "${answers[PROXY]}" in other | tunnel) ;; caddy) managed_published || return 0 ;; *) return 0 ;; esac
+  ensure_release_work
+  rm -rf -- "$release_work/proxy" && install -d -m 700 -o root -g root -- "$release_work/proxy" &&
+    update_try_overlay >"$release_work/trial-proxy.yaml" || die "the new release's proxy could not be got ready to be tried."
+  images_on_disk compose routing
+  update_tried_remove
+  if compose --file "$release_work/trial-proxy.yaml" run --detach --no-deps --name "$(update_tried_name)" routing \
+    >"$state_directory/logs/proxy.log" 2>&1 && id="$(update_tried_proxy)" && [[ -n "$id" ]]; then
+    while :; do
+      ! docker exec "$id" wget -q -O /dev/null http://127.0.0.1:2020/ >/dev/null 2>&1 || {
+        ready=1
+        break
+      }
+      ((waited < UPDATE_PROXY_SECONDS)) || break
+      [[ "$(docker inspect --format '{{.State.Status}}' "$id" 2>/dev/null)" == running ]] || break
+      without_lock sleep 1
+      waited=$((waited + 1))
+    done
+    ((ready)) || printf 'it was not ready within %s seconds\n' "$waited" >>"$state_directory/logs/proxy.log"
+    for _ in 1 2 3 4 5; do
+      ((ready)) || break
+      if said="$(update_proxy_says tried)" && running="$(update_proxy_says running)" && [[ "$said" == "$running" ]]; then
+        same=1
+        break
+      fi
+      without_lock sleep 2
+    done
+    docker logs --tail 20 "$id" >>"$state_directory/logs/proxy.log" 2>&1 || true
+  fi
+  update_tried_remove
+  rm -rf -- "$release_work/proxy"
+  ((same)) || {
+    tail -n 20 -- "$state_directory/logs/proxy.log" >&2
+    [[ -z "$said" ]] || sed 's/^/  /' <<<"$said" >&2
+    update_unwell NOT_WELL "release ${release_version}'s own proxy does not answer as the one that runs does."
+  }
+}
+
+# update_replace_proxy: everything but the proxy's services runs, and then those of the new release take the place of
+# the ones before. When they don't answer as those did, those are put back, and stay: people come first.
+update_replace_proxy() {
+  local directory services service said proxy=() others=()
+  directory="$(update_proxy_directory)"
+  services="$(compose config --services 2>/dev/null)" || die "Compose could not list the services."
+  for service in $services; do
+    if [[ " ${UPDATE_PROXY_SERVICES[*]} " == *" ${service} "* ]]; then proxy+=("$service"); else others+=("$service"); fi
+  done
+  compose_up services "${others[@]}" || die "the services did not become healthy."
+  if ! update_proxy_old; then
+    # Asked once: a run after this one may find the new ones there. What is no answer is written down as none.
+    if [[ ! -e "$directory/said" ]]; then
+      said="$(update_proxy_says running)" || said=""
+      printf '%s\n' "$said" | write_file "$directory/said" 600 root:root ||
+        die "what the proxy that runs answers could not be written down."
+    fi
+    if update_new_proxy "${proxy[@]}"; then
+      update_proxy_forget
+      return 0
+    fi
+    note "release $(recorded_upgrade to)'s own proxy does not answer as the one before did (see above), so that one is put back. The next update, or an install run, tries again."
+    printf '%s\n' "$(now_moment)" | write_file "$directory/old" 600 root:root || true
+    fault_point update proxy-back
+  fi
+  update_old_proxy || die "the proxy that ran before could not be put back."
+}
+
+# update_new_proxy <services>: they run, and what they say is that all is well, or what those before them said. Fails,
+# whatever of it does: those before them are put back then, and the log says why.
+update_new_proxy() {
+  local log="$state_directory/logs/proxy.log" said="" until services=()
+  mapfile -t services < <(printf '%s\n' "$@" | grep -vx tunnel)
+  compose up --detach --no-deps --timeout "$UPDATE_PROXY_STOP_SECONDS" --wait --wait-timeout "$UPDATE_PROXY_SECONDS" \
+    "${services[@]}" >"$log" 2>&1 || {
+    tail -n 20 -- "$log" >&2
+    return 1
+  }
+  if [[ " $* " == *" tunnel "* ]]; then
+    module_attempt act_connector --timeout "$UPDATE_PROXY_STOP_SECONDS"
+    ((attempt_status == 0)) || {
+      tail -n 20 -- "$state_directory/logs/services.log" >&2
+      return 1
+    }
+  fi
+  until=$((SECONDS + UPDATE_PROXY_ANSWER_SECONDS))
+  while :; do
+    if said="$(update_proxy_says running)" &&
+      { ! grep -q '^failed' <<<"$said" || [[ "$said" == "$(cat -- "$(update_proxy_directory)/said")" ]]; }; then
+      return 0
+    fi
+    ((SECONDS < until)) || break
+    without_lock sleep 1
+  done
+  sed 's/^/  /' <<<"$said" >&2
+  return 1
+}
+
+# update_old_proxy: the services that were noted, on the files they read then.
+update_old_proxy() {
+  local directory file name log="$state_directory/logs/proxy.log" services=()
+  directory="$(update_proxy_directory)"
+  while IFS= read -r file; do
+    name="${file#"${etc_directory}/"}"
+    update_put_back "$directory/etc/$name" "$file" || return 1
+  done < <(update_proxy_files "$directory/proxy.yaml")
+  mapfile -t services < <(docker compose --project-name "$project" --file "$directory/proxy.yaml" config --services 2>/dev/null)
+  ((${#services[@]} > 0)) || return 1
+  docker compose --project-name "$project" --file "$directory/proxy.yaml" up --detach --no-deps \
+    --timeout "$UPDATE_PROXY_STOP_SECONDS" --wait --wait-timeout "$UPDATE_PROXY_SECONDS" "${services[@]}" >"$log" 2>&1 || {
+    tail -n 20 -- "$log" >&2
+    return 1
+  }
+}
+
 # --- Undoing (ADR 0152 §8) ---
 
 # update_undo: the installed release, exactly as it was before the update, by what the journal says of the copy.
@@ -28953,6 +29267,7 @@ update_undo() {
   [[ -n "$(recorded_upgrade undone)" ]] || upgrade_journal_set undone "$(now_moment)"
   update_tell_step
   say "==> The update of instance ${instance} to release $(recorded_upgrade to) stops here: $(update_reason_words "$(recorded_upgrade reason)"). Putting release $(recorded_upgrade from) back."
+  waiting_page waiting_page_say undoing stopping
   update_trial_over || die "something that the trial of release $(recorded_upgrade to) began still runs."
   step="$(recorded_upgrade step)"
   case "$step" in
@@ -28960,9 +29275,13 @@ update_undo() {
     resume_interrupted
     ((resume_failed == 0)) || die "what the interrupted restore point stopped did not start again."
     ;;
-  copying) update_go_back ;;
+  copying)
+    update_page_stands
+    update_go_back
+    ;;
   trial | undoing)
     update_remove_trial
+    update_page_stands
     update_go_back
     ;;
   esac
@@ -28976,10 +29295,29 @@ update_undo() {
     refuse_claimed_elsewhere "Release $(recorded_upgrade from) was not started here."
   fi
   # Nothing of the database was changed, so nobody waits for the rest.
-  [[ -n "$(recorded_upgrade began)" ]] || update_went_back
+  [[ -n "$(recorded_upgrade began)" ]] || waiting_page_stands || update_went_back
   update_installed_answers
   update_install_run
   update_undone
+}
+
+# update_page_stands: while an update is undone and the API isn't running, the waiting page stands in its place.
+update_page_stands() {
+  waiting_page waiting_page_stand
+  waiting_page waiting_page_say undoing putting-back
+}
+
+# update_answers_again: the installed release's API answers. Where the waiting page stands, it does until the
+# API has started, behind the closed door, with every module.
+update_answers_again() {
+  if waiting_page_stands; then
+    waiting_page waiting_page_say undoing checking
+    module_start_api_unseen || die "release $(recorded_upgrade from)'s API did not start."
+    # Whoever is waiting reads it: an open page asks every two seconds, and once the server is back it can't know.
+    waiting_page waiting_page_say undone
+    without_lock sleep 2
+  fi
+  update_went_back
 }
 
 # update_went_back: people are answered again, by the installed release: once PostgreSQL runs on what was put back.
@@ -29003,9 +29341,10 @@ update_note_containers() {
 }
 
 # update_remove_trial: every container of the installation that did not run when the copy was made, known to
-# this release or not: the new release's services, and whatever one-off of it is left.
+# this release or not: the new release's services, and whatever one-off of it is left. Its API goes first, and the
+# waiting page takes its place before the rest goes: that takes seconds, and somebody may be waiting.
 update_remove_trial() {
-  local file ids id left attempt foreign=""
+  local file ids id left rest attempt api foreign=""
   file="$(update_containers_file)"
   [[ -f "$file" ]] || die "what ran before the update isn't written down any more (${file}), so nothing was put back."
   for attempt in 1 2 3; do
@@ -29024,8 +29363,17 @@ update_remove_trial() {
     [[ -z "$foreign" ]] ||
       die "container ${foreign:0:12} of project ${project} doesn't say that it is this installation's. It was left as it is, and nothing was put back beside it: remove it, or give it another project."
     [[ -n "$left" ]] || return 0
+    rest="$left"
+    api="$(update_container api)" || api=""
+    if [[ -n "$api" && " ${left} " == *" ${api} "* ]]; then
+      waiting_page waiting_page_ready
+      ! docker rm --force "$api" >/dev/null 2>&1 || {
+        rest="${left/" ${api}"/}"
+        update_page_stands
+      }
+    fi
     # shellcheck disable=SC2086 # one argument per container
-    docker rm --force $left >/dev/null 2>&1 || true
+    [[ -z "$rest" ]] || docker rm --force $rest >/dev/null 2>&1 || true
   done
   [[ -z "$left" ]] || die "what the trial of release $(recorded_upgrade to) started could not be removed."
 }
@@ -29056,6 +29404,11 @@ update_installed_answers() {
 update_stuck() {
   [[ -n "$(recorded_upgrade stuck)" ]] || upgrade_journal_set stuck "$(now_moment)" || true
   update_tell_step
+  # Nobody is answered, and an API that didn't start is in the page's place.
+  if [[ -e "$(module_door_file)" && -f "$(waiting_directory)/about" ]]; then
+    module_attempt module_stop_api
+    waiting_page waiting_page_say stuck
+  fi
   printf 'ekklesia-install: release %s could not be put back yet. Nothing was deleted: the copy, the restore point and the journal stay, and this host tries again by itself when it starts and every hour. Once what is said above is put right, it can be done at once: %s\n' \
     "$(recorded_upgrade from)" "$(rollback_next_command)" >&2
 }
@@ -29162,6 +29515,175 @@ upgrade_answers_options() {
   fi
 }
 
+# --- The waiting page (ADR 0152 §9) ------------------------------------------------------------------
+# While an update or a change of the modules has the API stopped, or keeps it behind the closed door, a small page
+# answers in its place: a container of its own from the installed release's image, with no secret, no database,
+# nothing it can write and, on the internal ingress network, no way out.
+#
+# **It stands where the API stands.** Every proxy and tunnel reaches the API by one name and one address on the
+# ingress network, and the two hold them in turn. While the API waits behind the closed door it has both, and the
+# page runs in its network place: behind that door the API listens to nobody, so the port is free. Right before
+# the door opens the page goes (module_open_door).
+#
+#   1. waiting_page_prepare   with the API still answering: the look, the state, and the container, not started
+#   2. waiting_page_stand     the API has stopped: the page has its name and address
+#   3. waiting_page_start_api the API starts behind the closed door, and the page moves into its place
+#   4. waiting_page_over      both containers and the directory are gone
+#
+# Where the page stands, the door is closed or the API is stopped, so nothing else starts the API meanwhile.
+#
+# In <STATE_ROOT>/<instance>/waiting, root's alone; an update that is undone doesn't touch it (UPDATE_STAYS):
+#   about   the image, since when people wait, and how long it may take
+#   page/   all that the page gets, read-only: state.json (surfaces/shell/src/waiting/state.ts) and look.json, the
+#           church's name and logo as the API told them last
+#
+# **A page decides nothing.** One that can't be shown is noted, and the change goes on without (waiting_page). One
+# that can't be taken away stops what comes after it: the API could not answer there.
+readonly WAITING_LABEL=org.ekklesia.install.waiting
+readonly WAITING_TARGET=/run/ekklesia/waiting
+# A little more than the largest look there is (apps/api/src/waiting-look.ts).
+readonly WAITING_LOOK_BYTES=400000
+
+waiting_directory() { printf '%s/waiting' "$state_directory"; }
+waiting_about() { marker_get "$(waiting_directory)/about" "$1"; }
+
+# waiting_page <function> <arguments...>: a part of showing the page, which stops nothing when it fails.
+waiting_page() {
+  "$@" || note "the page that stands in for the Dashboard meanwhile could not be shown as it should be."
+}
+
+# waiting_page_containers [place]: this installation's, one a line: `own`, with the API's name and address, or
+# `api`, in the API's network place. Only what says all of it: this installation, its instance and its project.
+waiting_page_containers() {
+  docker ps --all --quiet --no-trunc --filter "label=${WAITING_LABEL}${1:+=$1}" --filter "label=${ID_LABEL}=${install_id}" \
+    --filter "label=${INSTANCE_LABEL}=${instance}" --filter "label=${PROJECT_LABEL}=${project}"
+}
+waiting_page_stands() {
+  local list
+  [[ -f "$(waiting_directory)/about" ]] && list="$(waiting_page_containers)" && [[ -n "$list" ]]
+}
+
+# waiting_page_make <own|api> <docker options...>: the container, not started. Prints its id.
+waiting_page_make() {
+  local place="$1"
+  shift
+  docker create --pull never --name "${project}-waiting-${place}" --label "${WAITING_LABEL}=${place}" \
+    --label "${ID_LABEL}=${install_id}" --label "${INSTANCE_LABEL}=${instance}" --label "${PROJECT_LABEL}=${project}" \
+    --restart unless-stopped --no-healthcheck --user 1000:1000 --read-only --cap-drop ALL \
+    --security-opt no-new-privileges:true --memory 160m --cpus 0.5 --pids-limit 64 \
+    --mount "type=bind,source=$(waiting_directory)/page,target=${WAITING_TARGET},readonly" "$@" \
+    "$(waiting_about image)" node apps/api/dist/waiting-page.js 2>/dev/null
+}
+# The API's two names: Compose's, which the installation's own proxies ask for, and the one for a proxy of the
+# operator's.
+waiting_page_make_own() {
+  waiting_page_make own --network "$(ingress_network)" --network-alias api --network-alias "api.${project}" \
+    --ip "$(api_address)"
+}
+
+# waiting_page_remove [place]: its containers, gone.
+waiting_page_remove() {
+  local list attempt
+  for attempt in 1 2 3; do
+    list="$(waiting_page_containers "$@")" || return 1
+    [[ -n "$list" ]] || return 0
+    ((attempt == 1)) || without_lock sleep 1
+    # shellcheck disable=SC2086 # one argument per container
+    docker rm --force $list >/dev/null 2>&1 || true
+  done
+  list="$(waiting_page_containers "$@")" && [[ -z "$list" ]]
+}
+
+# waiting_page_prepare <state> <stage, or nothing> <seconds, or nothing>: everything of the page but that it runs,
+# while the API still answers. An installation that nothing reaches from outside has none.
+waiting_page_prepare() {
+  local api image look
+  case "$(recorded_network proxy)" in existing | other | tunnel | caddy) ;; *) return 0 ;; esac
+  waiting_page_over || return 1
+  api="$(update_container api)" && [[ -n "$api" ]] && image="$(docker inspect --format '{{.Image}}' "$api")" || return 1
+  install -d -m 700 -o root -g root -- "$(waiting_directory)" &&
+    install -d -m 750 -o root -g 1000 -- "$(waiting_directory)/page" || return 1
+  look="$(without_lock timeout 20 docker exec "$api" node apps/api/dist/waiting-look.js 2>/dev/null | head -c "$WAITING_LOOK_BYTES")" &&
+    printf '%s\n' "$look" | write_file "$(waiting_directory)/page/look.json" 640 0:1000 ||
+    note "the church's name and logo could not be copied for the page that stands in for the Dashboard."
+  printf 'image=%s\nsince=%s\nseconds=%s\n' "$image" "$(now_moment)" "${3-}" |
+    write_file "$(waiting_directory)/about" 600 root:root || return 1
+  waiting_page_say "$1" "${2-}" && waiting_page_make_own >/dev/null
+}
+
+# waiting_page_say <updating|undoing|stuck|restarting|updated|undone> [stage]: what the page says from now on. How an
+# update ended is said here alone, once that is so: a page that finds the server back hasn't seen what became of it.
+waiting_page_say() {
+  local seconds
+  [[ -f "$(waiting_directory)/about" ]] || return 0
+  seconds="$(waiting_about seconds)"
+  {
+    printf '{"format":"ekklesia-waiting","version":1,"state":"%s"' "$1"
+    [[ -z "${2-}" ]] || printf ',"stage":"%s"' "$2"
+    [[ "$1" != updating && "$1" != restarting && "$1" != updated ]] ||
+      printf ',"since":"%s","seconds":%s' "$(waiting_about since)" "${seconds:-null}"
+    printf '}\n'
+  } | write_file "$(waiting_directory)/page/state.json" 640 0:1000
+}
+
+# waiting_page_ready: the container with the API's name and address is made, so that only its start is left.
+waiting_page_ready() {
+  local own
+  [[ -f "$(waiting_directory)/about" ]] || return 0
+  own="$(waiting_page_containers own)" && { [[ -n "$own" ]] || waiting_page_make_own >/dev/null; }
+}
+
+# waiting_page_stand: the page, with the API's name and address. The API is stopped. What stood in the API's
+# network place goes last: it holds neither, and until this one runs nobody is answered.
+waiting_page_stand() {
+  local own
+  [[ -f "$(waiting_directory)/about" ]] || return 0
+  own="$(waiting_page_containers own)" || return 1
+  if [[ -z "$own" ]] || ! docker start "$own" >/dev/null 2>&1; then
+    waiting_page_remove own && own="$(waiting_page_make_own)" && docker start "$own" >/dev/null || return 1
+  fi
+  waiting_page_remove api
+}
+
+# waiting_page_start_api: the API's container, made already, starts where the page stands, behind the closed door,
+# and the page moves into its network place. Fails when the API doesn't start.
+waiting_page_start_api() {
+  local api page=""
+  api="$(update_container api)" && [[ -n "$api" && -e "$(module_door_file)" ]] || return 1
+  if ! waiting_page_remove api || ! page="$(waiting_page_make api --network "container:${api}")"; then
+    note "the page that stands in for the Dashboard could not be moved to where the API starts."
+  fi
+  # From here to the page's start nobody is answered, so everything else is done before.
+  waiting_page_remove own && docker start "$api" >/dev/null || return 1
+  [[ -z "$page" ]] || waiting_page docker start "$page" >/dev/null
+}
+
+# waiting_page_follow <how often the API was started again>: an API that ended and started again behind the closed
+# door has a new network place, and the page follows it there.
+waiting_page_followed=0
+waiting_page_follow() {
+  local page
+  if (($1 > 0 && $1 != waiting_page_followed)) && page="$(waiting_page_containers api)" && [[ -n "$page" ]]; then
+    docker restart --timeout 0 "$page" >/dev/null 2>&1 || true
+  fi
+  waiting_page_followed="$1"
+}
+
+# waiting_page_over: nothing is left of the page.
+waiting_page_over() {
+  [[ -d "$(waiting_directory)" ]] || return 0
+  waiting_page_remove && rm -rf -- "$(waiting_directory)"
+}
+
+# update_seconds: about how long nobody will be answered during an update: a backup, as long as the last one took;
+# the database copied and synced at 50 MB a second; and what an update of a nearly empty installation takes.
+update_seconds() {
+  local held=0
+  read -r held _ <<<"$(volume_room "${project}_postgres-data" 2>/dev/null)" || true
+  [[ "$held" =~ ^[0-9]+$ ]] || held=0
+  printf '%s' "$((90 + $(move_seconds "$(backup_status_file)") + held / 51200))"
+}
+
 # --- An update from the Dashboard (ADR 0152 §2, §3, §11) ---------------------------------------------
 # An owner updates the platform from the Dashboard with the steps of the terminal's upgrade. What differs is that
 # everything is got ready before anybody is asked, and that what is approved is an offer.
@@ -29185,7 +29707,8 @@ upgrade_answers_options() {
 #
 # In <STATE_ROOT>/<instance>/update-offer, root's alone; an update that is undone doesn't touch it (UPDATE_STAYS):
 #   looked      when releases were last asked for, and when that last worked
-#   found       where the newest one stands, for which installed release: state, version, and what blocks it
+#   found       where the newest one stands, for which installed release: state, version, what blocks it, and about
+#               how long an update to it would take
 #   offer.json  the offer, while it is ready
 #   plan        the planned update: its id, version, offer and moment
 #   last        how the last one ended, or why it didn't begin
@@ -29244,9 +29767,10 @@ update_found() {
   [[ "$(marker_get "$(update_offer_file found)" installed)" == "$(update_installed revision)" ]] || return 0
   marker_get "$(update_offer_file found)" "$1"
 }
-# update_found_set <state> [<version> [<what blocks it>]]
+# update_found_set <state> [<version> [<what blocks it> [<about how many seconds nobody would be answered>]]]
 update_found_write() {
-  printf 'state=%s\nversion=%s\nblocks=%s\ninstalled=%s\n' "$1" "${2-}" "${3-}" "$(update_installed revision)" |
+  printf 'state=%s\nversion=%s\nblocks=%s\nseconds=%s\ninstalled=%s\n' "$1" "${2-}" "${3-}" "${4-}" \
+    "$(update_installed revision)" |
     write_file "$(update_offer_file found)" 600 root:root
 }
 update_found_set() {
@@ -29345,7 +29869,7 @@ update_tells() { has_systemd && [[ "$(recorded_composition kind)" == release && 
 update_told_file() { printf '%s/update.json' "$(module_told_directory)"; }
 update_tell() {
   local state version entry blocks="" offer=null plan=null running=null last=null ended="" file digest
-  local id result reason at
+  local id result reason at seconds
   if ! update_tells; then
     rm -f -- "$(update_told_file)"
     return 0
@@ -29358,7 +29882,8 @@ update_tell() {
   if [[ "$state" == ready ]]; then
     digest="$(update_offer_digest)"
     [[ -n "$digest" ]] || return 1
-    offer="{\"digest\":\"${digest}\",\"offer\":$(cat -- "$file")}"
+    seconds="$(update_found seconds)"
+    offer="{\"digest\":\"${digest}\",\"offer\":$(cat -- "$file"),\"seconds\":${seconds:-$(update_seconds)},\"repository\":\"$(recorded_composition repository)\"}"
   fi
   [[ -z "$(update_planned_value id)" ]] ||
     plan="$(printf '{"id":"%s","version":"%s","digest":"%s","at":"%s"}' "$(update_planned_value id)" \
@@ -29389,11 +29914,12 @@ update_tell_step() { update_tell || note "where the update stands could not be t
 # reads a report whole or not at all, so one from before this section, which only a rollback comes back to, is given none.
 readonly UPDATE_REPORTED_SINCE=0.2.15-0
 update_report_content() {
-  local list="" stuck=false left=false entry at from to rest result reason
+  local list="" stuck=false left=false old=false entry at from to rest result reason
   [[ "$(recorded_composition kind)" == release &&
     "$(version_order "$(recorded_composition version)" "$UPDATE_REPORTED_SINCE")" != -1 ]] || return 0
   [[ -z "$(recorded_upgrade stuck)" ]] || stuck=true
   ! update_copy_left || left=true
+  ! update_proxy_old || old=true
   while read -r entry at from to rest; do
     reason="${rest##* }"
     case "$entry" in
@@ -29403,8 +29929,8 @@ update_report_content() {
     esac
     list+="${list:+,}{\"from\":\"${from}\",\"to\":\"${to}\",\"at\":\"${at}\",\"result\":\"${result}\",\"reason\":$(json_or_null "$reason")}"
   done < <(grep -E '^(upgrade|rollback|undone|missed) ' "$state_directory/history" 2>/dev/null | tail -n "$UPDATE_REPORTED")
-  [[ -n "$list" || "$stuck" == true || "$left" == true ]] || return 0
-  printf '{"history":[%s],"copyLeft":%s,"stuck":%s}' "$list" "$left" "$stuck"
+  [[ -n "$list" || "$stuck" == true || "$left" == true || "$old" == true ]] || return 0
+  printf '{"history":[%s],"copyLeft":%s,"oldProxy":%s,"stuck":%s}' "$list" "$left" "$old" "$stuck"
 }
 
 # update_copy_left: a copy that an update made, and no update that it belongs to (ADR 0152 §7).
@@ -29607,6 +30133,8 @@ update_offer_status() {
   fi
   ! update_copy_left ||
     say "Update:        a copy of the database that an update made is still here, though no update is under way (volumes named ${project}_postgres-data-before-..., or $(update_copy_directory))."
+  ! update_proxy_old ||
+    say "Update:        the proxy is still the one from before the last update, since the new one did not answer as that one does; the next update tries again, and so does an install run."
 }
 
 # --- Its units ---
@@ -29857,7 +30385,7 @@ update_make_ready() {
   fi
   update_offer_content | write_file "$(update_offer_file offer.json)" 600 root:root ||
     die "the offer of release ${release_version} could not be made."
-  update_found_set ready "$release_version"
+  update_found_set ready "$release_version" "" "$(update_seconds)"
   say "Release ${release_version} is ready: offer $(update_offer_digest)."
 }
 
@@ -30475,13 +31003,15 @@ readonly MODULE_START_SECONDS=180
 readonly MODULE_WAITING_LOOKS=50
 # How long a change waits for the platform to be healthy before it begins.
 readonly MODULE_HEALTHY_SECONDS=60
+# How long the waiting page takes a change to last, before it says that it takes longer.
+readonly MODULE_AWAY_SECONDS=60
 # What stays free on the disk that holds module storage, beside twice the module's own size.
 readonly MODULE_FREE_KILOBYTES=$((512 * 1024))
 
 module_requests_directory() { printf '%s/module-requests' "$state_directory"; }
 module_asked_directory() { printf '%s/asked' "$(module_requests_directory)"; }
 module_told_directory() { printf '%s/told' "$(module_requests_directory)"; }
-module_offers_directory() { printf '%s/module-offers' "$state_directory"; }
+module_offers_directory() { printf '%s' "${modules_kept:-${state_directory}/module-offers}"; }
 module_looked_file() { printf '%s/looked' "$(module_offers_directory)"; }
 # The door: `closed` while a change is not decided, where the API can only read; and what the API answers
 # it with once every module has started.
@@ -30495,6 +31025,14 @@ module_change_file() { printf '%s/module-change.journal' "$state_directory"; }
 # The migrations approved with the change, `<identity>@<SHA-256>` each.
 module_approved_file() { printf '%s/approved' "$(module_change_directory)"; }
 recorded_module_change() { marker_get "$(module_change_file)" "$1"; }
+
+# modules_for <directory> <checkout> <commit> <image>: from here on in this run, modules are looked for, checked
+# and offered for that release of the platform, by its own catalog and its own image, and what is found is kept in that
+# directory of root's (--- The modules with another release of the platform ---). Without it, for the installed one.
+modules_kept="" modules_checkout="" modules_revision="" modules_image=""
+modules_for() { modules_kept="$1" modules_checkout="$2" modules_revision="$3" modules_image="$4" modules_unfit=(); }
+# `<module> <version>`: known not to work with that release, whatever both say of themselves (ADR 0176 §4).
+declare -A modules_unfit=()
 
 # --- Step: module-requests ---
 
@@ -30855,21 +31393,27 @@ tell_module_refusal() {
 installed_module_pin() { sed -n 's/^pin=//p' "$(modules_file)" | ID="$1" awk '$1 == ENVIRON["ID"]'; }
 installed_module_version() { installed_module_pin "$1" | awk '{ print $2 }'; }
 
-# write_modules_without <id> [<pin> <SHA-256 of its ekklesia.package.json>]: the modules record without
-# that module, or with it as given, last; then the step's own marker and the record's line, which name
-# the pins. Interrupted, it is written again whole.
-write_modules_without() {
-  local id="$1" pin content="" count=0
+# write_modules_changed [<id> <pin or empty> <SHA-256 of its ekklesia.package.json or empty>]...: the
+# modules record without each of these modules, or with it as given, last; then the step's own marker and
+# the record's line, which name the pins. Interrupted, it is written again whole.
+write_modules_changed() {
+  local pin id content="" added="" count=0 changed=" "
+  while (($# > 0)); do
+    id="$1"
+    changed+="${id} "
+    if [[ -n "$2" ]]; then
+      added+="pin=${2}"$'\n'"package=${id} ${3}"$'\n'
+      count=$((count + 1))
+    fi
+    shift 3
+  done
   read_recorded_packages
   while IFS= read -r pin; do
-    [[ -n "$pin" && "${pin%% *}" != "$id" ]] || continue
+    [[ -n "$pin" && "$changed" != *" ${pin%% *} "* ]] || continue
     content+="pin=${pin}"$'\n'"package=${pin%% *} $(recorded_digest_of "${pin%% *}")"$'\n'
     count=$((count + 1))
   done < <(sed -n 's/^pin=//p' "$(modules_file)")
-  if [[ -n "${2-}" ]]; then
-    content+="pin=${2}"$'\n'"package=${id} ${3}"$'\n'
-    count=$((count + 1))
-  fi
+  content+="$added"
   printf 'selection=%s\n%s' "$count" "$content" | write_file "$(modules_file)" 600 root:root
   mapfile -t module_pins < <(sed -n 's/^pin=//p' "$(modules_file)")
   mark_step modules "$(inputs_modules)"
@@ -30897,41 +31441,59 @@ refresh_record_step() {
 
 # --- What a set of modules would be ---
 
-# module_set <without> [<directory of the module to put in its place>]: a directory with every installed
-# module but that one, and what takes its place. Never module storage itself, and never written to by
-# what is given it.
+# module_set <set> [<module>=[<directory>]]...: a directory with every installed module but these, and
+# what takes the place of each: the module in that directory, or nothing. Never module storage itself, and
+# never written to by what is given it.
 module_set_directory() { printf '%s/set' "$(module_change_directory)"; }
 module_set() {
-  local set entry
-  set="$(module_set_directory)"
-  rm -rf -- "$set"
-  install -d -m 755 -o root -g root -- "$(module_change_directory)" "$set"
+  local set="$1" change entry id
+  local -A places=()
+  shift
+  for change in "$@"; do places["${change%%=*}"]="${change#*=}"; done
+  rm -rf -- "${set:?}"
+  [[ -d "${set%/*}" ]] || install -d -m 755 -o root -g root -- "${set%/*}"
+  install -d -m 755 -o root -g root -- "$set"
   while IFS= read -r entry; do
-    [[ -n "$entry" && "$entry" != "$1" ]] || continue
+    [[ -n "$entry" && -z "${places[$entry]+set}" ]] || continue
     cp -a -- "$state_directory/modules/$entry" "$set/$entry" || return 1
   done < <(module_storage_listing)
-  [[ -z "${2-}" ]] || cp -a -- "$2" "$set/$1"
+  for id in "${!places[@]}"; do
+    [[ -z "${places[$id]}" ]] || cp -a -- "${places[$id]}" "$set/$id" || return 1
+  done
 }
 
-# in_module_set <service> <arguments...>: a one-off container of that service, with that set in place of
-# module storage. Compose takes the caller's variable before its env file's.
+# in_module_set <set> <service> <arguments...>: a one-off container of that service, with that set in place
+# of module storage, from the image of the release in hand (modules_for). Compose takes the caller's
+# variables before its env file's.
 in_module_set() {
-  local service="$1"
-  shift
-  EKKLESIA_MODULES_HOST_DIR="$(module_set_directory)" compose run --rm --no-deps -T "$service" "$@" 2>&1
+  local set="$1" service="$2"
+  shift 2
+  local -x EKKLESIA_MODULES_HOST_DIR="$set" EKKLESIA_IMAGE="${modules_image:-$image_tag}"
+  compose run --rm --no-deps -T "$service" "$@" 2>&1
 }
 
-# plan_module_set <module>: what the set means for the database, by the owner role's read-only plan,
-# which reads no module's code. Sets `module_plan` to `clean`, with `module_migrations` the module's
-# migrations it would apply, each `<identity>@<SHA-256>`; or to `needs`, with `module_blocked` the module
-# whose requirements the set does not meet. Fails when neither can be said.
+# validate_module_set <set>: the checks that the image starts with, or the release's in hand (modules_for), on that
+# set. They load what each module says of its tables, and that may be a package nobody has approved. So they are
+# alone with the set, as module_package_command is with a package: no network, no capability, a read-only root, and
+# nothing of the installation, neither its files nor its credentials.
+validate_module_set() {
+  docker run --rm --network none --read-only --tmpfs /tmp:rw,nosuid,nodev,noexec,size=64m \
+    --cap-drop ALL --security-opt no-new-privileges \
+    -e EKKLESIA_MODULES_DIR=/modules -v "$1:/modules:ro" \
+    --entrypoint node "${modules_image:-$image_tag}" core/dist/cli/validate-modules.js 2>&1
+}
+
+# plan_module_set <module>: what the set of a change means for the database, by the owner role's
+# read-only plan, which reads no module's code. Sets `module_plan` to `clean`, with `module_migrations` the
+# module's migrations it would apply, each `<identity>@<SHA-256>`; or to `needs`, with `module_blocked` the
+# module whose requirements the set does not meet. Fails when neither can be said.
 module_plan=""
 module_blocked=""
 module_migrations=()
 plan_module_set() {
   local output status=0 line identity
   module_plan="" module_blocked="" module_migrations=()
-  output="$(in_module_set migrations)" || status=$?
+  output="$(in_module_set "$(module_set_directory)" migrations)" || status=$?
   printf '%s\n' "$output" >"$state_directory/logs/module-plan.log"
   if ((status != 0)); then
     module_blocked="$(sed -n -E 's/^\[MODULE_(DEPENDENCY|CAPABILITY)_(MISSING|INCOMPATIBLE)\] ([a-z0-9-]+)[ :].*/\3/p' <<<"$output" | sed -n 1p)"
@@ -30959,10 +31521,13 @@ plan_module_set() {
 # --- Looking for releases ---
 
 # module_catalog: `<module id> <repository>` for each module of the installed revision's reviewed
-# catalog. The service's own copy of `deploy` is that revision's; a checkout is asked for it by commit.
+# catalog, or of the release's in hand (modules_for), whose checkout was verified. The service's own copy of
+# `deploy` is that revision's; a checkout is asked for it by commit.
 module_catalog() {
   local catalog
-  if [[ -f "$checkout/.tree" ]]; then
+  if [[ -n "$modules_checkout" ]]; then
+    catalog="$(cat -- "$modules_checkout/deploy/module-catalog")" || return 1
+  elif [[ -f "$checkout/.tree" ]]; then
     catalog="$(cat -- "$checkout/deploy/module-catalog")" || return 1
   else
     catalog="$(git -c safe.directory="$checkout" -C "$checkout" show "$(recorded_composition revision):deploy/module-catalog" 2>/dev/null)" || return 1
@@ -30977,7 +31542,7 @@ module_targets() {
 }
 
 # module_platform: which platform an offer was made for: another one's offers are never used.
-module_platform() { recorded_composition revision; }
+module_platform() { if [[ -n "$modules_revision" ]]; then printf '%s' "$modules_revision"; else recorded_composition revision; fi; }
 
 prerelease_modules() {
   [[ "$(recorded_composition kind)" == development || "$(recorded_composition installed-as-prerelease)" == true ]]
@@ -31006,10 +31571,11 @@ newest_module_versions() {
 }
 
 # module_fetch <module> <repository>: the module's newest release that suits, verified and kept with
-# what its package says of itself; and, when none does, what introduces the newest that needs a newer
-# platform. Dies when it cannot be said, and what was kept stays.
+# what its package says of itself; and, when none does, what introduces the newest, and whether it needs a
+# newer platform (`later.json`) or was made for older ones (`older.json`). Dies when it cannot be said, and
+# what was kept stays.
 module_fetch() {
-  local id="$1" repository="$2" kept next installed versions version target file status output identity prerelease later="" tried=0
+  local id="$1" repository="$2" kept next installed versions version target file status output identity prerelease other="" needs tried=0
   kept="$(module_offers_directory)/${id}"
   next="$(module_offers_directory)/.${id}.next"
   installed="$(installed_module_version "$id")"
@@ -31061,7 +31627,9 @@ module_fetch() {
       continue
     }
     if [[ "$(sed -n 's/^suits=//p' <<<"$output")" != yes ]]; then
-      [[ -n "$later" ]] || later="$(sed -n 's/^module=//p' <<<"$output")"
+      [[ -z "$other" ]] || continue
+      other="$(sed -n 's/^module=//p' <<<"$output")"
+      needs="$(sed -n 's/^needs=//p' <<<"$output")"
       continue
     fi
     # Module storage is root's, and readable by the API's user: this is what is put there.
@@ -31079,51 +31647,67 @@ module_fetch() {
   done
   # Nothing suits: what was offered before is not any more.
   rm -rf -- "$next" "$kept"
-  [[ -n "$later" ]] || return 0
+  [[ -n "$other" ]] || return 0
   install -d -m 700 -o root -g root -- "$kept"
-  printf '%s\n' "$later" | write_file "$kept/later.json" 600 root:root
-  say "Module ${id}'s newest release needs a newer platform."
+  if [[ "$needs" == older ]]; then
+    printf '%s\n' "$other" | write_file "$kept/older.json" 600 root:root
+    say "Module ${id} has no release for this platform yet: its newest was made for older ones."
+  else
+    printf '%s\n' "$other" | write_file "$kept/later.json" 600 root:root
+    say "Module ${id}'s newest release needs a newer platform."
+  fi
+}
+
+# module_offer_content <module> [<identity>@<SHA-256>]...: the offer of the version kept of that module, with
+# its own of these migrations, which a plan says would be applied.
+module_offer_content() {
+  local id="$1" kept installed migration migrations="" permission returns=""
+  shift
+  kept="$(module_offers_directory)/${id}"
+  installed="$(installed_module_version "$id")"
+  for migration in "$@"; do
+    [[ "${migration%%:*}" == "$id" ]] || continue
+    migrations+="${migrations:+,}{\"id\":\"${migration%%@*}\",\"sha256\":\"${migration##*@}\"}"
+  done
+  if [[ -z "$installed" && -f "$(module_access_file "$id")" ]]; then
+    while IFS= read -r permission; do returns+="${returns:+,}\"${permission}\""; done <"$(module_access_file "$id")"
+  fi
+  printf '{"format":1,"module":%s,"repository":"%s","sha256":"%s","prerelease":%s,"replaces":%s,"migrations":[%s],"returns":[%s]}\n' \
+    "$(cat -- "$kept/description.json")" "$(marker_get "$kept/release" repository)" "$(marker_get "$kept/release" sha256)" \
+    "$(marker_get "$kept/release" prerelease)" "$(json_or_null "$installed")" "$migrations" "$returns"
 }
 
 # module_finding <module>: what is told of it (module-offer.ts, ModuleFinding), from what is kept and
 # what is installed now, or nothing. Writes the offer, whose bytes' SHA-256 the owner approves. Fails
 # when it cannot be said.
 module_finding() {
-  local id="$1" kept installed version description migration migrations="" replaces permission returns=""
+  local id="$1" kept installed version said
   kept="$(module_offers_directory)/${id}"
   installed="$(installed_module_version "$id")"
   rm -f -- "$kept/offer.json"
   version="$(marker_get "$kept/release" version)"
   if [[ -n "$version" && "$(marker_get "$kept/release" platform)" == "$(module_platform)" ]] &&
     { [[ -z "$installed" ]] || [[ "$(version_order "$version" "$installed")" == 1 ]]; }; then
-    module_set "$id" "$kept/module" && plan_module_set "$id" || return 1
-    description="$(cat -- "$kept/description.json")"
+    module_set "$(module_set_directory)" "${id}=${kept}/module" && plan_module_set "$id" || return 1
     if [[ "$module_plan" == needs ]]; then
-      printf '{"state":"needs-module","module":%s}' "$description"
+      printf '{"state":"needs-module","module":%s}' "$(cat -- "$kept/description.json")"
       return 0
     fi
-    for migration in "${module_migrations[@]}"; do
-      migrations+="${migrations:+,}{\"id\":\"${migration%%@*}\",\"sha256\":\"${migration##*@}\"}"
-    done
-    replaces="$(json_or_null "$installed")"
-    if [[ -z "$installed" && -f "$(module_access_file "$id")" ]]; then
-      while IFS= read -r permission; do returns+="${returns:+,}\"${permission}\""; done <"$(module_access_file "$id")"
-    fi
-    printf '{"format":1,"module":%s,"repository":"%s","sha256":"%s","prerelease":%s,"replaces":%s,"migrations":[%s],"returns":[%s]}\n' \
-      "$description" "$(marker_get "$kept/release" repository)" "$(marker_get "$kept/release" sha256)" \
-      "$(marker_get "$kept/release" prerelease)" "$replaces" "$migrations" "$returns" | write_file "$kept/offer.json" 600 root:root
+    module_offer_content "$id" "${module_migrations[@]}" | write_file "$kept/offer.json" 600 root:root
     printf '{"state":"ready","digest":"%s","offer":%s}' "$(sha256sum -- "$kept/offer.json" | awk '{ print $1 }')" \
       "$(cat -- "$kept/offer.json")"
     return 0
   fi
-  [[ ! -f "$kept/later.json" ]] ||
-    printf '{"state":"needs-platform","module":%s}' "$(cat -- "$kept/later.json")"
+  for said in later:needs-platform older:needs-release; do
+    [[ ! -f "$kept/${said%%:*}.json" ]] ||
+      printf '{"state":"%s","module":%s}' "${said#*:}" "$(cat -- "$kept/${said%%:*}.json")"
+  done
 }
 
 # tell_module_findings: every module's finding, made again. Fails when one could not be; the others are
 # told all the same.
 tell_module_findings() {
-  local entry id finding findings="" problem=0 looked complete listed catalog=()
+  local entry id finding findings="" left="" problem=0 looked complete listed catalog=()
   listed="$(module_catalog)" || return 1
   # Read whole first: what is run for one module would read the rest of a list it is given.
   mapfile -t catalog <<<"$listed"
@@ -31139,11 +31723,21 @@ tell_module_findings() {
     # What a removal kept is over once the module is there again.
     [[ -z "$(installed_module_pin "$id")" ]] || module_change_open || rm -f -- "$(module_access_file "$id")"
   done
+  # What an update of the platform left behind waits until it is there again.
+  for entry in "$(modules_left_directory)"/*; do
+    id="${entry##*/}"
+    [[ -f "$entry" && "$id" =~ ^${MODULE_ID_WORDS}$ ]] || continue
+    if [[ -z "$(installed_module_pin "$id")" ]]; then
+      left+="${left:+,}$(cat -- "$entry")"
+    else
+      module_change_open || rm -f -- "$entry"
+    fi
+  done
   looked="$(marker_get "$(module_looked_file)" at)"
   complete="$(marker_get "$(module_looked_file)" complete)"
-  [[ -z "$looked" ]] ||
-    printf '{"format":1,"lookedAt":"%s","completeAt":%s,"modules":[%s]}\n' "$looked" "$(json_or_null "$complete")" \
-      "$findings" | write_file "$(module_told_directory)/modules.json" 640 0:1000
+  [[ -z "${looked}${left}" ]] ||
+    printf '{"format":1,"lookedAt":%s,"completeAt":%s,"modules":[%s],"left":[%s]}\n' "$(json_or_null "$looked")" \
+      "$(json_or_null "$complete")" "$findings" "$left" | write_file "$(module_told_directory)/modules.json" 640 0:1000
   module_change_open || rm -rf -- "$(module_change_directory)"
   return "$problem"
 }
@@ -31289,8 +31883,8 @@ module_room_for() {
 # module_check_set: with every installed module: their manifests, their permissions, and the public page
 # they share.
 module_check_set() {
-  module_set "$module_name" "$(module_change_directory)/incoming/$module_name"
-  in_module_set migrate node core/dist/cli/validate-modules.js >"$state_directory/logs/module-set.log" || {
+  module_set "$(module_set_directory)" "${module_name}=$(module_change_directory)/incoming/${module_name}"
+  validate_module_set "$(module_set_directory)" >"$state_directory/logs/module-set.log" || {
     tail -n 20 -- "$state_directory/logs/module-set.log" >&2
     module_refuse CHECK_FAILED "" "the installed modules with module ${module_name} ${1} were refused by the platform's own checks."
   }
@@ -31308,12 +31902,52 @@ module_prepare_update() {
   module_prepare_offer
 }
 
+# module_unpack <module> <directory>: the package kept of that module once more, whole, by the image's own
+# verifier, which loads the module too, and what is in it, in that directory, as module storage has it. Fails
+# when it is refused, with why in `module_refusal`.
+module_unpack() {
+  local id="$1" to="$2" kept version target staging
+  kept="$(module_offers_directory)/${id}"
+  version="$(marker_get "$kept/release" version)"
+  target="$(marker_get "$kept/release" target)"
+  staging="${to}/.staging"
+  install -d -m 755 -o root -g root -- "$to"
+  rm -rf -- "$staging" "${to:?}/$id"
+  install -d -m 700 -o 1000 -g 1000 -- "$staging"
+  module_package_command verify-module-package "$kept/package" "$staging" "/package/${id}-${version}-${target}.tar.gz" \
+    --sha256 "$(marker_get "$kept/release" sha256)" --extract-to /staging/module >"$state_directory/logs/module-${id}.log" 2>&1 || {
+    tail -n 20 -- "$state_directory/logs/module-${id}.log" >&2
+    module_refusal="module ${id} ${version} was refused by the image's verifier"
+    return 1
+  }
+  [[ "$(module_package_identity "$staging/module")" == "${id} ${version} ${target}" ]] || {
+    module_refusal="the package kept for module ${id} ${version} (${target}) is another one"
+    return 1
+  }
+  cp -R -- "$staging/module" "$to/$id" && rm -rf -- "$staging" && chown -R root:root -- "$to/$id" &&
+    chmod -R a+rX,go-w -- "$to/$id" || {
+    module_refusal="module ${id} ${version}'s package could not be unpacked"
+    return 1
+  }
+}
+
+# module_kept_pin <module>: the pin of the version kept of it, as an operator would write it.
+module_kept_pin() {
+  local release flag="" pin
+  release="$(module_offers_directory)/${1}/release"
+  [[ "$(marker_get "$release" prerelease)" != true ]] || flag=" prerelease"
+  pin="${1} $(marker_get "$release" version) $(marker_get "$release" target) $(marker_get "$release" repository) $(marker_get "$release" sha256)${flag}"
+  valid_module_pin "$pin" && printf '%s' "$pin"
+}
+
+# module_package_digest <module's directory>: what the modules record holds of it.
+module_package_digest() { sha256sum -- "$1/ekklesia.package.json" | awk '{ print $1 }'; }
+
 # module_prepare_offer: the approved offer, ready to be put in module storage.
 module_prepare_offer() {
-  local kept version target repository sha256 file incoming staging size pin flag=""
+  local kept version target incoming size pin
   kept="$(module_offers_directory)/${module_name}"
   incoming="$(module_change_directory)/incoming"
-  staging="$(module_change_directory)/staging"
   # The offer, made again from what is kept and what is installed now: the owner approved exactly it.
   module_finding "$module_name" >/dev/null || die "what module ${module_name} would change could not be planned."
   [[ "$module_plan" != needs ]] ||
@@ -31322,9 +31956,6 @@ module_prepare_offer() {
     module_refuse OFFER_CHANGED "" "the offer approved for module ${module_name} is not the one there is now."
   version="$(marker_get "$kept/release" version)"
   target="$(marker_get "$kept/release" target)"
-  repository="$(marker_get "$kept/release" repository)"
-  sha256="$(marker_get "$kept/release" sha256)"
-  file="${module_name}-${version}-${target}.tar.gz"
   if [[ "$module_verb" == update ]]; then
     say "Updating module ${module_name} $(installed_module_version "$module_name") to ${version} (${target}), as the owner approved it: offer ${module_digest_asked}."
   else
@@ -31332,36 +31963,21 @@ module_prepare_offer() {
   fi
   size="$(du -sk -- "$kept/module" | awk '{ print $1 }')"
   module_room_for $((2 * size))
-  # The package once more, whole, by the image's own verifier, which loads the module too.
-  install -d -m 700 -o 1000 -g 1000 -- "$staging"
-  module_package_command verify-module-package "$kept/package" "$staging" "/package/$file" --sha256 "$sha256" \
-    --extract-to /staging/module >"$state_directory/logs/module-${module_name}.log" 2>&1 || {
-    tail -n 20 -- "$state_directory/logs/module-${module_name}.log" >&2
-    module_refuse CHECK_FAILED "" "module ${module_name} ${version} was refused by the image's verifier."
-  }
-  [[ "$(module_package_identity "$staging/module")" == "${module_name} ${version} ${target}" ]] ||
-    module_refuse CHECK_FAILED "" "the package kept for module ${module_name} ${version} (${target}) is another one."
-  install -d -m 755 -o root -g root -- "$incoming"
-  cp -R -- "$staging/module" "$incoming/$module_name"
-  rm -rf -- "$staging"
-  chown -R root:root -- "$incoming/$module_name"
-  chmod -R a+rX,go-w -- "$incoming/$module_name"
+  module_unpack "$module_name" "$incoming" || module_refuse CHECK_FAILED "" "${module_refusal}."
   module_check_set "$version"
   rm -rf -- "$(module_set_directory)"
   ((${#module_migrations[@]} == 0)) || printf '%s\n' "${module_migrations[@]}" >"$(module_approved_file)"
   # Durable before the journal names them.
   sync --file-system "$(module_change_directory)"
-  [[ "$(marker_get "$kept/release" prerelease)" != true ]] || flag=" prerelease"
-  pin="${module_name} ${version} ${target} ${repository} ${sha256}${flag}"
-  valid_module_pin "$pin" || die "module ${module_name}'s pin could not be made."
+  pin="$(module_kept_pin "$module_name")" || die "module ${module_name}'s pin could not be made."
   module_begin "pin=${pin}
-package=$(sha256sum -- "$incoming/$module_name/ekklesia.package.json" | awk '{ print $1 }')"
+package=$(module_package_digest "$incoming/$module_name")"
 }
 
-# module_active_permissions: the module's permissions that authorize now, one a line.
+# module_active_permissions <module>: its permissions that authorize now, one a line.
 module_active_permissions() {
   local output active
-  output="$(compose run --rm --no-deps -T migrations node core/dist/cli/permission-records.js --active --module "$module_name" 2>&1)" || {
+  output="$(compose run --rm --no-deps -T migrations node core/dist/cli/permission-records.js --active --module "$1" 2>&1)" || {
     tail -n 5 <<<"$output" >&2
     return 1
   }
@@ -31373,13 +31989,13 @@ module_active_permissions() {
 module_prepare_remove() {
   [[ -n "$(installed_module_pin "$module_name")" ]] ||
     module_refuse NOT_INSTALLED "" "module ${module_name} is not installed."
-  module_set "$module_name"
+  module_set "$(module_set_directory)" "${module_name}="
   plan_module_set "$module_name" || die "what removing module ${module_name} would change could not be planned."
   rm -rf -- "$(module_set_directory)"
   [[ "$module_plan" != needs ]] ||
     module_refuse REQUIRED "$module_blocked" "module ${module_blocked} needs module ${module_name}, which is not removed before it."
   module_room_for 0
-  module_active_permissions >"$(module_change_directory)/access" ||
+  module_active_permissions "$module_name" >"$(module_change_directory)/access" ||
     module_refuse BUSY "" "which of module ${module_name}'s permissions are active could not be read, so it is not removed."
   # Durable before the journal: its removal alone says what comes back with it.
   sync --file-system "$(module_change_directory)"
@@ -31408,7 +32024,10 @@ module_stop_api() {
   for ((attempt = 1; attempt <= QUIESCE_STOP_ATTEMPTS; attempt++)); do
     compose stop --timeout "$QUIESCE_STOP_SECONDS" api >/dev/null 2>&1 || true
     state="$(writer_state api)" || die "Docker could not say whether the API is stopped."
-    [[ "$state" != stopped ]] || return 0
+    [[ "$state" != stopped ]] || {
+      waiting_page waiting_page_stand
+      return 0
+    }
   done
   die "the API could not be stopped (it is ${state}: $(live_writer_containers api))."
 }
@@ -31427,6 +32046,8 @@ module_wait_for() {
 # module_close_door: the API answers nobody from its next start on, until module_open_door.
 module_close_door() { printf 'closed\n' | write_file "$(module_door_file)" 640 0:1000; }
 module_open_door() {
+  # It stands where the API answers from now on (waiting_page_stands).
+  waiting_page_over || die "the waiting page that stands in the API's place could not be taken away, so nobody is answered yet."
   rm -f -- "$(module_door_file)"
   sync -- "$(module_told_directory)"
   rm -f -- "$(module_started_file)"
@@ -31481,7 +32102,12 @@ module_start_api() {
   }
   # Said by an earlier start; one that waits behind the door now says it again.
   rm -f -- "$(module_started_file)"
-  compose up --detach --no-deps api >"$state_directory/logs/module-start.log" 2>&1 || {
+  if waiting_page_stands; then
+    compose up --no-start --no-deps api >"$state_directory/logs/module-start.log" 2>&1 &&
+      waiting_page_start_api >>"$state_directory/logs/module-start.log" 2>&1
+  else
+    compose up --detach --no-deps api >"$state_directory/logs/module-start.log" 2>&1
+  fi || {
     tail -n 5 -- "$state_directory/logs/module-start.log" >&2
     return 1
   }
@@ -31491,11 +32117,23 @@ module_start_api() {
     restarts="$(docker inspect --format '{{.RestartCount}}' "${id:-none}" 2>/dev/null)" || restarts=0
     [[ -n "$first" ]] || first="$restarts"
     ((restarts - first < 2)) || break
+    waiting_page_follow "$restarts"
     without_lock sleep 1
     waited=$((waited + 1))
   done
   compose logs --no-log-prefix --tail 20 api >&2 2>/dev/null || true
   return 1
+}
+
+# module_start_api_unseen: the same behind the closed door, which the caller opens: until then the waiting page
+# stands. An API that was never stopped answers already, and goes on.
+module_start_api_unseen() {
+  if [[ ! -e "$(module_door_file)" ]]; then
+    ! healthy api || return 0
+    module_stop_api
+    module_close_door
+  fi
+  module_start_api
 }
 
 # doctor_agrees <checks failed before>: Doctor fails nothing now that it did not fail before the change.
@@ -31545,18 +32183,22 @@ module_put_tables_back() {
   tail -n 1 -- "$state_directory/logs/module-tables.log"
 }
 
-# module_place: module storage as the change has it: what is there set aside, and what comes in put there,
-# each by one rename.
+# module_place: module storage as the change has it.
 module_place() {
-  local storage="$state_directory/modules" incoming previous
-  incoming="$(module_change_directory)/incoming/${module_name}"
-  previous="$(module_change_directory)/previous"
-  if [[ "$module_verb" != install ]]; then
-    install -d -m 755 -o root -g root -- "$previous"
-    mv -T -- "$storage/$module_name" "$previous/$module_name"
+  local incoming=""
+  [[ "$module_verb" == remove ]] || incoming="$(module_change_directory)/incoming/${module_name}"
+  module_put_in_place "$module_name" "$incoming" "$(module_change_directory)/previous"
+  sync -- "$state_directory/modules"
+}
+# module_put_in_place <module> <directory or empty> <aside>: what module storage has of it set aside, and that
+# directory put there, each by one rename.
+module_put_in_place() {
+  local storage="$state_directory/modules"
+  if [[ -d "$storage/$1" ]]; then
+    install -d -m 755 -o root -g root -- "$3"
+    mv -T -- "$storage/$1" "$3/$1"
   fi
-  [[ "$module_verb" == remove ]] || mv -T -- "$incoming" "$storage/$module_name"
-  sync -- "$storage"
+  [[ -z "$2" ]] || mv -T -- "$2" "$storage/$1"
 }
 
 # module_provision: a database login of its own for each module in module storage, and every other
@@ -31595,6 +32237,7 @@ module_unwell() {
 module_go_on() {
   if [[ "$(recorded_module_change step)" == stopping ]]; then
     tell_module_request working stopping
+    waiting_page waiting_page_prepare restarting "" "$MODULE_AWAY_SECONDS"
     module_stop_api
     fault_point module-change stopped
     [[ "$module_verb" == restart ]] || tell_module_request working changing
@@ -31636,8 +32279,8 @@ module_go_on() {
   module_open_door
   fault_point module-change answering
   case "$module_verb" in
-  install | update) write_modules_without "$module_name" "$(recorded_module_change pin)" "$(recorded_module_change package)" ;;
-  remove) write_modules_without "$module_name" ;;
+  install | update) write_modules_changed "$module_name" "$(recorded_module_change pin)" "$(recorded_module_change package)" ;;
+  remove) write_modules_changed "$module_name" "" "" ;;
   esac
   fault_point module-change recorded
   module_close
@@ -31686,6 +32329,7 @@ module_close() {
 # module_undo: module storage as it was, and the API started with it. Fails while it cannot be put back,
 # and the journal stays; a server put back whose API is still not healthy is told as such.
 module_undo() {
+  local started=0
   [[ "$(recorded_module_change step)" == undone ]] || module_put_back
   # Put back, once and for all: it is on the disk, and what it was put back from goes, before anybody is
   # answered.
@@ -31693,9 +32337,17 @@ module_undo() {
   rm -rf -- "$(module_change_directory)"
   sync -- "$state_directory"
   fault_point module-change put-back
-  module_ended went-back
-  module_open_door
-  if module_start_api; then
+  # Where the waiting page stands, it goes on standing until the API has started behind the closed door.
+  if waiting_page_stands; then
+    ! module_start_api_unseen || started=1
+    module_ended went-back
+    module_open_door
+  else
+    module_ended went-back
+    module_open_door
+    ! module_start_api || started=1
+  fi
+  if ((started)); then
     say "The change was undone: module ${module_name} is as it was, and the API is healthy."
   else
     printf 'NOT_UNDONE \n' >"${state_directory}/.module-undo"
@@ -31792,6 +32444,18 @@ module_change() {
   fi
 }
 
+# module_let_go: the request in hand, when it is to remove a module that an update of the platform left behind:
+# only what lists it is there to go, and nothing starts again. Fails for any other.
+module_let_go() {
+  [[ "$module_verb" == remove && -z "$(installed_module_pin "$module_name")" &&
+    -f "$(modules_left_directory)/${module_name}" ]] || return 1
+  rm -f -- "$(modules_left_directory)/${module_name}"
+  say "Module ${module_name}, which an update left behind, is not waited for any more. Its data is kept."
+  # Nobody waits for a restart, so what is told is right before this is.
+  module_attempt tell_module_findings
+  tell_module_request "done"
+}
+
 # module_settle: an attempt at the change ended without ending it. It is undone, unless it is decided:
 # then what is left of it is the next run's.
 module_settle() {
@@ -31823,6 +32487,228 @@ module_change_resume() {
     fi
   fi
   module_settle
+}
+
+# --- The modules with another release of the platform ---
+# An update of the platform brings each module's newest version that suits the new release along, and leaves
+# behind one that has none, if an owner says so (ADR 0176). That is the update's own change, with its journal,
+# its copy and its undo (--- An update on trial ---). What is here says which modules it is about and puts them
+# in their places, in this order, after modules_for:
+#
+#   modules_look            asks GitHub for their releases. The only one that needs a network
+#   modules_fit             what becomes of each installed module with that release: `fit`, and all of them, `set`
+#   modules_ready           each new package once more, by that release's own verifier, which loads it
+#   modules_access          which permissions of each that is left behind are active
+#   modules_change_places   module storage, its record, and what is kept of those left behind
+#
+# Everything before the last one changes nothing of the installation, and writes only to the directory that
+# modules_for names. So `fit` and the offers (module_offer_content) are the same as long as neither what is kept
+# there nor what is installed has changed, whatever was released since.
+
+# What is kept of a module that an update of the platform left behind, until it is installed again or the owner
+# lets it go: what introduces it, for Installed to go on listing it.
+modules_left_directory() { printf '%s/modules-left' "$state_directory"; }
+
+# modules_look: of each installed module, its newest version that suits the release, verified and kept. Dies when
+# that can't be said of one.
+modules_look() {
+  local entry id repository listed catalog=()
+  listed="$(module_catalog)" || die "the module catalog of the release looked at could not be read."
+  [[ -n "$module_ca_file" ]] || resolve_module_ca
+  [[ -d "$(module_offers_directory)" ]] || install -d -m 700 -o root -g root -- "$(module_offers_directory)"
+  mapfile -t catalog <<<"$listed"
+  for entry in "${catalog[@]}"; do
+    read -r id repository <<<"$entry"
+    [[ -z "$id" || -z "$(installed_module_pin "$id")" ]] || module_fetch "$id" "$repository"
+  done
+}
+
+# modules_refused <set>: what the release's own checks refuse of that set, a line each: `platform <module>` for one
+# that it doesn't run, `needs <module> <other>` for one whose requirement of another isn't met. Or `unclear` alone, when
+# they refuse anything else of it too: one that is broken, there twice or in a circle, or that isn't an installed one,
+# is no module to go without (ADR 0176 §5). Nothing when they accept it all.
+modules_refused() {
+  local output status=0 refused what id
+  output="$(validate_module_set "$1")" || status=$?
+  printf '%s\n' "$output" >"$state_directory/logs/modules-fit.log"
+  ((status != 0)) || return 0
+  # Each of its findings is a line that begins with its code (validate-modules.ts).
+  refused="$(sed -n -E \
+    -e 's/^\[MODULE_(PLATFORM|SDK)_INCOMPATIBLE\] ([a-z0-9-]+) \(compatibility\.(platform|moduleSdk)\): .*/platform \2/p' -e t \
+    -e 's/^\[MODULE_(DEPENDENCY|CAPABILITY)_(MISSING|INCOMPATIBLE)\] ([a-z0-9-]+) \(dependencies\.(modules|capabilities)\.required\.([a-z][a-z0-9-]*)[.a-z0-9-]*\): .*/needs \3 \5/p' -e t \
+    -e 's/^\[.*/unclear/p' <<<"$output" | sort -u)"
+  while read -r what id _; do
+    [[ "$what" != unclear && -n "$id" && -n "$(installed_module_pin "$id")" ]] || refused=unclear
+  done <<<"$refused"
+  printf '%s\n' "$refused"
+}
+
+modules_unclear() {
+  tail -n 5 -- "$state_directory/logs/modules-fit.log" >&2
+  note "the modules are refused together, and not only because one doesn't fit (${state_directory}/logs/modules-fit.log)."
+}
+
+# modules_fit [<module>...]: what becomes of each installed module with the release, from what is kept and what is
+# installed alone, without those modules. Writes `fit`, a line each, in the modules record's order:
+#   <module> keep                  the installed version stays: the release accepts it, and there is no newer one
+#   <module> update <version>      the version kept takes its place
+#   <module> out platform          the release accepts no version of it that there is, or none works with it
+#   <module> out needs <other>     it requires a module that is out, or not in that version
+#   <module> out asked             the one asked for
+# and `set`, a directory with all of them, which the release's own checks accept. No update pushes another module
+# out: the one that isn't accepted beside the others falls back to the version installed, or theirs do. Fails when it
+# can't be said, and when what is installed isn't what was, or is refused for more than not fitting: nothing is left
+# behind for that.
+modules_fit() {
+  local asked=" $* " kept catalog refused id version installed repository why needed moved introduction
+  local ids=() places=()
+  local -A becomes=() accepted=()
+  kept="$(module_offers_directory)"
+  catalog="$(module_catalog)" || return 1
+  [[ -d "$kept" ]] || install -d -m 700 -o root -g root -- "$kept"
+  rm -rf -- "$kept/fit" "$kept/left"
+  verify_modules || return 1
+  refused="$(modules_refused "$state_directory/modules")"
+  [[ "$refused" != unclear ]] || {
+    modules_unclear
+    return 1
+  }
+  while read -r id _ _ repository _; do
+    [[ -n "$id" ]] || continue
+    ids+=("$id")
+    # A module that the release's own catalog doesn't have isn't started by it, whatever it says of itself.
+    installed="$(installed_module_version "$id")"
+    ! grep -qxF "$id $repository" <<<"$catalog" || grep -qxF "platform $id" <<<"$refused" ||
+      [[ -n "${modules_unfit["$id $installed"]-}" ]] || accepted["$id"]=1
+    version="$(marker_get "$kept/$id/release" version)"
+    if [[ "$asked" == *" $id "* ]]; then
+      becomes["$id"]="out asked"
+    elif [[ -n "$version" && -z "${modules_unfit["$id $version"]-}" &&
+      "$(marker_get "$kept/$id/release" platform)" == "$(module_platform)" &&
+      "$(version_order "$version" "$installed")" == 1 ]]; then
+      becomes["$id"]="update $version"
+    elif [[ -n "${accepted[$id]-}" ]]; then
+      becomes["$id"]=keep
+    else
+      becomes["$id"]="out platform"
+    fi
+  done < <(sed -n 's/^pin=//p' "$(modules_file)")
+  while :; do
+    places=()
+    for id in "${ids[@]}"; do
+      case "${becomes[$id]}" in
+      update*) places+=("$id=$kept/$id/module") ;;
+      out*) places+=("$id=") ;;
+      esac
+    done
+    module_set "$kept/set" "${places[@]}" || return 1
+    refused="$(modules_refused "$kept/set")"
+    [[ -n "$refused" ]] || break
+    # One at a time, for the others may be accepted without it; and first one that the release doesn't run, for who
+    # needs it follows from that.
+    read -r why id needed <<<"$(sort -r <<<"$refused" | sed -n 1p)"
+    moved=""
+    if [[ "$why" == unclear ]]; then
+      # Then without the new versions, where the release accepts the installed ones, which it was asked about alone.
+      # One that it doesn't accept isn't left behind for this.
+      for id in "${ids[@]}"; do
+        [[ "${becomes[$id]}" != update* || -z "${accepted[$id]-}" ]] || becomes["$id"]=keep moved=1
+      done
+    elif [[ "${becomes[$id]}" == update* && -n "${accepted[$id]-}" ]]; then
+      becomes["$id"]=keep moved=1
+    elif [[ "$why" == needs && "${becomes[$needed]-}" == update* && -n "${accepted[$needed]-}" ]]; then
+      becomes["$needed"]=keep moved=1
+    elif [[ "$why" == needs ]]; then
+      becomes["$id"]="out needs $needed" moved=1
+    elif [[ "${becomes[$id]}" == update* ]]; then
+      becomes["$id"]="out platform" moved=1
+    fi
+    [[ -n "$moved" ]] || {
+      modules_unclear
+      return 1
+    }
+  done
+  install -d -m 700 -o root -g root -- "$kept/left"
+  for id in "${ids[@]}"; do
+    [[ "${becomes[$id]}" == out* ]] || continue
+    introduction="$(module_introduction "$state_directory/modules/$id")" && [[ "$introduction" == "{"*"}" ]] || return 1
+    printf '%s\n' "$introduction" | write_file "$kept/left/$id" 600 root:root
+  done
+  for id in "${ids[@]}"; do printf '%s %s\n' "$id" "${becomes[$id]}"; done | write_file "$kept/fit" 600 root:root
+}
+
+# module_introduction <directory>: what introduces the module there to a person (module-offer.ts), from its own
+# manifest, which was checked when it was installed.
+module_introduction() {
+  docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+    -v "$1:/module:ro" --entrypoint node "$image_tag" -e \
+    'const { id, name, description, version, navigation } = JSON.parse(require("node:fs").readFileSync("/module/ekklesia.module.json", "utf8")); console.log(JSON.stringify({ id, name, description, version, icon: navigation?.icon }))' 2>/dev/null
+}
+
+# modules_fitting: the lines of `fit`, read whole, for what is run for one module would read the rest.
+modules_fitting=()
+modules_read_fit() { mapfile -t modules_fitting <"$(module_offers_directory)/fit"; }
+
+# modules_ready: each update's package once more, by the release's own verifier, which loads the module, ready to be
+# put in module storage. Dies when one is refused.
+modules_ready() {
+  local kept line id what
+  kept="$(module_offers_directory)"
+  rm -rf -- "$kept/incoming"
+  modules_read_fit
+  for line in "${modules_fitting[@]}"; do
+    read -r id what _ <<<"$line"
+    [[ "$what" != update ]] || module_unpack "$id" "$kept/incoming" || die "${module_refusal}."
+  done
+  sync --file-system "$kept"
+}
+
+# modules_access: of each module that is left behind, the permissions that authorize now, which come back with it.
+# Needs the database, and nobody may change them any more. Dies when they can't be read.
+modules_access() {
+  local kept line id what
+  kept="$(module_offers_directory)"
+  rm -rf -- "$kept/access"
+  install -d -m 700 -o root -g root -- "$kept/access"
+  modules_read_fit
+  for line in "${modules_fitting[@]}"; do
+    read -r id what _ <<<"$line"
+    [[ "$what" != out ]] || module_active_permissions "$id" >"$kept/access/$id" ||
+      die "which of module ${id}'s permissions are active could not be read."
+  done
+  sync --file-system "$kept"
+}
+
+# modules_change_places: what `fit` says, done, with everything of the installation stopped and copied: each update in
+# the place of the version before, each module that is left behind out of module storage, and the record of both. A
+# module's data stays, and so do its permissions, for when it is back, and what introduces it. Nothing here can be
+# gone on with, or undone: the update's own copy puts all of it back.
+modules_change_places() {
+  local kept line id what record=()
+  kept="$(module_offers_directory)"
+  # What one that was cut off here had set aside: its update was undone from the copy.
+  rm -rf -- "$kept/previous"
+  modules_read_fit
+  for line in "${modules_fitting[@]}"; do
+    read -r id what _ <<<"$line"
+    case "$what" in
+    update)
+      module_put_in_place "$id" "$kept/incoming/$id" "$kept/previous"
+      record+=("$id" "$(module_kept_pin "$id")" "$(module_package_digest "$state_directory/modules/$id")")
+      ;;
+    out)
+      install -d -m 700 -o root -g root -- "$(module_access_directory)" "$(modules_left_directory)"
+      mv -fT -- "$kept/access/$id" "$(module_access_file "$id")"
+      mv -fT -- "$kept/left/$id" "$(modules_left_directory)/$id"
+      module_put_in_place "$id" "" "$kept/previous"
+      record+=("$id" "" "")
+      ;;
+    esac
+    fault_point modules-places "$what"
+  done
+  ((${#record[@]} == 0)) || write_modules_changed "${record[@]}"
+  rm -rf -- "$kept/previous"
+  sync --file-system "$state_directory"
 }
 
 # --- Command: maintenance modules ---
@@ -31893,6 +32779,9 @@ command_maintenance_modules() {
     find "$(module_offers_directory)" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
     rm -f -- "$(module_told_directory)/modules.json"
   fi
+  # What an update of the platform left behind is listed from now on, not only once that look is over.
+  [[ -f "$(module_told_directory)/modules.json" || -z "$(find "$(modules_left_directory)" -mindepth 1 -maxdepth 1 -print -quit 2>/dev/null)" ]] ||
+    module_attempt tell_module_findings
   while :; do
     module_attempt update_take_requests
     read_module_requests
@@ -31904,6 +32793,7 @@ command_maintenance_modules() {
         continue
       fi
       take_module_request "$name"
+      ! module_let_go || continue
       changed_any=1
       module_change
       if ((module_changes_failed)); then

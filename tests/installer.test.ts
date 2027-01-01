@@ -1441,6 +1441,21 @@ function withAuditDoor(golden: string, instances: readonly string[]): string {
   );
 }
 
+/**
+ * `api`'s own address on the ingress network (ADR 0152 §9), which the waiting page has while the API is away: a proxy
+ * that looked the name up once finds either there. It is outside the range that Docker hands out, as the proxy's is,
+ * which stays the same, and so does the network. Applied to golden output from before it, `times` times.
+ */
+function withApiAddress(golden: string, times: number): string {
+  const trusted =
+    /TRUSTED_PROXIES: (10\.249\.\d+)\.254\/32\nservices:\n {2}api:\n {4}networks:\n {6}ingress:\n/gu;
+  expect(golden.match(trusted)).toHaveLength(times);
+  return golden.replaceAll(
+    trusted,
+    (before, subnet: string) => `${before}        ipv4_address: ${subnet}.252\n`,
+  );
+}
+
 describe("an installation made before S3a, re-run by this installer (ADR 0102 S3)", () => {
   it("computes every same-origin setting, input and Compose argument as main's installer did before S3a", async () => {
     const fixture = path.join(repositoryRoot, "tests", "fixtures", "installer-same-origin");
@@ -1487,14 +1502,14 @@ describe("an installation made with an existing proxy by S3a part 1, re-run by t
     // have its networking record, its ingress network, its proxy's routes, or its steps' inputs changed
     // by the next run. The differences allowed are `migrate`'s and `api`'s report mount, with the setup's
     // directory for `api` (withReportMount), what `api` asks of the server for modules
-    // (withRequests), what tells `audit` that the door is closed (withAuditDoor), and Dashboard
-    // mail's host directory in compose.env (withMailDirectory), once for each instance.
+    // (withRequests), what tells `audit` that the door is closed (withAuditDoor), `api`'s address on the
+    // ingress network (withApiAddress), and Dashboard mail's host directory in compose.env (withMailDirectory).
     const golden = await readFile(path.join(fixture, "golden.txt"), "utf8");
     expect(stdout).toBe(
-      withMailDirectory(withAuditDoor(withRequests(withReportMount(golden, 2), 2), ["x", "m"]), [
-        "x",
-        "m",
-      ]),
+      withMailDirectory(
+        withAuditDoor(withRequests(withReportMount(withApiAddress(golden, 4), 2), 2), ["x", "m"]),
+        ["x", "m"],
+      ),
     );
   });
 });

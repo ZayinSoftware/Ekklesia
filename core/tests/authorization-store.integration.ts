@@ -202,6 +202,7 @@ async function applyCoreMigrations(url: string): Promise<void> {
       "core:0029_installation_time_zone",
       "core:0030_module_transaction_functions",
       "core:0031_session_client_reduced",
+      "core:0032_rooms_and_device_names",
     ]);
     await applyModuleMigrations({
       aggregate,
@@ -295,6 +296,8 @@ describe.sequential("live Core authorization store", () => {
       "ekklesia_core_role",
       "ekklesia_core_role_assignment",
       "ekklesia_core_role_permission",
+      // The church's rooms, which devices are put in (migration 0032, ADR 0138).
+      "ekklesia_core_room",
       // The security audit: records, their recorded function digests, the sealed chain, and the
       // sealer's progress (ADR 0080).
       "ekklesia_core_security_audit",

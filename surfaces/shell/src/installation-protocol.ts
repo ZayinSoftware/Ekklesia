@@ -188,6 +188,26 @@ export async function request(
   return payload;
 }
 
+/** Whom a change is from. The owner gate (`apps/api/src/platform-owner-gate.ts`) refuses it in anyone else's session. */
+export const FROM_ACCOUNT_HEADER = "ekklesia-account";
+
+/** The same connection, whose changes are the server's to take from this account alone, whoever is signed in by the time
+ * they arrive. */
+export function changesFrom(config: EkklesiaHostConfig, userId: string): EkklesiaHostConfig {
+  const send: typeof fetch = config.fetch ?? ((input, init) => fetch(input, init));
+  return {
+    ...config,
+    fetch: async (input, init) => {
+      if ((init?.method ?? "GET") === "GET") {
+        return send(input, init);
+      }
+      const headers = new Headers(init?.headers);
+      headers.set(FROM_ACCOUNT_HEADER, userId);
+      return send(input, { ...init, headers });
+    },
+  };
+}
+
 export function invalid(): HostInstallationError {
   return new HostInstallationError({ code: "HOST_RESPONSE_INVALID", status: 200 });
 }

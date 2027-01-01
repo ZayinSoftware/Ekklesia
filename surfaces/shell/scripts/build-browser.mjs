@@ -88,6 +88,18 @@ const appearanceBootOptions = {
   sourcemap: false,
 };
 
+/**
+ * The waiting page's script (ADR 0152 §9): the page's server puts its text into the page itself, so a
+ * browser needs one answer to show all of it. A classic script, and no source map beside it.
+ */
+/** @type {import("esbuild").BuildOptions} */
+const waitingPageOptions = {
+  ...buildOptions,
+  entryPoints: { "waiting/app": path.join(packageDirectory, "src", "waiting", "client.ts") },
+  format: "iife",
+  sourcemap: false,
+};
+
 await rm(outputDirectory, { force: true, recursive: true });
 await mkdir(outputDirectory, { recursive: true });
 await mkdir(path.join(outputDirectory, "display"), { recursive: true });
@@ -147,5 +159,6 @@ if (serve) {
 } else {
   await esbuild.build(buildOptions);
   await esbuild.build(appearanceBootOptions);
+  await esbuild.build(waitingPageOptions);
   console.log(`Built the Ekklesia shell into ${path.relative(packageDirectory, outputDirectory)}`);
 }

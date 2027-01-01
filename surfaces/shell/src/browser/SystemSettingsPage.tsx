@@ -24,6 +24,14 @@ import {
   readInstallationSystem,
 } from "../installation-protocol.js";
 import { BackupDone, BackupNow, backupLookAgainMs } from "./BackupNow.js";
+import {
+  PlatformUpdateCard,
+  PlatformUpdateDialog,
+  PlatformUpdateFoot,
+  PlatformUpdateUnread,
+} from "./PlatformUpdate.js";
+import { updatedLine } from "./platform-update-copy.js";
+import { type PlatformUpdateTiming, usePlatformUpdate } from "./platform-update-state.js";
 import { SetupDialog } from "./SetupDialog.js";
 import { ShellIcon, type ShellIconName } from "./shell-icons.js";
 import {
@@ -160,38 +168,79 @@ function ModulesCard(props: { readonly system: InstallationSystem }): ReactEleme
 }
 
 const systemClock = (): Date => new Date();
+const nothing = async (): Promise<void> => undefined;
 
 /**
  * `/settings/system` (ADR 0130): what this installation runs, and whether its backups and
- * certificates are fine, as the installer last recorded them. The church's time zone is the one thing
- * this page changes (ADR 0142, `TimeZoneCard`), and an owner can ask for a backup (ADR 0167 §13). What
- * else an owner does with the server itself is done in its guided setup, which this can open (ADR 0135
- * §8). Permission review's card stays on top when something waits (design §3.15).
+ * certificates are fine, as the installer last recorded them. An owner sets the church's time zone here
+ * (ADR 0142, `TimeZoneCard`), updates the platform (ADR 0152, `PlatformUpdate.tsx`), and can ask for a
+ * backup (ADR 0167 §13): what else is done with the server itself is done in its guided setup, which this
+ * can open (ADR 0135 §8). Permission review's card stays on top when something waits (design §3.15).
  */
+
 export function SystemSettingsPage(props: {
   readonly back: PageHeaderBack;
   readonly config: EkklesiaHostConfig;
   /** Shown above the facts: Permission review's card. */
   readonly children?: ReactNode;
-  /** Told the church's time zone whenever this page reads or saves it. */
+  /** The church's time zone as the shell last knew it: `undefined` when it couldn't be read. */
+  readonly timeZone?: string | null | undefined;
+  /** Told the church's time zone whenever this page reads or saves it. Must be a stable reference. */
   readonly onTimeZone?: ((timeZone: string | null) => void) | undefined;
+  /** An update was planned, taken back or found: the navigation says how many there are. Stable, too. */
+  readonly onUpdatesChanged?: (() => Promise<void>) | undefined;
+  /** Opens Installed, where a module's own update is. */
+  readonly onOpenModules?: (() => void) | undefined;
+  /** Changes when the server was away and is back. */
+  readonly revision?: number;
+  /** The server is away now. */
+  readonly away?: boolean;
   /** For tests: the clock "last backup" is measured against. */
   readonly now?: () => Date;
+  /** For tests. */
+  readonly timing?: PlatformUpdateTiming;
 }): ReactElement {
-  const { config } = props;
+  const { config, onTimeZone, revision = 0 } = props;
   const [state, setState] = useState<SystemState>({ kind: "loading" });
   const [attempt, setAttempt] = useState(0);
+  /** How often the time zone was chosen elsewhere on this page: its card then reads it again. */
+  const [zoneChosen, setZoneChosen] = useState(0);
+  const clock = props.now ?? systemClock;
+  const update = usePlatformUpdate({
+    away: props.away ?? false,
+    config,
+    now: clock,
+    onChanged: props.onUpdatesChanged ?? nothing,
+    onTimeZone: useCallback(
+      (timeZone: string) => {
+        onTimeZone?.(timeZone);
+        setZoneChosen((times) => times + 1);
+      },
+      [onTimeZone],
+    ),
+    revision,
+    timing: props.timing,
+  });
   const retry = useCallback(() => {
     setState({ kind: "loading" });
     setAttempt((value) => value + 1);
   }, []);
   const readAgain = useCallback(() => setAttempt((value) => value + 1), []);
 
-  const clock = props.now ?? systemClock;
-  /** Whether something is shown, which stays when it can't be read again. */
-  const shown = useRef(false);
+  /** Whether the facts are shown, which stay when they can't be read again. */
+  const factsShown = useRef(false);
+  // An owner who isn't one any more, as an update that is followed finds out first: is the rest still theirs to see?
+  const updateShown = useRef(false);
+  const updateKind = update.state.kind;
   useEffect(() => {
-    void attempt;
+    if (updateKind === "denied" && updateShown.current) {
+      setAttempt((value) => value + 1);
+    }
+    updateShown.current = updateKind === "ready";
+  }, [updateKind]);
+
+  useEffect(() => {
+    void [attempt, revision];
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     const read = (): void => {
@@ -201,16 +250,17 @@ export function SystemSettingsPage(props: {
       readInstallationSystem(config, controller.signal).then(
         (value) => {
           if (controller.signal.aborted) return;
-          shown.current = true;
+          factsShown.current = true;
           setState({ kind: "ready", value });
           again(backupLookAgainMs(value, clock()));
         },
         (error: unknown) => {
           if (controller.signal.aborted) return;
           if (error instanceof HostInstallationError && error.failure.status === 403) {
-            shown.current = false;
+            // Not for someone it isn't for any more.
+            factsShown.current = false;
             setState({ kind: "denied" });
-          } else if (shown.current) {
+          } else if (factsShown.current) {
             again(UNREAD_MS);
           } else {
             setState({ kind: "failed" });
@@ -223,9 +273,13 @@ export function SystemSettingsPage(props: {
       controller.abort();
       clearTimeout(timer);
     };
-  }, [config, attempt, clock]);
+  }, [config, attempt, clock, revision]);
 
   const now = clock();
+  const view = update.state.kind === "ready" ? update.state.view : undefined;
+  const shown =
+    view === undefined ? undefined : { controls: update, now, timeZone: props.timeZone, view };
+  const updated = view === undefined ? undefined : updatedLine(view, now);
   return (
     <div
       data-testid="settings-section-system"
@@ -255,11 +309,21 @@ export function SystemSettingsPage(props: {
       ) : undefined}
       {state.kind === "ready" ? (
         <>
+          {shown === undefined ? undefined : (
+            <PlatformUpdateCard
+              {...shown}
+              config={config}
+              onOpenModules={props.onOpenModules ?? (() => undefined)}
+            />
+          )}
           <div className="ek-shell-overview ek-shell-overview--compact">
             <FactCard
               fact={
                 state.value.channel === "release"
-                  ? { value: state.value.version }
+                  ? {
+                      value: state.value.version,
+                      ...(updated === undefined ? {} : { detail: updated }),
+                    }
                   : {
                       badge: { label: "Development build", tone: "info" },
                       detail: state.value.version,
@@ -269,7 +333,12 @@ export function SystemSettingsPage(props: {
               testId="system-version"
               title="Version"
             />
-            <TimeZoneCard config={config} now={props.now} onTimeZone={props.onTimeZone} />
+            <TimeZoneCard
+              config={config}
+              key={zoneChosen}
+              now={props.now}
+              onTimeZone={props.onTimeZone}
+            />
             <FactCard
               fact={backupsFact(state.value.backups, now)}
               icon="systemBackups"
@@ -287,9 +356,14 @@ export function SystemSettingsPage(props: {
             {state.value.setup ? <ServerCard config={config} system={state.value} /> : undefined}
           </div>
           <ModulesCard system={state.value} />
+          {shown === undefined ? undefined : <PlatformUpdateFoot {...shown} />}
+          {update.state.kind === "failed" ? (
+            <PlatformUpdateUnread onRetry={update.reload} />
+          ) : undefined}
         </>
       ) : undefined}
       <BackupDone system={state.kind === "ready" ? state.value : undefined} />
+      {shown === undefined ? undefined : <PlatformUpdateDialog {...shown} />}
     </div>
   );
 }

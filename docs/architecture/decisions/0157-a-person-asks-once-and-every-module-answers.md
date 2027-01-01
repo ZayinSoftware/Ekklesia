@@ -105,7 +105,7 @@ opened ─► recognised ─► every module answers ─► looked over ─► h
 | Somebody whose Account belongs to a person in People | In *Your account → Privacy*, after signing in again |
 | Somebody without one, or a former member | At the church, or in a call. A member of staff opens the request. Nobody has to make an Account for it |
 | A guest who was never in People | The same. They show the registration or its message (0155 §4) |
-| A guardian | For what they agreed to for a young person who serves ([0169](https://github.com/ZayinSoftware/Ekklesia/pull/452)). Everything else about children waits for the safeguarding design, and so does a young person's own request |
+| A guardian | For what they agreed to for a young person who serves ([0169](0169-young-people-serve-by-name.md)). Everything else about children waits for the safeguarding design, and so does a young person's own request |
 | Somebody with a power of attorney, or for a person who has died | The church decides, and notes why. Ekklesia has no rule for it |
 
 - **Handling requests is ordinary work with a permission of its own,** `core.privacy.requests.manage`. It includes no other, and nobody gives it to

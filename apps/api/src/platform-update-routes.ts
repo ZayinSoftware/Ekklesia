@@ -1,7 +1,11 @@
 import type { EkklesiaUserId } from "@ekklesia/contracts";
 import { type SecurityAuditRecordInput, securityAuditContextFields } from "@ekklesia/core/audit";
 import type { AuthorizationPlatformOwnerPort } from "@ekklesia/core/authorization";
-import type { InstallationReportReading, ReportedUpdate } from "@ekklesia/core/diagnostics";
+import type {
+  InstallationReport,
+  InstallationReportReading,
+  ReportedUpdate,
+} from "@ekklesia/core/diagnostics";
 import type { EkklesiaIdentityRuntime } from "@ekklesia/core/identity";
 import {
   newPlatformUpdateRequestId,
@@ -20,6 +24,7 @@ import { getAuthorizedPrincipal, requireTrustedOrigin } from "./authorization-mi
 import { CORE_MUTATION_MAX_BODY_BYTES, platformBodyLimit } from "./body-limits.js";
 import { refuseCrossSite } from "./fetch-metadata.js";
 import { createTurns } from "./one-at-a-time.js";
+import type { PeopleAtWork } from "./people-at-work.js";
 import { requirePlatformOwner } from "./platform-owner-gate.js";
 import { serviceAuditContext } from "./request-audit-context.js";
 
@@ -57,7 +62,14 @@ export interface PlatformUpdateResponse {
     readonly modules: readonly { readonly id: string; readonly name: string }[];
   }[];
   /** What an owner approves: exactly this offer. */
-  readonly offer: { readonly digest: string; readonly migrations: number } | null;
+  readonly offer: {
+    readonly digest: string;
+    readonly migrations: number;
+    /** About how many seconds the Dashboard would be away. */
+    readonly seconds: number;
+    /** Where its releases are, a web address. */
+    readonly repository: string;
+  } | null;
   readonly plan: { readonly id: string; readonly version: string; readonly at: string } | null;
   readonly running: RunningPlatformUpdate | null;
   /** How the last one ended, or that it didn't begin. */
@@ -66,6 +78,10 @@ export interface PlatformUpdateResponse {
     | null;
   /** The last updates, the newest first, also those made at a terminal. */
   readonly history: readonly ReportedUpdate[];
+  /** Whether the installation still has the proxy from before the last update, which the next one replaces. */
+  readonly oldProxy: boolean;
+  /** How many others have the Dashboard open: with any, "now" is in two minutes. */
+  readonly others: number;
 }
 
 export interface PlatformUpdateRequestView extends Omit<PlatformUpdateRequestStatus, "format"> {
@@ -87,9 +103,14 @@ export interface CreatePlatformUpdateRoutesOptions {
   readonly platformUpdate: PlatformUpdateOptions;
   /** The installed modules' names. */
   readonly moduleNames: ReadonlyMap<string, string>;
+  readonly people: PeopleAtWork;
   readonly runtime: EkklesiaIdentityRuntime;
   readonly trustedOrigins: ReadonlySet<string>;
 }
+
+/** Who asks: a platform owner, as `requirePlatformOwner` found. */
+const viewer = (c: Context): EkklesiaUserId =>
+  (getAuthorizedPrincipal(c) as { readonly userId: EkklesiaUserId }).userId;
 
 const INSTANT = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/u;
 
@@ -155,7 +176,8 @@ export function createPlatformUpdateRoutes(options: CreatePlatformUpdateRoutesOp
 
   const viewOf = (
     state: PlatformUpdate | undefined,
-    history: readonly ReportedUpdate[],
+    reported: InstallationReport["updates"],
+    accountId: EkklesiaUserId,
   ): PlatformUpdateResponse => ({
     available: state !== undefined,
     blockedBy: (state?.blockedBy ?? []).map(({ modules, reason }) => ({
@@ -163,7 +185,7 @@ export function createPlatformUpdateRoutes(options: CreatePlatformUpdateRoutesOp
       reason,
     })),
     completeAt: state?.completeAt ?? null,
-    history: history.toReversed(),
+    history: (reported?.history ?? []).toReversed(),
     installed: state?.installed ?? null,
     last:
       state === undefined || state.last === null
@@ -178,7 +200,14 @@ export function createPlatformUpdateRoutes(options: CreatePlatformUpdateRoutesOp
     offer:
       state === undefined || state.offer === null
         ? null
-        : { digest: state.offer.digest, migrations: state.offer.offer.migrations.length },
+        : {
+            digest: state.offer.digest,
+            migrations: state.offer.offer.migrations.length,
+            repository: state.offer.repository,
+            seconds: state.offer.seconds,
+          },
+    oldProxy: reported?.oldProxy ?? false,
+    others: options.people.others(accountId),
     plan:
       state === undefined || state.plan === null
         ? null
@@ -195,8 +224,8 @@ export function createPlatformUpdateRoutes(options: CreatePlatformUpdateRoutesOp
         // What can't be read has no history; Doctor and Settings → System say that it can't.
         readInstallationReport().catch(() => undefined),
       ]);
-      const history = reading?.kind === "read" ? (reading.report.updates?.history ?? []) : [];
-      return c.json(viewOf(state, history), 200);
+      const reported = reading?.kind === "read" ? reading.report.updates : undefined;
+      return c.json(viewOf(state, reported, viewer(c)), 200);
     } catch {
       return c.json({ code: "PLATFORM_UPDATE_READ_FAILED" }, 503);
     }
@@ -240,7 +269,7 @@ export function createPlatformUpdateRoutes(options: CreatePlatformUpdateRoutesOp
       if (typeof found === "string") {
         return c.json({ code: found }, 409);
       }
-      const accountId = (getAuthorizedPrincipal(c) as { readonly userId: EkklesiaUserId }).userId;
+      const accountId = viewer(c);
       const who = {
         actor: { id: accountId, kind: "account" },
         ...securityAuditContextFields(await serviceAuditContext(c, options.runtime, accountId)),
@@ -293,7 +322,12 @@ export function createPlatformUpdateRoutes(options: CreatePlatformUpdateRoutesOp
       return plan.at === null
         ? {
             metadata: { ...approved, change: "now" },
-            request: { digest, notice: plan.notice, verb: "platform-now" },
+            // Someone may have come since the owner was told that nobody else is there.
+            request: {
+              digest,
+              notice: plan.notice || options.people.others(viewer(c)) > 0,
+              verb: "platform-now",
+            },
           }
         : {
             metadata: { ...approved, at: plan.at.toISOString(), change: "at" },

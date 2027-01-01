@@ -41,7 +41,7 @@ declare global {
 
 const apiBaseUrl = "https://api.example.test";
 const NAME = "Grace Church";
-const OWNER_SECTIONS = ["branding", "email", "displays", "navigation", "system"];
+const OWNER_SECTIONS = ["branding", "email", "devices", "navigation", "system"];
 
 let container: HTMLDivElement;
 let root: Root;
@@ -1528,7 +1528,7 @@ describe("the Settings landing page", () => {
   });
 
   it("doesn't read them for someone who can't open them", async () => {
-    const { platform } = await render("/settings", { name: NAME }, { sections: ["displays"] });
+    const { platform } = await render("/settings", { name: NAME }, { sections: ["devices"] });
 
     expect(query("settings-summary-branding")).toBeNull();
     expect(platform.calls.filter((call) => call.path.endsWith("/settings"))).toHaveLength(0);
