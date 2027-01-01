@@ -491,9 +491,9 @@ security fixes from the maintainer's private register.
 | **0.2.18** | 25, 26, rest of 26a, 29, 30, 43, 47, 53e, and the administrator's removal of a second step (26d) | A one-time link for staff Accounts; signing somebody out everywhere (#311); a copy of the backups outside the building (ADR 0179, here at the earliest) | People's search, and its teams (ADR 0169 §8) |
 | **0.2.19** | 26b, passkeys (rest of 26d) | Messages from modules, and whom people can answer (ADRs 0148, 0150); one look for the church's emails (ADR 0170); the church's name and logos for modules (#377); rooms and Devices (ADR 0138); ADR 0157 | **Roster** is built, with invented people only |
 | **0.2.20** | 26c, 27a (**R2a**), 37, 38 | Stage 2.5b's recovery kit, key-set backup, inventory, drill, and the history's copy with its warnings; repeating what was taken back after a restore, and going back to an earlier moment (ADR 0167 §11); links in emails without an Account (ADR 0171) | — |
-| **0.2.21** | 27b (**R2b**), 39, 40, 44 | Stage 2.5b's activation command, and separate readiness (ADR 0164) | A rehearsal of everything, with invented people. By then people who serve choose for themselves through a link in an email, and a guardian for a young person (ADR 0169 §5, ADR 0171 §7) |
-| **0.2.22** | 45, 48, 48a, 55, 57, first part of 56b | A printout as an open PDF, with task 55 (ADR 0172) | **The earliest use by staff with real people's information,** in People. Roster waits for 0.2.23 |
-| **0.2.23** | 31–33, 41, 42, first part of 35 | Fixes from the independent security test | **The release to plan with.** Volunteers sign in. **Roster** can be used with real people's information, young people who serve included, with a page or a PDF for the church's website by then (ADR 0169 §6) |
+| **0.2.21** | 27b (**R2b**), 39, 40, 44 | Stage 2.5b's activation command, and separate readiness (ADR 0164); a public page for a published roster (ADR 0174) | A rehearsal of everything, with invented people. By then people who serve choose for themselves through a link in an email, and a guardian for a young person (ADR 0169 §5, ADR 0171 §7) |
+| **0.2.22** | 45, 48, 48a, 55, 57, first part of 56b | A printout as an open PDF, with task 55 (ADR 0172), and one for a church's website (ADR 0174) | **The earliest use by staff with real people's information,** in People. Roster waits for 0.2.23 |
+| **0.2.23** | 31–33, 41, 42, first part of 35 | Fixes from the independent security test | **The release to plan with.** Volunteers sign in. **Roster** can be used with real people's information, young people who serve included, with the page or the PDF for the church's website there by then (ADRs 0169 §6 and 0174) |
 | **0.2.24** | 34, rest of 35, 36 | — | Members sign up |
 | **0.2.25** | 54, rest of 56b | Uploads over 32 MiB (ADR 0139); the first phase of Devices with the Site Node (ADR 0178), if ready | Photos and attachments |
 | **0.3.0** | 58, 59 | An independent security review of the whole platform. Nothing new | — |
@@ -528,6 +528,8 @@ security fixes from the maintainer's private register.
 - **0.2.19 is the fullest release.** If it is too full, Roster moves to 0.2.20, together with what it needs from
   Core: messages from modules, the look of emails, the contact, and the name and logos. The releases after it keep
   their numbers.
+- **Roster, and what it needs from People, Calendar and Core,** step by step with what each waits for, what has to be shown,
+  and what holds before real use, is in [the plan for Roster](roster-plan.md). It moves no release.
 - **Links in emails** come with 0.2.20, and with 0.2.21 at the latest, so that the rehearsal and the independent test
   have them. If one of these releases is too full, the links give way first, before keyholder recovery and the end of
   the owner's bypass.
@@ -2804,6 +2806,8 @@ into line later.
   once its first task starts (ADR 0160). Stage 2.6 is tracked by its own issue, outside this plan. A
   `stage/2.6` label, if wanted, needs an organization owner, because the automation account cannot create
   organization labels.
+- **Roster's plan** ([roster-plan.md](roster-plan.md)) has one issue with its twenty steps, once its decisions are accepted.
+  It is outside this plan's milestones, as Stage 2.6 is.
 - **D7 and D8:** one decision issue each, for task 21a's design and ADR (#270) and for task 24a's
   policy and ADR (#271), in the style of A1–A8 (#142–#149), linked from #150's milestone list.
   Implementation of both is tracked under M4, as for every other task.

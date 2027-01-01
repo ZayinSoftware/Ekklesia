@@ -47,6 +47,8 @@
   one more public name, for the pages behind links in emails and nothing else. It has an entry of its own in the
   record and the permit, needs neither two-step sign-in nor a single Account, and its pages say what their link is
   about.
+- §7 amended by [0174](0174-a-published-roster-can-have-a-public-page.md) (2026-12-30), once it is built: one more
+  entry at that name, for the published roster, which a church's own website may show in a box.
 - Related: [0131](0131-two-step-sign-in-and-the-8-character-minimum.md) (two-step sign-in),
   [0165](0165-the-sign-in-is-asked-for-again-before-critical-changes.md) (asking for the sign-in again),
   [0152](0152-the-platform-is-updated-from-the-dashboard.md) (updates).

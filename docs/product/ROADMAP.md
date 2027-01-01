@@ -244,8 +244,8 @@ Modules own their domain data and domain behavior.
 | Module | Owns |
 |---|---|
 | Signage | Channels, timelines, signage assignments, playback rules |
-| People | Person records, contact/profile data, multiple emails/primary email, households, relationships, imports, account linking, duplicate/merge state |
-| Scheduling | Teams, positions, availability, assignments, roster presentation |
+| People | Person records, contact/profile data, multiple emails/primary email, households, relationships, teams and who is on them, imports, account linking, duplicate/merge state |
+| Scheduling | Positions, availability, assignments, roster presentation, for the teams that People keeps |
 | Media | Sermons, episodes, metadata, audio/video media records |
 | Calendar / Events | Events, recurrence, registrations |
 | Groups | Groups, memberships, leadership |
@@ -1227,6 +1227,7 @@ People owns:
 - Verification state for contact methods where appropriate.
 - Households.
 - Relationships.
+- Teams, and who is on them *(2026-12-31, [ADR 0169](../architecture/decisions/0169-young-people-serve-by-name.md) §8)*.
 - Profile management.
 - Archive/deletion workflow.
 - Permissions and audit.
@@ -1354,6 +1355,16 @@ Scheduling is built on **People**, not Accounts.
 A volunteer does not need a login account to be scheduled. If a Person has an email address, Scheduling can send that Person their assignments even when no Account exists. If one or more assigned People have no usable email/contact path, the publishing workflow must identify those People by name rather than reporting only an anonymous count.
 
 *Decided 2026-12-27:* the first version of the Communications module (§3.3) is developed beside Roster, and its first complete workflow is the monthly schedule email. Roster's release doesn't wait for the email designer, and this stage's exit criteria are unchanged: without Communications, Roster can send a plain message through the platform itself.
+
+*Decided 2026-12-30* ([ADR 0169](../architecture/decisions/0169-young-people-serve-by-name.md)): young people who serve can be on the roster by name once a guardian has agreed, and no roster, email, or page says who is young. This doesn't wait for the safeguarding design, and changes nothing else about children. A roster on the church's website and in its app has a decision of its own (ADR 0174, below), and people don't lose the one they have when Roster is first used. Teams, and who is on them, belong to People *(2026-12-31)*, so that other modules can use them too. Roster keeps the positions, the turns, and the months.
+
+*Decided 2026-12-30* ([ADR 0170](../architecture/decisions/0170-core-draws-the-churchs-emails.md)): the platform draws the church's emails, with one look set in Branding. So Roster's first email looks like the church's and waits for no other module.
+
+*Decided 2026-12-30* ([ADR 0171](../architecture/decisions/0171-links-in-emails-without-an-account.md)): volunteers see their dates and say that they can't come through a link in their email, without an Account. It signs nobody in, and every other module can use the same kind of link. Everybody who serves also chooses through one, the first time and later, where their name appears and how much of the roster they get by email, inside what the church allows. A guardian's answers for a young person are the one narrow exception that takes in sensitive information: Core has the link, People keeps the agreement, and Roster learns only what it needs to schedule.
+
+*Decided 2026-12-30* ([ADR 0174](../architecture/decisions/0174-a-published-roster-can-have-a-public-page.md)): a published roster can also be a public page, in a box on the church's own website and in its app, with short names. Everybody is told before their name is there and can say no, and a young person is named only with a guardian's yes to exactly that. For some churches it is a bridge until people are signed in in Ekklesia's app (Stage 10). It stays an option for every church afterwards, and Roster doesn't wait for the app.
+
+The order of the work, with its tests and what has to hold before real use, is in Core's [plan for Roster](../development/roster-plan.md).
 
 ## Exit criteria
 
@@ -2059,7 +2070,7 @@ Operational module development no longer waits for all of Stage 2 to finish.
 - **Order within Track B:**
   - People must precede Roster: a Roster that builds on People is released after it.
   - The other items follow the priority order, and may overlap where capacity allows.
-- **Protected data:** protected-data activation requirements are unchanged. Development and testing with synthetic data may precede Stage 2.5b's activation; protected operational use may not. People, Roster and any other module holding protected personal data run on real people's data only after activation, and only when every check that applies has passed on that installation: the installation's own, the module's, the workflow's, governance, privacy, and the independent security review *(2026-12-28, Core ADR 0160 §2)*. A published release never opens anything by itself. **Core 0.2.22 is the earliest release a church's staff could use with real people's information, and 0.2.23 the one to plan with.**
+- **Protected data:** protected-data activation requirements are unchanged. Development and testing with synthetic data may precede Stage 2.5b's activation; protected operational use may not. People, Roster and any other module holding protected personal data run on real people's data only after activation, and only when every check that applies has passed on that installation: the installation's own, the module's, the workflow's, governance, privacy, and the independent security review *(2026-12-28, Core ADR 0160 §2)*. A published release never opens anything by itself. **Core 0.2.22 is the earliest release a church's staff could use with real people's information, and 0.2.23 the one to plan with, and the earliest for Roster (Core ADR 0169).**
 - **Unchanged:** Stage 2.6's goal, operational acceptance and exit criteria, now met through Track B, with Settings → Devices from Core.
 
 **Development concurrency, corrected 2026-12-04** (ADR 0106). The two tracks mean that Core and modules are developed concurrently after Stage 2.5a. They do not limit the project to two implementation pull requests at a time, and ADR 0102's cap of two open slices is withdrawn.

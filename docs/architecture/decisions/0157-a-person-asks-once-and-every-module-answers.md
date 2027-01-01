@@ -182,7 +182,7 @@ privacy: {
   depend on it. Core holds that back itself (§5). A module that is installed, updated or switched on later gets every state before it opens its door.
 - **Core answers like a module** for what it has itself: the Account, sign-in methods without their secrets, devices, roles, messages that wait or
   were sent, requests, and what it made public: a page, and whom a file for a website names
-  ([0174](https://github.com/ZayinSoftware/Ekklesia/pull/454)). Its own tables are on a list of the same form, and a test fails for one that isn't on
+  ([0174](0174-a-published-roster-can-have-a-public-page.md)). Its own tables are on a list of the same form, and a test fails for one that isn't on
   it.
 - A module without kinds has none of these functions. Its `content` is on the request's list (§1).
 

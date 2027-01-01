@@ -4,6 +4,8 @@
 - Date: 2026-12-30
 - Records the maintainer's decision of 2026-12-30, 07:00 UTC, with the design of the Roster module: a PDF with names may open without a passphrase,
   for ordinary information only.
+- §1 and §2 amended by [0174](0174-a-published-roster-can-have-a-public-page.md) (2026-12-30), once it is built: a printout for a website, and the one
+  for the team says that it isn't.
 - **Amends** [0081](0081-encryption-keys-deletion-and-retention.md) §10 and §12, once it is built: every export with protected information gets a
   passphrase, is stored, and can be downloaded once. A printout is the one exception. The rest of §10 holds for it too: one's own signed-in session,
   the permission checked again at that moment, no link to it, and `no-store`. **It amends** [0156](0156-modules-say-what-they-know-about-people.md) §2

@@ -12,6 +12,8 @@
   - **13:27:** everybody chooses for themselves the first time through such a link, and a parent for their child. It works for about a week (§7);
   - **14:06:** the revised design is approved. What a guardian answers is **one narrow exception**, with Core, People and Roster each owning their
     part (§7a). What a volunteer chooses stays inside what the church allows (§7). The security review before real use stays (0169 §11).
+- §9 amended by [0174](0174-a-published-roster-can-have-a-public-page.md) (2026-12-30), once it is built: this public name also answers with a
+  published roster, the only page there that another website may show.
 - **Amends,** each once the part it belongs to is built:
 
   | Decision | What changes |
