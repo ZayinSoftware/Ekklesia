@@ -53,6 +53,7 @@ const READY: PlatformUpdateView = {
 };
 const PREPARING: PlatformUpdateView = { ...READY, offer: null, state: "preparing" };
 const SYSTEM = {
+  backupNow: { offered: false },
   backups: { lastSuccessAt: "2026-12-30T09:00:00Z", state: "backed-up" },
   certificates: { state: "ok", validUntil: "2027-03-01T00:00:00Z" },
   channel: "release",

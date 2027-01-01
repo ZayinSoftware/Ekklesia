@@ -16,6 +16,9 @@ const HOUR = 60 * 60 * 1000;
 /** A week and a day: one missed or late weekly check is not yet a warning; a second is. */
 export const CHECK_WARN_HOURS = 8 * 24;
 
+/** The first backup starts by itself within 15 minutes of being due, unless something else runs there. */
+const FIRST_BACKUP_LATE_HOURS = 1;
+
 /**
  * - `not-set-up`: there is no backup place.
  * - `place-set`: there is one, and no backup has started.
@@ -24,7 +27,8 @@ export const CHECK_WARN_HOURS = 8 * 24;
  * - `backed-up`: the newest backup succeeded and is recent, one was restored to check it, and an
  *   audit checkpoint is there.
  * - `failed`: the newest backup, or the newest check of one, failed.
- * - `overdue`: no backup, or no check of one, has succeeded for longer than it may.
+ * - `overdue`: no backup, or no check of one, has succeeded for longer than it may, or the first of all
+ *   has not started an hour after it was due.
  *
  * And two that say nothing about backups: `not-reported` without a report, as in a manual deployment,
  * and `unreadable` with one that can't be used.
@@ -45,6 +49,11 @@ export interface BackupStanding {
   readonly problem?: "backup" | "check";
   /** When the last backup that was read back completed, RFC 3339 in UTC. */
   readonly lastSuccessAt?: string;
+  /**
+   * Since when a backup has been under way, whoever or whatever started it. The state beside it is still
+   * that of the ones before it: a backup that has not ended protects nothing.
+   */
+  readonly runningSince?: string;
 }
 
 /** Milliseconds since `then`; a time after `now` (a clock set back) counts as just now. */
@@ -56,14 +65,18 @@ function judge(
   runs: BackupRuns,
   anchors: BackupAnchors | undefined,
   now: number,
-): Omit<BackupStanding, "lastSuccessAt"> {
-  const { checkSchedule, checkScheduledAt, firstStartedAt, last, lastCheck, lastCheckPass } = runs;
+): Pick<BackupStanding, "problem" | "state"> {
+  const { checkSchedule, checkScheduledAt, firstDueAt, firstStartedAt, last } = runs;
+  const { lastCheck, lastCheckPass } = runs;
   const longerAgo = (then: string, hours: number): boolean =>
     elapsedSince(then, now) > hours * HOUR;
   if (last?.result === "failed") {
     return { problem: "backup", state: "failed" };
   }
   if (runs.lastSuccess === undefined) {
+    if (firstDueAt !== undefined && longerAgo(firstDueAt, FIRST_BACKUP_LATE_HOURS)) {
+      return { problem: "backup", state: "overdue" };
+    }
     // The schedule's start stands for the setup's: the installer records both in one run.
     const since = firstStartedAt ?? checkScheduledAt;
     if (since !== undefined && longerAgo(since, runs.warnAfterHours)) {
@@ -102,8 +115,15 @@ export function backupStanding(reading: InstallationReportReading, now: number):
   // The place is recorded before the nightly schedule is.
   if (section.runs === undefined) return Object.freeze({ state: "place-set" });
   const lastSuccessAt = section.runs.lastSuccess?.completedAt;
+  const { startedAt, warnAfterHours } = section.runs;
+  // The installer ends one that was stopped at its next tick. Where no tick comes, none is under way.
+  const running =
+    startedAt !== undefined && elapsedSince(startedAt, now) <= warnAfterHours * HOUR
+      ? startedAt
+      : undefined;
   return Object.freeze({
     ...judge(section.runs, section.anchors, now),
     ...(lastSuccessAt === undefined ? {} : { lastSuccessAt }),
+    ...(running === undefined ? {} : { runningSince: running }),
   });
 }

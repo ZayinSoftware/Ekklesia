@@ -23,6 +23,7 @@ import {
   type InstallationSystem,
   readInstallationSystem,
 } from "../installation-protocol.js";
+import { BackupDone, BackupNow, backupLookAgainMs } from "./BackupNow.js";
 import {
   PlatformUpdateCard,
   PlatformUpdateDialog,
@@ -48,6 +49,9 @@ type SystemState =
   | { readonly kind: "denied" }
   | { readonly kind: "failed" };
 
+/** How soon the page asks again when it could not read what it shows. */
+const UNREAD_MS = 10_000;
+
 /** One fact about the installation, as a Settings summary card: a heading, a badge or a plain
  * value, and a line. */
 function FactCard(props: {
@@ -55,6 +59,8 @@ function FactCard(props: {
   readonly icon: ShellIconName;
   readonly title: string;
   readonly fact: SystemFact | { readonly value: string; readonly detail?: string };
+  /** What can be done about it here. */
+  readonly children?: ReactNode;
 }): ReactElement {
   const headingId = useId();
   const badge = "badge" in props.fact ? props.fact.badge : undefined;
@@ -90,6 +96,7 @@ function FactCard(props: {
           </p>
         ) : undefined}
       </div>
+      {props.children}
     </section>
   );
 }
@@ -166,9 +173,9 @@ const nothing = async (): Promise<void> => undefined;
 /**
  * `/settings/system` (ADR 0130): what this installation runs, and whether its backups and
  * certificates are fine, as the installer last recorded them. An owner sets the church's time zone here
- * (ADR 0142, `TimeZoneCard`) and updates the platform (ADR 0152, `PlatformUpdate.tsx`): what else is done
- * with the server itself is done in its guided setup, which this can open (ADR 0135 §8). Permission review's
- * card stays on top when something waits (design §3.15).
+ * (ADR 0142, `TimeZoneCard`), updates the platform (ADR 0152, `PlatformUpdate.tsx`), and can ask for a
+ * backup (ADR 0167 §13): what else is done with the server itself is done in its guided setup, which this
+ * can open (ADR 0135 §8). Permission review's card stays on top when something waits (design §3.15).
  */
 
 export function SystemSettingsPage(props: {
@@ -216,7 +223,10 @@ export function SystemSettingsPage(props: {
     setState({ kind: "loading" });
     setAttempt((value) => value + 1);
   }, []);
+  const readAgain = useCallback(() => setAttempt((value) => value + 1), []);
 
+  /** Whether the facts are shown, which stay when they can't be read again. */
+  const factsShown = useRef(false);
   // An owner who isn't one any more, as an update that is followed finds out first: is the rest still theirs to see?
   const updateShown = useRef(false);
   const updateKind = update.state.kind;
@@ -230,21 +240,38 @@ export function SystemSettingsPage(props: {
   useEffect(() => {
     void [attempt, revision];
     const controller = new AbortController();
-    readInstallationSystem(config, controller.signal).then(
-      (value) => {
-        if (!controller.signal.aborted) setState({ kind: "ready", value });
-      },
-      (error: unknown) => {
-        if (controller.signal.aborted) return;
-        const denied = error instanceof HostInstallationError && error.failure.status === 403;
-        // What is already shown stays, but not for someone it isn't for any more.
-        setState((shown) =>
-          denied ? { kind: "denied" } : shown.kind === "ready" ? shown : { kind: "failed" },
-        );
-      },
-    );
-    return () => controller.abort();
-  }, [config, attempt, revision]);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const read = (): void => {
+      const again = (after: number | undefined): void => {
+        if (after !== undefined) timer = setTimeout(read, after);
+      };
+      readInstallationSystem(config, controller.signal).then(
+        (value) => {
+          if (controller.signal.aborted) return;
+          factsShown.current = true;
+          setState({ kind: "ready", value });
+          again(backupLookAgainMs(value, clock()));
+        },
+        (error: unknown) => {
+          if (controller.signal.aborted) return;
+          if (error instanceof HostInstallationError && error.failure.status === 403) {
+            // Not for someone it isn't for any more.
+            factsShown.current = false;
+            setState({ kind: "denied" });
+          } else if (factsShown.current) {
+            again(UNREAD_MS);
+          } else {
+            setState({ kind: "failed" });
+          }
+        },
+      );
+    };
+    read();
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+    };
+  }, [config, attempt, clock, revision]);
 
   const now = clock();
   const view = update.state.kind === "ready" ? update.state.view : undefined;
@@ -309,7 +336,9 @@ export function SystemSettingsPage(props: {
               icon="systemBackups"
               testId="system-backups"
               title="Backups"
-            />
+            >
+              <BackupNow config={config} now={now} onAsked={readAgain} system={state.value} />
+            </FactCard>
             <FactCard
               fact={certificatesFact(state.value.certificates)}
               icon="systemCertificates"
@@ -325,6 +354,7 @@ export function SystemSettingsPage(props: {
           ) : undefined}
         </>
       ) : undefined}
+      <BackupDone system={state.kind === "ready" ? state.value : undefined} />
       {shown === undefined ? undefined : <PlatformUpdateDialog {...shown} />}
     </div>
   );

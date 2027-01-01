@@ -79,7 +79,7 @@ that everything decided is built.
 | 13 | A tampered update | P D | **P D** | Signed, checked and separately approved releases (ADR 0108). A harmful release that passes review would run |
 | 14 | A leak through logs, exports, search, messages or caches | P R | **P R D** | Exported files are out of reach |
 | 15 | Household and family used against someone | P | **P R** | Sharing a household gives nothing. Two people who share an email address or a phone do share what arrives there |
-| 16 | Children's information | P (none held) | **F** | Waits for the safeguarding design |
+| 16 | Children's information | P (none held) | **F** | Waits for the safeguarding design. Only the name, duty and time of a young person who serves come before it, with what [0169](../decisions/0169-young-people-serve-by-name.md) refuses |
 | 17 | Someone who is a danger learns that they are being looked into | — | **P** in the history, until those who oversee decide otherwise (0155 §9), **R** elsewhere | People talk |
 | 18 | Usage statistics or tracking | P | **P**, with a test | An installed module could: 5 |
 | 19 | Hiding what one did: deleting an entry, one's Account, or the person concerned; shortening a period; calling it safeguarding | P for entries, O for the rest | **P** in the product, **D** outside it. 0155 §4, §5, §9 and §10 close one each | 6 and 7. Two people acting together |

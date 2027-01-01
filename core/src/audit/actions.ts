@@ -70,6 +70,7 @@ export const SECURITY_AUDIT_TARGET_KINDS = Object.freeze([
   "custodianship-gap",
   "device",
   "pairing-request",
+  "room",
   "module",
   "module-configuration",
   "installation",
@@ -1043,9 +1044,13 @@ export const CORE_SECURITY_AUDIT_ACTIONS = Object.freeze({
     targetKind: "pairing-request",
     subjectAccount: "none",
     // The display permission the approval chose, and the module whose display it opens. A platform
-    // display approved with no module yet holds neither (ADR 0065).
+    // display approved with no module yet holds neither (ADR 0065). The room it was given, if any
+    // (ADR 0138 §12), added within version 1: no earlier record changes meaning.
     permission: "optional",
-    metadata: { moduleId: { kind: "identifier", optional: true } },
+    metadata: {
+      moduleId: { kind: "identifier", optional: true },
+      roomId: { kind: "identifier", optional: true },
+    },
   }),
   "device.pairing.complete": action({
     action: "device.pairing.complete",
@@ -1068,6 +1073,63 @@ export const CORE_SECURITY_AUDIT_ACTIONS = Object.freeze({
     permission: "none",
     // How many active permissions the revocation ended with the device.
     metadata: { permissionsRevoked: { kind: "count" } },
+  }),
+  // A device's name and room (ADR 0138 §12). That it was renamed, never a name; where it was and
+  // where it went, either absent for no room.
+  "device.rename": action({
+    action: "device.rename",
+    category: "device",
+    actionVersion: 1,
+    retentionClass: "administrative",
+    targetKind: "device",
+    subjectAccount: "none",
+    permission: "none",
+    metadata: {},
+  }),
+  "device.move": action({
+    action: "device.move",
+    category: "device",
+    actionVersion: 1,
+    retentionClass: "administrative",
+    targetKind: "device",
+    subjectAccount: "none",
+    permission: "none",
+    metadata: {
+      fromRoomId: { kind: "identifier", optional: true },
+      roomId: { kind: "identifier", optional: true },
+    },
+  }),
+  // Rooms (ADR 0138 §2 and §12). The order of the list is not a security event and is not recorded.
+  "room.create": action({
+    action: "room.create",
+    category: "device",
+    actionVersion: 1,
+    retentionClass: "administrative",
+    targetKind: "room",
+    subjectAccount: "none",
+    permission: "none",
+    metadata: {},
+  }),
+  "room.rename": action({
+    action: "room.rename",
+    category: "device",
+    actionVersion: 1,
+    retentionClass: "administrative",
+    targetKind: "room",
+    subjectAccount: "none",
+    permission: "none",
+    metadata: {},
+  }),
+  "room.archive": action({
+    action: "room.archive",
+    category: "device",
+    actionVersion: 1,
+    retentionClass: "administrative",
+    targetKind: "room",
+    subjectAccount: "none",
+    permission: "none",
+    // How many devices it held, each moved to no room by its own `device.move`.
+    metadata: { devicesMoved: { kind: "count" } },
   }),
   "device.permission.grant": action({
     action: "device.permission.grant",
@@ -1504,6 +1566,18 @@ export const CORE_SECURITY_AUDIT_ACTIONS = Object.freeze({
     permission: "none",
     metadata: {},
   }),
+  // An owner asked this server for a backup now, from the Dashboard (ADR 0167 §13). Recorded before the
+  // server is asked. What became of it is the installer's to say, as with every other backup.
+  "settings.backup.run": action({
+    action: "settings.backup.run",
+    category: "administration",
+    actionVersion: 1,
+    retentionClass: "administrative",
+    targetKind: "installation",
+    subjectAccount: "none",
+    permission: "none",
+    metadata: {},
+  }),
   // Platform encryption's keys (ADR 0081 §10; plan task 50). Never a key, a wrapped key, a value, an
   // envelope, or whose data it is: a domain names a kind of data, such as `core:audit.justification`.
   // A single decryption is not recorded (§10): who was allowed to read is, elsewhere.
@@ -1726,6 +1800,8 @@ export const TABLE_SECURITY_AUDIT_ACTIONS = Object.freeze({
           "ekklesia_core_permission_record",
           // Migration 0019 (ADR 0088 §6): added within version 1, likewise.
           "ekklesia_core_account_status",
+          // Rooms (ADR 0138 §12): added within version 1, likewise.
+          "ekklesia_core_room",
         ],
       },
       operation: { kind: "enum", values: ["insert", "update", "delete", "truncate"] },

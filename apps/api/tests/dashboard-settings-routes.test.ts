@@ -328,7 +328,7 @@ describe("GET /api/v1/dashboard/settings", () => {
         "email",
         "accounts",
         "access",
-        "displays",
+        "devices",
         "navigation",
         "discover",
         "system",
@@ -416,13 +416,13 @@ describe("GET /api/v1/dashboard/settings", () => {
     expect(await says(() => Promise.reject(new Error("unreadable")))).toBe(false);
   });
 
-  it("shows Displays exactly to whoever may manage devices", async () => {
+  it("shows Devices exactly to whoever may manage devices", async () => {
     const { body } = await settings({ grants: [String(CORE_DEVICES_MANAGE)] });
 
     expect(body).toEqual({
       access: NO_ACCESS,
       modules: [],
-      sections: ["displays"],
+      sections: ["devices"],
       systemUpdate: false,
       updates: 0,
     });
@@ -479,7 +479,7 @@ describe("GET /api/v1/dashboard/settings", () => {
       ],
     });
 
-    expect(body?.sections).toEqual(["displays", "discover"]);
+    expect(body?.sections).toEqual(["devices", "discover"]);
   });
 
   it("shows Email to the platform owner alone, whatever else a person holds (ADR 0107 §1)", async () => {

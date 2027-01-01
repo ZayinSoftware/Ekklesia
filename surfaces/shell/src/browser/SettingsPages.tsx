@@ -132,7 +132,7 @@ function plural(count: number, one: string, many: string): string {
   return `${count} ${count === 1 ? one : many}`;
 }
 
-function DisplaysSummary(props: {
+function DevicesSummary(props: {
   readonly config: EkklesiaHostConfig;
   readonly history: HostHistory;
   readonly now: Date;
@@ -141,7 +141,9 @@ function DisplaysSummary(props: {
   const load = useCallback((signal: AbortSignal) => listHostDevices(config, signal), [config]);
   const devices = useSummary(true, load);
   const active =
-    devices.kind === "ready" ? devices.value.filter((device) => !device.revoked) : undefined;
+    devices.kind === "ready"
+      ? devices.value.devices.filter((device) => !device.revoked)
+      : undefined;
   const latest = active
     ?.filter((device) => device.lastSeenAt !== undefined)
     .sort((a, b) => (b.lastSeenAt?.getTime() ?? 0) - (a.lastSeenAt?.getTime() ?? 0))[0];
@@ -150,31 +152,31 @@ function DisplaysSummary(props: {
       detail={
         latest?.lastSeenAt === undefined
           ? active !== undefined && active.length === 0
-            ? "Pair a screen with the code it shows."
+            ? "Add a screen with the code it shows."
             : undefined
           : `${latest.name} was last seen ${lastSeenPhrase(latest.lastSeenAt, props.now)}.`
       }
       history={props.history}
-      icon="settingsDisplays"
+      icon="settingsDevices"
       links={[
         {
-          key: "displays",
-          label: active !== undefined && active.length === 0 ? "Add a display" : "Manage displays",
-          testId: "settings-home-displays",
-          to: settingsSectionDestination("displays"),
+          key: "devices",
+          label: active !== undefined && active.length === 0 ? "Add a device" : "Manage devices",
+          testId: "settings-home-devices",
+          to: settingsSectionDestination("devices"),
         },
       ]}
       status={
         devices.kind === "loading"
           ? "Checking…"
           : devices.kind === "failed"
-            ? "Couldn't check displays"
+            ? "Couldn't check devices"
             : active?.length === 0
-              ? "No displays paired yet"
-              : `${plural(active?.length ?? 0, "display", "displays")} paired`
+              ? "No devices yet"
+              : `${plural(active?.length ?? 0, "device", "devices")} paired`
       }
-      testId="settings-summary-displays"
-      title={SETTINGS_SECTION_COPY.displays.label}
+      testId="settings-summary-devices"
+      title={SETTINGS_SECTION_COPY.devices.label}
     />
   );
 }
@@ -461,7 +463,7 @@ export function SettingsHomePage(props: {
           title="There are no settings for you to change"
         />
       ) : undefined}
-      {visible("displays") ||
+      {visible("devices") ||
       showModules ||
       visible("navigation") ||
       visible("accounts") ||
@@ -510,8 +512,8 @@ export function SettingsHomePage(props: {
               title={SETTINGS_SECTION_COPY.access.label}
             />
           ) : undefined}
-          {visible("displays") ? (
-            <DisplaysSummary
+          {visible("devices") ? (
+            <DevicesSummary
               config={props.config}
               history={props.history}
               now={props.now?.() ?? new Date()}

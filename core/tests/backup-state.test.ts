@@ -103,6 +103,35 @@ describe("the six backup states (ADR 0135 §9)", () => {
     });
   });
 
+  it("calls the first backup overdue an hour after it was due, and not once it has started", () => {
+    expect(standing({ firstDueAt: ago(0.9) })).toMatchObject({ state: "place-set" });
+    expect(standing({ firstDueAt: ago(1.1) })).toMatchObject({
+      problem: "backup",
+      state: "overdue",
+    });
+    expect(standing({ firstStartedAt: ago(1.1) })).toMatchObject({ state: "first-running" });
+  });
+
+  it("says since when a backup has been under way, beside how the ones before it left things", () => {
+    const failed = { last: { completedAt: ago(1), result: "failed", run: RUN } };
+    for (const [runs, state] of [
+      [{ firstStartedAt: ago(0.1) }, "first-running"],
+      [{ ...succeeded(20), ...passed(19) }, "backed-up"],
+      [failed, "failed"],
+    ] as const) {
+      expect(standing({ ...runs, startedAt: ago(0.1) })).toMatchObject({
+        runningSince: ago(0.1),
+        state,
+      });
+      expect(standing(runs)).not.toHaveProperty("runningSince");
+      // No backup runs for longer than one may be late: this server went away in the middle of it.
+      expect(standing({ ...runs, startedAt: ago(26.1) })).not.toHaveProperty("runningSince");
+    }
+    expect(standing({ ...failed, startedAt: ago(0.1) }).doctor.details).toContain(
+      `A run has been under way since ${ago(0.1)}.`,
+    );
+  });
+
   it("says that the newest backup failed, whether or not an earlier one succeeded", () => {
     const failed = { last: { completedAt: ago(1), result: "failed", run: RUN } };
     expect(standing(failed)).toMatchObject({ problem: "backup", state: "failed" });
@@ -149,16 +178,28 @@ describe("the six backup states (ADR 0135 §9)", () => {
     expect(left).toMatchObject({ doctor: { status: "warning" }, state: "backed-up" });
   });
 
-  it("refuses a report that says the first backup is under way after a run ended", () => {
-    const reading = parseInstallationReport({
-      backups: {
-        destination: "share",
-        protections: BACKUP_PROTECTIONS.map((id) => ({ id, state: "unverified" })),
-        runs: { ...succeeded(1), firstStartedAt: ago(2), stagingLeft: false, warnAfterHours: 26 },
-      },
-      format: "ekklesia-installation-report",
-      version: 1,
-    });
-    expect(reading.kind).toBe("unreadable");
+  it("refuses a report that says the first backup is due or under way after it was", () => {
+    const kind = (runs: Entry) =>
+      parseInstallationReport({
+        backups: {
+          destination: "share",
+          protections: BACKUP_PROTECTIONS.map((id) => ({ id, state: "unverified" })),
+          runs: { stagingLeft: false, warnAfterHours: 26, ...runs },
+        },
+        format: "ekklesia-installation-report",
+        version: 1,
+      }).kind;
+    expect(kind({ firstDueAt: ago(2) })).toBe("read");
+    expect(kind({ firstStartedAt: ago(2), startedAt: ago(2) })).toBe("read");
+    expect(kind({ ...succeeded(1), startedAt: ago(0) })).toBe("read");
+    for (const runs of [
+      { ...succeeded(1), firstStartedAt: ago(2) },
+      { ...succeeded(1), firstDueAt: ago(2) },
+      { firstDueAt: ago(2), firstStartedAt: ago(1) },
+      { firstDueAt: "yesterday" },
+      { startedAt: "just now" },
+    ]) {
+      expect(kind(runs), JSON.stringify(runs)).toBe("unreadable");
+    }
   });
 });

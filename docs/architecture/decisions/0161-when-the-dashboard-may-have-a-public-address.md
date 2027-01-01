@@ -8,6 +8,9 @@
     72 hours, with the exceptions in §4. This changes 0160 §3, where the address closes at once.
 - §1, §6 and §7 amended by [0162](0162-governance-protects-the-church.md) (2026-12-30), once it is built: a second public name, for the
   keyholders' page alone. It follows the Dashboard's entry in the list of names, and has entrances, a list of routes and limits of its own.
+- Amended by [0179](0179-a-copy-outside-the-building-follows-through-the-day.md) §2 (2026-12-31), once it is built: §3, a backup storage in the
+  same machine isn't off the server, and neither is one of which nobody knows it. A copy outside the building is,
+  if a whole nightly run was fetched from it and proven, files included.
 - Date: 2026-12-29
 - Decides what [0160](0160-people-and-roster-come-first-on-the-way-to-0-3-0.md) §3 left to it: how Ekklesia
   checks the conditions for a public address, and what happens when one stops being true. It keeps every
@@ -40,6 +43,10 @@
   - [0031](0031-direct-object-delivery.md) and
     [0045](0045-split-dashboard-and-api-origins.md) (one address each for the API and for files: an
     installation with a public address has two, §1).
+- §1, §3, §6 and §7 amended by [0171](0171-links-in-emails-without-an-account.md) (2026-12-30), once it is built:
+  one more public name, for the pages behind links in emails and nothing else. It has an entry of its own in the
+  record and the permit, needs neither two-step sign-in nor a single Account, and its pages say what their link is
+  about.
 - Related: [0131](0131-two-step-sign-in-and-the-8-character-minimum.md) (two-step sign-in),
   [0165](0165-the-sign-in-is-asked-for-again-before-critical-changes.md) (asking for the sign-in again),
   [0152](0152-the-platform-is-updated-from-the-dashboard.md) (updates).

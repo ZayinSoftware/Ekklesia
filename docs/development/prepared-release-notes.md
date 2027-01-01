@@ -424,6 +424,26 @@ the UI context, both optional members. Once the church's time zone is set, it wi
 setting of a module's own. No manifest or ABI version changes. See "The church's time zone" in the module
 development guide.
 
+## Settings → Displays is now Settings → Devices, with rooms (ADR 0138)
+
+- **Every screen stays paired.** Nothing has to be set up again, and `/settings/displays` opens the new
+  page.
+- **Rooms.** Make a list of your rooms in the order you like, and put each screen in one. Removing a room
+  leaves its screens paired, in no room.
+- **Each screen has its own page,** where its name, its room, and what it shows change and save by
+  themselves. A screen can be renamed without pairing it again.
+- **Names are unique.** Two screens can't share a name any more, whatever its capital letters or spaces.
+  If some already do, the one paired first keeps the name, and the page asks for a new name for the
+  others. Until then they work as before.
+
+**For operators.** Migration `core:0032_rooms_and_device_names` is applied by `pnpm migrations:apply`, as
+every migration is. It adds a table for the rooms and gives each device a room and a kind. It changes no
+credential. If you go back to an earlier version, screens keep working and can still be paired, but the
+security audit isn't sealed until this version runs again.
+
+**For module authors:** `devices` is now a reserved module id. No permission or module contract changes:
+modules can't read rooms or devices yet.
+
 ## Each module has its own database login (ADR 0153)
 
 Each module now signs in to the database as itself, and can read and change only its own tables. Before,
@@ -478,3 +498,20 @@ for a release that declares it, before you install this one.
 **For module authors:** `services.database` is the Module Database ABI v1 executor, or it isn't there.
 The older Drizzle database object, which a module got when it had tables and declared nothing, is removed
 ([Using it well](../module-development/README.md#using-it-well)).
+
+## Back up now (ADR 0167 §13, #429)
+
+**For platform owners:** a backup no longer has to wait for the night. **Settings → System** has **Back up
+now** on its Backups card, and the Overview has **Try again** when the last backup failed or is late. The
+page says that the backup waits, that it is running, and, when this server can't make one, why. The
+night's backup runs as always.
+
+**For operators:** the next run of the installer sets it up, for an installation that has a place for its
+backups: two directories, `backup-requests/asked` and `told`, and one systemd path unit beside the nightly
+backup's timer. The API is started once more for it. A backup that a power cut stopped is now recorded as
+failed by the next tick ([Back up now](../../deploy/README.md#back-up-now)).
+
+**For API clients:** `GET /api/v1/installation/system` has a new field, `backupNow`, and
+`backups.runningSince` while a backup is under way. `POST /api/v1/installation/backup` is new.
+
+No migration, and no permission or module contract changes.

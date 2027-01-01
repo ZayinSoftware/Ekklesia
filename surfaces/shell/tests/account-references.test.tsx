@@ -50,7 +50,7 @@ const OWNER_ACCESS = {
   review: true,
   roles: true,
 } as const;
-const OWNER_SECTIONS = ["branding", "accounts", "access", "displays", "navigation"];
+const OWNER_SECTIONS = ["branding", "accounts", "access", "devices", "navigation"];
 
 const NBSP_A = " a";
 const BOM_A = "﻿a";
