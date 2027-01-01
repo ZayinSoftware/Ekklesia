@@ -1651,7 +1651,7 @@ describe.sequential("live PostgreSQL migration command hardening", () => {
         `$$ LANGUAGE plpgsql;`,
         marker,
         `/* block comment with ${marker} */`,
-        `CREATE TABLE "odd${marker}name" ("id" integer);`,
+        `CREATE TABLE "people_odd${marker}name" ("id" integer);`,
       ].join("\n");
       const intact = migration("people", 0, { sql, tag: "0000_intact" });
 
@@ -1679,9 +1679,9 @@ describe.sequential("live PostgreSQL migration command hardening", () => {
       const relations = await safeQuery<{ table_name: string }>(
         database.client,
         `select table_name from information_schema.tables
-         where table_schema = 'public' and table_name like 'odd%'`,
+         where table_schema = 'public' and table_name like 'people\\_odd%'`,
       );
-      expect(relations.rows.map((row) => row.table_name)).toEqual([`odd${marker}name`]);
+      expect(relations.rows.map((row) => row.table_name)).toEqual([`people_odd${marker}name`]);
     });
   });
 
@@ -1944,7 +1944,7 @@ describe.sequential("live PostgreSQL retained history for an uninstalled module"
   const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
   const templateModule = path.join(repositoryRoot, "templates", "module");
   // The template runs from 0.2.12, the first release that provides what it uses (its range says so).
-  const versions = { moduleSdkVersion: "0.2.12", platformVersion: "0.2.12" } as const;
+  const versions = { moduleSdkVersion: "0.2.15", platformVersion: "0.2.15" } as const;
 
   async function coreWithoutNewestMigration(directory: string): Promise<string> {
     const target = path.join(directory, "core-drizzle");

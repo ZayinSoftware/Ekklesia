@@ -13,6 +13,7 @@ import {
   type DelegationAuthority,
 } from "@ekklesia/core/authorization";
 import type { ModuleLifecycleSnapshot, ModuleRequests } from "@ekklesia/core/modules";
+import type { PlatformUpdateRequests } from "@ekklesia/core/platform-update";
 import { SETTINGS_SECTION_NAMES, type SettingsSectionName } from "@ekklesia/shell/dashboard-routes";
 import { Hono } from "hono";
 import {
@@ -25,7 +26,7 @@ import {
   getAuthorizedPrincipal,
   requirePermission,
 } from "./authorization-middleware.js";
-import { moduleUpdate } from "./module-installer-routes.js";
+import { countModuleUpdates } from "./module-installer-routes.js";
 
 export const DASHBOARD_SETTINGS_PATH = "/api/v1/dashboard/settings";
 
@@ -70,6 +71,9 @@ export interface DashboardSettingsResponse {
   /** How many installed modules have an update this viewer may install: the platform owner's alone
    * (ADR 0143). */
   readonly updates: number;
+  /** Whether a newer version of the platform is ready for this viewer to install, and not planned yet: the
+   * platform owner's alone, too (ADR 0152). */
+  readonly systemUpdate: boolean;
 }
 
 /**
@@ -89,9 +93,10 @@ const SECTION_ACCESS: Readonly<
   Record<Exclude<SettingsSectionName, "accounts" | "access">, PermissionId | "platform-owner">
 > = Object.freeze({
   branding: "platform-owner",
+  // Pairing, naming, moving and removing devices, and the rooms they are in (ADR 0138).
+  devices: CORE_DEVICES_MANAGE,
   // Finding, installing, turning on and off, and updating modules: deciding which modules run.
   discover: CORE_MODULES_LIFECYCLE_MANAGE,
-  displays: CORE_DEVICES_MANAGE,
   email: "platform-owner",
   // How modules are organized in everyone's Dashboard (ADR 0067): the permission ADR 0027
   // created for exactly that, never a module's.
@@ -106,6 +111,8 @@ export interface CreateDashboardSettingsRoutesOptions extends AuthorizationMiddl
   readonly platformOwners: AuthorizationPlatformOwnerPort;
   /** What the server found of modules' releases (ADR 0143), where it can install any. */
   readonly moduleRequests?: Pick<ModuleRequests, "findings" | "listens">;
+  /** What the server found of the platform's own releases (ADR 0152), where it can install one. */
+  readonly platformUpdateRequests?: Pick<PlatformUpdateRequests, "state">;
   /** Management reach (ADR 0095 §5), for the Roles & Access views. */
   readonly delegation: Pick<DelegationAuthority, "reach">;
   /** The directory's authority: {@link ACCOUNT_DIRECTORY_AUTHORITY} unless a test swaps it. */
@@ -143,10 +150,16 @@ export function createDashboardSettingsRoutes(options: CreateDashboardSettingsRo
     if (requests === undefined || !(await requests.listens())) {
       return 0;
     }
-    const findings = await requests.findings();
-    return options.snapshot.discoveredModules.filter(
-      ({ manifest }) => moduleUpdate(findings, manifest) !== undefined,
-    ).length;
+    return countModuleUpdates(
+      await requests.findings(),
+      options.snapshot.discoveredModules.map(({ manifest }) => manifest),
+    );
+  };
+
+  /** What can't be read is no reason to have no navigation. System says that it can't be. */
+  const hasSystemUpdate = async (): Promise<boolean> => {
+    const state = await options.platformUpdateRequests?.state().catch(() => undefined);
+    return state?.state === "ready" && state.plan === null && state.running === null;
   };
 
   const holds = async (
@@ -218,8 +231,9 @@ export function createDashboardSettingsRoutes(options: CreateDashboardSettingsRo
         ? modulesWithSettings.map((module) => ({ ...module, available: started.has(module.id) }))
         : [];
       const updates = (await isOwner()) ? await countUpdates() : 0;
+      const systemUpdate = (await isOwner()) && (await hasSystemUpdate());
       return c.json(
-        { access, modules, sections, updates } satisfies DashboardSettingsResponse,
+        { access, modules, sections, systemUpdate, updates } satisfies DashboardSettingsResponse,
         200,
       );
     } catch {

@@ -182,7 +182,8 @@ installed module's, enforced through the identical middleware Core's own routes 
 module mount its own framework-neutral HTTP routes in production, under
 `/api/v1/modules/<module-id>`, enforced and response-sanitized exactly like Core's own routes. Phase
 5C added typed module database access (`context.services.database`) for a module's lifecycle hooks
-and authorized HTTP handlers, over the platform's one existing PostgreSQL pool.
+and authorized HTTP handlers, first over the platform's one PostgreSQL pool, and since
+[ADR 0153](decisions/0153-a-database-user-for-each-module.md) as a database login of the module's own.
 See [ADR 0014](decisions/0014-module-permission-declarations-and-platform-registry.md),
 [ADR 0015](decisions/0015-static-module-http-routing-and-runtime-lifecycle.md),
 [ADR 0016](decisions/0016-module-database-access.md), and
@@ -379,7 +380,8 @@ table) and **runtime** (`running`/`disabled`/`blocked`, observed per boot). `res
 is a pure function of the discovered inventory plus that configuration: a module with no stored
 record is enabled by default, an explicit decision always wins, a disabled module transitively blocks
 every module that *requires* it (module and capability edges alike, with a structured reason naming
-the provider), and an optional dependency never blocks anything. `startApi` starts only the eligible
+the provider), and an optional dependency never blocks anything, also not when it is installed in a
+version outside the declared range: for that module it isn't there (ADR 0176 §5). `startApi` starts only the eligible
 set and builds the UI publication registry from that same list, so routes, artifacts, browser
 inventory, and Dashboard navigation all follow one authoritative set rather than a filter downstream.
 
@@ -405,7 +407,7 @@ it while remaining manifest-only.
 
 Ordinary values are persisted in one Core table, one row per `(module_id, key)`, stored as unvalidated
 text until checked against the declaring module's current manifest. **Secret values are never
-persisted**: Ekklesia has no encryption at rest, so a `secret` key is supplied by the deployment and
+persisted**: module configuration is not encrypted, so a `secret` key is supplied by the deployment and
 mapped into the module's snapshot by the host, under a name the module never sees. A module receives a
 frozen `context.config` on its registration, runtime, and HTTP handler contexts — the same object
 identity across all of them — with no environment access, no database reference, and no way to reach
@@ -777,7 +779,5 @@ Module Package v1, a deterministic `.tar.gz` with its SHA-256.
 - **What exists today.** The `any` and `linux-x64-glibc` targets. No other operating system or CPU
   target exists yet. A manifest-v8 ABI module carries no
   `transitional.databaseRuntime`; Drizzle may be bundled as its private implementation detail, and
-  Core validates plain schema metadata without comparing ORM versions. A version 8 module that
-  omits `database` remains on the temporary legacy facade and keeps ADR 0049's exact transitional
-  Drizzle agreement. The canonical template now demonstrates ABI v1. The legacy facade still
-  exists.
+  Core validates plain schema metadata without comparing ORM versions. A module that has
+  tables and omits `database` is refused (ADR 0153 §7). The canonical template demonstrates ABI v1.

@@ -1,15 +1,22 @@
+import {
+  moduleIdOfTablePrefix,
+  moduleLoginRoleMarker,
+  moduleLoginRoleName,
+  moduleTablesRoleSql,
+  OVERLAPPING_MODULES_SQL,
+} from "./module-roles.js";
 import { DATABASE_ROLE_MARKER_PREFIX, dollarQuoteTag, sqlLiteral } from "./roles.js";
 
 /**
- * Core's privilege manifest (ADR 0084 §2): exactly what the runtime role and the sealer role may do to
- * each Core object. Migrations never name a role. Grants come from here, reconciled by
+ * Core's privilege manifest (ADR 0084 §2): exactly what the runtime role, the sealer role and each
+ * module's login may do to each Core object. Migrations never name a role. Grants come from here, reconciled by
  * `pnpm migrations:apply` inside its own transaction and by provisioning, and compared exactly by
  * Doctor. Tests hold this manifest equal to a migrated database, so a new Core table or function
  * cannot ship without an entry.
  *
  * **ADR 0080 layer 3 in its strict form (P2), with the audit worker separated (P4).**
  *
- * - **The runtime role** (the API, every in-process module, Doctor, and the operator commands)
+ * - **The runtime role** (the API's own statements, Doctor, and the operator commands)
  *   holds `SELECT` only on every audit table. It appends records through the `SECURITY DEFINER`
  *   append function alone, which also sets the restore marker as the owner (migration 0016). It
  *   cannot insert or change a record, a link, a checkpoint, or the sealer's or the audit worker's
@@ -26,6 +33,9 @@ import { DATABASE_ROLE_MARKER_PREFIX, dollarQuoteTag, sqlLiteral } from "./roles
  *     recorded digests, and the installation's identity.
  *
  *   It reads no identity, authorization, module, or event table, and it owns nothing.
+ * - **A module's login** (ADR 0153 §1: the API, for that module's statements) holds `EXECUTE` on the
+ *   functions through which Core takes part in its transaction, nothing on any Core table, and the
+ *   module rule on its own objects.
  */
 
 export type RuntimeTablePrivilege = "SELECT" | "INSERT" | "UPDATE" | "DELETE";
@@ -54,6 +64,8 @@ export interface CoreFunctionManifestEntry {
   readonly runtimeExecute: boolean;
   /** Whether the sealer role holds `EXECUTE` (ADR 0084 P4). */
   readonly sealerExecute: boolean;
+  /** Whether every module's login holds `EXECUTE` (ADR 0153 §4). */
+  readonly moduleExecute: boolean;
   /** Whether the function is `SECURITY DEFINER`: the audit's append function (P2), the event log's
    * capture function (ADR 0085 §2), and every transition the runtime or the sealer role may call. */
   readonly securityDefiner: boolean;
@@ -128,6 +140,12 @@ export const CORE_TABLE_MANIFEST: Readonly<Record<string, CoreTableManifestEntry
   ekklesia_core_device: table(dml),
   ekklesia_core_device_pairing_request: table(dml),
   ekklesia_core_device_permission: table(dml),
+  // What production needs before it may encrypt, and the activation record (ADR 0081; plan task 50):
+  // the runtime role reads it, so nothing in the API process can activate encryption.
+  ekklesia_core_encryption_setup: table(
+    readOnly,
+    "Written only by Stage 2.5b's activation command, as the owner (ADR 0081, plan D5).",
+  ),
   // The event log (ADR 0085 §2.5): readable, as ADR 0075's privacy rules assume, and never written by
   // the runtime role. Only the capture trigger appends, and only task 11's fenced Core functions will
   // change delivery state.
@@ -153,6 +171,7 @@ export const CORE_TABLE_MANIFEST: Readonly<Record<string, CoreTableManifestEntry
     "Stream heads: advanced only by the definer capture trigger (ADR 0085).",
   ),
   ekklesia_core_grant: table(dml),
+  ekklesia_core_installed_scope_type: table(dml),
   ekklesia_core_installation: auditTable(
     readOnly,
     readOnly,
@@ -169,6 +188,9 @@ export const CORE_TABLE_MANIFEST: Readonly<Record<string, CoreTableManifestEntry
     readAndUpdate,
     "One row, seeded by migration 0025; changed in place, never inserted or deleted (ADR 0102 §9).",
   ),
+  // Platform encryption's keys, wrapped (ADR 0081 §3): created, retired, and their uses counted by
+  // the runtime role, and never deleted. A lost row would make what it encrypted unreadable.
+  ekklesia_core_key: table(noDelete, "Retired, never deleted (ADR 0081 §3)."),
   ekklesia_core_migrations: table(readOnly, "Written only by pnpm migrations:apply, as the owner."),
   ekklesia_core_module_configuration: table(dml),
   // The module inventory (migration 0017, ADR 0086 §3): written only by reconciliation, as the runtime.
@@ -184,6 +206,8 @@ export const CORE_TABLE_MANIFEST: Readonly<Record<string, CoreTableManifestEntry
   ekklesia_core_role: table(noDelete, "Archived, never deleted (ADR 0076 §3, ADR 0087 §1)."),
   ekklesia_core_role_assignment: table(dml),
   ekklesia_core_role_permission: table(dml),
+  // Rooms (migration 0032, ADR 0138 §2): archived, so their ids keep resolving, never deleted.
+  ekklesia_core_room: table(noDelete, "Archived, never deleted (ADR 0138 §2)."),
   // The security audit (ADR 0080 §6, layer 3; ADR 0084 P2 and P4). The runtime role reads every
   // audit table and writes none: it appends only through the definer append function. The sealer
   // role, the audit worker's, writes links and its own progress, and nothing else directly.
@@ -227,6 +251,12 @@ export const CORE_TABLE_MANIFEST: Readonly<Record<string, CoreTableManifestEntry
   ekklesia_core_user: table(dml),
   ekklesia_core_user_preference: table(dml),
   ekklesia_core_verification: table(dml),
+});
+
+const noExecute = Object.freeze({
+  moduleExecute: false,
+  runtimeExecute: false,
+  sealerExecute: false,
 });
 
 /**
@@ -296,6 +326,26 @@ export const CORE_FUNCTION_MANIFEST: Readonly<Record<string, CoreFunctionManifes
     // PostgreSQL fires it for every insert, whoever inserts.
     "ekklesia_core_account_identifier_creation_rule()": fn(false),
     "ekklesia_core_event_refuse_truncate()": fn(false),
+    // Core's part of a module's transaction (ADR 0153 §4; migration 0030): only a module's login may
+    // call it, and the module comes from the login that opened the session. The `_as` forms take the
+    // module's id instead, for an installation with one role for everything (§7), which owns them. No
+    // other role may call those.
+    "ekklesia_core_module_account_status(text[])": moduleOnly(),
+    "ekklesia_core_module_account_status_as(text, text[])": definer(),
+    "ekklesia_core_module_event_acknowledge(integer, bigint, text, bigint)": moduleOnly(),
+    "ekklesia_core_module_event_reconcile_fence(integer, bigint, integer, text, boolean)":
+      moduleOnly(),
+    "ekklesia_core_module_event_replay_acknowledge(integer, bigint, text, bigint)": moduleOnly(),
+    "ekklesia_core_module_grant_create(text, text, text, text, integer)": moduleOnly(),
+    "ekklesia_core_module_grant_create_as(text, text, text, text, text, integer)": definer(),
+    "ekklesia_core_module_grant_revoke(text, text, integer)": moduleOnly(),
+    "ekklesia_core_module_grant_revoke_as(text, text, text, integer)": definer(),
+    // Their helpers, called by them as the owner only.
+    "ekklesia_core_module_of_session()": fn(false),
+    "ekklesia_core_module_own_consumer(integer)": fn(false),
+    "ekklesia_core_module_grant_check(text, text, text, integer)": fn(false),
+    "ekklesia_core_module_grant_record(text, text, uuid, text, text, text)": fn(false),
+    "ekklesia_core_module_text_length(text)": fn(false),
     // The one append function: a definer from P2, so the runtime role appends without INSERT. The
     // sealer role calls it too, for `audit.restore.detected` and `audit.gap.acknowledge` (P4).
     "ekklesia_core_security_audit_append(jsonb)": shared(),
@@ -326,36 +376,54 @@ export const CORE_FUNCTION_MANIFEST: Readonly<Record<string, CoreFunctionManifes
   });
 
 function fn(runtimeExecute: boolean): CoreFunctionManifestEntry {
-  return Object.freeze({ runtimeExecute, sealerExecute: false, securityDefiner: false });
+  return Object.freeze({ ...noExecute, runtimeExecute, securityDefiner: false });
 }
 
-/** A Core `SECURITY DEFINER` trigger function: no `EXECUTE` for any role, ever. */
+/** A Core `SECURITY DEFINER` function no role may execute: a trigger function, which never needs it,
+ * or the form of a module's function that only the one role of an unconverted installation calls. */
 function definer(): CoreFunctionManifestEntry {
-  return Object.freeze({ runtimeExecute: false, sealerExecute: false, securityDefiner: true });
+  return Object.freeze({ ...noExecute, securityDefiner: true });
 }
 
-/** A delivery transition (ADR 0085 §4.2): a `SECURITY DEFINER` function the runtime role may call,
+/** A `SECURITY DEFINER` function the runtime role may call: a delivery transition (ADR 0085 §4.2),
  * because the role holds `SELECT` only on the tables it changes. */
 function transition(): CoreFunctionManifestEntry {
-  return Object.freeze({ runtimeExecute: true, sealerExecute: false, securityDefiner: true });
+  return Object.freeze({ ...noExecute, runtimeExecute: true, securityDefiner: true });
 }
 
 /** The append function: a definer both the runtime role and the sealer role may call. */
 function shared(): CoreFunctionManifestEntry {
-  return Object.freeze({ runtimeExecute: true, sealerExecute: true, securityDefiner: true });
+  return Object.freeze({
+    ...noExecute,
+    runtimeExecute: true,
+    sealerExecute: true,
+    securityDefiner: true,
+  });
 }
 
 /** A definer only the audit worker's sealer role may call (ADR 0084 P4). */
 function sealerOnly(): CoreFunctionManifestEntry {
-  return Object.freeze({ runtimeExecute: false, sealerExecute: true, securityDefiner: true });
+  return Object.freeze({ ...noExecute, sealerExecute: true, securityDefiner: true });
+}
+
+/** A definer only modules' own logins may call: Core's part of a module's transaction (ADR 0153 §4). */
+function moduleOnly(): CoreFunctionManifestEntry {
+  return Object.freeze({ ...noExecute, moduleExecute: true, securityDefiner: true });
 }
 
 /** Whether `role` may execute a Core function, per the manifest. */
 export function manifestAllowsExecute(
   entry: CoreFunctionManifestEntry,
-  role: ManifestRole,
+  role: ManifestRole | "module",
 ): boolean {
-  return role === "runtime" ? entry.runtimeExecute : entry.sealerExecute;
+  switch (role) {
+    case "runtime":
+      return entry.runtimeExecute;
+    case "sealer":
+      return entry.sealerExecute;
+    case "module":
+      return entry.moduleExecute;
+  }
 }
 
 /** Every Core trigger, as `table.trigger`. Doctor treats any other trigger on a Core table as a
@@ -402,6 +470,8 @@ export const CORE_TRIGGER_MANIFEST: readonly string[] = Object.freeze([
   "ekklesia_core_role_assignment.ekklesia_core_role_assignment_audit_capture_truncate",
   "ekklesia_core_role_permission.ekklesia_core_role_permission_audit_capture",
   "ekklesia_core_role_permission.ekklesia_core_role_permission_audit_capture_truncate",
+  "ekklesia_core_room.ekklesia_core_room_audit_capture",
+  "ekklesia_core_room.ekklesia_core_room_audit_capture_truncate",
   "ekklesia_core_security_audit.ekklesia_core_security_audit_guard_insert",
   "ekklesia_core_security_audit.ekklesia_core_security_audit_refuse_delete",
   "ekklesia_core_security_audit.ekklesia_core_security_audit_refuse_truncate",
@@ -437,8 +507,9 @@ export function isCoreObjectName(name: string): boolean {
   return name.startsWith(CORE_OBJECT_PREFIX);
 }
 
-/** Module prefixes that can name module objects: overlapping prefixes are kept, Core's own and any
- * prefix that would match a Core name are removed, and duplicates collapse. */
+/** Module prefixes that can name module objects: Core's own and any prefix that would match a Core name
+ * are removed, and duplicates collapse. Prefixes that overlap each other are kept, and refused where
+ * they would decide something (`overlappingModules`). */
 export function normalizeModulePrefixes(prefixes: readonly string[]): readonly string[] {
   const valid = prefixes.filter(
     (prefix) => /^[a-z][a-z0-9_]*_$/u.test(prefix) && !CORE_OBJECT_PREFIX.startsWith(prefix),
@@ -446,15 +517,18 @@ export function normalizeModulePrefixes(prefixes: readonly string[]): readonly s
   return Object.freeze([...new Set(valid)].sort());
 }
 
-/** The privileges, in grant order, a runtime role holds on an ordinary module table or a
- * `security_invoker` module view (ADR 0084 §2). */
+/** The privileges, in grant order, a module's login holds on its own ordinary tables and
+ * `security_invoker` views (ADR 0084 §2, ADR 0153 §1). */
 export const MODULE_TABLE_PRIVILEGES: readonly RuntimeTablePrivilege[] = dml;
 
 /** On a module sequence (a `serial` column's, for instance): `nextval` and `currval`, never `setval`. */
 export const MODULE_SEQUENCE_PRIVILEGES: readonly string[] = Object.freeze(["USAGE", "SELECT"]);
 
 export interface PrivilegeReconciliationPlan {
-  /** The runtime role: the manifest's runtime grants and the module rule go to it. */
+  /** The database, which names each installed module's login (ADR 0153 §1). The manifest's module
+   * grants and the module rule go to those logins, and every one must exist. */
+  readonly databaseName: string;
+  /** The runtime role: the manifest's runtime grants go to it, and nothing on a module's objects. */
   readonly runtimeRole: string;
   /** The audit worker's role (ADR 0084 P4): the manifest's sealer grants go to it. It must exist:
    * reconciliation refuses rather than leave the audit with no role that can seal it. */
@@ -469,21 +543,27 @@ function sortedPrivileges(privileges: readonly RuntimeTablePrivilege[]): string 
 
 /**
  * The SQL that brings every grant in schema `public` to exactly the manifest (ADR 0084 §2), for the
- * runtime role and the sealer role. It runs as the owner role inside `pnpm migrations:apply`'s transaction, after the
- * migrations, and as the bootstrap superuser inside provisioning's. It is idempotent: running it
+ * runtime role, the sealer role and each installed module's login. It runs as the owner role inside
+ * `pnpm migrations:apply`'s transaction, after the migrations, and as the bootstrap superuser inside
+ * provisioning's. It is idempotent: running it
  * twice leaves the same grants.
  *
  * 1. It revokes everything `PUBLIC`, superusers, and Ekklesia's own roles hold on schema `public` and
  *    every relation, column, and routine in it, including `PUBLIC`'s default `EXECUTE` on functions
  *    and any grant to another installation's role left by a restore or a copy. A grant to a role
  *    Ekklesia does not manage stops it, naming the role: it is never revoked silently.
- * 2. It grants `USAGE` on schema `public` to both roles, and Core's manifest for each, for objects
- *    that exist, column privileges included. It refuses when the sealer role does not exist
- *    (ADR 0084 P4): provisioning creates it.
- * 3. It applies the module rule, for the runtime role only, to objects named with an installed module's prefix (never a
- *    Core-named one): `SELECT, INSERT, UPDATE, DELETE` on ordinary and partitioned tables, the same on
- *    a view only when it is `security_invoker`, `USAGE, SELECT` on sequences, and `EXECUTE` on
- *    functions and procedures only when they are `SECURITY INVOKER`.
+ * 2. It grants `USAGE` on schema `public` to all of them, and Core's manifest for each, for objects
+ *    that exist, column privileges included. It refuses when the sealer role (ADR 0084 P4) or an
+ *    installed module's login (ADR 0153) does not exist: provisioning creates them.
+ * 3. It applies the module rule: each module's login gets, on the objects with that module's prefix
+ *    (never a Core-named one), `SELECT, INSERT, UPDATE, DELETE` on ordinary and partitioned tables, the
+ *    same on a view only when it is `security_invoker`, `USAGE, SELECT` on sequences, and `EXECUTE` on
+ *    functions and procedures only when they are `SECURITY INVOKER`. No other role gets anything on
+ *    them, and nobody on the objects a removed module left behind.
+ *
+ * Before all of that, it refuses two modules whose table names can't be told apart, one of which is
+ * installed (`overlappingModules`): so an object fits one module at most, and no installation, removal or
+ * restore ever hands it to another one's login.
  *
  * Objects that run with the owner's privileges therefore never receive a grant. That alone does not
  * neutralize them (a definer trigger function fires with no `EXECUTE` check, and a rule fires for
@@ -513,7 +593,11 @@ export function createPrivilegeReconciliationSql(plan: PrivilegeReconciliationPl
       .filter((role) => manifestAllowsExecute(entry, role))
       .map((role) => `(${sqlLiteral(signature)}, ${roleLiteral(role)})`),
   );
-  const prefixes = normalizeModulePrefixes(plan.modulePrefixes).map(sqlLiteral);
+  const prefixes = normalizeModulePrefixes(plan.modulePrefixes);
+  const moduleIds = prefixes.map(moduleIdOfTablePrefix);
+  const moduleFunctions = Object.entries(CORE_FUNCTION_MANIFEST)
+    .filter(([, entry]) => entry.moduleExecute)
+    .map(([signature]) => sqlLiteral(signature));
   const coreNames = [
     ...Object.keys(CORE_TABLE_MANIFEST),
     ...Object.keys(CORE_FUNCTION_MANIFEST),
@@ -523,8 +607,17 @@ export function createPrivilegeReconciliationSql(plan: PrivilegeReconciliationPl
 DECLARE
   runtime_role constant text := ${sqlLiteral(plan.runtimeRole)};
   sealer_role constant text := ${sqlLiteral(plan.sealerRole)};
-  module_prefixes constant text[] := ARRAY[${prefixes.join(", ")}]::text[];
+  module_prefixes constant text[] := ARRAY[${prefixes.map(sqlLiteral).join(", ")}]::text[];
+  module_logins constant text[] := ARRAY[${moduleIds.map((id) => sqlLiteral(moduleLoginRoleName(plan.databaseName, id))).join(", ")}]::text[];
+  module_markers constant text[] := ARRAY[${moduleIds.map((id) => sqlLiteral(moduleLoginRoleMarker(plan.databaseName, id))).join(", ")}]::text[];
+  module_functions constant text[] := ARRAY[${moduleFunctions.join(", ")}]::text[];
+  outer_role constant text := pg_catalog.current_setting('role');
+  ${KNOWN_MODULES_DECLARATIONS}
+  tables_role text;
   core_names constant text[] := ARRAY[${coreNames.join(", ")}]::text[];
+  retained_prefixes text[] := '{}'::text[];
+  module_login text;
+  signature text;
   object record;
   entry record;
   grantee text;
@@ -538,6 +631,34 @@ BEGIN
   END IF;
   IF sealer_role = runtime_role THEN
     RAISE EXCEPTION 'ekklesia privileges: the sealer role and the runtime role must differ';
+  END IF;
+  SELECT string_agg(m.login, ', ' ORDER BY m.login) INTO unmanaged
+    FROM unnest(module_logins, module_markers) AS m(login, marker)
+   WHERE NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles AS r
+                      WHERE r.rolname = m.login
+                        AND pg_catalog.shobj_description(r.oid, 'pg_authid') = m.marker);
+  IF unmanaged IS NOT NULL THEN
+    RAISE EXCEPTION 'ekklesia privileges: installed modules have no database login of their own: %. Provision the database roles first (ADR 0153), then run this again.', unmanaged;
+  END IF;
+
+  -- A removed module keeps its tables (ADR 0048), and nobody's login reaches them. No other module may
+  -- have a name they could belong to, so whose an object is never depends on what is installed.
+  IF pg_catalog.to_regclass('public.ekklesia_core_migrations') IS NOT NULL THEN
+    EXECUTE $retained$SELECT coalesce(array_agg(DISTINCT replace(module_id, '-', '_') || '_'), '{}'::text[])
+      FROM public.ekklesia_core_migrations WHERE module_id <> 'core'$retained$ INTO retained_prefixes;
+  END IF;
+  ${OVERLAPPING_MODULES_SQL("module_prefixes", "retained_prefixes")} INTO unmanaged;
+  IF unmanaged IS NOT NULL THEN
+    RAISE EXCEPTION 'ekklesia privileges: modules whose tables'' names cannot be told apart: %. A removed module counts, because its tables stay. Take one of them out of module storage, then run this again.', unmanaged;
+  END IF;
+  ${readKnownModulesSql(plan.databaseName, moduleIds)}
+  SELECT string_agg(m.role, ', ' ORDER BY m.role) INTO unmanaged
+    FROM unnest(known_tables_roles, known_tables_markers) AS m(role, marker)
+   WHERE NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles AS r
+                      WHERE r.rolname = m.role
+                        AND pg_catalog.shobj_description(r.oid, 'pg_authid') = m.marker);
+  IF unmanaged IS NOT NULL THEN
+    RAISE EXCEPTION 'ekklesia privileges: modules'' tables have no owner role of their own: %. Provision the database roles first (ADR 0153), then run this again.', unmanaged;
   END IF;
 
   -- Ekklesia revokes only what it manages: PUBLIC, superusers (whose grants change nothing), and
@@ -579,12 +700,22 @@ BEGIN
     EXECUTE format('REVOKE ALL ON SCHEMA public FROM %s CASCADE', grantee);
   END LOOP;
   EXECUTE format('GRANT USAGE ON SCHEMA public TO %I, %I', runtime_role, sealer_role);
+  FOREACH module_login IN ARRAY module_logins LOOP
+    EXECUTE format('GRANT USAGE ON SCHEMA public TO %I', module_login);
+  END LOOP;
+  -- A foreign key is checked as the owner of its table, who has to reach the schema for it.
+  FOREACH tables_role IN ARRAY known_tables_roles LOOP
+    EXECUTE format('GRANT USAGE ON SCHEMA public TO %I', tables_role);
+  END LOOP;
 
+  -- Only an object's owner may say who else uses it, so each is reconciled as its owner: Core's owner
+  -- role for Core, and for a module's the role that owns that module's tables (ADR 0153 §1).
   FOR object IN
-    SELECT c.oid, c.relkind FROM pg_catalog.pg_class AS c
+    SELECT c.oid, c.relkind, c.relowner FROM pg_catalog.pg_class AS c
      WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r', 'p', 'v', 'm', 'f', 'S')
        AND ${EXTENSION_MEMBER_CONDITION("pg_catalog.pg_class", "c.oid")}
   LOOP
+    PERFORM pg_catalog.set_config('role', pg_catalog.pg_get_userbyid(object.relowner), true);
     IF object.relkind = 'S' THEN
       EXECUTE format('REVOKE ALL ON SEQUENCE %s FROM PUBLIC, %I, %I CASCADE', object.oid::regclass, runtime_role, sealer_role);
     ELSE
@@ -614,10 +745,11 @@ BEGIN
   END LOOP;
 
   FOR object IN
-    SELECT p.oid FROM pg_catalog.pg_proc AS p
+    SELECT p.oid, p.proowner FROM pg_catalog.pg_proc AS p
      WHERE p.pronamespace = 'public'::regnamespace AND p.prokind IN ('f', 'p', 'a', 'w')
        AND ${EXTENSION_MEMBER_CONDITION("pg_catalog.pg_proc", "p.oid")}
   LOOP
+    PERFORM pg_catalog.set_config('role', pg_catalog.pg_get_userbyid(object.proowner), true);
     EXECUTE format('REVOKE ALL ON ROUTINE %s FROM PUBLIC, %I, %I CASCADE', object.oid::regprocedure, runtime_role, sealer_role);
     FOR grantee IN
       SELECT DISTINCT a.grantee::regrole::text FROM pg_catalog.pg_proc AS p, aclexplode(p.proacl) AS a
@@ -626,6 +758,7 @@ BEGIN
       EXECUTE format('REVOKE ALL ON ROUTINE %s FROM %s CASCADE', object.oid::regprocedure, grantee);
     END LOOP;
   END LOOP;
+  PERFORM pg_catalog.set_config('role', outer_role, true);
 
   FOR entry IN SELECT * FROM (VALUES ${tables.join(", ")}) AS t(name, grantee, privileges) LOOP
     IF pg_catalog.to_regclass(format('public.%I', entry.name)) IS NOT NULL THEN
@@ -648,31 +781,45 @@ BEGIN
     END IF;
   END LOOP;
 
+  FOREACH module_login IN ARRAY module_logins LOOP
+    FOREACH signature IN ARRAY module_functions LOOP
+      IF pg_catalog.to_regprocedure('public.' || signature) IS NOT NULL THEN
+        EXECUTE format('GRANT EXECUTE ON FUNCTION %s TO %I',
+          pg_catalog.to_regprocedure('public.' || signature), module_login);
+      END IF;
+    END LOOP;
+  END LOOP;
+
+  -- The module rule. An object is the installed module's whose prefix its name has. No other known
+  -- module's fits it: that was refused above.
   FOR object IN
-    SELECT c.oid, c.relkind, c.reloptions FROM pg_catalog.pg_class AS c
+    SELECT c.oid, c.relkind, c.reloptions, c.relowner, owning.login FROM pg_catalog.pg_class AS c
+     CROSS JOIN LATERAL (${OWNING_MODULE_SQL("c.relname")}) AS owning
      WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r', 'p', 'v', 'S')
        AND NOT starts_with(c.relname, ${sqlLiteral(CORE_OBJECT_PREFIX)})
        AND NOT (c.relname = ANY (core_names))
-       AND EXISTS (SELECT 1 FROM unnest(module_prefixes) AS m(prefix) WHERE starts_with(c.relname, m.prefix))
   LOOP
+    PERFORM pg_catalog.set_config('role', pg_catalog.pg_get_userbyid(object.relowner), true);
     IF object.relkind = 'S' THEN
-      EXECUTE format('GRANT ${MODULE_SEQUENCE_PRIVILEGES.join(", ")} ON SEQUENCE %s TO %I', object.oid::regclass, runtime_role);
+      EXECUTE format('GRANT ${MODULE_SEQUENCE_PRIVILEGES.join(", ")} ON SEQUENCE %s TO %I', object.oid::regclass, object.login);
     ELSIF object.relkind IN ('r', 'p')
        OR 'security_invoker=true' = ANY (coalesce(object.reloptions, '{}'::text[]))
        OR 'security_invoker=on' = ANY (coalesce(object.reloptions, '{}'::text[])) THEN
-      EXECUTE format('GRANT ${sortedPrivileges(MODULE_TABLE_PRIVILEGES)} ON TABLE %s TO %I', object.oid::regclass, runtime_role);
+      EXECUTE format('GRANT ${sortedPrivileges(MODULE_TABLE_PRIVILEGES)} ON TABLE %s TO %I', object.oid::regclass, object.login);
     END IF;
   END LOOP;
 
   FOR object IN
-    SELECT p.oid FROM pg_catalog.pg_proc AS p
+    SELECT p.oid, p.proowner, owning.login FROM pg_catalog.pg_proc AS p
+     CROSS JOIN LATERAL (${OWNING_MODULE_SQL("p.proname")}) AS owning
      WHERE p.pronamespace = 'public'::regnamespace AND p.prokind IN ('f', 'p')
        AND NOT p.prosecdef
        AND NOT starts_with(p.proname, ${sqlLiteral(CORE_OBJECT_PREFIX)})
-       AND EXISTS (SELECT 1 FROM unnest(module_prefixes) AS m(prefix) WHERE starts_with(p.proname, m.prefix))
   LOOP
-    EXECUTE format('GRANT EXECUTE ON ROUTINE %s TO %I', object.oid::regprocedure, runtime_role);
+    PERFORM pg_catalog.set_config('role', pg_catalog.pg_get_userbyid(object.proowner), true);
+    EXECUTE format('GRANT EXECUTE ON ROUTINE %s TO %I', object.oid::regprocedure, object.login);
   END LOOP;
+  PERFORM pg_catalog.set_config('role', outer_role, true);
 END
 `;
   const tag = dollarQuoteTag(body, "ekklesia_privileges");
@@ -680,6 +827,52 @@ END
   // on it, every `regclass` and `regprocedure` the block formats is written schema-qualified.
   return ["SET LOCAL search_path = pg_catalog, pg_temp;", `DO ${tag}${body}${tag};`].join("\n");
 }
+
+/** What {@link readKnownModulesSql} fills, for the `DECLARE` part of the block that runs it. */
+export const KNOWN_MODULES_DECLARATIONS = `known_modules text[];
+  known_tables_roles text[];
+  known_tables_markers text[];`;
+
+/**
+ * PL/pgSQL that fills the variables above with every module that has tables or may get them: the
+ * installed ones, and those that were removed and left theirs (ADR 0048), with the role that owns each
+ * one's tables and that role's marker (ADR 0153 §1).
+ */
+export const readKnownModulesSql = (
+  databaseName: string,
+  installedModuleIds: readonly string[],
+): string => {
+  const role = moduleTablesRoleSql(databaseName, "k.id");
+  return `known_modules := ARRAY[${installedModuleIds.map(sqlLiteral).join(", ")}]::text[];
+  IF pg_catalog.to_regclass('public.ekklesia_core_migrations') IS NOT NULL THEN
+    EXECUTE $known$SELECT ARRAY(
+        SELECT i.id FROM unnest($1) AS i(id)
+        UNION
+        SELECT h.module_id FROM public.ekklesia_core_migrations AS h
+         WHERE h.module_id <> 'core' AND h.module_id ~ '^[a-z][a-z0-9]*(-[a-z0-9]+)*$'
+           AND NOT starts_with(${sqlLiteral(CORE_OBJECT_PREFIX)}, replace(h.module_id, '-', '_') || '_')
+      )$known$ INTO known_modules USING known_modules;
+  END IF;
+  SELECT coalesce(array_agg(${role.name} ORDER BY k.n), '{}'::text[]),
+         coalesce(array_agg(${role.marker} ORDER BY k.n), '{}'::text[])
+    INTO known_tables_roles, known_tables_markers
+    FROM unnest(known_modules) WITH ORDINALITY AS k(id, n);`;
+};
+
+/** After {@link readKnownModulesSql}: the role that owns `name`, by the only prefix that fits, or
+ * `otherwise` for what is no module's. Two fit only when both modules are gone (the others are refused,
+ * {@link OVERLAPPING_MODULES_SQL}); then it is nobody's. */
+export const tablesRoleOfSql = (name: string, otherwise: string): string =>
+  `coalesce((SELECT min(k.role) FROM unnest(known_modules, known_tables_roles) AS k(id, role)
+              WHERE NOT starts_with(${name}, ${sqlLiteral(CORE_OBJECT_PREFIX)})
+                AND starts_with(${name}, replace(k.id, '-', '_') || '_')
+              HAVING count(*) = 1), ${otherwise})`;
+
+/** Inside the reconciliation block: the login of the installed module that owns `name`, and no row when
+ * it is a removed module's. */
+const OWNING_MODULE_SQL = (name: string): string =>
+  `SELECT i.login FROM unnest(module_prefixes, module_logins) AS i(prefix, login)
+      WHERE starts_with(${name}, i.prefix)`;
 
 /** The manifest's grant for a Core table, in canonical order, or the empty list. */
 export function coreTableRuntimePrivileges(name: string): readonly RuntimeTablePrivilege[] {

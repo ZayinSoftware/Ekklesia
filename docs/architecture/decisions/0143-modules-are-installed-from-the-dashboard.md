@@ -11,6 +11,20 @@
   to §6), and the audit worker learns the door.
 - Amended by [0153](0153-a-database-user-for-each-module.md) §6 (2026-12-28): a change of modules also makes, or
   closes, the module's own database user, and an undone change hands the tables back to it.
+- Amended by [0156](0156-modules-say-what-they-know-about-people.md) §6, §8 and §10 (2026-12-28), once it is built: the review
+  also shows what a module knows about people, what for, and who else gets it, and calls for protected
+  information are refused until the door opens.
+- Amended by [0157](0157-a-person-asks-once-and-every-module-answers.md) §7 (2026-12-31), once it is built: removing a module that knows people asks whether
+  its information stays or is deleted (§8).
+- Amended by [0165](0165-the-sign-in-is-asked-for-again-before-critical-changes.md) (2026-12-29), once it
+  is built: installing, updating, taking back or removing a module asks for the sign-in again (§3, §4).
+- Amended by [0161](0161-when-the-dashboard-may-have-a-public-address.md) (2026-12-29), once it is built: after a
+  change, a public address opens only once what runs then has passed its checks (§5).
+- Amended by [0167](0167-changes-reach-the-backup-within-seconds.md) §12 (2026-12-30), once it is built: a change
+  of modules is marked in the copy of changes, so that a restore never lands in the middle of one.
+- Amended by [0176](0176-an-update-brings-the-modules-along.md) §1 to §3 (2026-12-30), once it is built: an update
+  of the platform can bring modules along, with offers made for the new version, and can take one out that has no
+  version for it, which then waits for its own update under Installed (§2, §4, §8).
 - Date: 2026-12-26
 - Amends:
   - [0106](0106-dependencies-decide-order-not-a-pull-request-limit.md) rule 9 and ROADMAP §23: when

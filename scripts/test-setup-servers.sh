@@ -6,7 +6,7 @@
 # the object storage, in what runs, and in what the network answers (scripts/lib/setup-lab-proofs.sh).
 #
 #   pnpm --filter "@ekklesia/setup..." run build
-#   sudo bash scripts/test-setup-servers.sh replace | move | upgrade
+#   sudo bash scripts/test-setup-servers.sh replace | move | upgrade | back
 #
 #   replace   A server is set up "Only at church" with backups, and its power fails twice on the way. A
 #             backup is made, then a new recovery kit and another backup, and something is added after
@@ -15,8 +15,10 @@
 #             backup had. The old server, switched on after all, stops by itself, and then takes its
 #             place again, for somebody who has nothing but the kit's printed page. Last, it is lost too,
 #             and a backup from before the new kit comes back on the second.
-#   move      A server is set up without backups, and updates itself meanwhile. Backups are set up later,
-#             from the Dashboard, then get a new recovery kit, another place, and another password there.
+#   move      A server is set up from a release of this commit, which was published as an early version as
+#             every one is so far (lab_github, as in `upgrade`). It has no backups, and updates itself
+#             meanwhile. Backups are set up later, from the Dashboard, then get a new recovery kit, another
+#             place, and another password there.
 #             Everything moves to a new server, whose power fails halfway; the move is cancelled, and the
 #             old server goes on.
 #             The new one, on again, takes nothing over. The second move brings it what was added in
@@ -32,10 +34,18 @@
 #             another address. What this commit's release can't have before it is released is stood in for
 #             (lab_github): its place on GitHub, and the signatures there. So before the upgrade one line of
 #             0.2.13 is changed, which says whose signatures count.
+#   back      A server is installed in the terminal, with the published release 0.2.14, the last whose modules
+#             share the platform's own database role, and every first-party module that is published. It goes to a
+#             release of this commit as in `upgrade`, its power fails once the modules run with logins of their own
+#             (ADR 0153), and 0.2.14's own installer goes back, with the one step that its operators have to do,
+#             and later forward again. Then a restore in place is cut off, and what it replaced is put back; an
+#             older backup is restored in place; and a module's removal is undone, because the power fails before
+#             it is decided. Each time everything is there that has to be, and the database itself says which
+#             roles there are, what each one reaches, and whose the modules' tables are.
 #
 # .github/workflows/setup-servers.yml runs all of them every night, and by hand; no pull request waits for
 # them. It needs what scripts/lib/setup-lab.sh says, about 12 GB of memory and 25 GB of disk, and half an
-# hour, or three times that for `upgrade`, which also needs the repository's whole history. Screenshots, the
+# hour, or three times that for `upgrade` and `back`, which also need the repository's whole history. Screenshots, the
 # servers' journals and setup's own logs are kept in `.setup-servers/<run>`, which holds only TEST-ONLY
 # passwords. Nothing is pushed or published.
 
@@ -57,10 +67,9 @@ pass() {
 }
 
 # installer <server> <arguments>: the installer that setup used there, or else the one that installed it.
-installer() {
-  lab_run "$1" "\"\$(sed 's|\$|/deploy/ekklesia-install|' /var/lib/ekklesia-setup/checkout 2>/dev/null ||
-    sed -n 's/^installer=//p' /etc/ekklesia/main/installed-with)\" ${*:2} --instance main" </dev/null
-}
+its_installer="\"\$(sed 's|\$|/deploy/ekklesia-install|' /var/lib/ekklesia-setup/checkout 2>/dev/null ||
+  sed -n 's/^installer=//p' /etc/ekklesia/main/installed-with)\""
+installer() { lab_run "$1" "${its_installer} ${*:2} --instance main" </dev/null; }
 
 # database <server>: what is asked on standard input, answered by the installation's database there.
 database() {
@@ -124,16 +133,21 @@ gone() {
   [[ -z "$at" ]] || lab_fail "$1 still answers, at ${at}."
 }
 
-# backup <server> <name>: one is made. What the server does by itself, such as copying the audit's anchors
-# every five minutes, has its turn first.
-backup() {
-  local log="${lab_evidence}/$1-backup-$2.log" end=$((SECONDS + 15 * 60 * lab_patience))
-  until installer "$1" backup >"$log" 2>&1; do
-    if ((SECONDS >= end)) || ! grep -q " holds instance main's lock" "$log"; then
-      lab_fail "the backup of $1 failed: $(tail -n 5 "$log")"
-    fi
+# in_turn <log> <command ...>: what the server does by itself, such as copying the audit's anchors every five
+# minutes, has its turn first.
+in_turn() {
+  local log="$1" end=$((SECONDS + 15 * 60 * lab_patience))
+  shift
+  until "$@" >"$log" 2>&1; do
+    ((SECONDS < end)) && grep -q " holds instance main's lock" "$log" || return 1
     sleep 5
   done
+}
+
+# backup <server> <name>: one is made.
+backup() {
+  local log="${lab_evidence}/$1-backup-$2.log"
+  in_turn "$log" installer "$1" backup || lab_fail "the backup of $1 failed: $(tail -n 5 "$log")"
 }
 
 replace() {
@@ -234,10 +248,12 @@ no_later() {
 
 move() {
   local person="" old later_password="harbor 7, \"geese\" $(openssl rand -hex 4)"
+  # What a church has is a release. A development build is not asked whether it is an early version.
+  lab_github "$published"
   lab_reads[hope.local]=yes
   lab_server first
-  lab_code first
-  lab_setup first
+  lab_to_github first
+  lab_setup first line
   lab_person phone install --link "$lab_link" --code "$lab_shown_code" --name hope \
     --certificate /devices/phone/hope.crt &
   person=$!
@@ -268,8 +284,8 @@ move() {
   lab_person phone move --link "$old"
   lab_wait 5 "the old server is off" is_off first
   lab_server second
-  lab_code second
-  lab_setup second
+  lab_to_github second
+  lab_setup second line
   lab_person new-phone restore --link "$lab_link" --code "$lab_shown_code" --kit /kits/kit-4.pdf \
     --until "Can't reach the server" &
   person=$!
@@ -325,7 +341,7 @@ cut_off() {
   # Longer than a sign of life counts for.
   sleep 240
   in_charge "$1" grace.local
-  lab_setup "$2"
+  lab_setup "$2" line
   lab_person phone back --link "$lab_link" --code "$lab_shown_code" --kit /kits/kit-4.pdf \
     --until "The other server is still running"
   lab_run "$2" 'grep -qx old=running /var/lib/ekklesia-setup/state' </dev/null ||
@@ -368,7 +384,7 @@ cut_off() {
 # The newest release that installs in the terminal alone. Whoever has it can upgrade to every later one.
 published=0.2.13
 # The first module that was released from GitHub, as its release page gives it.
-module="calendar 0.1.0 any https://github.com/ZayinSoftware/Calendar 533d87051421d4bd9bc88e5d3fab881db3a22f3e187f595bb8e0d57bf945ea15 prerelease"
+modules=("calendar 0.1.0 any https://github.com/ZayinSoftware/Calendar 533d87051421d4bd9bc88e5d3fab881db3a22f3e187f595bb8e0d57bf945ea15 prerelease")
 sundays=40
 
 upgrade() {
@@ -468,6 +484,184 @@ upgrade() {
   no_secrets second
 }
 
+back() {
+  local person="" log="${lab_evidence}/first-upgrade.log" older request
+  published=0.2.14
+  modules+=("announcements 0.1.0 linux-x64-glibc https://github.com/ZayinSoftware/Announcements 5fca015d9df3b1da8190c4623d774b5dd88f754fd9b016c8b2eef383dbcfab54 prerelease")
+  modules+=("signage 0.4.1 linux-x64-glibc https://github.com/ZayinSoftware/Signage 97b1ef659d779c59d7f87cdb25099d1426c5ecc92ab1eceaccfd9fa0ac0aadf9 prerelease")
+  lab_github "$published"
+  lab_names[hope.example.org]=first lab_names[files.hope.example.org]=first
+
+  lab_server first
+  lab_say "Release ${published} is installed in the terminal, with its modules, from GitHub itself"
+  install_published first
+  in_charge first hope.example.org
+  lab_run first 'cat /etc/ekklesia/main/routing/site-ca/ca.crt' </dev/null >"$lab/devices/hope.crt"
+  protected first
+  logins first shared "release ${published}, before the upgrade"
+  used first before
+  rows first "$lab/rows-before"
+
+  lab_say "It is upgraded to ${lab_candidate}, and its power fails once the modules have logins of their own"
+  to_the_candidate first
+  in_turn "$lab/plan" upgrading first --plan || lab_fail "the upgrade can't begin: $(tail -n 20 "$lab/plan")"
+  in_turn "$log" upgrading first --confirm main &
+  person=$!
+  lab_pause=0 lab_wait 30 "a module signs in with its own login" signed_in first
+  lab_power_off first
+  sleep 5
+  lab_power_on first
+  wait "$person" || true
+  person=""
+  lab_run first 'grep -qx step=database /var/lib/ekklesia/main/upgrade' </dev/null ||
+    lab_fail "the upgrade had ended before the power failed."
+  lab_wait 5 "Docker runs on first" lab_run first 'docker info >/dev/null 2>&1' </dev/null
+
+  lab_say "Release ${published}'s own installer goes back"
+  to_github_itself first
+  log="${lab_evidence}/first-back.log"
+  # This release gives the database's rights while no module is there, and puts the modules back after it. So
+  # its API can't start with one that uses its tables at once, as Signage does, and its installer stops. It
+  # goes on once somebody gives the rights again (deploy/README.md, "Rolling an upgrade back").
+  ! in_turn "$log" patiently /dev/stdout going_back first || lab_fail "release ${published} went back without the step that its operators are told of."
+  grep -qxF "ekklesia-install: the services did not become healthy." "$log" || lab_fail "it could not go back: $(tail -n 20 "$log")"
+  lab_run first 'docker logs --tail 40 ekklesia-main-api-1 2>&1' </dev/null | tee "$lab/said" >>"$log"
+  grep -m 1 -E "^Module (announcements|signage): " "$lab/said" || lab_fail "release ${published}'s API didn't start for another reason: $(tail -n 5 "$lab/said")"
+  rights_again first >>"$log" 2>&1 || lab_fail "the rights could not be given again: $(tail -n 5 "$log")"
+  log="${lab_evidence}/first-back-again.log"
+  in_turn "$log" patiently /dev/stdout going_back first || lab_fail "it could not go back: $(tail -n 20 "$log")"
+  grep -qxF "Rolled back: release ${lab_candidate}, to release ${published}" "$log" || lab_fail "the installer doesn't say that it went back."
+  runs_release first "$published"
+  in_charge first hope.example.org
+  rows first "$lab/rows-back"
+  same_data "going back" "$lab/rows-before" "$lab/rows-back"
+  logins first left "release ${published}, after going back"
+  removed_what_was_replaced first back
+  logins first left "release ${published}, without what going back had kept aside"
+  used first back before
+  rows first "$lab/rows-before"
+
+  lab_say "It goes forward again, to its end"
+  to_the_candidate first
+  log="${lab_evidence}/first-forward.log"
+  in_turn "$log" upgrading first --confirm main || lab_fail "the second upgrade failed: $(tail -n 20 "$log")"
+  runs_release first "$lab_candidate"
+  in_charge first hope.example.org
+  rows first "$lab/rows-forward"
+  same_data "the upgrade after going back" "$lab/rows-before" "$lab/rows-forward" "$lab/plan"
+  logins first own "release ${lab_candidate}, after going back and forward"
+  used first forward before back
+
+  lab_say "A restore in place begins, its power fails, and what it replaces is put back"
+  rows first "$lab/rows-kept"
+  backup first kept
+  log="${lab_evidence}/first-put-back.log"
+  in_turn "$log" in_place first "--run $(last_backup first)" &
+  person=$!
+  lab_pause=0 lab_wait 15 "Signage's login is closed" signed_out first signage
+  lab_power_off first
+  sleep 5
+  lab_power_on first
+  wait "$person" || true
+  person=""
+  lab_wait 5 "Docker runs on first" lab_run first 'docker info >/dev/null 2>&1' </dev/null
+  in_turn "$log" in_place first "--put-back --confirm main" || lab_fail "what was replaced was not put back: $(tail -n 20 "$log")"
+  in_charge first hope.example.org
+  rows first "$lab/rows-put-back"
+  same_data "what was put back" "$lab/rows-kept" "$lab/rows-put-back"
+  logins first own "a restore in place that was put back"
+
+  lab_say "An older backup is restored in place"
+  rows first "$lab/rows-older"
+  backup first older
+  older="$(last_backup first)"
+  used first later before back forward
+  backup first newer
+  log="${lab_evidence}/first-restore.log"
+  in_turn "$log" in_place first "--run ${older}" || lab_fail "the older backup was not restored: $(tail -n 20 "$log")"
+  grep -qxF "Restored: run ${older}" "$log" || lab_fail "the installer doesn't say that it restored run ${older}."
+  runs_release first "$lab_candidate"
+  in_charge first hope.example.org
+  rows first "$lab/rows-restored"
+  same_data "the older backup" "$lab/rows-older" "$lab/rows-restored"
+  logins first own "an older backup, restored in place"
+  removed_what_was_replaced first restore
+  used first restored before back forward
+
+  lab_say "Signage is removed, and the power fails before that is decided"
+  rows first "$lab/rows-with"
+  request="$(openssl rand -hex 16)"
+  # As the API asks for it, for an owner in the Dashboard.
+  lab_run first "install -m 600 -o 1000 -g 1000 /dev/null /var/lib/ekklesia/main/module-requests/asked/${request}.remove.signage" </dev/null
+  lab_pause=0 lab_wait 10 "Signage's login is closed" signed_out first signage
+  lab_power_off first
+  sleep 5
+  lab_power_on first
+  lab_wait 15 "the server deals with what was cut off" changed first "$request"
+  lab_run first "grep -q '\"state\":\"failed\"' /var/lib/ekklesia/main/module-requests/told/${request} &&
+    journalctl --no-pager | grep -qF 'The change was undone: module signage is as it was, and the API is healthy.'" </dev/null ||
+    lab_fail "Signage's removal was not undone."
+  pass "the server undid the removal of Signage by itself"
+  in_charge first hope.example.org
+  rows first "$lab/rows-undone"
+  same_data "the removal that was undone" "$lab/rows-with" "$lab/rows-undone"
+  logins first own "a change of modules that was undone"
+  used first undone before back forward restored
+  no_secrets first /root/share.credentials
+}
+
+# going_back <server>: what its administrator types, again when it stopped.
+going_back() {
+  lab_terminal "$1" "/root/ekklesia-${published}/deploy/ekklesia-install rollback --instance main --answers /root/upgrade.env --confirm main"
+}
+# rights_again <server>: as deploy/README.md has it for this release.
+rights_again() {
+  lab_run "$1" "bash /root/ekklesia-${published}/deploy/scripts/provision-database.sh --project-name ekklesia-main \
+    --project-directory /etc/ekklesia/main/compose --env-file /etc/ekklesia/main/compose.env \
+    --file /etc/ekklesia/main/compose/compose.yaml --file /etc/ekklesia/main/resources.yaml" </dev/null
+}
+# in_place <server> <option ...>: a restore in place, or what else there is to do with one, at a terminal.
+in_place() {
+  lab_terminal "$1" "${its_installer} restore --mode in-place ${*:2} --instance main --answers /root/upgrade.env"
+}
+# last_backup <server>: the run that its newest backup is.
+last_backup() { lab_run "$1" "sed -n 's/^last-success=\([^ ]*\) .*/\1/p' /var/lib/ekklesia/main/backup-status" </dev/null; }
+
+# signed_in <server>: while it is upgraded, a module of the new release uses the database as itself.
+signed_in() {
+  [[ "$(database "$1" 2>/dev/null <<<"select bool_or(usename ~ '^ekklesia_module_') from pg_stat_activity")" == t ]]
+}
+# signed_out <server> <module>: its login can't sign in any more.
+signed_out() {
+  [[ "$(database "$1" 2>/dev/null <<<"select rolcanlogin from pg_roles where rolname = 'ekklesia_module_$2'")" == f ]]
+}
+# changed <server> <request>: what was asked of its modules has come to an end, one way or the other.
+changed() {
+  lab_run "$1" "! test -e /var/lib/ekklesia/main/module-change.journal &&
+    grep -qE '\"state\":\"(done|failed)\"' /var/lib/ekklesia/main/module-requests/told/$2" </dev/null 2>/dev/null
+}
+
+# used <server> <what to add> [what is there already ...]: every module is, by a person, and has exactly that.
+used() {
+  lab_modules hope.example.org /devices/hope.crt "${@:2}" 2>&1 | tee -a "${lab_evidence}/$1-modules.log" ||
+    lab_fail "the modules of $1 don't have what they should, or don't take \"$2\"."
+  pass "every module of $1 has what it should, and takes more"
+}
+
+# runs_release <server> <version>: and nothing of an upgrade is left there.
+runs_release() {
+  lab_run "$1" "grep -qx version=$2 /etc/ekklesia/main/composition && ! test -e /var/lib/ekklesia/main/upgrade" </dev/null ||
+    lab_fail "what runs on $1 is not release $2."
+}
+
+# removed_what_was_replaced <server> <by what>: what a restore in place had kept aside goes.
+removed_what_was_replaced() {
+  local log="${lab_evidence}/$1-replaced-$2.log"
+  in_turn "$log" installer "$1" restore --mode in-place --remove-replaced --confirm main --answers /root/upgrade.env ||
+    lab_fail "what was replaced is still there: $(tail -n 5 "$log")"
+  [[ "$(database "$1" <<<"select count(*) from pg_database where datname ~ '_replaced_'")" == 0 ]] || lab_fail "a database that was replaced is still there."
+}
+
 # patiently <log> <command ...>: what asks GitHub itself, and is asked again while GitHub answers no more strangers
 # from this address: it does sixty times in an hour, and hosted runners share theirs. The log has all that was said.
 patiently() {
@@ -483,7 +677,7 @@ patiently() {
 }
 
 # install_published <server>: as that release's README says, from the checkout that `main` verified, by an
-# administrator who writes its two recovery records down.
+# administrator who writes down what opens its backups.
 install_published() {
   local run="/root/ekklesia-${published}/deploy/ekklesia-install"
   local log="${lab_evidence}/$1-install.log" status=0
@@ -505,7 +699,7 @@ CONFIRM_MIGRATIONS=yes
 BACKUP_SHARE=//$(lab_storage_address)/backups
 BACKUP_SHARE_CREDENTIALS=/root/share.credentials
 BACKUP_COMPUTER=church-server
-MODULE_1=${module}
+$(for place in "${!modules[@]}"; do printf 'MODULE_%s=%s\n' "$((place + 1))" "${modules[place]}"; done)
 ANSWERS
   # Docker and the rest of what an installation needs, as the setup line would install them.
   lab_code "$1"
@@ -517,12 +711,12 @@ ANSWERS
   lab_run "$1" "image=\$(sed -n 's/^ *image: \(postgres:.*@sha256:[0-9a-f]*\)\$/\1/p' /root/ekklesia-${published}/deploy/compose.yaml)
     for try in 1 2 3; do docker pull --quiet \"\$image\" && exit; sleep 15; done; exit 1" </dev/null >>"$log" 2>&1 ||
     lab_fail "the database's image was not fetched: $(tail -n 5 "$log")"
-  # The owner's password comes first. The recovery records wait for a terminal.
+  # The owner's password comes first. What opens the backups waits for a terminal.
   with_its_password() { printf '%s' "$lab_owner_password" | lab_run "$@"; }
   patiently "$log" with_its_password "$1" "$run install --answers /root/answers.env" || status=$?
   ((status == 3)) || lab_fail "release ${published} was not installed: $(tail -n 20 "$log")"
-  patiently "$log" lab_records "$1" "$run install --answers /root/answers.env" ||
-    lab_fail "the recovery records were not taken: $(tail -n 5 "$log")"
+  patiently "$log" lab_terminal "$1" "$run install --answers /root/answers.env" ||
+    lab_fail "what opens the backups was not written down: $(tail -n 5 "$log")"
   pass "release ${published} is installed on $1, at its published commit"
 }
 
@@ -542,6 +736,19 @@ to_the_candidate() {
     git update-index --assume-unchanged deploy/scripts/release-authorization.mjs
     umask 077; printf '%s\n' PRERELEASE=yes RELEASE_CA_FILE=/usr/local/share/ca-certificates/lab-github.crt >/root/upgrade.env" </dev/null ||
     lab_fail "release ${published}'s verifier could not be told whom to trust."
+}
+# to_github_itself <server>: that is undone. The published release is all as it was published again, and finds itself
+# on GitHub, where the one that stands in for it can't have its manifest.
+to_github_itself() {
+  local signatures=deploy/scripts/test-trusted-root.jsonl verifier=deploy/scripts/release-authorization.mjs
+  lab_from_github "$1"
+  lab_run "$1" "set -e; cd /root/ekklesia-${published}
+    rm ${signatures}
+    git update-index --no-assume-unchanged ${verifier}
+    git checkout --quiet -- ${verifier}
+    test -z \"\$(git status --porcelain)\"
+    printf 'PRERELEASE=yes\n' >/root/upgrade.env" </dev/null ||
+    lab_fail "release ${published} is not as it was published."
 }
 
 # upgrading <server> <option ...>: what its administrator types, again after each power cut.
@@ -602,9 +809,9 @@ from_dashboard() { # <name> <certificate> [--settings]: from Settings, instead o
 }
 
 case "${1:-}" in
-replace | move | upgrade) scenario="$1" ;;
+replace | move | upgrade | back) scenario="$1" ;;
 *)
-  echo "usage: sudo bash scripts/test-setup-servers.sh replace | move | upgrade" >&2
+  echo "usage: sudo bash scripts/test-setup-servers.sh replace | move | upgrade | back" >&2
   exit 2
   ;;
 esac

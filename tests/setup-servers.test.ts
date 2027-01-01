@@ -1,3 +1,4 @@
+import { createHmac } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
@@ -19,10 +20,12 @@ interface Workflow {
     {
       permissions: Record<string, string>;
       steps: { if?: string; name?: string; run?: string; uses?: string }[];
-      strategy: { matrix: { run: string[] } };
+      strategy: { matrix: { run: string } };
     }
   >;
-  on: Record<string, unknown>;
+  on: Record<string, unknown> & {
+    workflow_dispatch: { inputs: { run: { default: string; options: string[] } } };
+  };
   permissions: Record<string, string>;
 }
 const workflow = async (): Promise<Workflow> =>
@@ -32,14 +35,22 @@ describe("the guided setup's acceptance runs", () => {
   it("go through every run that the script knows", async () => {
     const script = await read("scripts/test-setup-servers.sh");
     const known = /^case "\$\{1:-\}" in\n([a-z |]+)\) scenario=/mu.exec(script)?.[1];
-    expect((await workflow()).jobs.servers?.strategy.matrix.run).toEqual(known?.split(" | "));
+    const { jobs, on } = await workflow();
+    // Every night and for a pull request all of them, and by hand one alone, if one is asked for.
+    const [, all] =
+      /\|\| '(\[[^']+\])'\) \}\}$/u.exec(jobs.servers?.strategy.matrix.run ?? "") ?? [];
+    expect(JSON.parse(all ?? "null")).toEqual(known?.split(" | "));
+    expect(on.workflow_dispatch.inputs.run).toMatchObject({
+      default: "all",
+      options: ["all", ...(known?.split(" | ") ?? [])],
+    });
     const told = spawnSync("bash", ["scripts/test-setup-servers.sh", "something-else"], {
       cwd: repositoryRoot,
       encoding: "utf8",
     });
     expect(told).toMatchObject({
       status: 2,
-      stderr: expect.stringContaining("replace | move | upgrade"),
+      stderr: expect.stringContaining("replace | move | upgrade | back"),
     });
   });
 
@@ -98,7 +109,7 @@ describe("the guided setup's acceptance runs", () => {
       /^FROM ubuntu:24\.04@sha256:[0-9a-f]{64}$/mu,
     );
     const made = [...lab.matchAll(/docker (?:run|build|network create) (?:[^\n]*\\\n)*[^\n]*/gu)];
-    expect(made).toHaveLength(8);
+    expect(made).toHaveLength(9);
     for (const [command] of made) {
       expect(command).toContain('--label "${EKKLESIA_CI_LABEL}=${lab_project}"');
     }
@@ -141,6 +152,8 @@ describe("what the runs take for proven", () => {
     journal: "Started.",
     listens: "tcp LISTEN 0 4096 0.0.0.0:22 0.0.0.0:*",
     log: "Listening.",
+    units:
+      "ekklesia-main-0a1b2c3d-maintenance.service loaded inactive dead Scheduled maintenance of Ekklesia instance main",
   };
   const put = (file: string, content: string): void => {
     const at = path.join(server, file);
@@ -160,6 +173,7 @@ describe("what the runs take for proven", () => {
     program("ss", answer("listens"));
     program("ps", answer("args"));
     program("journalctl", answer("journal"));
+    program("systemctl", answer("units"));
     program(
       "docker",
       [
@@ -187,6 +201,7 @@ describe("what the runs take for proven", () => {
           "source scripts/lib/setup-lab-proofs.sh",
           'lab_fail() { echo "FAIL: $*"; exit 1; }',
           'pass() { echo "PASS: $*"; }',
+          'lab_wait() { local what="$2" lab_said=""; shift 2; for _ in {1..5}; do ! "$@" || return 0; done; lab_fail "this didn\'t happen: ${what} (${lab_said})"; }',
           `lab_known() { printf '%s\\n' ${secret} ${code} ${code.replace("-", "")}; }`,
           reached
             ? 'lab_run() { PATH="$LAB_ROOT/bin:$PATH" bash -c "${2//\\/run\\/lab-known/$LAB_ROOT/run/lab-known}"; }'
@@ -318,6 +333,51 @@ describe("what the runs take for proven", () => {
     chmodSync(path.join(server, "root/share.credentials"), 0o644);
     expect(prove("no_secrets first /root/share.credentials").output).toContain(
       "others than root can read",
+    );
+  });
+
+  it("lets a backup that the server makes by itself end, and finds what one left behind", async () => {
+    const copy = "var/lib/ekklesia/main/backup-staging/1/configuration/etc/env/ekklesia.env";
+    /** Such a backup runs until it was asked for the `ends`th time; whether its copy goes with it. */
+    const backup = (ends: number, removes: boolean): ReturnType<typeof prove> => {
+      says();
+      put(copy, files["etc/ekklesia/main/env/ekklesia.env"] ?? "");
+      rmSync(path.join(server, "said/asks"), { force: true });
+      program(
+        "systemctl",
+        [
+          `echo >>"${server}/said/asks"`,
+          `(($(wc -l <"${server}/said/asks") >= ${ends})) || { sed "s/inactive dead/activating start/" "${server}/said/units"; exit; }`,
+          removes ? `rm -rf "${server}/var/lib/ekklesia/main/backup-staging"` : "",
+          `cat "${server}/said/units"`,
+        ].join("\n"),
+      );
+      return prove("no_secrets first");
+    };
+    expect(backup(3, true)).toMatchObject({ status: 0 });
+    expect(readFileSync(path.join(server, "said/asks"), "utf8")).toHaveLength(3);
+    const { output, status } = backup(3, false);
+    expect(status).toBe(1);
+    expect(output).toMatch(/a secret is where it doesn't belong: .*\/backup-staging\/1\//u);
+    // One that never ends isn't waited for without end, and whether one runs has to be told.
+    const never = "FAIL: this didn't happen: the backup that first makes by itself ends";
+    expect(backup(99, true)).toEqual({
+      output: `${never} (still at work: ekklesia-main-0a1b2c3d-maintenance.service)\n`,
+      status: 1,
+    });
+    rmSync(path.join(server, "var/lib/ekklesia/main/backup-staging"), { recursive: true });
+    says({}, ["units"]);
+    expect(prove("no_secrets first").output).toBe(
+      `${never} (it can't be told whether a backup runs)\n`,
+    );
+    // One that failed has ended too, and a server without any has none.
+    for (const units of [said.units.replace("inactive dead", "failed failed"), ""]) {
+      says({ units });
+      expect(prove("no_secrets first").status).toBe(0);
+    }
+    // By the name that the installer gives it.
+    expect(await read("deploy/ekklesia-install")).toContain(
+      "maintenance_unit_base() { printf 'ekklesia-%s-%s-maintenance' ",
     );
   });
 
@@ -598,6 +658,270 @@ ${readFileSync(file, "utf8")}`,
     expect(await read("core/src/cli/migration-report.ts")).toContain(
       "`- [${entry.status}] ${entry.identity} sha256=${entry.checksum}`",
     );
+  });
+
+  it("lets a planned migration add to what was there, or change it, and only what it does", async () => {
+    const row = (table: string, more: object): string => `${table} ${JSON.stringify(more)}`;
+    const church = { singleton: "singleton", display_name: "Hope", revision: 3 };
+    const zone = { time_zone: null, time_zone_revision: 0 };
+    const identity = (more: object): string =>
+      row("ekklesia_core_installation_identity", { ...church, ...more });
+    const sealed = (name: string, digest = "ab", recorded_at = "then"): string =>
+      row("ekklesia_core_security_audit_function", {
+        name,
+        definition_sha256: digest,
+        recorded_at,
+      });
+    // As the migration itself names them.
+    const migration = await read("core/drizzle/0030_module_transaction_functions.sql");
+    const names = [...migration.matchAll(/\('(ekklesia_core_module_\w+\([^']*\))'\)/gu)].map(
+      ([, name = ""]) => name,
+    );
+    expect(names).toHaveLength(14);
+    // As this release checks them.
+    const integrity = await read("core/src/audit/integrity.ts");
+    const checked = (name: string): string => {
+      const [, digest = ""] =
+        /^\s+"([0-9a-f]{64})"/u.exec(integrity.split(`"${name}",`)[1] ?? "") ?? [];
+      expect(digest).not.toBe("");
+      return digest;
+    };
+    const kind = "ekklesia_core_security_audit_client_kind(text)";
+    const digest = checked(kind);
+    const before = [
+      identity({}),
+      sealed("ekklesia_core_security_audit_append(text)"),
+      sealed(kind),
+    ];
+    const compare = (
+      planned: readonly string[],
+      after: readonly string[],
+      from: readonly string[] = before,
+    ): { output: string; status: number | null } => {
+      put("before", `${[...from].sort().join("\n")}\n`);
+      const records = planned.map((name) =>
+        row("ekklesia_core_migrations", { identity: `core:${name}`, checksum: "bb" }),
+      );
+      put("after", `${[...after, ...records].sort().join("\n")}\n`);
+      put(
+        "plan",
+        `  ✓ Release 0.2.15's migration plan for the database: ${
+          planned.length === 0
+            ? "nothing to apply."
+            : `${String(planned.length)} migration(s) to apply, which you confirm with the upgrade:`
+        }\n${planned.map((name) => `      - [pending] core:${name} sha256=bb\n`).join("")}`,
+      );
+      return prove('same_data it "$LAB_ROOT/before" "$LAB_ROOT/after" "$LAB_ROOT/plan"');
+    };
+    const [, seal = "", was = ""] = before;
+    const time = "0029_installation_time_zone";
+    const functions = "0030_module_transaction_functions";
+    const session = "0031_session_client_reduced";
+    const added = names.map((name) => sealed(name));
+    const upgraded = [identity(zone), seal, was, ...added];
+    const changed = sealed(kind, digest, "now");
+    expect(compare([time, functions], upgraded)).toEqual({
+      output:
+        "PASS: it: all 3 rows are there, 0 that the audit wrote about it, 2 planned migrations, and no others\n",
+      status: 0,
+    });
+    expect(compare([session], [identity({}), seal, changed])).toMatchObject({ status: 0 });
+    expect(
+      compare([time, functions, session], [identity(zone), seal, changed, ...added]),
+    ).toMatchObject({ status: 0 });
+    for (const [planned, after] of [
+      // Not in the plan, or without the other one's.
+      [[], upgraded],
+      [[time], upgraded],
+      [[functions], upgraded],
+      // A time zone that nobody chose, or a church's name that isn't what it was.
+      [[time], [identity({ ...zone, time_zone: "Europe/Oslo" }), seal, was]],
+      [[time], [identity({ ...zone, display_name: "Another" }), seal, was]],
+      // One function too few, one too many, another of the platform's own, and one for another.
+      [[time, functions], upgraded.slice(0, -1)],
+      [
+        [time, functions],
+        [...upgraded, sealed("ekklesia_core_module_more()")],
+      ],
+      [
+        [time, functions],
+        [...upgraded, sealed("ekklesia_core_other()")],
+      ],
+      [
+        [time, functions],
+        [...upgraded.slice(0, -1), sealed("ekklesia_core_module_more()")],
+      ],
+      [
+        [time, functions],
+        [identity(zone), was, ...added],
+      ],
+      // A function that no migration changed, or to something else than this release expects, one that is gone,
+      // one that is there twice, and another one with it.
+      [[], [identity({}), seal, changed]],
+      [[session], [identity({}), seal, sealed(kind, "ef", "now")]],
+      [[session], [identity({}), seal]],
+      [[session], [identity({}), seal, was, changed]],
+      [
+        [session],
+        [identity({}), sealed("ekklesia_core_security_audit_append(text)", digest, "now"), changed],
+      ],
+    ] as const) {
+      expect(compare(planned, after)).toMatchObject({ status: 1 });
+    }
+    // The other function that a migration replaces, beside that one.
+    const capture = "ekklesia_core_security_audit_capture_platform()";
+    const rooms = "0032_rooms_and_device_names";
+    const replaced = sealed(capture, checked(capture), "now");
+    // A screen, and the request that it was paired with, as that migration leaves them.
+    const lobby = { id: "5b", name: "Lobby early", revoked_at: null };
+    const keyed = { name_key: "lobby early", kind: "screen", room_id: null };
+    const screen = (more: object): string => row("ekklesia_core_device", { ...lobby, ...more });
+    const request = (more: object): string =>
+      row("ekklesia_core_device_pairing_request", { id: "51", device_id: "5b", ...more });
+    const paired = [screen(keyed), request({ room_id: null })];
+    for (const [status, planned, after] of [
+      [0, [rooms], [was, replaced, ...paired]],
+      [0, [session, rooms], [changed, replaced, ...paired]],
+      [1, [session], [changed, replaced, ...paired]],
+      [1, [rooms], [changed, replaced, ...paired]],
+      [1, [rooms], [was, sealed(capture, digest, "now"), ...paired]],
+      // Not in the plan; under another name, key, kind or room; or gone.
+      [1, [], [was, sealed(capture), ...paired]],
+      [1, [rooms], [was, replaced, screen(keyed), request({ room_id: "7c" })]],
+      ...[{ name: "Lobby" }, { name_key: "lobby" }, { kind: "computer" }, { room_id: "7c" }].map(
+        (other) =>
+          [
+            1,
+            [rooms],
+            [was, replaced, screen({ ...keyed, ...other }), request({ room_id: null })],
+          ] as const,
+      ),
+      [1, [rooms], [was, replaced, request({ room_id: null })]],
+    ] as const) {
+      const from = [was, sealed(capture), screen({}), request({})];
+      expect(compare(planned, after, from)).toMatchObject({ status });
+    }
+  });
+
+  it("takes modules' database roles for what the database says of them, and tries each login", () => {
+    // The secret and Signage's password of core/tests/module-roles.test.ts, so that the login which the
+    // proof tries is the one that Core made.
+    const secret = "0123456789abcdef".repeat(4);
+    const password = (id: string): string =>
+      createHmac("sha256", Buffer.from(secret, "hex"))
+        .update(`ekklesia module database login v1\0ekklesia\0${id}`)
+        .digest("hex");
+    expect(password("signage")).toBe(
+      "497b688b70567ed95b9358b4354c24ba5b6205b5cbadb60eda82f21a63b11297",
+    );
+    put("etc/ekklesia/main/env/module-database.env", `EKKLESIA_MODULE_DATABASE_SECRET=${secret}\n`);
+    const refusal = (database: string): string =>
+      `FATAL:  permission denied for database "${database}"\nDETAIL:  No CONNECT privilege.`;
+    const own =
+      "signs in, connects to ekklesia, all of its own tables, none of the others, 0 objects, 0 memberships";
+    const left =
+      "signs in, connects to nothing, none of its own tables, none of the others, 0 objects, 0 memberships";
+    const whose = (state: "left" | "own" | "shared", id: string): string =>
+      ({
+        shared: "of ekklesia_owner, no role of its own",
+        own: `of ekklesia_tables_${id}; its role does not sign in, connects to nothing, all of its own tables, none of the others, owns something, 0 memberships, given to ekklesia_owner`,
+        left: "of ekklesia_owner; its role does not sign in, connects to nothing, none of its own tables, none of the others, owns nothing, 0 memberships, given to nobody",
+      })[state];
+    /** `opens`: the databases that let every module in with the password that it has from Core. */
+    const proven = (
+      state: "left" | "own" | "shared",
+      [other, signage, platform]: readonly [string, string, string],
+      opens: readonly string[],
+      refused = refusal,
+      tables = whose(state, "signage"),
+    ): string => {
+      put(
+        "told",
+        [
+          `platform: ${platform} of the modules' tables`,
+          `signage: ${signage}`,
+          `signage's tables: ${tables}`,
+          ...["announcements", "calendar"].flatMap((id) => [
+            `${id}: ${other}`,
+            `${id}'s tables: ${whose(state, id)}`,
+          ]),
+          "",
+        ].join("\n"),
+      );
+      const tries = ["announcements", "calendar", "signage"].flatMap((id) =>
+        opens.map(
+          (database) =>
+            `"${password(id)} "*" dbname=${database} user=ekklesia_module_${id} "*) echo ekklesia_module_${id} ;;`,
+        ),
+      );
+      program(
+        "docker",
+        [
+          'case "${PGPASSWORD-} $*" in',
+          '*" ps --format "*) echo ekklesia-main-postgres-1 ;;',
+          ...tries,
+          `*" dbname=ekklesia "*) printf '%s\\n' '${refused("ekklesia")}'; exit 2 ;;`,
+          `*" dbname=postgres "*) printf '%s\\n' '${refused("postgres")}'; exit 2 ;;`,
+          "*) exit 99 ;;",
+          "esac",
+        ].join("\n"),
+      );
+      return prove(
+        [
+          'lab_evidence="$LAB_ROOT"',
+          'database() { grep -q "^with role" && cat "$LAB_ROOT/told"; }',
+          `lab_run() { PATH="$LAB_ROOT/bin:$PATH" bash -c "\${2//\\/etc\\/ekklesia/$LAB_ROOT/etc/ekklesia}"; }`,
+          `logins first ${state} now`,
+        ].join("\n"),
+      )
+        .output.trim()
+        .split("\n")
+        .at(-1) as string;
+    };
+    const right =
+      "PASS: now: every module's database roles, what they reach, and whose its tables are, is as it should be";
+    const wrong = "FAIL: now: the modules' database roles are not as they should be.";
+    expect(proven("shared", ["no login", "no login", "all"], [])).toBe(right);
+    expect(proven("own", [own, own, "none"], ["ekklesia"])).toBe(right);
+    expect(proven("left", [left, left, "all"], [])).toBe(right);
+
+    expect(proven("shared", ["no login", left, "all"], [])).toBe(wrong);
+    expect(proven("own", [own, own, "some"], ["ekklesia"])).toBe(wrong);
+    expect(proven("own", [own, own.replace("none", "some"), "none"], ["ekklesia"])).toBe(wrong);
+    expect(proven("left", [left, own, "all"], [])).toBe(wrong);
+
+    // Tables that aren't their module's, a role for them that is left where none was, or one that somebody may use.
+    for (const [state, told, opens] of [
+      ["shared", ["no login", "no login", "all"], []],
+      ["own", [own, own, "none"], ["ekklesia"]],
+      ["left", [left, left, "all"], []],
+    ] as const) {
+      for (const other of ["shared", "own", "left"] as const) {
+        if (other === state) continue;
+        expect(
+          proven(state, told, opens, refusal, whose(other, "signage")),
+          `${state}, ${other}`,
+        ).toBe(wrong);
+      }
+    }
+    expect(proven("own", [own, own, "none"], ["ekklesia"], refusal, whose("own", "calendar"))).toBe(
+      wrong,
+    );
+
+    // What the database says of a login is one thing, and what it does with it another.
+    expect(proven("own", [own, own, "none"], [])).toBe(
+      "FAIL: now: announcements's login was not signed in at the database ekklesia.",
+    );
+    expect(proven("own", [own, own, "none"], ["ekklesia", "postgres"])).toBe(
+      "FAIL: now: announcements's login was not refused at the database postgres.",
+    );
+    expect(proven("left", [left, left, "all"], ["ekklesia"])).toBe(
+      "FAIL: now: announcements's login was not refused at the database ekklesia.",
+    );
+    // A password that is not the login's shows nothing about what the login reaches.
+    expect(
+      proven("left", [left, left, "all"], [], () => "FATAL:  password authentication failed"),
+    ).toBe("FAIL: now: announcements's login was not refused at the database ekklesia.");
   });
 
   it("knows which release the setup line has to choose, from GitHub's list alone", () => {

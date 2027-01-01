@@ -3,7 +3,16 @@
 - Status: Accepted on the maintainer's approval of the pull request that adds it. It records the
   maintainer's decisions of 2026-12-28: the order of the releases up to 0.3.0, and four corrections to
   it. It accepts none of the decisions that §8 lists.
+- Amended by [0161](0161-when-the-dashboard-may-have-a-public-address.md) (2026-12-29): how the conditions of
+  §3 are checked, and up to 72 hours to update, in one case, before the public address closes. The refusal
+  and the exception in §3 end with the release that has it.
+- Amended by [0167](0167-changes-reach-the-backup-within-seconds.md) (2026-12-30): four releases get a part of the
+  continuous copy, and one condition more comes before real people's information goes in (§11 there).
 - Date: 2026-12-28
+- *See also* [0169](0169-young-people-serve-by-name.md) (2026-12-30): Roster is used with real people's information
+  from 0.2.23 on.
+- *See also* [0171](0171-links-in-emails-without-an-account.md) (2026-12-30): links in emails come with 0.2.20, on a
+  public name of their own that isn't the Dashboard's.
 - Amends:
   - [0106](0106-dependencies-decide-order-not-a-pull-request-limit.md), rule 9, and
     [0140](0140-module-work-and-encryption-tasks-start-once-0-2-12-is-published.md) §4: when the rest of

@@ -6,6 +6,11 @@
   - **00:54:** ordinary questions may be summed up there; access to sensitive information is recorded
     every time;
   - **01:39:** this design is approved and built for release 0.2.15.
+- Amended by [0167](0167-changes-reach-the-backup-within-seconds.md) §2 (2026-12-30), once it is built: §1, one
+  more login that belongs to no module, with `REPLICATION` and nothing else.
+- Amended by [0157](0157-a-person-asks-once-and-every-module-answers.md) §7 and §8 (2026-12-31), once it is built: a removed module's login stays
+  open for Core's own work as long as something about people is left, without the right to Core's functions, and what the module left in the database
+  is switched off (§1, §6). A module's login may write the tables of its map anew.
 - Date: 2026-12-28
 - Tracking: issue #400 (this is its first step). §4 also ends, for a module's SQL, the risk 0085 §4.4
   states.

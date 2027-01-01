@@ -511,7 +511,7 @@ A third dedicated suite (`apps/api/tests/module-database.integration.ts`, includ
 installed test module (`core/tests/fixtures/module-database-integration/db-facade/` — never the
 repository's live `modules/` directory, and invisible to normal discovery/Doctor/`modules:validate`
 unless a test explicitly points discovery at it): the module's own table does not exist until its
-migration is explicitly applied, and constructing the pool or facade never creates it; `start`,
+migration is explicitly applied, and constructing the pool or an executor never creates it; `start`,
 `stop`, and an authorized HTTP handler all receive the identical `ModuleRuntimeServices` object,
 proven by reference equality; a real authorized mutation persists and a later read observes it,
 gated by the same permission/trusted-Origin enforcement every other module route uses; a real
@@ -533,7 +533,7 @@ never the API's own pool — before that pool closes. See
   then only tables have changed, and from then on all of it is done, once.
 - `core/tests/module-tables.integration.ts`, on a PostgreSQL of its own, copies every module's tables,
   lets a migration and starting modules change them, and puts them back: the same dump as before, with
-  who may use them, and nothing of Core's touched.
+  who may use them, and nothing of Core's touched. Provisioning then gives them back to their modules.
 - `core/tests/module-hold.test.ts`, `module-door.test.ts` and `module-storage.test.ts` cover the order of
   what waits, a start that waits for it, and a failure of the work itself.
 - `tests/installer-modules.test.ts` cuts a change off after every step, and the installer suite's
@@ -822,9 +822,10 @@ The Stage 1 review corrections
   - no display-pairing block in the sidebar or drawer, and no field focused on arrival;
   - the collapsed geometry left to the stylesheet;
   - the sticky phone header and the drawer opening from it.
-- `surfaces/shell/tests/displays-settings.test.tsx` covers Settings → Displays: the list, empty and
-  refused states, the Add display flow focusing each next step, Cancel, and revocation behind a product
-  dialog.
+- `surfaces/shell/tests/devices-settings.test.tsx` covers Settings → Devices (ADR 0138): the list by
+  room, empty and refused states, the Add device flow focusing each next step and keeping what was typed
+  through each refusal, a device's own page saving each field, removal behind a product dialog, and the
+  Rooms dialog, by keyboard, by menu, and by dragging.
 - `packages/ui/tests/tokens.test.ts` holds the checkbox and radio indicators to tokens: never
   `accent-color`, and the strong accent for the selected state.
 - None of these defects showed until the product was assembled, so a change to the shell's layout
@@ -845,6 +846,28 @@ Installing, updating and removing modules from the Dashboard
 - `tests/installer-modules.test.ts` and `tests/installer-module-updates.test.ts` run the server's side
   against stand-ins for Docker, GitHub and systemd (`tests/fixtures/module-requests/host.sh`): what is
   refused, what an interruption at each step leaves, and that every failure puts everything back.
+- Updating the platform itself ([ADR
+  0152](../architecture/decisions/0152-the-platform-is-updated-from-the-dashboard.md)) is proven the same way:
+  `tests/installer-update-copy.test.ts` (the copy, and putting it back),
+  `tests/installer-update-trial.test.ts` (the trial, the decision and the undo, with an end at every line of
+  the journal) and `tests/installer-platform-update.test.ts` (getting ready, what is asked, the plan and its
+  timer). That last one holds what the installer writes to the documents in
+  `core/tests/fixtures/platform-update/`, which `core/tests/platform-update.test.ts` and
+  `apps/api/tests/platform-update-routes.test.ts` read. `core/tests/kept-session.integration.ts` covers who stays signed in.
+- The page that answers meanwhile (ADR 0152 §9): `surfaces/shell/tests/waiting-page.test.ts` and
+  `waiting-client.test.ts` (its words, and when it opens the Dashboard), `apps/api/tests/waiting-server.test.ts` (what
+  each request is answered with), and `tests/installer-waiting-page.test.ts` (who has the API's name and address at
+  every step, that there is never nobody and never both, and that nothing of it stays). The installer and the page are
+  tested with the same states, `surfaces/shell/tests/fixtures/waiting-states.jsonl`.
+- What an owner sees and asks for on **Settings → System**: `surfaces/shell/tests/platform-update-page.test.tsx` (every
+  step, against a server that answers as the API does), `platform-update-copy.test.ts` (every state in words) and
+  `tonight.test.ts` (3 AM in the church's time zone, also over a change of the clocks).
+  `apps/api/tests/platform-update-routes.test.ts` has the page's own code read every state that the installer writes.
+- People who are working meanwhile (ADR 0152 §10): `apps/api/tests/server-notice-routes.test.ts` (what they are told and
+  when), `surfaces/shell/tests/server-return.test.tsx` (that they are told, that nothing they typed is lost or sent twice
+  or for someone else, and that only they reload the page), `server-presence.test.ts` and `unanswered-changes.test.ts`.
+- `tests/installer-update-proxy.test.ts` covers the installation's own proxy in an update: how the new one is tried
+  beside the old one, and that the old one comes back, with its files, when the new one doesn't answer as it did.
 - `apps/api/tests/permission-records-startup.integration.ts` proves that a start that fails suspends
   nobody's access. `core/tests/permission-review.integration.ts` and
   `core/tests/permission-recovery.integration.ts` cover what comes back with a module and what waits.
@@ -877,23 +900,15 @@ proven here:
 - `surfaces/shell/tests/display-app.test.tsx` covers a running module display:
   - moved to another module, or refused while still paired, it goes to `/display/setup`;
   - an unpaired screen still shows a code;
-  - a person previewing the page is never moved.
+  - a person previewing the page is never moved;
+  - while the server doesn't answer it says that it is connecting, asks again at least every ten seconds, and
+    doesn't blink meanwhile.
 - `surfaces/shell/tests/display-setup-app.test.tsx` covers the setup page:
   - it pairs with no module and waits, named;
   - it opens the module it is set to show;
   - it opens a module as soon as one is set;
   - it returns to a code when revoked;
   - it never pairs on a server failure.
-- `surfaces/shell/tests/displays-settings.test.tsx` covers:
-  - active displays only, with status and what each shows;
-  - a newly paired display appearing without a reload, and never twice;
-  - **Change** moving a display between nothing and modules as the same display;
-  - a revoked display leaving the list at once;
-  - the platform setup address, and **Copy setup link**;
-  - **Add display** with zero display modules;
-  - the **Show on this screen** choice;
-  - a module display's request showing its fixed module;
-  - pairing still working when the module list cannot be read.
 - `surfaces/shell/tests/scroll-lock.test.ts` covers:
   - the root locked and its previous styles restored;
   - drags outside the drawer cancelled, and drags inside it allowed except past its ends;
@@ -912,6 +927,10 @@ proven here:
   - the setup steps on the API origin;
   - the page locked behind the open drawer and released after;
   - the pairing field at 16px or more on a phone.
+- The display-device step `server-away` (`scripts/lib/deploy-smoke-display.mjs`) stops the API under a display that
+  plays: with Signage it must go on changing its pictures, without a black or an error frame. A second screen that is
+  switched on meanwhile says that it is connecting, and plays by itself afterwards. Signage's repository runs the steps
+  it lists in its `ci/display-scenarios` against a pinned platform.
 - iOS Safari's own zoom and pull-to-refresh are not reproducible in Chromium, so a change here also
   needs a look on a real iPhone.
 
@@ -1125,6 +1144,48 @@ suites that share `core/tests/support/event-installation.ts`:
   of the data directory are shown never to be mistaken for one. `core/tests/event-delivery.test.ts` and
 `core/tests/account-event-registration.test.ts` run in `pnpm verify`. What it guarantees is in
 [event-delivery.md](event-delivery.md).
+
+Each module's own database login (ADR 0153) is proven in the same run by
+`core/tests/module-logins.integration.ts`, on databases provisioned as an installation's is:
+- the login is a bounded role without attributes, memberships, or anything it owns;
+- it reads and writes its own tables, no other module's, one whose name begins the same included, and none
+  of Core's, and may execute only Core's functions for a module's transaction;
+- the runtime role reaches no module's table;
+- another module's password, and one session more than its bound, are refused;
+- provisioning again closes a removed module's login, opens it when the module is back, repairs one that
+  somebody changed, and changes every password with a new secret;
+- a role that has a login's name without its marker is never taken over, and no migration is applied for a
+  module without a login.
+
+That a module's migrations run as the owner of its tables (ADR 0153 §5) is proven beside it by
+`core/tests/module-migrations-as-module.integration.ts`:
+- everything they make belongs to that role, and the module's login uses it, a cascade included;
+- PostgreSQL refuses each of 19 ways out, with its SQLSTATE: another module's tables, Core's, a schema, a
+  role, and every way back to the owner role;
+- one that replaces the function it runs in gains nothing, a type named like one of PostgreSQL's never runs in
+  Core's own checks, a name without the module's prefix is refused, and no setting outlasts the module's turn;
+- a run stops where a module's roles or the owner of its tables aren't right, a removed module's included,
+  and provisioning repairs it without touching a row;
+- while that owner may do more than it should, through a grant, everybody's rights, a membership or an
+  attribute, none of the module's SQL runs, so another module's row stays as it was;
+- the SQL that names a removed module's role gives the same names as the code, for long names too.
+
+`core/tests/migration-runner-safety.integration.ts` runs the runner's own rules both ways, with the separate
+roles and with one role for everything.
+
+`apps/api/tests/module-start-failure.integration.ts` shows that the API stops, naming the module, before
+any module's code runs when a login is missing or refused. `core/tests/module-roles.test.ts` and
+`tests/installer-module-logins.test.ts` cover the names, the secret, and the installer's part in `pnpm
+verify`.
+
+Core's part of a module's transaction (ADR 0153 §4, migration 0030) is proven in the same run by
+`core/tests/module-transaction-functions.integration.ts`, on such logins:
+- the functions work there with the module's own change, together or not at all, though the login can
+  read none of Core's tables;
+- they act as the module the login's marker names, and refuse every other session, a superuser's too;
+- another module's consumer is `E1N01`, and the runtime role can't execute these forms;
+- they decide as the code they replaced: the same suspended permission for 280 random cases, the same
+  record, and the same refusals.
 
 The security audit (`core/src/audit/`, Stage 2 plan task 8) is proven by
 `core/tests/security-audit.integration.ts` in the same run, against Core's real migrations, stepping
@@ -1612,7 +1673,10 @@ and sealer credentials.
     skipping and repeating nothing;
   - the runtime role's and the owner's credentials are refused;
   - a changed protection stops both jobs until it is restored;
-  - single-role mode seals with the one role.
+  - single-role mode seals with the one role;
+  - behind the installer's closed door it changes nothing, in the database or on the host, also when it is
+    stopped there; it begins once the door opens; and it says when the chain would keep it from beginning
+    (ADR 0152 §6).
 - **`security-audit-integrity.integration.ts`.** It names a sealer-only definer granted to the runtime
   role, an event transition granted to the sealer role, and a definer granted to another
   installation's runtime role.
@@ -1977,20 +2041,28 @@ These need Docker and build images locally; nothing is pushed or published.
   `deploy/scripts/cloudflare-endpoint.mjs` name `scripts/lib/cloudflare-fake-server.mjs`, and
   `deploy/acme-endpoint.conf` and `deploy/public-check.conf` a Pebble and a DNS server of your own, as
   `scripts/test-installer.sh` does for its managed parts.
-- `sudo bash scripts/test-setup-servers.sh replace` and `… move` are the guided setup's acceptance runs
+- `sudo bash scripts/test-setup-servers.sh replace`, `… move`, `… upgrade` and `… back` are the guided setup's acceptance runs
   (ADR 0135, ADR 0136): virtual servers with Ubuntu's own image, a storage machine, and a phone-sized
   browser that answers the real pages as a person would. `replace` sets a church up, cuts its power
   twice, destroys it, brings it back on a new server from the kit, and switches the old server on again.
   `move` sets backups up later, from the Dashboard, makes a new kit, changes the backup place, moves,
   cancels, moves again, and restores at another web address. What a page says is then compared with
-  every row of the database, what runs, and what the network answers.
+  every row of the database, what runs, and what the network answers. `upgrade` and `back` begin at a
+  published release, with the published modules, both from GitHub itself. `upgrade` takes 0.2.13 to the commit
+  through two power cuts. `back` proves modules' own database roles (ADR 0153 §10): from 0.2.14 to the commit,
+  back with 0.2.14's own installer after a power cut, and forward again, then a restore in place cut off and put
+  back, an older backup restored in place, and a module's removal undone. After each, the modules are used, and the
+  database says which roles there are, what each reaches, and whose the modules' tables are; each login is also
+  tried with its password (`first-logins.log` among what is kept).
 
-  They need a computer that can run virtual machines (KVM), root, and about half an hour, so no other
-  pull request waits for them: `.github/workflows/setup-servers.yml` runs them on `main` every night, by hand
-  on any branch, and when they change themselves, and keeps the screenshots and the servers' journals. Build the page first
+  They need a computer that can run virtual machines (KVM), root, and about half an hour, or an hour and a half
+  for the last two, so no other pull request waits for them: `.github/workflows/setup-servers.yml` runs them on
+  `main` every night, by hand on any branch, all or one alone, and when they change themselves, and keeps the
+  screenshots and the servers' journals. Build the page first
   (`pnpm --filter "@ekklesia/setup..." run build`). The servers build the commit that is checked out, so
-  what is not committed is not tested. They reach setup in its development mode, and an installation
-  from anywhere is not in them yet.
+  what is not committed is not tested. `replace` reaches setup in its development mode. `move` starts from
+  a release of the commit, as a church does, with a stand-in for GitHub that signs it as an early version,
+  so it needs the repository's whole history. An installation from anywhere is not in them yet.
 - `sudo bash scripts/test-setup-release.sh` runs what the one line does against GitHub itself: it finds the
   newest release that is published and verifies it. It changes the server it runs on, so it needs one that
   is thrown away; the same workflow runs it.
@@ -2014,6 +2086,16 @@ These need Docker and build images locally; nothing is pushed or published.
   requires each by its own check, so a failure in either blocks a merge with no aggregate job
   (`tests/ci-split-smoke.test.ts` holds the names and the coverage). The display-device
   run (`EKKLESIA_SMOKE_DISPLAY_DEVICE`) needs the whole lifecycle, so it refuses a single half.
+
+  **The modules that were really published** run too, unchanged (ADR 0175):
+  `EKKLESIA_SMOKE_TOPOLOGY=split EKKLESIA_SMOKE_SCENARIO=released bash scripts/smoke-deploy.sh` fetches the
+  packages in `.github/released-modules.json` from their release pages, checks their SHA-256, and installs them all
+  on one installation. A real browser stores something through each and reads it back, then opens every page the
+  module's own package declares and its display. What has to be there is never taken from Core's answer: a page Core had
+  lost would then be one nobody looks for. The modules are turned off and on, the API's container is made again, and
+  everything is looked at again; what each has in its tables must be the same, row for row. CI runs it in
+  `deploy-smoke (same-origin)`. `tests/released-modules.test.ts` shows that each kind of break fails it. If it fails,
+  Core broke a module that churches have: fix Core, and leave the list as it is.
 
   **The image is tested as one exact release.** `main` states a development version
   (`0.2.0-development`, ADR 0082), and a development build is never presented as a release, so the
@@ -2201,7 +2283,7 @@ These need Docker and build images locally; nothing is pushed or published.
   It prints the services' memory peaks under their limits.
 - `sudo bash scripts/test-upgrade-host.sh` (CI `installer-part (upgrade)`, a leg of the
   `installer-part` job, so the required check `installer` covers it) proves the upgrade (ADR 0102
-  §5, slices S9-2 and S9-2b) on a real host: real systemd, a real SMB 3 backup share, and two real
+  §5, slices S9-2 and S9-2b) on a real host: real systemd, a real SMB 3 backup share, and real
   releases of the commit under test on a disposable GitHub under GitHub's names (the installer reaches
   it through a hosts file in a mount namespace of its own, never the host's), the newer one carrying
   one real Core migration. It installs the older release with backups and recovery keys, plans the
@@ -2209,8 +2291,23 @@ These need Docker and build images locally; nothing is pushed or published.
   before the hand-over, in the image switch, before provisioning, after the migration, after the
   history line, and just before the end) and runs it again each time with the command `status`
   names, until it ends: the newer release runs with its migration applied, Doctor passes, and the
-  upgrade leaves nothing behind. It runs as root and changes the machine's systemd units, mounts and
-  Docker, so it runs only on a disposable machine.
+  upgrade leaves nothing behind. Then two more releases, which say that an update to them can be undone
+  (ADR 0152): one is tried at the terminal and killed just before the decision, then asked for through the
+  Dashboard's API as the owner, got ready, planned, cancelled and made; the other doesn't start, is undone by
+  itself, and is killed in the middle of that. Each time the host's own units bring the right release back.
+  For these the test's GitHub is in the host's own `/etc/hosts` until the script ends, since systemd's
+  services run in no namespace of the test's. It runs as root and changes the machine's systemd units, mounts
+  and Docker, so it runs only on a disposable machine.
+- `sudo bash scripts/test-update-power-cuts.sh [<cuts>]` (CI `installer-part (upgrade)`, before the
+  script above) pulls the plug on the part of a platform update that touches the database (ADR 0152 §7).
+  It runs the installer's own functions with a real PostgreSQL on a disk of its own, ext4 and XFS, for an
+  update that is undone and one that stays. `scripts/lib/power-cuts.py` serves that disk and logs every
+  write and every flush. Then it makes the disk again as 25 power cuts in each run leave it: everything up
+  to the last flush, and none, half, most or all of what was written since, at random. The server must
+  end with exactly the files and settings from before, or with the new ones and everything entered since
+  the decision. Once more without syncing anything, some must come out damaged, or the test could not
+  tell. Run it with a larger number after any change to `update_copy_make`, `update_go_back`, or the
+  functions they use.
 - `sudo bash scripts/test-storage-encryption-host.sh` (CI `storage-part (proof)`, judged with the
   backup share's suite by `storage-encryption`, a required check: `CI / storage-encryption
   (pull_request)` in `main`'s branch protection) proves the
@@ -2269,7 +2366,7 @@ Two layers, both in CI, neither a job of its own:
 | PostgreSQL, directly | No 0.2.8 table, column, constraint, or index dropped or changed, but a change listed with its rollback stance (`EXPECTED_CHANGES_SINCE_0_2_8`: since migration 0023, the grant table's two actor checks, widened to admit a module). Every 0.2.8 row unchanged, over 0.2.8's own columns, so an added column is not a change. The migration history only grows. The Better Auth duplicate sign-in method check passes. | The restore succeeds, once the database itself answers over TCP, not merely a healthy container (issue #177). The Better Auth duplicate check passes |
 | Authorization | Every 0.2.8 decision, recomputed by the current evaluator over the upgraded rows, is identical but those the test lists with why: an escalation or a lost permission is named. Four are listed: a scoped grant of a permission that accepts no scope type (ADR 0090 §2), and the fixture's relationship grant, of a permission not approved for them (ADR 0096 §7, three decisions) | An explicit Signage grant opens Signage, and a grant scoped elsewhere does not |
 | Through the API | Every account signs in with its 0.2.8 password; live sessions stay signed in as their owner; each account sees exactly 0.2.8's Settings, the owner all of them; a Core grant reaches its route; the display is still itself and the revoked one is not; preferences are kept | The same sign-ins and sessions over HTTPS; Settings including module settings; the Dashboard group; the paired display reads its Signage channel and the revoked one cannot; the initial-owner command refuses; Doctor `READY` |
-| Rollback | Every schema change since 0.2.8 is additive or a listed widening, so the previous image runs against the upgraded database | With `EKKLESIA_SMOKE_ROLLBACK_IMAGE`, it runs that image against the upgraded database and checks everything again, then rolls forward and checks again |
+| Rollback | Every schema change since 0.2.8 is additive or a listed widening, so the previous image runs against the upgraded database | With `EKKLESIA_SMOKE_ROLLBACK_IMAGE`, it runs that image's provisioning, which gives the runtime role modules' tables again (ADR 0153), then that image against the upgraded database, and checks everything again; then it rolls forward and checks again |
 
 **Harness authority versus Core's.** Restoring the fixture, comparing schemas and rows, and reviving
 sessions use the disposable cluster's superuser: they build and inspect the historical installation.
@@ -2369,7 +2466,7 @@ the network for `pnpm install`, and takes about half an hour.
 **Historical, not current.** This is evidence that each earlier decision still holds as it was made.
 It is not part of `pnpm test:migrations:integration` or CI, and a pass says nothing about the current
 release. The current release's earlier-release evidence is the suites that still run in the current
-tree: `earlier-release-0017`, `-0019`, `-0023`, `-0024`, `-0025`, and `-account-reads`.
+tree: `earlier-release-0017`, `-0019`, `-0023`, `-0024`, `-0025`, `-0029`, `-0032`, and `-account-reads`.
 
 `earlier-release-0024` (#273, step 273e) needs the build of `586380d`, the `main` before migration
 0024, and skips itself without it:
@@ -2390,6 +2487,32 @@ git worktree add --detach /tmp/ekklesia-c144ed6 c144ed6
 EKKLESIA_EARLIER_CORE_DIST=/tmp/ekklesia-c144ed6/core/dist \
   bash scripts/test-migrations-integration.sh core/tests/earlier-release-0025.integration.ts
 ```
+
+`earlier-release-0029` (ADR 0142) needs the build of `0ad5369`, a `main` before migration 0029, in the
+same way.
+
+`earlier-release-0032` (ADR 0138) needs the build of `3ff57ef`, a `main` before migration 0032, and
+skips itself without it:
+
+```sh
+git worktree add --detach /tmp/ekklesia-3ff57ef 3ff57ef
+(cd /tmp/ekklesia-3ff57ef && pnpm install --frozen-lockfile && pnpm --filter "@ekklesia/core..." build)
+EKKLESIA_EARLIER_CORE_DIST=/tmp/ekklesia-3ff57ef/core/dist \
+  bash scripts/test-migrations-integration.sh core/tests/earlier-release-0032.integration.ts
+```
+
+### Devices, rooms, and names (migration 0032)
+
+- **`core/tests/rooms-and-device-names.integration.ts`**: what the migration does to devices that share
+  a name; what two names are compared by, in several scripts; one of two people getting a name both
+  choose at once; rooms ordered, archived, and never more than their limit; a waiting screen never
+  turned away because its name or room changed since; and one audit record for each change, by id and
+  never by name, with a direct SQL change beside a service's still recorded as unattributed.
+- **`core/tests/device-names.test.ts`**: what a name may be, and that the migration and every write since
+  compute what names are compared by with one expression.
+- **`apps/api/tests/device-pairing.integration.ts`**: the routes over HTTP. A screen added into a room,
+  renamed, and moved, with its credential and what it shows untouched; each refusal, changing nothing;
+  and every change refused to nobody, to a paired screen, and from another site.
 
 ### The church's name and branding (migration 0025)
 

@@ -190,6 +190,12 @@ beforeEach(async () => {
 afterEach(() => rm(directory, { force: true, recursive: true }));
 
 const asked = () => readdir(path.join(directory, "asked"));
+/** What the server found, with these instead. */
+const told = (change: object) =>
+  writeFile(
+    path.join(directory, "told", "modules.json"),
+    JSON.stringify({ ...FINDINGS, ...change }),
+  );
 const tell = (id: string, change: Partial<ModuleRequestStatus>) =>
   writeFile(
     path.join(directory, "told", id),
@@ -212,9 +218,11 @@ function harness(
     readonly holders?: PermissionReview["moduleHolders"];
     readonly returning?: PermissionReview["returningHolders"];
     readonly store?: ReturnType<typeof createInMemoryModuleLifecycleStore>;
+    readonly modules?: readonly DiscoveredModule[];
   } = {},
 ) {
-  const registry = composePlatformPermissionRegistry(MODULES);
+  const { modules = MODULES } = change;
+  const registry = composePlatformPermissionRegistry(modules);
   const app = new Hono();
   app.route(
     "/",
@@ -249,7 +257,7 @@ function harness(
         returningHolders: change.returning ?? (async () => new Map()),
       },
       runtime,
-      snapshot: moduleLifecycleSnapshotFor(MODULES),
+      snapshot: moduleLifecycleSnapshotFor(modules),
       storage: { providerConfigured: false },
       store: change.store ?? createInMemoryModuleLifecycleStore(),
       trustedOrigins: new Set([ORIGIN]),
@@ -374,10 +382,17 @@ describe("what there is", () => {
           version: "0.4.0",
         },
       ],
+      left: [],
       lookedAt: FINDINGS.lookedAt,
       open: null,
       owner: true,
     } satisfies ModuleInstallerResponse);
+  });
+
+  it("says when none of a module's releases is for this platform yet", async () => {
+    await told({ modules: [{ module: introduction("people", "People"), state: "needs-release" }] });
+    const { body } = await harness().get();
+    expect(body.found).toEqual([{ ...introduction("people", "People"), state: "needs-release" }]);
   });
 
   it("says a module that was turned off runs until the server starts again", async () => {
@@ -391,13 +406,49 @@ describe("what there is", () => {
     });
   });
 
-  it("offers an update only for the version that is installed", async () => {
-    // Found before Countdown was updated.
-    const modules = [ready("countdown", "Countdown", "0.3.0", [], { version: "0.4.0" })];
+  it("says which services outside a module talks to, and which of them an update adds or changes", async () => {
+    const video = { name: "Example Video", purpose: "Shows your videos." };
+    const mail = { name: "Example Mail", purpose: "Sends what you write." };
+    const service = (id: string, words: object) => ({ kind: "service", service: id, ...words });
+    const countdown = discovered("countdown", "Countdown", {
+      compatibility: { moduleSdk: "^0.2.15", platform: "^0.2.15" },
+      dataReadableBy: [],
+      externalConnections: [
+        { id: "video", ...video },
+        { id: "mail", ...mail },
+      ],
+      manifestVersion: 11,
+      permissions: [],
+    });
+    const changed = { ...mail, purpose: "Sends what you write, to everyone." };
+    const modules = [
+      ready("announcements", "Announcements", null, [service("mail", mail)]),
+      ready("countdown", "Countdown", "0.4.0", [
+        service("video", video),
+        service("mail", changed),
+        service("maps", { name: "Example Maps", purpose: "Shows where you meet." }),
+      ]),
+    ];
     await writeFile(
       path.join(directory, "told", "modules.json"),
       JSON.stringify({ ...FINDINGS, modules }),
     );
+    const { body } = await harness({ modules: [countdown] }).get();
+    expect(body.found[0].access).toEqual([service("mail", mail)]);
+    expect(
+      body.installed[0].update.access.map(
+        ({ isNew, purpose }: { isNew: boolean; purpose: string }) => [purpose, isNew],
+      ),
+    ).toEqual([
+      ["Shows your videos.", false],
+      ["Sends what you write, to everyone.", true],
+      ["Shows where you meet.", true],
+    ]);
+  });
+
+  it("offers an update only for the version that is installed", async () => {
+    // Found before Countdown was updated.
+    await told({ modules: [ready("countdown", "Countdown", "0.3.0", [], { version: "0.4.0" })] });
     const { body } = await harness().get();
     expect(body.installed).toMatchObject([
       { id: "countdown", update: null },
@@ -413,10 +464,7 @@ describe("what there is", () => {
       ready("countdown", "Countdown", "0.4.0", []),
       ready("announcements", "Announcements", null, [], {}, returns),
     ];
-    await writeFile(
-      path.join(directory, "told", "modules.json"),
-      JSON.stringify({ ...FINDINGS, modules }),
-    );
+    await told({ modules });
     const returning = vi.fn(
       async () => new Map([["announcements", { returns: "part", waits: true } as const]]),
     );
@@ -511,6 +559,63 @@ describe("what there is", () => {
     const response = await harness({ store }).get();
     expect(response.status).toBe(503);
     expect(response.body).toEqual({ code: "MODULE_INSTALLER_READ_FAILED" });
+  });
+});
+
+describe("a module that an update of the platform left behind (ADR 0176)", () => {
+  const LEFT = { ...introduction("people", "People"), icon: "users", version: "0.0.9" };
+  const people = ready("people", "People", null, [{ kind: "files" }], {}, [READ.id]);
+
+  it("is told on its own, with what it waits for or the version that was found since", async () => {
+    await told({ left: [LEFT, introduction("rota", "Rota")] });
+    const { get } = harness();
+    const waiting = (await get()).body;
+    expect(waiting.left).toEqual([
+      { ...LEFT, found: { ...introduction("people", "People"), state: "needs-platform" } },
+      { ...introduction("rota", "Rota"), found: null },
+    ]);
+    expect(waiting.found.map(({ id }: { id: string }) => id)).toEqual(["announcements", "kiosk"]);
+    // Kiosk needs it, and calls it by its name.
+    expect(waiting.found[1].needs).toEqual([{ id: "people", name: "People" }]);
+
+    await told({ left: [LEFT], modules: [people] });
+    const returning = async () => new Map([["people", { returns: "all", waits: false } as const]]);
+    const [found] = (await harness({ returning }).get()).body.left;
+    expect(found.found).toMatchObject({
+      accessReturns: "all",
+      digest: DIGEST,
+      state: "ready",
+      version: "0.1.0",
+    });
+  });
+
+  it("is over once it is installed here, though the server hasn't looked again", async () => {
+    await told({ left: [{ ...LEFT, id: "countdown" }] });
+    const { body } = await harness().get();
+    expect(body.left).toEqual([]);
+    expect(body.installed.map(({ id }: { id: string }) => id)).toContain("countdown");
+  });
+
+  it("is updated as any module is installed: exactly what was approved, by an owner", async () => {
+    await told({ left: [LEFT], modules: [people] });
+    const { post } = harness();
+    expect((await post("/modules/people/install", { digest: "e".repeat(64) })).status).toBe(409);
+    const { body, status } = await post("/modules/people/install", { digest: DIGEST });
+    expect(status).toBe(202);
+    expect(await asked()).toEqual([`${body.id}.install.people.${DIGEST}`]);
+  });
+
+  it("can be removed by an owner, and not restarted: it isn't there", async () => {
+    await told({ left: [LEFT] });
+    const { post } = harness();
+    expect((await post("/modules/people/restart")).body).toEqual({ code: "MODULE_NOT_INSTALLED" });
+    expect((await post("/modules/people/remove", undefined, "helper")).status).toBe(403);
+    const { body, status } = await post("/modules/people/remove");
+    expect(status).toBe(202);
+    expect(await asked()).toEqual([`${body.id}.remove.people`]);
+    expect(records).toMatchObject([
+      { metadata: { change: "remove", requestId: body.id }, targetId: "people" },
+    ]);
   });
 });
 

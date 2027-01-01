@@ -450,7 +450,7 @@ From Signage:
 
 The link opens:
 
-> **Settings → Displays → Add display**
+> **Settings → Devices → Add device**
 
 The administrator:
 
@@ -558,11 +558,15 @@ The platform's own update is shown in Settings → System, beside its version, a
 
 *Updated 2026-12-28 ([ADR 0152](../architecture/decisions/0152-the-platform-is-updated-from-the-dashboard.md)):* the owner also starts the platform's own update there, **Now** or **Tonight**. The server prepares it while everyone keeps working, makes a backup first, and checks the new version before anyone can use it. An update that fails until then brings the old version back by itself; once it is decided, it only goes forward. While the Dashboard is away, a page at the same address says how far it is. The terminal keeps working, with the same steps.
 
+*Updated 2026-12-30 ([ADR 0176](../architecture/decisions/0176-an-update-brings-the-modules-along.md)):* the platform's update brings the modules along, as one change: **Update all**. A module never blocks it. Where one has no version for the new release yet, the page advises to wait, and an owner can update without it until it has one.
+
 Automatic updates are deferred until update/rollback behavior is proven.
 
 This deferral covers **modules** and the **platform**: a planned update is one update the owner approved, not permission for the next. Software on **managed devices** (classroom computers, players, and other on-site agents) keeps a channel-based automatic update model (#297, decision 4), as Classroom already uses, subject to: independently signed releases, whose release-authoring signing key neither the on-site node nor Ekklesia holds; Preview and Stable channels; installation outside services and active device use; verified rollback; administrator approval of new access requirements; and no arbitrary remote command execution. These are requirements for a future implementation, not a scheduled task.
 
 *Owner's addition, 2026-11-29 (#303):* administrators can adjust updates **per computer**: the update timing (days and times), still never during services or active use; the channel, **Stable or Preview** (release or pre-release); and **rollback** to the previously installed version, which stays installed for that purpose, as one deliberate action. Each computer shows its version, channel, update timing, and last result. Also, confirmed by the owner: room or group defaults; holding updates until a date, or pinning the current version; and an update history on each computer. **Switching back to Stable:** a computer that went onto Preview by mistake can be switched to Stable and return to Stable's version, even when that is older, but only behind a safeguard. Each release declares the oldest version a computer may safely return to from it: a small fix that leaves stored data and settings readable allows it; a release that changes too much, such as Classroom 0.3.0, does not. When a return is not safe, the computer stays where it is, says why, and waits for a Stable release that supersedes it (a fix forward). The same rule protects rollback. The exact safeguard is for the device-updates design.
+
+*Updated 2026-12-31 ([ADR 0178](../architecture/decisions/0178-one-devices-install-for-every-managed-computer.md)):* that design is decided, and keeps everything above. **One install, Devices, goes on every managed computer,** whatever the computer does. Each release is checked on the computer before any of it runs, the first install included, with the same signed proof as Ekklesia's own releases. A new version goes to one room first, then to a few computers, then to the rest, and one failure stops it. Apps by others, such as Companion or Home Assistant, are tried and approved centrally, and each church decides whether and when it gets a version. A church can also let Devices update Docker containers it already runs, once somebody allows that on the computer itself.
 
 ## 5.7 No full API shutdown for normal module installation
 
@@ -622,9 +626,9 @@ there, and nothing here interrupts it. **Owner** is the repository that implemen
 | Exit criterion | State | What remains | Owner | Intended stage |
 | --- | --- | --- | --- | --- |
 | A responsive Dashboard design system exists | Met | — | — | — |
-| Settings is a real platform surface | Partly met: Settings, its hierarchy, Displays, Navigation, Accounts and Roles & Access exist ([ADR 0061](../architecture/decisions/0061-settings-hierarchy-and-module-settings-routes.md)), and so does Branding, with the church's name since General joined it (Stage 2.5a slice S4, [ADR 0102 §9](../architecture/decisions/0102-stage-2-5a-installation-and-operational-setup.md); [ADR 0129](../architecture/decisions/0129-settings-general-joins-branding.md)) and Email (slice S5, [ADR 0107](../architecture/decisions/0107-dashboard-mail-settings.md)); Settings → System shows the version, the modules, and whether backups and certificates are fine ([ADR 0130](../architecture/decisions/0130-settings-system-reads-the-installation-report.md)) | The rest of Settings → System, with the platform's own update ([ADR 0152](../architecture/decisions/0152-the-platform-is-updated-from-the-dashboard.md)), and Discover's Installed page with module updates ([ADR 0127](../architecture/decisions/0127-installed-modules-and-their-updates-are-one-page.md)) | Core | Stage 1 completion milestone, in Track A (below) |
-| Displays are globally owned and paired in Settings | Met: Settings → Displays and `/display/setup` ([ADR 0064](../architecture/decisions/0064-stage-1-shell-review-corrections.md), [ADR 0065](../architecture/decisions/0065-display-setup-phone-forms-and-drawer-scroll-lock.md)) | — | — | — |
-| Signage consumes displays instead of owning pairing identity | Partly met: pairing is in Settings → Displays, but Signage keeps its own roster and labels | Modules can read a display's platform identity and name ([#12](https://github.com/ZayinSoftware/Ekklesia/issues/12)) | Core | A shared Core capability for Track B's Signage work, delivered in a Core release first (§23) |
+| Settings is a real platform surface | Partly met: Settings, its hierarchy, Devices, Navigation, Accounts and Roles & Access exist ([ADR 0061](../architecture/decisions/0061-settings-hierarchy-and-module-settings-routes.md)), and so does Branding, with the church's name since General joined it (Stage 2.5a slice S4, [ADR 0102 §9](../architecture/decisions/0102-stage-2-5a-installation-and-operational-setup.md); [ADR 0129](../architecture/decisions/0129-settings-general-joins-branding.md)) and Email (slice S5, [ADR 0107](../architecture/decisions/0107-dashboard-mail-settings.md)); Settings → System shows the version, the modules, and whether backups and certificates are fine ([ADR 0130](../architecture/decisions/0130-settings-system-reads-the-installation-report.md)) | The rest of Settings → System, with the platform's own update ([ADR 0152](../architecture/decisions/0152-the-platform-is-updated-from-the-dashboard.md)), and Discover's Installed page with module updates ([ADR 0127](../architecture/decisions/0127-installed-modules-and-their-updates-are-one-page.md)) | Core | Stage 1 completion milestone, in Track A (below) |
+| Displays are globally owned and paired in Settings | Met: Settings → Devices and `/display/setup` ([ADR 0065](../architecture/decisions/0065-display-setup-phone-forms-and-drawer-scroll-lock.md), [ADR 0138](../architecture/decisions/0138-devices-rooms-and-managed-computers.md)) | — | — | — |
+| Signage consumes displays instead of owning pairing identity | Partly met: pairing is in Settings → Devices, but Signage keeps its own roster and labels | Modules can read a display's platform identity and name ([#12](https://github.com/ZayinSoftware/Ekklesia/issues/12)) | Core | A shared Core capability for Track B's Signage work, delivered in a Core release first (§23) |
 | | | Signage selects existing platform displays and stops naming its own | Signage | Track B, Signage, once Core 0.2.12 is published (§23) |
 | A repository URL can be inspected and staged as a module | Not met: modules install from a pinned first-party catalog through the installer, and the Dashboard installer is deferred ([ADR 0102 §8](../architecture/decisions/0102-stage-2-5a-installation-and-operational-setup.md)) | The installer's own inspection and staging come first, from a list of our modules (§5.5, [ADR 0143](../architecture/decisions/0143-modules-are-installed-from-the-dashboard.md)); a pasted address later | Core | Stage 1 completion milestone, in Track A; the pasted address when modules from other people are supported |
 | Requested access is understandable to a non-developer administrator | Not met: there is no approval step without the installer | The approval summary (§5.5) and update review (§5.6) | Core | Stage 1 completion milestone, in Track A |
@@ -788,14 +792,16 @@ Security-sensitive platform actions must be audit logged, including authenticati
 
 *Product decision, 2026-11-26.* The church owns its information and infrastructure, not its pastor, administrator, IT operator, or whoever installed Ekklesia. Single-operator administration is supported; unilateral control over protected governance operations is not.
 
+*Approved, 2026-12-30* ([ADR 0162](../architecture/decisions/0162-governance-protects-the-church.md)): governance protects the church, and permissions let people serve it. Two keyholders agree to what changes who the church is, who controls it, or what protects it, and to destroying beyond a limit that grows with the church. Everyday work, people's contact details, rosters and ordinary permissions included, needs a permission and never a keyholder.
+
 - **Protected Accounts**, such as senior pastors, executive leadership, and board members. Protection is independent of roles and permissions and grants no authority or content access. No ordinary administrator can alone deactivate, delete, strip the protected authority of, or remove the protection of one, directly or indirectly. Protection is not immunity: retirement, resignation, dismissal, and succession remain possible, and a person may relinquish their own authority within safeguards.
 - **Two-person authorization:** 2-of-N independently designated keyholders (at least two; three or more recommended), two distinct people per protected operation, keyholder authority separate from administration. The protection system protects itself.
 - **Governance credentials:** device passkeys and FIDO2/WebAuthn security keys, mixed, manufacturer-independent, with no required purchase or external service. Approvals are fresh, bound to the exact operation, time-limited, replay-proof, independently audited, and verified again at execution.
 - **Administrative recovery** by two keyholders, never reaching protected content or keys; the host-level recovery of ADR 0077 remains for exceptional cases, never as an ordinary bypass.
 - **Secure administrative execution:** an isolated privileged boundary; the shared runtime gains no unrestricted authority over Account status, governance, recovery, or approvals. Ordinary authorized deactivation and reactivation eventually happen in Settings through it.
-- **Settings → Governance & Recovery**, concise by default, with notifications to governance participants.
+- **Settings → Keyholders**, concise by default, shows whether the church could put a loss right today (*Ready*, *Needs attention*, *Not ready*), with notifications to keyholders.
 
-These safeguards are in place before the transitional platform-owner model is retired. The sequence in the Stage 2 implementation plan (D7: the design and ADR in task 21a before administrative recovery, then tasks 26a–26c, and governance readiness in the cutover, 27a and 27b) is accepted for planning (2026-11-26). Its architecture is decided by task 21a's ADR, after independent review.
+These safeguards are in place before the transitional platform-owner model is retired. The sequence in the Stage 2 implementation plan (D7: the design and ADR in task 21a before administrative recovery, then tasks 26a–26c, and governance readiness in the cutover, 27a and 27b) is accepted for planning (2026-11-26). Its architecture is ADR 0162.
 
 ### Password security policy
 
@@ -813,11 +819,12 @@ These safeguards are in place before the transitional platform-owner model is re
 
 ### Two-step sign-in
 
-*Product decision, 2026-12-20 (#309; Core ADR 0131, proposed).* Any Account can turn on two-step sign-in, with an authenticator-app code or a passkey, and one-time recovery codes for a lost device. It never uses email or text-message codes, so it works whether or not a church installs an email or text provider module (#301, #307).
+*Product decision, 2026-12-20 (#309; Core ADR 0131, accepted 2026-12-29).* Any Account can turn on two-step sign-in, with an authenticator-app code or a passkey, and one-time recovery codes for a lost device. It never uses email or text-message codes, so it works whether or not a church installs an email or text provider module (#301, #307).
 
 - While an Account has two-step on, its password needs only 8 characters instead of 15. Every other password check still applies.
 - A password shorter than 15 characters never protects an Account on its own: turning two-step off with one needs a new, longer password.
 - No sign-in method, such as a later Google or Apple sign-in, skips the second step.
+- *Added 2026-12-29 ([ADR 0161](../architecture/decisions/0161-when-the-dashboard-may-have-a-public-address.md), [ADR 0165](../architecture/decisions/0165-the-sign-in-is-asked-for-again-before-critical-changes.md)):* authenticator-app and recovery codes come first, in 0.2.16. The platform owner needs them before the Dashboard can have a public address. Before a module or the platform is installed or updated, and before other changes to who gets in, the person signed in is asked again: for the app's six digits, or for the password without two-step sign-in.
 - Passkeys need the installation's domain name, so an address-only trial offers app codes only.
 
 It is built in Stage 2, Track A, after 0.2.11 (task 26d of the Stage 2 implementation plan), before invitations and registration, and before People stores member data.
@@ -986,6 +993,8 @@ Stage 2 builds encryption, the security audit, and deletion, but leaves turning 
 - **[2.5b]** An encrypted copy of the audit's **entries**, not only their anchors, in at least one place off this server that it can add to and not delete from. One in the building and one outside it are recommended, and a cloud is never required. After 72 hours in which no place has every entry, protected information isn't opened. And a restore drill that brought back entries the backup didn't have. *Added 2026-12-28 at the maintainer's direction; designed in ADR 0155 §11.*
 - **[2.5b]** A key-set backup kept apart from data backups, including the destroyed-key ledger.
 - **[both]** Backup tooling with an inventory of every backup, a supported restore procedure, and restore drills. 2.5a: operational backups and a verified restore; 2.5b: the inventory, drills, and protected-data restore.
+- **[both]** Every change of the whole database reaches the backup storage within seconds, and files right after they are uploaded. "Backed up" is said only when that is proven. Ekklesia keeps working while the storage is away, and says what isn't backed up. *Added 2026-12-30 at the maintainer's direction; designed in ADR 0167.* 0.2.15 to 0.2.17: *Back up now*, the database, files. 2.5b: going back to an earlier moment, and what was taken back is taken back again after every restore.
+- **[both]** Ekklesia says when the backup storage is in the same machine as the server, and asks where it can't tell. A copy outside the building can follow every few minutes, in the church's own cloud drive. It is optional, encrypted, and says up to when it goes. *Added 2026-12-31 at the maintainer's direction; designed in ADR 0179.* 0.2.16: the warning. After 0.2.17: the copy.
 - **[both]** Separate database roles for the API, migrations, and the audit. 2.5a: the installer provisions them; 2.5b: activation records them.
 - **[both]** A check that host storage is encrypted, reported honestly when it cannot be confirmed. 2.5a: reported; 2.5b: recorded for activation.
 
@@ -1060,6 +1069,15 @@ The Player and Controller work summarized on #297 (its 2026-11-29 status comment
 
 Extend Core's global device management (§5.4) to computers and the on-site node. Core owns device identity, pairing and approval, credentials and revocation, rooms and naming, health and reported capabilities, desired and applied settings, and software-update infrastructure when implemented. Modules own their domain role behaviour and settings. Production reaches devices through an approved platform service, never through unrestricted device-control authority. **A new accepted ADR is required before implementation:** Core ADR 0138. Uploads over 32 MiB, which Production needs, are Core ADR 0139.
 
+*Updated 2026-12-31 ([ADR 0178](../architecture/decisions/0178-one-devices-install-for-every-managed-computer.md)):* a person installs **Devices** on a computer, scans its code, and chooses its room and what it does. A computer that dies is replaced by installing Devices on another one and choosing what to restore. It comes in four phases, each a release of its own and each started by the maintainer:
+
+1. **Devices itself:** installing, the site node, adding and replacing computers, programs and their updates. Target: Core 0.2.25.
+2. **Classroom,** with Ekklesia or on its own, and the move of today's classrooms.
+3. **Production's programs:** the video player, the audio router and the booth's controls.
+4. **Apps by others,** with their encrypted copies: Companion and Home Assistant first, then packages and containers a church already runs.
+
+Phases 2 to 4 don't wait for each other. None of the four holds up People, Roster or 0.3.0.
+
 ### D. Production's first operational release
 
 - Video slots and uploads; playback, looping, pause, and stop.
@@ -1096,7 +1114,9 @@ Recorded in the Stage 2 implementation plan; summarized here:
 
 ## Explicitly deferred beyond Stage 2.6
 
-Unless separately approved: universal agent-based software installation; automatic computer rebuilding; Classroom's conversion to the agent and the retirement of its updater; Parent Call transport replacement; complete Recorder integration; broader building automation; and the complete public API and webhook ecosystem. The Classroom scope issue remains required.
+Unless separately approved: the retirement of Classroom's own updater; Parent Call transport replacement; complete Recorder integration; broader building automation; and the complete public API and webhook ecosystem. The Classroom scope issue remains required.
+
+*Updated 2026-12-31:* installing programs through the agent, restoring a computer onto new hardware and Classroom's move to the agent were on this list too. The maintainer approved their design, and [ADR 0178](../architecture/decisions/0178-one-devices-install-for-every-managed-computer.md) has it. They aren't part of Stage 2.6's exit criteria.
 
 ## Exit criteria
 
@@ -1882,7 +1902,7 @@ Design requirements already locked by the platform rules:
 - Classroom-specific settings belong in the module; shared device/account/display settings belong in platform Settings.
 - Classroom must use platform-owned identities and shared resources rather than creating duplicate device/person concepts.
 - Classroom integrations with Parent Call, Check-In, local building services, displays/projectors, media playback, and the on-site node must use explicit public contracts.
-- Classroom installation and updates must use the same repository-based module installer as every other first-party module.
+- Classroom installation and updates must use the same repository-based module installer as every other first-party module. *Updated 2026-12-31 ([ADR 0178](../architecture/decisions/0178-one-devices-install-for-every-managed-computer.md)):* that is its part in Ekklesia. What runs in the classroom comes through Devices, with Ekklesia or on its own. Support for today's standalone Classroom doesn't end without a separate decision.
 - Any classroom-facing appliance/kiosk experience should be designed for unattended recovery and simple non-technical operation.
 
 Before assigning Classroom a numbered roadmap stage, create a dedicated scope issue that records the **current** intended Classroom responsibilities and dependencies.
@@ -2021,7 +2041,7 @@ Stage numbers give **scope**; they no longer give **execution order**. Task numb
      4. Calendar
      5. Announcements
      6. Communications: its first version is developed beside Roster (§3.3, decided 2026-12-27), and neither's release waits for the other
-     7. Site Node and Fleet Agent
+     7. Site Node and Fleet Agent: the first phase of Devices (§7A.C, ADR 0178)
      8. Production
 4. Stages not named in either track keep their place in the canonical order above, after Stage 3. When they start relative to Track B is decided later.
 

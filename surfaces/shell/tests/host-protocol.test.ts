@@ -1,17 +1,25 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  approveDevicePairing,
+  archiveHostRoom,
   bootstrapHost,
+  createHostRoom,
   type HostModuleUiDescriptor,
   HostProtocolError,
+  listHostDevices,
   loadDashboardNavigation,
   loadHostAccount,
   loadHostPrincipal,
+  moveHostDevice,
   NO_SETTINGS_ACCESS,
+  orderHostRooms,
   parseDashboardNavigation,
   parseDashboardSettings,
   parseHostAccount,
   parseHostAccountPreferences,
   parseHostPrincipal,
+  renameHostDevice,
+  renameHostRoom,
   resolveApiOrigin,
   saveHostAccountPreferences,
 } from "../src/host-protocol.js";
@@ -417,10 +425,11 @@ describe("host protocol — bootstrap", () => {
         jsonResponse({
           access: { ...NO_SETTINGS_ACCESS, assignRoles: true, findAccount: true, roles: true },
           modules: [{ available: true, id: "example", name: "Example" }],
-          sections: ["access", "displays"],
+          sections: ["access", "devices"],
         }),
       "/api/v1/principal": () => jsonResponse({ kind: "authenticated", userId: "user-1" }),
       "/api/v1/account": () => jsonResponse(accountPayload),
+      "/api/v1/installation/time-zone": () => jsonResponse({ timeZone: "America/Denver" }),
     });
 
     const bootstrap = await bootstrapHost({ apiBaseUrl, fetch: implementation });
@@ -430,7 +439,9 @@ describe("host protocol — bootstrap", () => {
       `${apiBaseUrl}/api/v1/dashboard/navigation`,
       `${apiBaseUrl}/api/v1/dashboard/settings`,
       `${apiBaseUrl}/api/v1/account`,
+      `${apiBaseUrl}/api/v1/installation/time-zone`,
     ]);
+    expect(bootstrap.timeZone).toBe("America/Denver");
     expect(bootstrap.account).toEqual(accountPayload);
     expect(bootstrap.principal).toEqual({ kind: "authenticated", userId: "user-1" });
     expect(bootstrap.navigation.groups[0]?.modules[0]?.descriptor).toEqual(exampleDescriptor);
@@ -439,7 +450,8 @@ describe("host protocol — bootstrap", () => {
     expect(bootstrap.settings).toEqual({
       access: { ...NO_SETTINGS_ACCESS, assignRoles: true, findAccount: true, roles: true },
       modules: [{ available: true, id: "example", name: "Example" }],
-      sections: ["access", "displays"],
+      sections: ["access", "devices"],
+      systemUpdate: false,
       updates: 0,
     });
   });
@@ -455,6 +467,8 @@ describe("host protocol — bootstrap", () => {
     const bootstrap = await bootstrapHost({ apiBaseUrl, fetch: implementation });
 
     expect(bootstrap.settings).toBe("unavailable");
+    // Nor when the time zone can't be: "couldn't be read" stays apart from "not set" (ADR 0142).
+    expect(bootstrap.timeZone).toBeUndefined();
     expect(bootstrap.navigation.groups[0]?.modules[0]?.descriptor).toEqual(exampleDescriptor);
     consoleError.mockRestore();
   });
@@ -465,6 +479,7 @@ describe("host protocol — bootstrap", () => {
       access: NO_SETTINGS_ACCESS,
       modules: [],
       sections: ["branding", "system"],
+      systemUpdate: false,
       updates: 0,
     });
     // The expanded response: every section name is known, and only the shipped ones are kept.
@@ -486,11 +501,12 @@ describe("host protocol — bootstrap", () => {
           "email",
           "accounts",
           "access",
-          "displays",
+          "devices",
           "navigation",
           "discover",
           "system",
         ],
+        systemUpdate: true,
         updates: 2,
       }),
     ).toEqual({
@@ -502,16 +518,19 @@ describe("host protocol — bootstrap", () => {
         "email",
         "accounts",
         "access",
-        "displays",
+        "devices",
         "navigation",
         "discover",
         "system",
       ],
+      systemUpdate: true,
       updates: 2,
     });
     for (const malformed of [
       { access: everything, modules: [], sections: [], updates: -1 },
       { access: everything, modules: [], sections: [], updates: "2" },
+      { access: everything, modules: [], sections: [], systemUpdate: 1, updates: 2 },
+      { access: everything, modules: [], sections: [], systemUpdate: true },
       null,
       { sections: [] },
       { modules: [], sections: ["billing"] },
@@ -884,5 +903,214 @@ describe("host protocol — the signed-in person's account (ADR 0062)", () => {
 
     expect(bootstrap.account).toBe("unavailable");
     expect(calls.map((call) => call.url)).toEqual([`${apiBaseUrl}/api/v1/principal`]);
+  });
+});
+
+describe("host protocol — devices and rooms (ADR 0138)", () => {
+  const deviceId = "0e7f4f0a-8c1e-4f0e-9b7e-2a5b1c3d4e5f";
+  const roomId = "9f1f0c52-3d1b-4b52-8f5e-6d0c5f0f7a11";
+  const room = { id: roomId, name: "Foyer" };
+  const device = {
+    createdAt: "2026-10-01T09:00:00.000Z",
+    id: deviceId,
+    kind: "screen",
+    lastSeenAt: "2026-10-15T09:00:00.000Z",
+    name: "Foyer TV",
+    needsNewName: false,
+    permissions: ["signage.display"],
+    revoked: false,
+    roomId,
+  };
+  const listing = (devices: unknown, rooms: unknown = [room]) =>
+    listHostDevices({
+      apiBaseUrl,
+      fetch: stubFetch({ "/api/v1/devices": () => jsonResponse({ devices, rooms }) })
+        .implementation,
+    });
+
+  it("reads every device with its room, and the rooms in the server's order", async () => {
+    const other = { id: deviceId, name: "Sanctuary" };
+    expect(await listing([device], [other, room])).toEqual({
+      devices: [
+        {
+          id: deviceId,
+          kind: "screen",
+          lastSeenAt: new Date("2026-10-15T09:00:00.000Z"),
+          name: "Foyer TV",
+          needsNewName: false,
+          pairedAt: new Date("2026-10-01T09:00:00.000Z"),
+          permissions: ["signage.display"],
+          revoked: false,
+          roomId,
+        },
+      ],
+      rooms: [other, room],
+    });
+  });
+
+  it("puts a device whose room is gone in none", async () => {
+    expect((await listing([device], [])).devices[0]?.roomId).toBeUndefined();
+    expect((await listing([{ ...device, roomId: null }])).devices[0]?.roomId).toBeUndefined();
+  });
+
+  it("refuses a list it does not understand rather than showing half of it", async () => {
+    for (const entry of [
+      null,
+      "device",
+      { ...device, id: "" },
+      { ...device, name: undefined },
+      { ...device, kind: "projector" },
+      { ...device, permissions: "signage.display" },
+      { ...device, roomId: 4 },
+    ]) {
+      await expect(listing([entry]), JSON.stringify(entry)).rejects.toMatchObject({
+        code: "HOST_RESPONSE_INVALID",
+      });
+    }
+    for (const rooms of [null, {}, [null], [{ id: roomId }]]) {
+      await expect(listing([], rooms), JSON.stringify(rooms)).rejects.toMatchObject({
+        code: "HOST_RESPONSE_INVALID",
+      });
+    }
+  });
+
+  const answering = (path: string, answer: () => Response) => {
+    const { calls, implementation } = stubFetch({ [path]: answer });
+    return { calls, config: { apiBaseUrl, fetch: implementation } };
+  };
+  const refused = (path: string, status: number, code: string) =>
+    answering(path, () => jsonResponse({ code }, status)).config;
+
+  it("sends each change once, credentialed, as exactly what was asked", async () => {
+    const device = `/api/v1/devices/${deviceId}`;
+    const rooms = `/api/v1/rooms/${roomId}`;
+    const empty = () => new Response(null, { status: 204 });
+    const cases: readonly [
+      string,
+      () => Response,
+      (config: { apiBaseUrl: string; fetch: typeof fetch }) => Promise<unknown>,
+      string,
+      unknown,
+      unknown,
+    ][] = [
+      [
+        `${device}/name`,
+        () => jsonResponse({ name: "Hall" }),
+        (c) => renameHostDevice(c, deviceId, "Hall"),
+        "PUT",
+        { name: "Hall" },
+        "Hall",
+      ],
+      [
+        `${device}/room`,
+        () => jsonResponse({ roomId }),
+        (c) => moveHostDevice(c, deviceId, roomId),
+        "PUT",
+        { roomId },
+        undefined,
+      ],
+      [
+        `${device}/room`,
+        () => jsonResponse({ roomId: null }),
+        (c) => moveHostDevice(c, deviceId, undefined),
+        "PUT",
+        { roomId: null },
+        undefined,
+      ],
+      [
+        "/api/v1/rooms",
+        () => jsonResponse({ room }, 201),
+        (c) => createHostRoom(c, "Foyer"),
+        "POST",
+        { name: "Foyer" },
+        room,
+      ],
+      [
+        `${rooms}/name`,
+        () => jsonResponse({ name: "Lobby" }),
+        (c) => renameHostRoom(c, roomId, "Lobby"),
+        "PUT",
+        { name: "Lobby" },
+        "Lobby",
+      ],
+      [
+        "/api/v1/rooms/order",
+        empty,
+        (c) => orderHostRooms(c, [roomId]),
+        "PUT",
+        { roomIds: [roomId] },
+        undefined,
+      ],
+      [`${rooms}/archive`, empty, (c) => archiveHostRoom(c, roomId), "POST", {}, undefined],
+      [
+        "/api/v1/device-pairing/approvals",
+        () => jsonResponse({ moduleId: null, permissionId: null }),
+        (c) =>
+          approveDevicePairing(c, {
+            code: "123456",
+            deviceName: "Hall",
+            moduleId: undefined,
+            roomId,
+          }),
+        "POST",
+        { code: "123456", deviceName: "Hall", roomId },
+        undefined,
+      ],
+    ];
+    for (const [path, answer, ask, method, body, result] of cases) {
+      const { calls, config } = answering(path, answer);
+      expect(await ask(config), path).toEqual(result);
+      expect(calls, path).toHaveLength(1);
+      expect(calls[0]?.init).toMatchObject({
+        body: JSON.stringify(body),
+        credentials: "include",
+        method,
+        redirect: "error",
+      });
+    }
+  });
+
+  it("tells each refusal a person can act on apart from every other failure", async () => {
+    const name = `/api/v1/devices/${deviceId}/name`;
+    const move = `/api/v1/devices/${deviceId}/room`;
+    const cases: readonly [Promise<unknown>, string][] = [
+      [
+        renameHostDevice(refused(name, 409, "DEVICE_NAME_TAKEN"), deviceId, "Hall"),
+        "DEVICE_NAME_TAKEN",
+      ],
+      [renameHostDevice(refused(name, 404, "NOT_FOUND"), deviceId, "Hall"), "DEVICE_NOT_FOUND"],
+      [
+        renameHostDevice(refused(name, 403, "AUTHORIZATION_DENIED"), deviceId, "Hall"),
+        "HOST_ACCESS_DENIED",
+      ],
+      [
+        renameHostDevice(refused(name, 503, "DEVICE_LOOKUP_UNAVAILABLE"), deviceId, "Hall"),
+        "HOST_REQUEST_FAILED",
+      ],
+      [
+        renameHostDevice(refused(name, 409, "constructor"), deviceId, "Hall"),
+        "HOST_REQUEST_FAILED",
+      ],
+      [moveHostDevice(refused(move, 409, "ROOM_NOT_FOUND"), deviceId, roomId), "ROOMS_CHANGED"],
+      [
+        createHostRoom(refused("/api/v1/rooms", 409, "ROOM_NAME_TAKEN"), "Foyer"),
+        "ROOM_NAME_TAKEN",
+      ],
+      [
+        createHostRoom(refused("/api/v1/rooms", 409, "ROOM_LIMIT_REACHED"), "Foyer"),
+        "ROOM_LIMIT_REACHED",
+      ],
+      [
+        orderHostRooms(refused("/api/v1/rooms/order", 409, "ROOM_ORDER_STALE"), [roomId]),
+        "ROOMS_CHANGED",
+      ],
+      [
+        archiveHostRoom(refused(`/api/v1/rooms/${roomId}/archive`, 404, "NOT_FOUND"), roomId),
+        "ROOMS_CHANGED",
+      ],
+    ];
+    for (const [asked, code] of cases) {
+      await expect(asked, code).rejects.toMatchObject({ code });
+    }
   });
 });

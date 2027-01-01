@@ -1,4 +1,12 @@
+import { type ModuleId, moduleTablePrefix } from "@ekklesia/contracts";
 import type { QueryResultRow } from "pg";
+import {
+  MODULE_LOGIN_MARKER_PREFIX,
+  moduleOfLoginMarker,
+  moduleOfTablesMarker,
+  moduleTablesRoleName,
+  MODULE_TABLES_MARKER_PREFIX,
+} from "./module-roles.js";
 import { createValidatedPostgresPool, type PostgresPoolOptions } from "./pool.js";
 import {
   BACKUP_DATABASE_ROLE_PURPOSE,
@@ -75,6 +83,11 @@ export interface CatalogNamedObject {
   readonly owner?: string;
 }
 
+export interface CatalogType extends CatalogNamedObject {
+  /** The type's own name, unquoted and without its schema: it says whose the type is. */
+  readonly name: string;
+}
+
 /** One place a function runs with its owner's privileges, or is reached from one (D10). */
 export interface CatalogExecutionPath {
   /** `index-expression`, `statistics-expression`, `cascade-trigger`, `cascade-default`,
@@ -85,7 +98,7 @@ export interface CatalogExecutionPath {
   readonly function: string;
 }
 
-/** One membership the backup role holds, with PostgreSQL 16's grant options. */
+/** One membership a role holds, with PostgreSQL 16's grant options. */
 export interface RoleMembership {
   readonly role: string;
   /** Who granted it: one role may hold the same membership more than once, from different grantors,
@@ -126,24 +139,52 @@ export interface BackupRoleDiagnosis extends RoleAttributes {
   readonly unreadableLargeObjects: number;
 }
 
+/** A module's own login (ADR 0153 §1), known by the marker provisioning gave it. */
+export interface ModuleLoginDiagnosis extends RoleAttributes {
+  readonly moduleId: string;
+  /** Whether it can sign in. A removed module's login is closed. */
+  readonly login: boolean;
+  /** The most sessions it may have, or -1 for no bound. */
+  readonly connectionLimit: number;
+}
+
+/** The role that owns a module's tables (ADR 0153 §1), known by the marker provisioning gave it. */
+export interface ModuleTablesRoleDiagnosis extends RoleAttributes {
+  readonly moduleId: string;
+  /** Whether it can sign in. It never may. */
+  readonly login: boolean;
+}
+
 export interface DatabaseRoleDiagnosis {
   readonly database: string;
   readonly expected: DatabaseRoleNames;
   readonly session: RoleAttributes & { readonly sessionUser: string };
   /** The derived roles as they exist, or `undefined` when absent. */
   readonly owner: ProvisionedRole | undefined;
+  /** What the owner role may act as, with each membership's options: the owners of modules' tables
+   * (ADR 0153 §1). `undefined` below PostgreSQL 16, which has no options to read. */
+  readonly ownerMemberships: readonly RoleMembership[] | undefined;
   readonly runtime: ProvisionedRole | undefined;
   /** The audit worker's role (ADR 0084 P4), or `undefined` when absent. */
   readonly sealer: ProvisionedRole | undefined;
   /** The backup role (ADR 0102 §6), or `undefined` when absent: optional for an installation made
    * before it. */
   readonly backup?: BackupRoleDiagnosis | undefined;
+  /** Every module login of this database, a removed module's included. */
+  readonly moduleLogins: readonly ModuleLoginDiagnosis[];
+  /** Every owner of a module's tables in this database, a removed module's included. */
+  readonly moduleTablesRoles: readonly ModuleTablesRoleDiagnosis[];
+  /** The modules whose migrations this database holds, installed or removed (ADR 0048): a name
+   * belongs to the only one whose prefix fits. */
+  readonly retainedModules: readonly string[];
+  /** The connections the server has for roles that aren't superusers. */
+  readonly availableConnections: number;
   /** Every schema other than PostgreSQL's own, with its owner. */
   readonly schemas: readonly { readonly name: string; readonly owner: string }[];
   readonly relations: readonly CatalogRelation[];
   readonly routines: readonly CatalogRoutine[];
   /** Enum, domain, range, base, and free-standing composite types. */
-  readonly types: readonly CatalogNamedObject[];
+  readonly types: readonly CatalogType[];
   /** Operators, casts, conversions, collations, text-search objects, statistics objects, rules,
    * policies, and event triggers created after initialization, outside any extension. */
   readonly otherObjects: readonly CatalogNamedObject[];
@@ -154,7 +195,7 @@ export interface DatabaseRoleDiagnosis {
   /** Objects anywhere in the database that the session's role owns. */
   readonly ownedBySession: readonly CatalogNamedObject[];
   /** `database: name` for database-level `ekklesia.*` settings and `role: name` for any setting
-   * on the session's role. Values are never read out. */
+   * on the runtime role or a module's login. Values are never read out. */
   readonly settings: readonly string[];
   readonly defaultPrivilegeEntries: number;
   readonly executionPaths: readonly CatalogExecutionPath[];
@@ -207,6 +248,19 @@ SELECT r.rolname AS name, r.rolsuper AS superuser, r.rolcreatedb AS create_datab
               WHERE m.roleid = r.oid ORDER BY 1) AS members
   FROM pg_catalog.pg_roles AS r WHERE r.rolname = ANY ($1::text[])`;
 
+const moduleRolesSql = `
+SELECT r.rolname AS name, r.rolsuper AS superuser, r.rolcreatedb AS create_database,
+       r.rolcreaterole AS create_role, r.rolreplication AS replication,
+       r.rolbypassrls AS bypass_row_security, r.rolcanlogin AS login,
+       r.rolconnlimit AS connection_limit, c.marker,
+       ARRAY(SELECT pg_catalog.pg_get_userbyid(m.roleid)::text FROM pg_catalog.pg_auth_members AS m
+              WHERE m.member = r.oid ORDER BY 1) AS member_of,
+       ARRAY(SELECT DISTINCT pg_catalog.pg_get_userbyid(m.member)::text FROM pg_catalog.pg_auth_members AS m
+              WHERE m.roleid = r.oid ORDER BY 1) AS members
+  FROM pg_catalog.pg_roles AS r
+ CROSS JOIN LATERAL (SELECT pg_catalog.shobj_description(r.oid, 'pg_authid') AS marker) AS c
+ WHERE starts_with(c.marker, $1) ORDER BY 1`;
+
 const backupRoleSql = `
 SELECT r.rolname AS name, r.rolsuper AS superuser, r.rolcreatedb AS create_database,
        r.rolcreaterole AS create_role, r.rolreplication AS replication,
@@ -229,12 +283,11 @@ SELECT r.rolname AS name, r.rolsuper AS superuser, r.rolcreatedb AS create_datab
          -- prevents it, so one it made is found here instead.
          + (SELECT count(*) FROM pg_catalog.pg_largeobject_metadata WHERE lomowner = r.oid) AS owned_objects,
        (SELECT count(*) FROM pg_catalog.pg_default_acl AS d, aclexplode(d.defaclacl) AS a
-         WHERE a.grantee = r.oid)::int AS default_privileges,
-       pg_catalog.current_setting('server_version_num')::integer AS server_version
+         WHERE a.grantee = r.oid)::int AS default_privileges
   FROM pg_catalog.pg_roles AS r WHERE r.rolname = $1`;
 
 /** PostgreSQL 16's per-membership options. Run only on 16 or later, where the columns exist. */
-const backupMembershipsSql = `
+const membershipsSql = `
 SELECT pg_catalog.pg_get_userbyid(m.roleid)::text AS role,
        pg_catalog.pg_get_userbyid(m.grantor)::text AS grantor, m.inherit_option AS inherit,
        m.set_option AS "set", m.admin_option AS admin
@@ -314,6 +367,85 @@ SELECT 'setting', 'lo_compat_privileges', 'have every large object (it is on)'
  ORDER BY 1, 2, 3`;
 };
 
+/**
+ * What the owner of a module's tables may do beyond that module's own objects: `$1` is the role and `$2`
+ * the module's table prefix. From PostgreSQL's own privilege functions as for the backup role, so a right
+ * held through PUBLIC counts like one of its own, unless it is in a schema the role can't use; what an
+ * extension brought is as open as the extension made it. And every grant to the role itself, on whatever
+ * kind of object, but for schema `public`.
+ */
+const moduleTablesReachSql = (serverVersion: number) => {
+  const beyond = (catalog: string, alias: string, schema: string, name: string) =>
+    `${userSchemaCondition(`${alias}.${schema}`)}
+     AND pg_catalog.has_schema_privilege(b.oid, ${alias}.${schema}, 'USAGE')
+     AND NOT (${alias}.${schema} = 'public'::regnamespace AND starts_with(${alias}.${name}::text, $2))
+     AND ${notExtensionMember(catalog, `${alias}.oid`)}`;
+  const relation = beyond("pg_catalog.pg_class", "c", "relnamespace", "relname");
+  const tablePrivileges = [
+    "SELECT",
+    "INSERT",
+    "UPDATE",
+    "DELETE",
+    "TRUNCATE",
+    "REFERENCES",
+    "TRIGGER",
+    ...(serverVersion >= 170_000 ? ["MAINTAIN"] : []),
+  ]
+    .map((privilege) => `'${privilege}'`)
+    .join(", ");
+  return `
+WITH b AS (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = $1),
+     d AS (SELECT oid FROM pg_catalog.pg_database WHERE datname = pg_catalog.current_database())
+SELECT r.kind, r.object, string_agg(r.privilege, ', ' ORDER BY r.privilege) AS privilege FROM (
+  SELECT 'table' AS kind, c.oid::regclass::text AS object, p.privilege
+    FROM pg_catalog.pg_class AS c, b, unnest(ARRAY[${tablePrivileges}]) AS p(privilege)
+   WHERE c.relkind IN ('r', 'p', 'v', 'm', 'f') AND ${relation}
+     AND pg_catalog.has_table_privilege(b.oid, c.oid, p.privilege)
+  UNION ALL
+  SELECT 'columns of table', c.oid::regclass::text, p.privilege
+    FROM pg_catalog.pg_class AS c, b,
+         unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'REFERENCES']) AS p(privilege)
+   WHERE c.relkind IN ('r', 'p', 'v', 'm', 'f') AND ${relation}
+     AND NOT pg_catalog.has_table_privilege(b.oid, c.oid, p.privilege)
+     AND pg_catalog.has_any_column_privilege(b.oid, c.oid, p.privilege)
+  UNION ALL
+  SELECT 'sequence', c.oid::regclass::text, p.privilege
+    FROM pg_catalog.pg_class AS c, b, unnest(ARRAY['SELECT', 'USAGE', 'UPDATE']) AS p(privilege)
+   WHERE c.relkind = 'S' AND ${relation}
+     AND pg_catalog.has_sequence_privilege(b.oid, c.oid, p.privilege)
+  UNION ALL
+  SELECT 'schema', n.nspname::text, 'CREATE'
+    FROM pg_catalog.pg_namespace AS n, b
+   WHERE ${userSchemaCondition("n.oid")} AND pg_catalog.has_schema_privilege(b.oid, n.oid, 'CREATE')
+  UNION ALL
+  SELECT 'database', pg_catalog.current_database()::text, p.privilege
+    FROM b, unnest(ARRAY['CREATE', 'TEMPORARY']) AS p(privilege)
+   WHERE pg_catalog.has_database_privilege(b.oid, pg_catalog.current_database(), p.privilege)
+  UNION ALL
+  -- One that runs as its caller gives a module nothing it hasn't already.
+  SELECT 'routine', p.oid::regprocedure::text, 'EXECUTE (SECURITY DEFINER)'
+    FROM pg_catalog.pg_proc AS p, b
+   WHERE p.prosecdef AND ${beyond("pg_catalog.pg_proc", "p", "pronamespace", "proname")}
+     AND pg_catalog.has_function_privilege(b.oid, p.oid, 'EXECUTE')
+  UNION ALL
+  SELECT 'large object', m.oid::text, p.privilege
+    FROM pg_catalog.pg_largeobject_metadata AS m, b, unnest(ARRAY['SELECT', 'UPDATE']) AS p(privilege)
+   WHERE m.lomowner <> b.oid
+     AND (pg_catalog.current_setting('lo_compat_privileges')::boolean
+          OR CASE p.privilege WHEN 'SELECT' THEN ${largeObjectPrivilege(serverVersion, "SELECT")}
+                              ELSE ${largeObjectPrivilege(serverVersion, "UPDATE")} END)
+  UNION ALL
+  SELECT 'grant', pg_catalog.pg_describe_object(s.classid, s.objid, s.objsubid), ''
+    FROM pg_catalog.pg_shdepend AS s, b, d
+   WHERE s.refclassid = 'pg_catalog.pg_authid'::regclass AND s.refobjid = b.oid AND s.deptype = 'a'
+     AND (s.dbid = d.oid
+          OR (s.dbid = 0 AND (s.classid <> 'pg_catalog.pg_database'::regclass OR s.objid = d.oid)))
+     AND NOT (s.classid = 'pg_catalog.pg_namespace'::regclass AND s.objid = 'public'::regnamespace)
+) AS r
+ GROUP BY r.kind, r.object
+ ORDER BY r.kind = 'grant', 1, 2`;
+};
+
 const schemasSql = `
 SELECT n.nspname AS name, pg_catalog.pg_get_userbyid(n.nspowner) AS owner
   FROM pg_catalog.pg_namespace AS n
@@ -344,7 +476,8 @@ const typesSql = `
 SELECT CASE t.typtype WHEN 'e' THEN 'enum' WHEN 'd' THEN 'domain' WHEN 'r' THEN 'range'
                       WHEN 'm' THEN 'multirange' WHEN 'b' THEN 'base type' WHEN 'p' THEN 'pseudo-type'
                       ELSE 'composite type' END AS kind,
-       t.oid::regtype::text AS object, pg_catalog.pg_get_userbyid(t.typowner) AS owner
+       t.oid::regtype::text AS object, t.typname::text AS name,
+       pg_catalog.pg_get_userbyid(t.typowner) AS owner
   FROM pg_catalog.pg_type AS t
  WHERE ${reachableSchemaCondition("t.typnamespace")} AND ${notExtensionMember("pg_catalog.pg_type", "t.oid")}
    AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_type AS a WHERE a.typarray = t.oid)
@@ -455,7 +588,7 @@ SELECT CASE WHEN s.setrole = 0 THEN 'database: ' ELSE 'role: ' END || split_part
  WHERE (s.setrole = 0
         AND s.setdatabase = (SELECT oid FROM pg_catalog.pg_database WHERE datname = current_database())
         AND lower(x.setting) LIKE 'ekklesia.%')
-    OR (s.setrole = (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = $1)
+    OR (s.setrole IN (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = ANY ($1::text[]))
         AND s.setdatabase IN (0, (SELECT oid FROM pg_catalog.pg_database WHERE datname = current_database())))
  ORDER BY 1`;
 
@@ -565,25 +698,67 @@ export async function readDatabaseRoleDiagnosisOn(
         });
   };
   const read = async (sql: string) => (await client.query(sql)).rows;
+  const moduleLogins = (
+    await client.query(moduleRolesSql, [MODULE_LOGIN_MARKER_PREFIX])
+  ).rows.flatMap((row): ModuleLoginDiagnosis[] => {
+    const moduleId = moduleOfLoginMarker(database, String(row.marker));
+    return moduleId === undefined
+      ? []
+      : [
+          Object.freeze({
+            ...attributes(row),
+            connectionLimit: Number(row.connection_limit),
+            login: row.login === true,
+            moduleId,
+          }),
+        ];
+  });
+  const moduleTablesRoles = (
+    await client.query(moduleRolesSql, [MODULE_TABLES_MARKER_PREFIX])
+  ).rows.flatMap((row): ModuleTablesRoleDiagnosis[] => {
+    const moduleId = moduleOfTablesMarker(database, String(row.marker));
+    return moduleId === undefined
+      ? []
+      : [Object.freeze({ ...attributes(row), login: row.login === true, moduleId })];
+  });
+  const serverVersion = Number(
+    (await read("SELECT pg_catalog.current_setting('server_version_num')::integer AS version"))[0]
+      ?.version,
+  );
+  const membershipsOf = async (role: string): Promise<readonly RoleMembership[] | undefined> =>
+    serverVersion >= 160_000
+      ? rowsOf((await client.query(membershipsSql, [role])).rows, (row) => ({
+          admin: row.admin === true,
+          grantor: String(row.grantor),
+          inherit: row.inherit === true,
+          role: String(row.role),
+          set: row.set === true,
+        }))
+      : undefined;
+  const [connections] = await read(
+    `SELECT pg_catalog.current_setting('max_connections')::integer
+              - pg_catalog.current_setting('superuser_reserved_connections')::integer
+              - coalesce(pg_catalog.current_setting('reserved_connections', true)::integer, 0) AS available`,
+  );
+  const hasLedger =
+    (await read("SELECT to_regclass('public.ekklesia_core_migrations') IS NOT NULL AS present"))[0]
+      ?.present === true;
+  const retainedModules = hasLedger
+    ? (
+        await read(
+          "SELECT DISTINCT module_id FROM public.ekklesia_core_migrations WHERE module_id <> 'core' ORDER BY 1",
+        )
+      ).map((row) => String(row.module_id))
+    : [];
   const backupRow = (await client.query(backupRoleSql, [expected.backup])).rows[0];
   let backup: BackupRoleDiagnosis | undefined;
   if (backupRow !== undefined) {
-    const serverVersion = Number(backupRow.server_version);
     backup = Object.freeze({
       ...attributes(backupRow),
       defaultPrivileges: Number(backupRow.default_privileges ?? 0),
       login: backupRow.login === true,
       marked: backupRow.marker === databaseRoleMarker(database, BACKUP_DATABASE_ROLE_PURPOSE),
-      memberships:
-        serverVersion >= 160_000
-          ? rowsOf((await client.query(backupMembershipsSql, [expected.backup])).rows, (row) => ({
-              admin: row.admin === true,
-              grantor: String(row.grantor),
-              inherit: row.inherit === true,
-              role: String(row.role),
-              set: row.set === true,
-            }))
-          : undefined,
+      memberships: await membershipsOf(expected.backup),
       ownedObjects: Number(backupRow.owned_objects ?? 0),
       unreadableLargeObjects: Number(
         (await client.query(backupUnreadableLargeObjectsSql(serverVersion), [expected.backup]))
@@ -600,6 +775,7 @@ export async function readDatabaseRoleDiagnosisOn(
     });
   }
   const diagnosis: DatabaseRoleDiagnosis = Object.freeze({
+    availableConnections: Number(connections?.available),
     backup,
     database,
     defaultPrivilegeEntries: Number(
@@ -623,7 +799,10 @@ export async function readDatabaseRoleDiagnosisOn(
       object: String(row.object),
       ...(row.owner === null ? {} : { owner: String(row.owner) }),
     })),
+    moduleLogins: Object.freeze(moduleLogins),
+    moduleTablesRoles: Object.freeze(moduleTablesRoles),
     owner: provisioned(expected.owner, "owner"),
+    ownerMemberships: await membershipsOf(expected.owner),
     ownedBySession: rowsOf(await read(ownedBySessionSql), (row) => ({
       kind: String(row.kind),
       object: String(row.object),
@@ -644,6 +823,7 @@ export async function readDatabaseRoleDiagnosisOn(
       setsRole: row.sets_role === true,
       signature: String(row.signature),
     })),
+    retainedModules: Object.freeze(retainedModules),
     runtime: provisioned(expected.runtime, "runtime"),
     sealer: provisioned(expected.sealer, "sealer"),
     schemas: rowsOf(await read(schemasSql), (row) => ({
@@ -654,10 +834,14 @@ export async function readDatabaseRoleDiagnosisOn(
       ...attributes(session),
       sessionUser: String(session.session_user),
     }),
-    // The runtime role's settings, by its derived name: Doctor reads them as that role, and the
-    // migration runner as the owner (database trust boundaries P3).
+    // The runtime role's settings, by its derived name, and those of modules' logins: Doctor reads
+    // them as the runtime role, and the migration runner as the owner (database trust boundaries P3).
     settings: Object.freeze(
-      (await client.query(settingsSql, [expected.runtime])).rows.map((row) => String(row.setting)),
+      (
+        await client.query(settingsSql, [
+          [expected.runtime, ...moduleLogins.map((login) => login.name)],
+        ])
+      ).rows.map((row) => String(row.setting)),
     ),
     triggers: rowsOf(await read(triggersSql), (row) => ({
       function: String(row.function),
@@ -666,11 +850,37 @@ export async function readDatabaseRoleDiagnosisOn(
     })),
     types: rowsOf(await read(typesSql), (row) => ({
       kind: String(row.kind),
+      name: String(row.name),
       object: String(row.object),
       owner: String(row.owner),
     })),
   });
   return diagnosis;
+}
+
+/**
+ * What the owner of a module's tables may do beyond that module's own objects, one entry for each object:
+ * nothing, once provisioning or a migration run has reconciled the grants. The migration runner asks
+ * before it runs any SQL of the module's (ADR 0153 §5), on its own connection. An attribute or a
+ * membership isn't in it: the diagnosis has those.
+ */
+export async function readModuleTablesReachOn(
+  client: DatabaseRoleDiagnosisQueryable,
+  databaseName: string,
+  moduleId: string,
+): Promise<readonly EffectivePrivilege[]> {
+  const version = await client.query(
+    "SELECT pg_catalog.current_setting('server_version_num')::integer AS version",
+  );
+  const { rows } = await client.query(moduleTablesReachSql(Number(version.rows[0]?.version)), [
+    moduleTablesRoleName(databaseName, moduleId),
+    moduleTablePrefix(moduleId as ModuleId),
+  ]);
+  return rowsOf(rows, (row) => ({
+    kind: String(row.kind),
+    object: String(row.object),
+    privilege: String(row.privilege),
+  }));
 }
 
 /**

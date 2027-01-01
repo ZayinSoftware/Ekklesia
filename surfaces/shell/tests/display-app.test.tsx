@@ -5,12 +5,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HostApp } from "../src/browser/HostApp.js";
 import { createMemoryHostHistory } from "../src/browser/host-history.js";
 import { DisplayApp } from "../src/display/DisplayApp.js";
+import type { DisplayConnectivitySource } from "../src/display/offline-status.js";
 import type {
   EkklesiaHostConfig,
   HostEventSourceFactory,
   HostEventSourceOptions,
 } from "../src/host-protocol.js";
-import type { DisplayConnectivitySource } from "../src/display/offline-status.js";
 import { deepQuery, isolatedMountTarget, isolatedText } from "./support/isolated-dom.js";
 import { act, beginSteps, endSteps } from "./support/react-steps.js";
 
@@ -1187,10 +1187,12 @@ describe("display host — continuity across reconnects and revocation", () => {
       return json({ code: "NOT_FOUND" }, 404);
     }) as unknown as typeof globalThis.fetch;
     const display = countingArtifact();
+    const connectivity = controllableConnectivity();
     await act(async () => {
       root.render(
         <DisplayApp
           config={{ apiBaseUrl, fetch }}
+          connectivity={connectivity.source}
           importModule={display.importModule}
           moduleId="announcements"
           offlineIndicatorDelayMs={0}
@@ -1199,15 +1201,42 @@ describe("display host — continuity across reconnects and revocation", () => {
       );
     });
     await flush();
-    expect(query("display-host-error")).not.toBeNull();
+    // It says that it waits, not that something is wrong with it, and stays still while it asks again.
+    const waiting = query("display-host-connecting");
+    expect(waiting?.textContent).toBe("Connecting to the serverTrying again…");
+    const asked = vi.mocked(fetch).mock.calls.length;
+    // The browser may say that it is offline, too. One of the two is enough.
+    await connectivity.emit("offline");
+    // React shows what changed at the end of each of these.
+    for (const pause of [50, 80, 120]) {
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, pause));
+      });
+    }
+    expect(vi.mocked(fetch).mock.calls.length).toBeGreaterThan(asked + 1);
+    expect(query("display-host-connecting")).toBe(waiting);
+    expect(query("display-offline")).toBeNull();
+    expect(container.querySelector("button")).toBeNull();
 
     up = true;
     await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 200));
+      await new Promise((resolve) => setTimeout(resolve, 500));
     });
     await flush();
     expect(display.counts.mounts).toBe(1);
-    expect(query("display-host-error")).toBeNull();
+    expect(query("display-host-connecting")).toBeNull();
+  });
+
+  it("still offers Retry when the server answers with something it can't use", async () => {
+    const fetch = vi.fn(async () =>
+      json({ surprising: true }),
+    ) as unknown as typeof globalThis.fetch;
+    await act(async () => {
+      root.render(<DisplayApp config={{ apiBaseUrl, fetch }} moduleId="announcements" />);
+    });
+    await flush();
+    expect(query("display-host-error")?.querySelector("button")?.textContent).toBe("Retry");
+    expect(query("display-host-connecting")).toBeNull();
   });
 
   it("re-resolves a running display periodically, remounting only for a new version", async () => {
@@ -1239,6 +1268,75 @@ describe("display host — continuity across reconnects and revocation", () => {
     });
     await flush();
     expect(display.counts.mounts).toBe(2);
+  });
+});
+
+describe("display host — the church's time zone (ADR 0142)", () => {
+  /** A display whose time zone answer the test changes; each mount records what the module is told. */
+  async function renderZoned(initial: () => Response) {
+    let answer = initial;
+    let descriptor = descriptorPayload();
+    const told: unknown[] = [];
+    const fetch = vi.fn(async (input: RequestInfo | URL) =>
+      String(input).endsWith("/api/v1/installation/time-zone") ? answer() : json(descriptor),
+    ) as unknown as typeof globalThis.fetch;
+    await act(async () => {
+      root.render(
+        <DisplayApp
+          config={{ apiBaseUrl, fetch }}
+          importModule={async (url) =>
+            artifact("announcements", url.includes("/2.0.0/") ? "2.0.0" : "1.2.0", {
+              mount(_element, context) {
+                told.push(context.installation);
+                return () => undefined;
+              },
+            })
+          }
+          moduleId="announcements"
+          offlineIndicatorDelayMs={0}
+          periodicRevalidationMs={20}
+        />,
+      );
+    });
+    const wait = () =>
+      act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 90));
+      });
+    await wait();
+    return {
+      answer: async (next: () => Response) => {
+        answer = next;
+        await wait();
+      },
+      publish: async (version: string) => {
+        descriptor = descriptorPayload("announcements", version);
+        await wait();
+      },
+      told,
+    };
+  }
+
+  it("reaches a running screen on its next check, replacing what it shows once", async () => {
+    const screen = await renderZoned(() => json({ timeZone: null }));
+    expect(screen.told).toEqual([{ timeZone: null }]);
+    await screen.answer(() => json({ timeZone: "America/Denver" }));
+    expect(screen.told).toEqual([{ timeZone: null }, { timeZone: "America/Denver" }]);
+  });
+
+  it("leaves a running screen alone while it can't be read, and keeps the one it had", async () => {
+    const screen = await renderZoned(() => json({ timeZone: "America/Denver" }));
+    await screen.answer(() => json({ code: "INSTALLATION_READ_FAILED" }, 503));
+    expect(screen.told).toHaveLength(1);
+    // A new version of the module replaces the display meanwhile: it is told what the last one was.
+    await screen.publish("2.0.0");
+    expect(screen.told).toEqual([{ timeZone: "America/Denver" }, { timeZone: "America/Denver" }]);
+  });
+
+  it("starts without it when it can't be read, and is told once it can", async () => {
+    const screen = await renderZoned(() => json({ code: "NOT_FOUND" }, 404));
+    expect(screen.told).toEqual([undefined]);
+    await screen.answer(() => json({ timeZone: "America/Denver" }));
+    expect(screen.told).toEqual([undefined, { timeZone: "America/Denver" }]);
   });
 });
 
@@ -1315,7 +1413,7 @@ describe("display host — following what the screen is set to show (ADR 0065)",
     await wait(60);
     expect(openDisplay).not.toHaveBeenCalled();
 
-    // Settings → Displays moves it to another module (or to nothing).
+    // Settings → Devices moves it to another module (or to nothing).
     server.state.shows = ["bulletin"];
     await wait(60);
     expect(openDisplay).toHaveBeenCalledWith("/display/setup");

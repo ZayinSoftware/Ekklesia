@@ -268,6 +268,86 @@ check(
   "the session cookie is host-only on the API hostname, and the Dashboard hostname holds none",
 );
 
+// --- The published modules, and nothing else (EKKLESIA_SMOKE_SCENARIO=released, ADR 0175) ---------
+// SMOKE_RELEASED_MODULES is a directory: the list, each module's own manifest as `<module id>.json`, and
+// released-modules.mjs, which says what has to be there. This is only its hands in the browser.
+if (process.env.SMOKE_RELEASED_MODULES) {
+  const { readFile } = await import("node:fs/promises");
+  const directory = process.env.SMOKE_RELEASED_MODULES;
+  const readText = (file) => readFile(`${directory}/${file}`, "utf8");
+  const released = await import(`${directory}/released-modules.mjs`);
+  const modules = released.parseReleasedModules(await readText("released-modules.json"));
+  const manifests = {};
+  for (const { module: moduleId } of modules) {
+    manifests[moduleId] = JSON.parse(await readText(`${moduleId}.json`));
+  }
+  /** What the page threw and nobody caught. Only the first line, which names what was missing. */
+  const thrown = [];
+  cdp.on((message) => {
+    if (message.sessionId === sessionId && message.method === "Runtime.exceptionThrown") {
+      const { exception, text } = message.params.exceptionDetails;
+      thrown.push(
+        String(exception?.description ?? text)
+          .split("\n")[0]
+          .slice(0, 200),
+      );
+    }
+  });
+  const request = (url, init = {}) =>
+    evaluate(`fetch(${JSON.stringify(url)}, ${JSON.stringify({ ...init, credentials: "include" })})
+      .then(async (response) => ({
+        body: await response.json().catch(() => null),
+        status: response.status,
+      }))`);
+  /** Opens one address, and says whether the module is there and works as far as a page can show it. */
+  const open = async (moduleId, { id, kind, path }) => {
+    responses.length = 0;
+    failed.length = 0;
+    thrown.length = 0;
+    await navigate(`${kind === "display" ? apiOrigin : dashboardOrigin}${path}`);
+    const shown = await waitFor(
+      kind === "display"
+        ? `${selector("display-module-container")}?.childElementCount > 0 && !${selector("display-error")}`
+        : `${selector("module-container")}?.childElementCount > 0 && !${selector("module-loading")} && !${selector("module-error")} && ${selector(`select-${moduleId}${id === null ? "" : `-${id}`}`)}?.getAttribute("aria-current") === "page"`,
+      `${moduleId} at ${path}`,
+    );
+    // The module's first requests come after it is on the page.
+    await new Promise((resolve) => setTimeout(resolve, 1_000));
+    const refused = responses.filter(
+      ({ status, url: address }) =>
+        status >= 400 &&
+        (address.includes(`/modules/${moduleId}/`) || address.includes(`/module-ui/${moduleId}/`)),
+    );
+    for (const { status, url: address } of refused) {
+      console.log(`info ${status} ${new URL(address).pathname}`);
+    }
+    for (const line of thrown) {
+      console.log(`info ${line}`);
+    }
+    // A request the page itself gave up on, as when it moves on, is not a failure.
+    const broken = failed.filter((failure) => !failure.canceled);
+    return shown && refused.length === 0 && broken.length === 0 && thrown.length === 0;
+  };
+  await released.checkReleasedModules({
+    ask: (moduleId, method, path, body) =>
+      request(`${apiOrigin}/api/v1/modules/${moduleId}${path}`, {
+        method,
+        ...(body === undefined
+          ? {}
+          : { body: JSON.stringify(body), headers: { "content-type": "application/json" } }),
+      }),
+    check,
+    manifests,
+    modules,
+    navigation: (await request(`${apiOrigin}/api/v1/dashboard/navigation`)).body,
+    open,
+    store: Boolean(process.env.SMOKE_RELEASED_STORE),
+  });
+  await cdp.send("Target.closeTarget", { targetId });
+  cdp.close();
+  process.exit(failures > 0 ? 1 : 0);
+}
+
 // --- A module UI, imported from the API's origin -------------------------------------------------
 // The first module link — never the Overview, which is the Dashboard's own landing page (ADR 0057).
 const moduleButton =
@@ -712,7 +792,7 @@ if (openedModuleId) {
   }
 }
 
-// --- Settings (ADR 0061, ADR 0064): a deep link, a refresh, Displays, Discover, a module's settings,
+// --- Settings (ADR 0061, ADR 0064, ADR 0138): a deep link, a refresh, Devices, Discover, a module's settings,
 // the drawer ----------------------------------------------------------------------------------------
 await navigate(`${dashboardOrigin}/settings`);
 check(
@@ -722,41 +802,50 @@ check(
   ),
   "a deep link to /settings opens the Settings landing page",
 );
-await evaluate(`${selector("select-settings-displays")}.click()`);
-await waitFor(selector("settings-section-displays"), "Settings → Displays");
+await evaluate(`${selector("select-settings-devices")}.click()`);
+await waitFor(selector("settings-section-devices"), "Settings → Devices");
+// ADR 0138 §1: the page this one replaces still opens it, and the address bar says where it is now.
 await navigate(`${dashboardOrigin}/settings/displays`);
 check(
   await waitFor(
-    `location.pathname === "/settings/displays" && ${selector("settings-section-displays")} && ${selector("select-settings-displays")}?.getAttribute("aria-current") === "page"`,
-    "Settings → Displays after a refresh",
+    `location.pathname === "/settings/devices" && ${selector("settings-section-devices")} && ${selector("select-settings-devices")}?.getAttribute("aria-current") === "page"`,
+    "the earlier Displays address respelled",
   ),
-  "refreshing a Settings page stays on it, marked in the navigation",
+  "the earlier /settings/displays opens Settings → Devices, marked in the navigation",
+);
+await navigate(`${dashboardOrigin}/settings/devices`);
+check(
+  await waitFor(
+    `location.pathname === "/settings/devices" && ${selector("settings-section-devices")} && ${selector("add-device")}`,
+    "Settings → Devices after a refresh",
+  ),
+  "refreshing a Settings page stays on it",
 );
 check(
   await evaluate(
     `!${selector("host-sidebar")}.querySelector("input, form") && document.activeElement?.tagName !== "INPUT"`,
   ),
-  "the sidebar is navigation only, and arriving at Displays focuses no field",
+  "the sidebar is navigation only, and arriving at Devices focuses no field",
 );
-// ADR 0065: how to set up a new screen, in one place — the platform's own /display/setup on the API
-// origin, whatever is installed, with Add display right under it.
+// ADR 0065: how to set up a new screen, in one place: the platform's own /display/setup on the API
+// origin, whatever is installed, beside the code it then shows.
+await evaluate(`${selector("add-device")}.click()`);
 check(
   await waitFor(
-    `${selector("display-setup")}?.contains(${selector("add-display")}) && ${selector("display-setup-url")}?.textContent === ${JSON.stringify(`${apiOrigin}/display/setup`)}`,
-    "the display setup steps",
+    `${selector("add-device-dialog")}?.contains(${selector("display-setup-url")}) && ${selector("display-setup-url")}?.textContent === ${JSON.stringify(`${apiOrigin}/display/setup`)}`,
+    "the screen's setup address in the Add device dialog",
   ),
-  "Settings → Displays sets up a new screen at the platform's own /display/setup, with Add display",
+  "Add device names the platform's own /display/setup as the page to open on a new screen",
 );
-await evaluate(`${selector("add-display")}.click()`);
 check(
   await waitFor(
-    `${selector("add-display-dialog")} && document.activeElement === ${selector("device-pairing-code-input")}`,
-    "the Add display dialog with its code field focused",
+    `document.activeElement === ${selector("device-pairing-code-input")}`,
+    "the pairing code field focused",
   ),
-  "Add display opens a dialog that focuses the pairing code only once asked",
+  "Add device focuses the pairing code once asked, never before",
 );
-await evaluate(`${selector("add-display-cancel")}.click()`);
-await waitFor(`!${selector("add-display-dialog")}`, "the Add display dialog closing");
+await evaluate(`${selector("add-device-cancel")}.click()`);
+await waitFor(`!${selector("add-device-dialog")}`, "the Add device dialog closing");
 
 // --- Settings → Email (ADR 0107 §1, slice S5c): the owner's, listed right after Branding. Dashboard
 // mail's directory is still as Compose created it here (smoke-deploy.sh prepares it only later), so
@@ -1172,15 +1261,49 @@ check(
   await send("Emulation.setEmulatedMedia", {
     features: [{ name: "prefers-color-scheme", value: "light" }],
   });
-  await navigate(`${dashboardOrigin}/settings/displays`);
-  await waitFor(selector("add-display"), "Settings → Displays after the Move menu checks");
+  await navigate(`${dashboardOrigin}/settings/devices`);
+  await waitFor(selector("add-device"), "Settings → Devices after the Move menu checks");
 }
 
 // ADR 0065, end to end: a new screen — its own browser context, holding no session, as a real
 // screen would — opens the platform's /display/setup, shows a code, and is added through the real
 // Settings form. It needs no module: chosen, it opens that module's display by itself; not chosen,
-// it shows its name and waits.
+// it shows its name and waits. It is added into a room made here (ADR 0138 §2), then renamed, set to
+// show nothing, and removed on its own page (§1, §3).
 {
+  /** Puts text in a field as typing does. */
+  const typeInto = (testId, text) => `(() => {
+    const input = ${selector(testId)};
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, ${JSON.stringify(text)});
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  })()`;
+  /** Opens a themed select and presses the first option `matches` takes; its value, or "". */
+  const pick = (testId, matches) => `(() => {
+    const menu = ${selector(testId)};
+    if (!menu) {
+      return "";
+    }
+    menu.click();
+    const list = document.getElementById(menu.getAttribute("aria-controls"));
+    const option = [...list.querySelectorAll('[role="option"]')].find((candidate) => ${matches});
+    if (!option) {
+      return "";
+    }
+    option.click();
+    return option.dataset.value;
+  })()`;
+  const roomRow = `[...(${selector("room-list")}?.querySelectorAll("li") ?? [])].find((row) => row.textContent.includes("Smoke foyer"))`;
+  await evaluate(`${selector("open-rooms")}.click()`);
+  // Without a room yet, the dialog opens on the first one's name.
+  await waitFor(selector("room-name"), "the first room's name field in the Rooms dialog");
+  await evaluate(`(() => {
+    ${typeInto("room-name", "Smoke foyer")};
+    ${selector("room-name")}.form.requestSubmit();
+  })()`);
+  check(await waitFor(roomRow, "the new room in the list"), "a room is added by its name");
+  await evaluate(`${selector("rooms-done")}.click()`);
+  await waitFor(`!${selector("rooms-dialog")}`, "the Rooms dialog closing");
+
   const { browserContextId } = await cdp.send("Target.createBrowserContext", {});
   const kiosk = await cdp.send("Target.createTarget", { browserContextId, url: "about:blank" });
   const { sessionId: kioskSession } = await cdp.send("Target.attachToTarget", {
@@ -1221,55 +1344,42 @@ check(
     : undefined;
   check(shown !== undefined, "a new screen at /display/setup shows a six-digit pairing code");
   if (shown !== undefined) {
-    await evaluate(`${selector("add-display")}.click()`);
-    await waitFor(selector("device-pairing-code-input"), "the Add display code field");
+    await evaluate(`${selector("add-device")}.click()`);
+    await waitFor(selector("device-pairing-code-input"), "the Add device code field");
     await evaluate(`(() => {
-      const input = ${selector("device-pairing-code-input")};
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, ${JSON.stringify(shown)});
-      input.dispatchEvent(new Event("input", { bubbles: true }));
-      input.form.requestSubmit();
+      ${typeInto("device-pairing-code-input", shown)};
+      ${selector("device-pairing-code-input")}.form.requestSubmit();
     })()`);
     check(
       await waitFor(
-        `${selector("device-pairing-found")}?.textContent.includes("A new screen is waiting to be paired")`,
+        `${selector("device-pairing-found")}?.textContent === "The screen is ready to add."`,
         "the platform screen found by its code",
       ),
-      "Add display finds the screen from /display/setup as a new platform display, with no module",
+      "Add device finds the screen from /display/setup as a new platform display, with no module",
     );
-    // "Show on this screen" is Ekklesia's own select (a combobox and listbox), never a native one:
-    // it is opened, and an option pressed, as a person would.
+    // Its room and what it shows are Ekklesia's own select (a combobox and listbox), never a native
+    // one: each is opened, and an option pressed, as a person would.
     check(
-      !(await evaluate(`Boolean(${selector("add-display-dialog")}.querySelector("select"))`)),
-      "Add display uses the themed select, not the browser's native one",
+      !(await evaluate(`Boolean(${selector("add-device-dialog")}.querySelector("select"))`)),
+      "Add device uses the themed select, not the browser's native one",
     );
-    const chosen = await evaluate(`(() => {
-      const name = ${selector("device-pairing-name")};
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(name, "Smoke platform display");
-      name.dispatchEvent(new Event("input", { bubbles: true }));
-      const shows = ${selector("device-pairing-shows")};
-      if (!shows) {
-        return "";
-      }
-      shows.click();
-      const list = document.getElementById(shows.getAttribute("aria-controls"));
-      const option = [...list.querySelectorAll('[role="option"]')].find((candidate) => candidate.dataset.value !== "");
-      if (!option) {
-        return "";
-      }
-      option.click();
-      return option.dataset.value;
-    })()`);
-    await waitFor(`!${selector("device-pairing-approve")}?.disabled`, "Pair display enabled");
+    await evaluate(typeInto("device-pairing-name", "Smoke platform display"));
+    const placed = await evaluate(
+      pick("device-pairing-room", `candidate.textContent.includes("Smoke foyer")`),
+    );
+    check(placed !== "", "Add device offers the room made a moment ago");
+    const chosen = await evaluate(pick("device-pairing-shows", `candidate.dataset.value !== ""`));
+    await waitFor(`!${selector("device-pairing-approve")}?.disabled`, "Add device enabled");
     await evaluate(`${selector("device-pairing-approve")}.click()`);
-    // The display's own card — keyed by its device id — not the success notice or the "waiting for
-    // the screen" placeholder, which carry its name before the display exists.
-    const newestCard = `[...document.querySelectorAll('li[data-testid^="device-"]')].filter((card) => /^device-[0-9a-f-]{36}$/.test(card.dataset.testid) && card.textContent.includes("Smoke platform display")).at(-1)`;
+    // The screen's own row, keyed by its device id, inside its room: not the "waiting for the screen"
+    // placeholder, which carries its name before the device exists.
+    const newestRow = `[...(${selector(`devices-in-${placed}`)}?.querySelectorAll('li[data-testid^="device-"]') ?? [])].filter((row) => /^device-[0-9a-f-]{36}$/.test(row.dataset.testid) && row.textContent.includes("Smoke platform display")).at(-1)`;
     check(
       await waitFor(
-        `!${selector("add-display-dialog")} && ${newestCard}`,
-        "the new platform display in the list",
+        `!${selector("add-device-dialog")} && ${newestRow}`,
+        "the new screen in the list",
       ),
-      "the paired platform display appears under Paired displays without a reload",
+      "the added screen appears in its room without a reload",
     );
     check(
       await kioskWaitFor(
@@ -1278,62 +1388,71 @@ check(
           : `location.pathname === ${JSON.stringify(`/display/${chosen}`)}`,
       ),
       chosen === ""
-        ? "with no module to show, the paired screen shows its name and waits"
-        : "the paired screen opens the module display it was set to show, by itself",
+        ? "with no module to show, the added screen shows its name and waits"
+        : "the added screen opens the module display it was set to show, by itself",
     );
 
-    // What it shows can change later, on the same display: from Settings, through Change.
-    const cardId = await evaluate(`${newestCard}?.dataset.testid ?? ""`);
-    check(cardId !== "", "the paired display's own card is listed, to manage");
-    if (chosen !== "" && cardId !== "") {
-      await evaluate(`${selector(cardId.replace("device-", "device-change-"))}.click()`);
-      await waitFor(selector("device-change-shows"), "the Change dialog");
-      await evaluate(`(() => {
-        const shows = ${selector("device-change-shows")};
-        shows.click();
-        const list = document.getElementById(shows.getAttribute("aria-controls"));
-        [...list.querySelectorAll('[role="option"]')].find((candidate) => candidate.dataset.value === "").click();
-      })()`);
-      await evaluate(`${selector("device-change-save")}.click()`);
+    // The screen's own page (ADR 0138 §1), opened from its row: what it is called and what it shows
+    // change there, each kept as it is chosen, on the same paired screen.
+    const rowId = await evaluate(`${newestRow}?.dataset.testid ?? ""`);
+    check(rowId !== "", "the added screen's own row is listed, to open");
+    if (rowId !== "") {
+      const deviceId = rowId.replace("device-", "");
+      await evaluate(`${selector(`open-device-${deviceId}`)}.click()`);
       check(
         await waitFor(
-          `!${selector("device-change-dialog")} && ${selector(`${cardId}-showing`)}?.textContent === "Showing: Nothing yet"`,
-          "the display showing nothing",
+          `location.pathname === ${JSON.stringify(`/settings/devices/${deviceId}`)} && ${selector("settings-device")}?.querySelector("h1")?.textContent === "Smoke platform display"`,
+          "the screen's own page",
         ),
-        "Change sets what a paired display shows, and the list says so at once",
+        "a device's row opens its own page, at its own address",
       );
+      await evaluate(`(() => {
+        ${typeInto("device-name", "Smoke lobby display")};
+        ${selector("device-name")}.form.requestSubmit();
+      })()`);
+      check(
+        await waitFor(
+          `${selector("device-name-saved")} && ${selector("settings-device")}?.querySelector("h1")?.textContent === "Smoke lobby display"`,
+          "the screen's new name saved",
+        ),
+        "a paired screen can be renamed, and says it saved",
+      );
+      if (chosen !== "") {
+        await evaluate(pick("device-shows", `candidate.dataset.value === ""`));
+        check(
+          await waitFor(selector("device-shows-saved"), "the screen showing nothing"),
+          "what a screen shows changes on its page, and says it saved",
+        );
+      }
       check(
         await kioskWaitFor(
-          `location.pathname === "/display/setup" && ${selector("display-setup-waiting-headline")}?.textContent === "Smoke platform display"`,
+          `location.pathname === "/display/setup" && ${selector("display-setup-waiting-headline")}?.textContent === "Smoke lobby display"`,
           75_000,
         ),
-        "the screen notices the change on its own and leaves the module, as the same paired display",
+        chosen === ""
+          ? "the screen takes up its new name on its own, still paired"
+          : "the screen notices both changes on its own and leaves the module, still paired",
       );
-    }
 
-    // Removed (its credential revoked), it leaves the normal list at once, and its screen returns
-    // to a pairing code. The interface says "remove" throughout; only the platform says "revoke".
-    if (cardId !== "") {
-      const removeId = cardId.replace("device-", "device-revoke-");
-      check(
-        (await evaluate(`${selector(removeId)}?.textContent`)) === "Remove",
-        "a paired display's card offers Remove",
-      );
-      await evaluate(`${selector(removeId)}.click()`);
-      await waitFor(selector("device-revoke-confirm"), "the remove confirmation");
+      // Removed (its credential revoked), it leaves the list at once, and its screen returns to a
+      // pairing code. The interface says "remove" throughout; only the platform says "revoke".
+      await evaluate(`${selector("device-remove")}.click()`);
+      await waitFor(selector("device-remove-dialog"), "the remove confirmation");
       check(
         await evaluate(
-          `(() => { const d = document.querySelector('[role="dialog"]'); return d !== null && d.textContent.includes("Remove display?") && !/revok/i.test(d.textContent); })()`,
+          `${selector("device-remove-dialog")}.textContent.includes("Remove Smoke lobby display?") && !/revok/i.test(${selector("device-remove-dialog")}.textContent)`,
         ),
-        "the confirmation asks Remove display?, never Revoke",
+        "the confirmation names the screen it removes, and never says Revoke",
       );
-      await evaluate(`${selector("device-revoke-confirm")}.click()`);
+      await evaluate(
+        `${selector("device-remove-dialog")}.querySelector('button[type="submit"]').click()`,
+      );
       check(
         await waitFor(
-          `!${selector(cardId)} && ${selector("device-outcome")}?.textContent.includes("Display removed") && !/revok/i.test(document.querySelector("main")?.textContent ?? document.body.textContent)`,
-          "the removed display gone from the list",
+          `location.pathname === "/settings/devices" && ${selector("settings-section-devices")} && !${selector(rowId)} && ${selector("devices-announcement")}?.textContent === "Smoke lobby display was removed." && !/revok/i.test(document.querySelector("main")?.textContent ?? document.body.textContent)`,
+          "the removed screen gone from the list",
         ),
-        "a removed display leaves Paired displays at once, without a reload, and says Display removed",
+        "a removed screen leaves Devices at once, without a reload, and says so",
       );
       check(
         await kioskWaitFor(
@@ -1346,6 +1465,26 @@ check(
   }
   await cdp.send("Target.closeTarget", { targetId: kiosk.targetId });
   await cdp.send("Target.disposeBrowserContext", { browserContextId });
+
+  await evaluate(`${selector("open-rooms")}.click()`);
+  await waitFor(roomRow, "the room in the Rooms dialog");
+  const roomTestId = await evaluate(`${roomRow}.dataset.testid`);
+  await evaluate(`${selector(`${roomTestId}-actions`)}.click()`);
+  await waitFor(selector(`${roomTestId}-remove`), "the room's menu");
+  await evaluate(`${selector(`${roomTestId}-remove`)}.click()`);
+  await waitFor(selector("room-remove-dialog"), "the remove room confirmation");
+  await evaluate(
+    `${selector("room-remove-dialog")}.querySelector('button[type="submit"]').click()`,
+  );
+  check(
+    await waitFor(
+      `!${selector("room-remove-dialog")} && !${roomRow} && ${selector("rooms-dialog")}`,
+      "the removed room gone",
+    ),
+    "a room is removed once confirmed, and the Rooms dialog stays open",
+  );
+  await evaluate(`${selector("rooms-done")}.click()`);
+  await waitFor(`!${selector("rooms-dialog")}`, "the Rooms dialog closing at the end");
 }
 await navigate(`${dashboardOrigin}/settings/discover`);
 check(
@@ -1431,9 +1570,9 @@ check(
   "choosing a page from the drawer releases the page lock",
 );
 // ADR 0065: on a phone the pairing code is typed at 16px or more, so iOS Safari does not zoom.
-await navigate(`${dashboardOrigin}/settings/displays`);
-await waitFor(selector("add-display"), "Settings → Displays on a phone");
-await evaluate(`${selector("add-display")}.click()`);
+await navigate(`${dashboardOrigin}/settings/devices`);
+await waitFor(selector("add-device"), "Settings → Devices on a phone");
+await evaluate(`${selector("add-device")}.click()`);
 check(
   await waitFor(
     `${selector("device-pairing-code-input")} && parseFloat(getComputedStyle(${selector("device-pairing-code-input")}).fontSize) >= 16`,
@@ -1441,8 +1580,8 @@ check(
   ),
   "the pairing code field is at least 16px on a phone, so iOS does not zoom into it",
 );
-await evaluate(`${selector("add-display-cancel")}.click()`);
-await waitFor(`!${selector("add-display-dialog")}`, "the Add display dialog closing on a phone");
+await evaluate(`${selector("add-device-cancel")}.click()`);
+await waitFor(`!${selector("add-device-dialog")}`, "the Add device dialog closing on a phone");
 await send("Emulation.setDeviceMetricsOverride", {
   deviceScaleFactor: 1,
   height: 1080,

@@ -1,7 +1,9 @@
 import type { EkklesiaStatusTone } from "@ekklesia/ui";
 import type { DiscoverView } from "../dashboard-routes.js";
 import type {
+  FoundModule,
   InstalledModule,
+  LeftModule,
   ModuleAccess,
   ModuleInstaller,
   NamedModule,
@@ -15,11 +17,12 @@ import type { ShellIconName } from "./shell-icons.js";
  * implementation term.
  */
 
-/** What an owner can do to a module here. */
-export type ModuleActionKind = "install" | "update" | "remove" | "on" | "off";
+/** What an owner can do to a module here. `return`: installs the version that one which an update of the
+ * system left behind has waited for, which is its update to whoever reads this. */
+export type ModuleActionKind = "install" | "return" | "update" | "remove" | "on" | "off";
 
 /** "Countdown", "Countdown and Songs", "Countdown, Songs and Teams". */
-function together(modules: readonly NamedModule[]): string {
+export function together(modules: readonly NamedModule[]): string {
   const names = modules.map(({ name }) => name);
   const last = names.at(-1) ?? "";
   return names.length < 2 ? last : `${names.slice(0, -1).join(", ")} and ${last}`;
@@ -30,7 +33,7 @@ const they = (modules: readonly NamedModule[], one: string, more: string): strin
 
 const ACCESS: Readonly<
   Record<
-    Exclude<ModuleAccess["kind"], "module">,
+    Exclude<ModuleAccess["kind"], "module" | "service">,
     { readonly icon: ShellIconName; readonly text: string }
   >
 > = Object.freeze({
@@ -42,17 +45,40 @@ const ACCESS: Readonly<
 });
 
 /** What it can do, as the end of "It can …". A module it works with is drawn with that module's icon. */
-export function accessLine(access: ModuleAccess): {
+export function accessLine(access: Exclude<ModuleAccess, { readonly kind: "service" }>): {
   readonly icon?: ShellIconName;
   readonly text: string;
 } {
   return access.kind === "module" ? { text: `Work with ${access.name}` } : ACCESS[access.kind];
 }
 
+/** A service that it newly talks to, where there is one line for it. */
+export function connectsTo(service: Extract<ModuleAccess, { readonly kind: "service" }>): string {
+  return `Connect to ${service.name}: ${service.purpose}`;
+}
+
 /** Why it can't be installed yet. */
-export const NEEDS_SYSTEM_UPDATE = "Needs a system update";
-export function needsModules(needs: readonly NamedModule[]): string {
-  return `Needs ${together(needs)} first`;
+export function waitsFor(found: Exclude<FoundModule, { readonly state: "ready" }>): string {
+  switch (found.state) {
+    case "needs-platform":
+      return "Needs a system update";
+    case "needs-release":
+      return "No version for this system yet";
+    case "needs-module":
+      return `Needs ${together(found.needs)} first`;
+  }
+}
+
+export const UPDATE_READY = "Update ready";
+
+/** How a module that an update of the system left behind stands. */
+export function leftState({ found }: LeftModule): string {
+  if (found?.state === "ready") {
+    return UPDATE_READY;
+  }
+  return found === null || found.state === "needs-release"
+    ? "Waiting for its own update"
+    : waitsFor(found);
 }
 
 /** What is said of an installed module that doesn't simply run. `installed` is every one there is. */
@@ -79,6 +105,14 @@ export function installedBadge(
     }
   }
 }
+
+const UPDATE_COPY = Object.freeze({
+  ask: (name: string) => `Update ${name}?`,
+  busy: (name: string) => `Updating ${name}`,
+  button: "Update",
+  doing: "Updating",
+  failed: (name: string) => `${name} couldn’t be updated`,
+});
 
 /** The question before each change, its button, and what a row or a card says meanwhile. */
 export const ACTION_COPY: Readonly<
@@ -122,13 +156,8 @@ export const ACTION_COPY: Readonly<
     doing: "Removing",
     failed: (name) => `${name} couldn’t be removed`,
   },
-  update: {
-    ask: (name) => `Update ${name}?`,
-    busy: (name) => `Updating ${name}`,
-    button: "Update",
-    doing: "Updating",
-    failed: (name) => `${name} couldn’t be updated`,
-  },
+  return: UPDATE_COPY,
+  update: UPDATE_COPY,
 });
 
 export const REMOVE_KEEPS = "What you wrote is kept, and comes back if you install it again.";
@@ -185,6 +214,7 @@ export interface ChangeProgress {
 /** What puts a version of the module in place, which then starts. */
 const PUTTING: Readonly<Partial<Record<ModuleActionKind, string>>> = Object.freeze({
   install: "Adding it",
+  return: "Updating it",
   update: "Updating it",
 });
 
@@ -201,7 +231,7 @@ export function changeProgress(
   switch (step) {
     case "checking":
       return {
-        label: action === "install" || action === "update" ? "Checking it" : "Getting ready",
+        label: action in PUTTING ? "Checking it" : "Getting ready",
         part: 25,
       };
     case "stopping":
@@ -225,16 +255,19 @@ export const SLOW_LINE = Object.freeze({
   long: "This takes longer than usual.",
 });
 
+export const NEEDS_HELP = "Ask the person who looks after it.";
 const NOTHING_CHANGED = "Nothing was changed.";
 
 /** "Calendar’s", and "Announcements’". */
-const whose = (name: string): string => `${name}’${name.endsWith("s") ? "" : "s"}`;
+export const whose = (name: string): string => `${name}’${name.endsWith("s") ? "" : "s"}`;
 
 /** What a module that didn't start left behind, by what was done to it. */
 function notStarted(action: ModuleActionKind, name: string): string {
   switch (action) {
     case "install":
       return "It didn’t start, so it was taken out again.";
+    case "return":
+      return `It didn’t start, so ${name} is off again. Nothing was lost.`;
     case "update":
       return `${name} is back on the version you had. Nothing was lost.`;
     case "on":
@@ -294,7 +327,7 @@ export function failureCopy(
         ...(action === "update" ? { title: `${whose(name)} update didn’t start` } : {}),
       };
     case "NOT_UNDONE":
-      return { again: false, text: "The server needs help. Ask the person who looks after it." };
+      return { again: false, text: `The server needs help. ${NEEDS_HELP}` };
     case "MODULE_INSTALLER_UNAVAILABLE":
       return { again: false, text: `This server isn’t set up for it. ${NOTHING_CHANGED}` };
     case "AUTHORIZATION_DENIED":
@@ -319,13 +352,13 @@ export function failureCopy(
 const DAY_MS = 24 * 60 * 60_000;
 
 /** How many midnights ago, where the reader is. */
-function daysAgo(then: Date, now: Date): number {
+export function daysAgo(then: Date, now: Date): number {
   const midnight = (date: Date): number =>
     new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
   return Math.round((midnight(now) - midnight(then)) / DAY_MS);
 }
 
-const timeOfDay = (date: Date, locale?: string): string =>
+export const timeOfDay = (date: Date, locale?: string): string =>
   new Intl.DateTimeFormat(locale, { timeStyle: "short" }).format(date);
 
 /** "3:10 AM", "yesterday", "Tuesday" or "Dec 1, 2026", whichever is the nearest that is clear. */

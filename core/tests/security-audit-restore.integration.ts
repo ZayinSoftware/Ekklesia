@@ -190,6 +190,7 @@ async function provision(cluster: Cluster): Promise<void> {
     databaseName,
     createDatabaseProvisioningSql({
       databaseName,
+      moduleDatabaseSecret: "0123456789abcdef".repeat(4),
       modulePrefixes: [],
       ownerPassword,
       runtimePassword,
@@ -202,6 +203,7 @@ async function reconcile(cluster: Cluster): Promise<void> {
   await query(
     ownerUrl(cluster),
     createPrivilegeReconciliationSql({
+      databaseName,
       modulePrefixes: [],
       runtimeRole: roles.runtime,
       sealerRole: roles.sealer,
@@ -226,6 +228,7 @@ async function createInstallation(cluster: Cluster): Promise<void> {
     aggregate,
     database: createPostgresMigrationDatabase(ownerUrl(cluster)),
     privileges: {
+      databaseName,
       modulePrefixes: [],
       ownerRole: roles.owner,
       runtimeRole: roles.runtime,

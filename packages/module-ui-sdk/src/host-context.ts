@@ -56,10 +56,10 @@ export type ModuleUiPrincipal =
  * Everything a host hands a module's UI, and the complete list of what module UI may assume exists.
  *
  * This is deliberately the smallest set that proves the architecture rather than everything a real
- * screen will eventually want. Module configuration, organization/platform context, and diagnostics
- * reporting are **not** here: each needs a design that does not exist, and a speculative field
- * frozen into a public contract is harder to remove than to add. See ADR 0022. Navigation arrived
- * once its design did (ADR 0063).
+ * screen will eventually want. Module configuration and diagnostics reporting are **not** here: each
+ * needs a design that does not exist, and a speculative field frozen into a public contract is harder
+ * to remove than to add. See ADR 0022. Navigation arrived once its design did (ADR 0063), and so did
+ * the one fact about the installation that module UI needs, its time zone (ADR 0142).
  *
  * The host **theme** is deliberately absent for a different reason. Design tokens reach a module as
  * inherited CSS custom properties, not as data (ADR 0039): the host installs the values at its own
@@ -115,6 +115,28 @@ export interface ModuleUiHostContext {
    * it: `context.navigation?.navigate("timelines")`.
    */
   readonly navigation?: ModuleUiNavigation | undefined;
+  /**
+   * What the host says about the installation (ADR 0142). See {@link ModuleUiInstallation}.
+   *
+   * **Optional**, so adding it broke no existing host. Absent when the host doesn't say, because it
+   * is an earlier or standalone host, or because it couldn't find out just now: that is not the same
+   * as a time zone nobody has set, which is `null`.
+   */
+  readonly installation?: ModuleUiInstallation | undefined;
+}
+
+/** What a host says about the installation a module's UI is shown in (ADR 0142). */
+export interface ModuleUiInstallation {
+  /**
+   * The church's time zone: an IANA name of a place (`America/Denver`), or `null` while the owner
+   * hasn't chosen one. The same value the module's server reads, as it was when this UI was mounted:
+   * a host mounts it again when the time zone changes, or gives the new one the next time.
+   *
+   * Pass it to `Intl.DateTimeFormat` for every time shown as the church's, and never the device's own
+   * zone in its place: the person looking may be somewhere else. While it is `null`, say that the time
+   * zone isn't set.
+   */
+  readonly timeZone: string | null;
 }
 
 export interface ModuleUiDisplayLocation {

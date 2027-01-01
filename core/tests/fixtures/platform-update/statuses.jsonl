@@ -1,0 +1,17 @@
+{"format":1,"verb":"platform-at","state":"done","reason":null,"at":"2026-12-30T09:00:00Z"}
+{"format":1,"verb":"platform-at","state":"failed","reason":"FAILED","at":"2026-12-30T09:00:00Z"}
+{"format":1,"verb":"platform-at","state":"failed","reason":"OFFER_CHANGED","at":"2026-12-30T09:00:00Z"}
+{"format":1,"verb":"platform-at","state":"failed","reason":"PLANNED","at":"2026-12-30T09:00:00Z"}
+{"format":1,"verb":"platform-at","state":"failed","reason":"TIME","at":"2026-12-30T09:00:00Z"}
+{"format":1,"verb":"platform-cancel","state":"done","reason":null,"at":"2026-12-30T09:00:00Z"}
+{"format":1,"verb":"platform-cancel","state":"failed","reason":"NOT_PLANNED","at":"2026-12-30T09:00:00Z"}
+{"format":1,"verb":"platform-look","state":"done","reason":null,"at":"2026-12-30T09:00:00Z"}
+{"format":1,"verb":"platform-look","state":"failed","reason":"FAILED","at":"2026-12-30T09:00:00Z"}
+{"format":1,"verb":"platform-look","state":"failed","reason":"PLANNED","at":"2026-12-30T09:00:00Z"}
+{"format":1,"verb":"platform-look","state":"failed","reason":"TOO_SOON","at":"2026-12-30T09:00:00Z"}
+{"format":1,"verb":"platform-look","state":"working","reason":null,"at":"2026-12-30T09:00:00Z"}
+{"format":1,"verb":"platform-now","state":"done","reason":null,"at":"2026-12-30T09:00:00Z"}
+{"format":1,"verb":"platform-now","state":"failed","reason":"BUSY","at":"2026-12-30T09:00:00Z"}
+{"format":1,"verb":"platform-now","state":"failed","reason":"FAILED","at":"2026-12-30T09:00:00Z"}
+{"format":1,"verb":"platform-now","state":"failed","reason":"OFFER_CHANGED","at":"2026-12-30T09:00:00Z"}
+{"format":1,"verb":"platform-now","state":"failed","reason":"TIME","at":"2026-12-30T09:00:00Z"}

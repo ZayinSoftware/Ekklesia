@@ -5,8 +5,7 @@ import type { ModuleConfiguration, ModuleDatabaseExecutor } from "@ekklesia/cont
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
   AnyModuleRuntimeServices,
-  LegacyModuleRuntimeServices,
-  ModuleDatabase,
+  ModuleServicesWithoutDatabase,
 } from "../src/modules/database.js";
 import { discoverModules } from "../src/modules/discovery.js";
 import {
@@ -134,31 +133,16 @@ function createReferenceRecorder(): { values: unknown[]; expression: string } {
   };
 }
 
-/** A small typed fake `ModuleDatabase` — no PostgreSQL required for these unit tests, which only
- * ever assert on context wiring and object identity, never on actual query behavior. */
-function fakeModuleDatabase(): ModuleDatabase {
-  return Object.freeze({
-    delete: vi.fn(),
-    execute: vi.fn(),
-    insert: vi.fn(),
-    select: vi.fn(),
-    selectDistinct: vi.fn(),
-    selectDistinctOn: vi.fn(),
-    transaction: vi.fn(),
-    update: vi.fn(),
-  }) as unknown as ModuleDatabase;
-}
-
+/** The services of modules without a database, each its own frozen object, as Core composes them. */
 function fakeModuleRuntimeServices(): ModuleRuntimeServicesLookup {
-  const services = new Map<string, LegacyModuleRuntimeServices>();
-  const database = fakeModuleDatabase();
+  const services = new Map<string, ModuleServicesWithoutDatabase>();
   return new Proxy(services, {
     get(target, property, receiver) {
       if (property === "get") {
         return (moduleId: string) => {
           let value = target.get(moduleId);
           if (!value) {
-            value = Object.freeze({ database });
+            value = Object.freeze({});
             target.set(moduleId, value);
           }
           return value;
@@ -328,6 +312,38 @@ describe("module runtime", () => {
     });
     error = await captureRuntimeError(undeclaredDirectory);
     expect(runtimeIssueCodes(error)).toEqual(["MODULE_CAPABILITY_UNDECLARED"]);
+  });
+
+  it("gives a module nothing of what it doesn't fit, before, while and after it starts (ADR 0176 §5)", async () => {
+    const recorder = createEventRecorder();
+    const modulesDirectory = await createModulesDirectory();
+    // By its id it registers first, so it is there whenever the other one asks.
+    await createRuntimeModule(modulesDirectory, "archive", {
+      manifest: manifestFor("archive", {
+        capabilities: [{ id: "archive.records", version: "2.1.0" }],
+      }),
+      serverSource: `export default {
+        id: "archive", version: "0.1.0",
+        register({ capabilities }) { capabilities.provide("archive.records", {}); }
+      };`,
+    });
+    const asks = (when: string) =>
+      `${recorder.expression}.push("${when} " + typeof capabilities.resolve("archive.records"));`;
+    await createRuntimeModule(modulesDirectory, "calendar", {
+      manifest: manifestFor("calendar", {
+        dependencies: { capabilities: { optional: { "archive.records": "^3.0.0" } } },
+      }),
+      serverSource: `export default {
+        id: "calendar", version: "0.1.0",
+        register({ capabilities }) { ${asks("register")} },
+        start({ capabilities }) { ${asks("start")} },
+        stop({ capabilities }) { ${asks("stop")} }
+      };`,
+    });
+    const runtime = await startModuleRuntime(runtimeOptions(modulesDirectory));
+    expect(runtime.capabilities.resolve("archive.records")).toMatchObject({ version: "2.1.0" });
+    await runtime.stop();
+    expect(recorder.events).toEqual(["register undefined", "start undefined", "stop undefined"]);
   });
 
   it("restricts module capability lookup to declared ownership and dependencies", async () => {
@@ -1265,10 +1281,9 @@ describe("already-discovered module runtime", () => {
 });
 
 describe("module runtime services", () => {
-  it("delivers only the manifest-selected database mode and distinct ABI executors", async () => {
+  it("gives each module its own executor, and a module without a database none", async () => {
     const modulesDirectory = await createModulesDirectory();
     const recorder = createReferenceRecorder();
-    const legacyDatabase = fakeModuleDatabase();
     const alphaExecutor = Object.freeze({
       abiVersion: 1,
       query: vi.fn(),
@@ -1280,12 +1295,12 @@ describe("module runtime services", () => {
       transaction: vi.fn(),
     }) as unknown as ModuleDatabaseExecutor;
     const services: ModuleRuntimeServicesLookup = new Map<string, AnyModuleRuntimeServices>([
-      ["legacy", Object.freeze({ database: legacyDatabase })],
+      ["plain", Object.freeze({})],
       ["alpha", Object.freeze({ database: alphaExecutor })],
       ["beta", Object.freeze({ database: betaExecutor })],
     ]);
-    await createRuntimeModule(modulesDirectory, "legacy", {
-      serverSource: `export default { id: "legacy", version: "0.1.0", start({ services }) { ${recorder.expression}.push(services.database); } };`,
+    await createRuntimeModule(modulesDirectory, "plain", {
+      serverSource: `export default { id: "plain", version: "0.1.0", start({ services }) { ${recorder.expression}.push(services.database); } };`,
     });
     for (const id of ["alpha", "beta"]) {
       await createRuntimeModule(modulesDirectory, id, {
@@ -1296,7 +1311,7 @@ describe("module runtime services", () => {
 
     const runtime = await startModuleRuntime(runtimeOptions(modulesDirectory, services));
 
-    expect(recorder.values).toEqual([alphaExecutor, betaExecutor, legacyDatabase]);
+    expect(recorder.values).toEqual([alphaExecutor, betaExecutor, undefined]);
     expect("select" in alphaExecutor).toBe(false);
     expect(alphaExecutor).not.toBe(betaExecutor);
     await runtime.stop();
@@ -1393,7 +1408,11 @@ describe("module runtime services", () => {
 
   it("starts and stops a zero-module runtime without ever touching the provided services", async () => {
     const modulesDirectory = await createModulesDirectory();
-    const database = fakeModuleDatabase();
+    const database: ModuleDatabaseExecutor = Object.freeze({
+      abiVersion: 1,
+      query: vi.fn(),
+      transaction: vi.fn(),
+    });
     const services: ModuleRuntimeServicesLookup = new Map([
       ["unused", Object.freeze({ database })],
     ]);
@@ -1402,11 +1421,7 @@ describe("module runtime services", () => {
     await runtime.stop();
 
     expect(runtime.modules).toEqual([]);
-    expect(vi.mocked(database.select)).not.toHaveBeenCalled();
-    expect(vi.mocked(database.insert)).not.toHaveBeenCalled();
-    expect(vi.mocked(database.update)).not.toHaveBeenCalled();
-    expect(vi.mocked(database.delete)).not.toHaveBeenCalled();
-    expect(vi.mocked(database.execute)).not.toHaveBeenCalled();
+    expect(vi.mocked(database.query)).not.toHaveBeenCalled();
     expect(vi.mocked(database.transaction)).not.toHaveBeenCalled();
   });
 });

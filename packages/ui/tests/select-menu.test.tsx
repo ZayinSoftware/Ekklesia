@@ -215,6 +215,21 @@ describe("SelectMenu", () => {
     expect(onChange).toHaveBeenCalledTimes(1);
   });
 
+  it("shows its list where it opened low in a dialog or a page, once each time it opens", () => {
+    const shown: unknown[] = [];
+    render(<Harness />);
+    list().scrollIntoView = (how) => void shown.push([list().hidden, how]);
+
+    expect(shown).toEqual([]);
+    press("ArrowDown");
+    press("ArrowDown");
+    // As little scrolling as it takes, and none while the choice moves within the list.
+    expect(shown).toEqual([[false, { block: "nearest" }]]);
+    press("Escape");
+    press("ArrowDown");
+    expect(shown).toHaveLength(2);
+  });
+
   it("does nothing while disabled", () => {
     const onChange = vi.fn();
     render(<Harness disabled onChange={onChange} />);

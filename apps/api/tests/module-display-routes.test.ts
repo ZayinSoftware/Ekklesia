@@ -26,8 +26,7 @@ import {
   type DiscoveredModule,
   discoverModules,
   EMPTY_MODULE_REALTIME_REGISTRY,
-  type LegacyModuleRuntimeServices,
-  type ModuleDatabase,
+  type ModuleServicesWithoutDatabase,
 } from "@ekklesia/core/modules";
 import { Hono } from "hono";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -165,8 +164,8 @@ interface Installation {
   readonly modules: readonly DiscoveredModule[];
 }
 
-function fakeServices(): LegacyModuleRuntimeServices {
-  return Object.freeze({ database: Object.freeze({}) as unknown as ModuleDatabase });
+function fakeServices(): ModuleServicesWithoutDatabase {
+  return Object.freeze({});
 }
 
 function fakeAuthorizationStore(): AuthorizationStore {

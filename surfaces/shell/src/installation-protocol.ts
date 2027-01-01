@@ -25,6 +25,7 @@ export const INSTALLATION_SETTINGS_PATHS = Object.freeze({
   name: "/api/v1/installation/settings/name",
   settings: "/api/v1/installation/settings",
   sidebar: "/api/v1/installation/settings/sidebar",
+  timeZone: "/api/v1/installation/settings/time-zone",
 });
 
 /** What the sidebar shows (ADR 0102 §9, DESIGN.md §4.2): `hidden` is a sidebar preference only. */
@@ -185,6 +186,26 @@ export async function request(
     throw new HostInstallationError(failureFrom(response, payload));
   }
   return payload;
+}
+
+/** Whom a change is from. The owner gate (`apps/api/src/platform-owner-gate.ts`) refuses it in anyone else's session. */
+export const FROM_ACCOUNT_HEADER = "ekklesia-account";
+
+/** The same connection, whose changes are the server's to take from this account alone, whoever is signed in by the time
+ * they arrive. */
+export function changesFrom(config: EkklesiaHostConfig, userId: string): EkklesiaHostConfig {
+  const send: typeof fetch = config.fetch ?? ((input, init) => fetch(input, init));
+  return {
+    ...config,
+    fetch: async (input, init) => {
+      if ((init?.method ?? "GET") === "GET") {
+        return send(input, init);
+      }
+      const headers = new Headers(init?.headers);
+      headers.set(FROM_ACCOUNT_HEADER, userId);
+      return send(input, { ...init, headers });
+    },
+  };
 }
 
 export function invalid(): HostInstallationError {
@@ -415,6 +436,60 @@ export async function removeInstallationLogo(
   );
 }
 
+/**
+ * The church's time zone, as Settings → System reads and changes it (ADR 0142): an IANA name, or
+ * `null` while none is set, with its own revision. A resource of its own, apart from the settings
+ * above, so neither answer carries the other.
+ */
+export interface TimeZoneSettings {
+  readonly timeZone: string | null;
+  readonly revision: number;
+}
+
+export function parseTimeZoneSettings(value: unknown): TimeZoneSettings {
+  const settings = exact(value, ["revision", "timeZone"]);
+  return Object.freeze({
+    revision: parseRevision(settings.revision),
+    timeZone: settings.timeZone === null ? null : shortText(settings.timeZone, 64),
+  });
+}
+
+/** `GET`: the time zone with its revision. The platform owner's alone (`403` otherwise). */
+export async function readTimeZoneSettings(
+  config: EkklesiaHostConfig,
+  signal?: AbortSignal,
+): Promise<TimeZoneSettings> {
+  return parseTimeZoneSettings(
+    await request(
+      config,
+      "GET",
+      INSTALLATION_SETTINGS_PATHS.timeZone,
+      { kind: "none" },
+      "no-store",
+      signal,
+    ),
+  );
+}
+
+/** `PUT`: sets the time zone, or clears it with `null`, against the revision the page read. */
+export async function saveTimeZone(
+  config: EkklesiaHostConfig,
+  revision: number,
+  timeZone: string | null,
+  signal?: AbortSignal,
+): Promise<TimeZoneSettings> {
+  return parseTimeZoneSettings(
+    await request(
+      config,
+      "PUT",
+      INSTALLATION_SETTINGS_PATHS.timeZone,
+      { kind: "json", value: { revision, timeZone } },
+      "no-store",
+      signal,
+    ),
+  );
+}
+
 /** Settings → System (ADR 0130, `apps/api/src/installation-system-routes.ts`). */
 export const INSTALLATION_SYSTEM_PATH = "/api/v1/installation/system";
 
@@ -449,6 +524,20 @@ export interface SystemBackups {
   /** With `failed` and `overdue`, and only then: the backup itself, or the check of one. */
   readonly problem?: "backup" | "check";
   readonly lastSuccessAt?: string;
+  /** Since when a backup has been under way, whatever started it. It protects nothing before it is done. */
+  readonly runningSince?: string;
+}
+
+const BACKUP_REFUSALS = ["elsewhere", "unfinished", "no-kit"] as const;
+
+/** "Back up now" (ADR 0167 §13). */
+export interface SystemBackupNow {
+  /** Whether this server makes a backup when it is asked. */
+  readonly offered: boolean;
+  /** Since when one that was asked for has not begun. */
+  readonly waitingSince?: string;
+  /** Why the last one that was asked for never began. */
+  readonly refused?: (typeof BACKUP_REFUSALS)[number];
 }
 export type SystemCertificatesState = "ok" | "attention" | "not-reported";
 const SYSTEM_CERTIFICATES_STATES: readonly SystemCertificatesState[] = [
@@ -463,6 +552,7 @@ export interface InstallationSystem {
   readonly channel: "release" | "development";
   readonly modules: readonly SystemModule[];
   readonly backups: SystemBackups;
+  readonly backupNow: SystemBackupNow;
   readonly certificates: { readonly state: SystemCertificatesState; readonly validUntil?: string };
   /** Whether this server can open the guided setup from here (ADR 0135 §8). */
   readonly setup: boolean;
@@ -529,7 +619,7 @@ function parseSystemModule(value: unknown): SystemModule {
 }
 
 function parseSystemBackups(value: unknown): SystemBackups {
-  const backups = within(value, ["state"], ["problem", "lastSuccessAt"]);
+  const backups = within(value, ["state"], ["problem", "lastSuccessAt", "runningSince"]);
   const state = oneOf(backups.state, SYSTEM_BACKUPS_STATES);
   if ((backups.problem !== undefined) !== (state === "failed" || state === "overdue")) {
     throw invalid();
@@ -541,7 +631,24 @@ function parseSystemBackups(value: unknown): SystemBackups {
     ...(backups.problem === undefined
       ? {}
       : { problem: oneOf(backups.problem, ["backup", "check"] as const) }),
+    ...(backups.runningSince === undefined ? {} : { runningSince: instant(backups.runningSince) }),
     state,
+  });
+}
+
+function parseSystemBackupNow(value: unknown): SystemBackupNow {
+  const { offered, refused, waitingSince } = within(
+    value,
+    ["offered"],
+    ["waitingSince", "refused"],
+  );
+  if (typeof offered !== "boolean" || (waitingSince !== undefined && refused !== undefined)) {
+    throw invalid();
+  }
+  return Object.freeze({
+    offered,
+    ...(refused === undefined ? {} : { refused: oneOf(refused, BACKUP_REFUSALS) }),
+    ...(waitingSince === undefined ? {} : { waitingSince: instant(waitingSince) }),
   });
 }
 
@@ -551,6 +658,7 @@ export function parseInstallationSystem(value: unknown): InstallationSystem {
     "channel",
     "modules",
     "backups",
+    "backupNow",
     "certificates",
     "setup",
   ]);
@@ -563,6 +671,7 @@ export function parseInstallationSystem(value: unknown): InstallationSystem {
   }
   const certificates = within(record.certificates, ["state"], ["validUntil"]);
   return Object.freeze({
+    backupNow: parseSystemBackupNow(record.backupNow),
     backups: parseSystemBackups(record.backups),
     certificates: Object.freeze({
       state: oneOf(certificates.state, SYSTEM_CERTIFICATES_STATES),
@@ -585,6 +694,27 @@ export async function readInstallationSystem(
   return parseInstallationSystem(
     await request(config, "GET", INSTALLATION_SYSTEM_PATH, { kind: "none" }, "no-store", signal),
   );
+}
+
+export const INSTALLATION_BACKUP_PATH = "/api/v1/installation/backup";
+
+/**
+ * `POST`: asks the server for a backup now (ADR 0167 §13). What becomes of it is in what
+ * {@link readInstallationSystem} reads next. While one waits or is under way, that is the one asked for.
+ */
+export async function requestBackup(config: EkklesiaHostConfig): Promise<void> {
+  const { state } = exact(
+    await request(
+      config,
+      "POST",
+      INSTALLATION_BACKUP_PATH,
+      { kind: "none" },
+      "no-store",
+      undefined,
+    ),
+    ["state"],
+  );
+  oneOf(state, ["waiting", "running"] as const);
 }
 
 export const INSTALLATION_SETUP_PATH = "/api/v1/installation/setup";

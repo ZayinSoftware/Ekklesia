@@ -156,6 +156,11 @@ async function applyCoreMigrations(url: string): Promise<void> {
       "core:0025_installation_identity_branding",
       "core:0026_security_audit_mail_applied",
       "core:0027_password_reset_stored_hashed",
+      "core:0028_encryption_keys",
+      "core:0029_installation_time_zone",
+      "core:0030_module_transaction_functions",
+      "core:0031_session_client_reduced",
+      "core:0032_rooms_and_device_names",
     ]);
     await applyModuleMigrations({
       aggregate,

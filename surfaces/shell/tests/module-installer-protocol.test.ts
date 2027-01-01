@@ -11,7 +11,7 @@ import {
   readModuleRequest,
   setModuleEnabled,
 } from "../src/module-installer-protocol.js";
-import { INSTALLED, OFFER, REQUEST, UPDATE, VIEW } from "./support/module-installer.js";
+import { INSTALLED, OFFER, REQUEST, SERVICE, UPDATE, VIEW } from "./support/module-installer.js";
 
 /**
  * What Discover and Installed read and ask (ADR 0143). That the API really answers this is proven
@@ -36,6 +36,7 @@ describe("reading", () => {
       "ready",
       "needs-module",
       "needs-platform",
+      "needs-release",
     ]);
     expect(send).toHaveBeenCalledWith(
       `${apiBaseUrl}/api/v1/module-installer`,
@@ -59,6 +60,36 @@ describe("reading", () => {
       access: [
         { isNew: true, kind: "names" },
         { id: "signage", isNew: false, kind: "module", name: "Signage", required: false },
+      ],
+    });
+  });
+
+  it("reads a module that an update of the system left behind, and what was found of it since", () => {
+    const rota = { id: "rota", name: "Rota", version: "0.4.0" };
+    const { left } = parseModuleInstaller({
+      ...VIEW,
+      left: [
+        { ...rota, found: { ...rota, state: "needs-release", version: "0.5.0" } },
+        { ...rota, found: null, icon: "calendar", id: "songs" },
+        { ...rota, found: { ...OFFER, id: "teams" }, id: "teams" },
+      ],
+    });
+    expect(left.map(({ found, id }) => [id, found?.state])).toEqual([
+      ["rota", "needs-release"],
+      ["songs", undefined],
+      ["teams", "ready"],
+    ]);
+    expect(left[1]).toEqual({ ...rota, found: null, icon: "calendar", id: "songs" });
+  });
+
+  it("reads the services outside that a module says it talks to", () => {
+    const [offer] = parseModuleInstaller({
+      ...VIEW,
+      found: [{ ...OFFER, access: [SERVICE] }],
+    }).found;
+    expect(offer).toMatchObject({
+      access: [
+        { id: "video", kind: "service", name: "Example Video", purpose: "Shows your videos." },
       ],
     });
   });
@@ -92,8 +123,13 @@ describe("reading", () => {
       { ...VIEW, found: [{ ...OFFER, digest: undefined }] },
       { ...VIEW, found: [{ ...OFFER, access: [{ kind: "everything" }] }] },
       { ...VIEW, found: [{ ...OFFER, access: [{ kind: "module", module: "signage" }] }] },
+      { ...VIEW, found: [{ ...OFFER, access: [{ ...SERVICE, purpose: undefined }] }] },
+      { ...VIEW, found: [{ ...OFFER, access: [{ ...SERVICE, address: "video.example.org" }] }] },
       { ...VIEW, found: [{ ...OFFER, migrations: -1 }] },
       { ...VIEW, open: { ...REQUEST, state: "paused" } },
+      { ...VIEW, left: undefined },
+      { ...VIEW, left: [{ id: "rota", name: "Rota", version: "0.4.0" }] },
+      { ...VIEW, left: [{ found: { state: "gone" }, id: "rota", name: "Rota", version: "0.4.0" }] },
     ];
     for (const value of broken) {
       expect(() => parseModuleInstaller(value), JSON.stringify(value)).toThrow(

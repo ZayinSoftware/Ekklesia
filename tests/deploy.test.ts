@@ -128,25 +128,35 @@ describe("reference deployment compose files", () => {
     const fileName = (file: string | { path: string }) =>
       (typeof file === "string" ? file : file.path).replace(/^.*\//u, "");
     const envFiles = (name: string) => (services[name]?.env_file ?? []).map(fileName);
-    // The runtime role: what the API and the operator commands (which load module code) hold.
-    expect(envFiles("api")).toEqual(["ekklesia.env"]);
-    expect(envFiles("migrate")).toEqual(["ekklesia.env"]);
+    // The runtime role, and the secret of modules' logins (ADR 0153): what the API and the operator
+    // commands (which load module code) hold.
+    expect(envFiles("api")).toEqual(["ekklesia.env", "module-database.env"]);
+    expect(envFiles("migrate")).toEqual(["ekklesia.env", "module-database.env"]);
     // The owner role: migrations only, with nothing else from ekklesia.env.
     expect(envFiles("migrations")).toEqual(["migrations.env"]);
     // Provisioning needs the roles' passwords, and has no network to use them on. audit.env comes
-    // first, so ekklesia.env's DATABASE_URL always wins over an earlier audit.env's. backup.env is
-    // optional: an installation made before the backup role has none (ADR 0102 §6).
+    // first, so ekklesia.env's DATABASE_URL always wins over an earlier audit.env's.
     expect(envFiles("provision")).toEqual([
       "audit.env",
       "ekklesia.env",
       "migrations.env",
+      "module-database.env",
       "backup.env",
     ]);
-    expect(
-      (services.provision?.env_file ?? []).find(
-        (file) => typeof file !== "string" && fileName(file) === "backup.env",
-      ),
-    ).toMatchObject({ required: false });
+    // Optional files: an installation made before the backup role has no backup.env (ADR 0102 §6), and
+    // one that uses one database role for everything has no secret for modules' logins (ADR 0084 §7).
+    for (const [name, optional] of [
+      ["api", ["module-database.env"]],
+      ["migrate", ["module-database.env"]],
+      ["provision", ["module-database.env", "backup.env"]],
+    ] as const) {
+      expect(
+        (services[name]?.env_file ?? [])
+          .filter((file) => typeof file !== "string" && file.required === false)
+          .map(fileName),
+        name,
+      ).toEqual(optional);
+    }
     expect(services.provision?.network_mode).toBe("none");
     expect(services.provision?.networks).toBeUndefined();
     // The bootstrap superuser reaches PostgreSQL alone.
@@ -158,6 +168,10 @@ describe("reference deployment compose files", () => {
       // The backup credential: provisioning's to hash, and no running service's in this slice.
       if (name !== "provision") expect(files, name).not.toContain("backup.env");
       if (name !== "postgres") expect(files, name).not.toContain("postgres.env");
+      // The secret of modules' logins: those that sign in as them, and provisioning's to derive from.
+      if (!["api", "migrate", "provision"].includes(name)) {
+        expect(files, name).not.toContain("module-database.env");
+      }
       if (name !== "migrations" && name !== "provision") {
         expect(files, name).not.toContain("migrations.env");
       }
@@ -170,7 +184,7 @@ describe("reference deployment compose files", () => {
         expect(files, name).not.toContain("ekklesia.env");
       }
       expect(JSON.stringify(service.environment ?? {}), name).not.toMatch(
-        /EKKLESIA_MIGRATION_DATABASE_URL|EKKLESIA_SEALER_DATABASE_URL|EKKLESIA_BACKUP_DATABASE_URL|POSTGRES_PASSWORD|DATABASE_URL/u,
+        /EKKLESIA_MIGRATION_DATABASE_URL|EKKLESIA_SEALER_DATABASE_URL|EKKLESIA_BACKUP_DATABASE_URL|EKKLESIA_MODULE_DATABASE_SECRET|POSTGRES_PASSWORD|DATABASE_URL/u,
       );
     }
     // Migrations reach the database and nothing else: no storage, no egress.
@@ -523,7 +537,7 @@ describe("the proxies' Dashboard-page matcher", () => {
   it("forwards every Dashboard page and module-shaped name", () => {
     for (const path of [
       "/settings",
-      "/settings/displays/add",
+      "/settings/devices/6f1c2d3e-4a5b-4c6d-8e7f-9a0b1c2d3e4f",
       "/account",
       "/signage",
       "/signage/",
@@ -736,6 +750,7 @@ describe("reference deployment env examples", () => {
       ["env/postgres.env.example", ["POSTGRES_PASSWORD"]],
       ["env/migrations.env.example", ["EKKLESIA_DATABASE_CA"]],
       ["env/audit.env.example", ["EKKLESIA_DATABASE_CA"]],
+      ["env/module-database.env.example", ["EKKLESIA_MODULE_DATABASE_SECRET"]],
       ["env/object-storage.env.example", ["AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"]],
     ]);
     for (const [file, keys] of secretKeys) {
@@ -795,6 +810,9 @@ describe("reference deployment env examples", () => {
     // And the backup role's (ADR 0102 §6): it lives in backup.env alone.
     read.delete("EKKLESIA_BACKUP_DATABASE_URL");
     expect(example).not.toContain("EKKLESIA_BACKUP_DATABASE_URL");
+    // The API reads it, but from a file of its own, module-database.env (ADR 0153 §2).
+    read.delete("EKKLESIA_MODULE_DATABASE_SECRET");
+    expect(envAssignments(example).has("EKKLESIA_MODULE_DATABASE_SECRET")).toBe(false);
     // Guards against a pattern that silently stops matching and checks nothing.
     expect(read.size).toBeGreaterThan(20);
     for (const name of read) {

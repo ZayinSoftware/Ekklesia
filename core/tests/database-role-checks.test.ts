@@ -2,22 +2,32 @@ import { describe, expect, it } from "vitest";
 import type { DatabaseRoleDiagnosis } from "../src/database/index.js";
 import {
   DATABASE_ROLE_CHECK_LISTED,
+  type DatabaseRoleCheckOptions,
   databaseRoleChecks,
   ownerRightsFindings,
 } from "../src/diagnostics/database-role-checks.js";
 import { healthyDatabaseRoleDiagnosis } from "./support/database-role-diagnosis-fixture.js";
 
-const options = { migrationCredentialInEnvironment: false, modulePrefixes: ["signage_"] };
+const options: DatabaseRoleCheckOptions = {
+  migrationCredentialInEnvironment: false,
+  modulePrefixes: ["signage_"],
+};
 
-function checks(diagnosis: DatabaseRoleDiagnosis, overrides: Partial<typeof options> = {}) {
-  const [roles, privileges, ownerRights] = databaseRoleChecks(diagnosis, {
-    ...options,
-    ...overrides,
-  });
-  return { ownerRights, privileges, roles };
+function checks(
+  diagnosis: DatabaseRoleDiagnosis,
+  overrides: Partial<DatabaseRoleCheckOptions> = {},
+) {
+  const all = databaseRoleChecks(diagnosis, { ...options, ...overrides });
+  const named = (id: string) => all.find((check) => check.id === id);
+  return {
+    modules: named("database.modules"),
+    ownerRights: named("database.owner-rights"),
+    privileges: named("database.privileges"),
+    roles: named("database.roles"),
+  };
 }
 
-const healthy = healthyDatabaseRoleDiagnosis();
+const healthy = healthyDatabaseRoleDiagnosis("ekklesia", ["signage"]);
 
 describe("database.roles", () => {
   it("passes for the derived runtime role, with the derived owner and sealer beside it", () => {
@@ -339,6 +349,141 @@ describe("database.roles", () => {
   });
 });
 
+describe("database.modules (ADR 0153)", () => {
+  const signage = healthy.moduleLogins[0] as DatabaseRoleDiagnosis["moduleLogins"][number];
+  const tried = (refused: readonly string[]) => ({
+    moduleSignIns: { kind: "tried", refused } as const,
+  });
+
+  it("passes when every installed module has its login, says what that protects against, and never calls it isolation", () => {
+    const { modules } = checks(healthy, tried([]));
+    expect(modules).toMatchObject({
+      status: "pass",
+      summary: "Each module has a database login of its own",
+    });
+    const text = modules?.details.join(" ") ?? "";
+    expect(text).toContain("signage: each reaches its own tables");
+    expect(text).toContain("does not stop a module written to do harm");
+    expect(text).not.toMatch(/isolat|sandbox/iu);
+  });
+
+  it("has nothing to say without a module, whatever the secret", () => {
+    const { modules } = checks(healthyDatabaseRoleDiagnosis(), {
+      modulePrefixes: [],
+      moduleSignIns: { kind: "secret-missing" },
+    });
+    expect(modules).toMatchObject({
+      details: [],
+      status: "pass",
+      summary: "No module needs a database login",
+    });
+  });
+
+  it("fails for a module without a login, with a closed or unbounded one, or with a right beyond its own", () => {
+    for (const [diagnosis, problem] of [
+      [{ ...healthy, moduleLogins: [] }, "has no database login of its own"],
+      [
+        { ...healthy, moduleLogins: [{ ...signage, login: false }] },
+        "its database login is closed",
+      ],
+      [
+        { ...healthy, moduleLogins: [{ ...signage, connectionLimit: -1 }] },
+        "must be bounded to 10 sessions",
+      ],
+      [
+        { ...healthy, moduleLogins: [{ ...signage, superuser: true }] },
+        "The signage module's role has SUPERUSER.",
+      ],
+    ] as const) {
+      const { modules } = checks(diagnosis);
+      expect(modules?.status, problem).toBe("failure");
+      expect(modules?.details.join(" ")).toContain(problem);
+      expect(modules?.details.at(-1)).toContain("Provision the database roles again");
+    }
+  });
+
+  it("fails when an installed module's tables could be another's, a removed one's included", () => {
+    const { modules, privileges } = checks({
+      ...healthy,
+      retainedModules: ["signage", "signage-extra"],
+    });
+    expect(modules).toMatchObject({
+      status: "failure",
+      summary: "Two modules' tables can't be told apart",
+    });
+    const line =
+      "Modules signage and signage-extra: a table named signage_extra_… could be either's.";
+    expect(modules?.details).toContain(line);
+    expect(privileges?.status).toBe("failure");
+    expect(privileges?.details).toContain(line);
+    // Of two removed ones, neither is installed for the other's tables to reach.
+    const withRemoved = healthyDatabaseRoleDiagnosis("ekklesia", [
+      "signage",
+      "songs",
+      "songs-import",
+    ]);
+    expect(
+      checks({
+        ...withRemoved,
+        moduleLogins: healthy.moduleLogins,
+        retainedModules: ["signage", "songs", "songs-import"],
+      }).modules?.status,
+    ).toBe("pass");
+  });
+
+  it("fails while a removed module's login is still open, and not once it is closed", () => {
+    const left = { ...signage, moduleId: "calendar", name: "ekklesia_module_calendar" };
+    const open = checks({ ...healthy, moduleLogins: [signage, left] }).modules;
+    expect(open?.status).toBe("failure");
+    expect(open?.details.join(" ")).toContain(
+      "Module calendar is not installed, but its database login is still open.",
+    );
+    expect(
+      checks({ ...healthy, moduleLogins: [signage, { ...left, login: false }] }).modules?.status,
+    ).toBe("pass");
+  });
+
+  it("fails when the secret is missing or malformed, or the database refuses a module", () => {
+    for (const [moduleSignIns, problem] of [
+      [{ kind: "secret-missing" }, "EKKLESIA_MODULE_DATABASE_SECRET is not set"],
+      [{ kind: "secret-invalid" }, "is not 64 lowercase hexadecimal digits"],
+      [tried(["signage"]).moduleSignIns, "Module signage could not sign in to the database."],
+    ] as const) {
+      const { modules } = checks(healthy, { moduleSignIns });
+      expect(modules?.status, problem).toBe("failure");
+      expect(modules?.details.join(" ")).toContain(problem);
+    }
+  });
+
+  it("warns when the server has fewer connections than everything together may open", () => {
+    const { modules } = checks({ ...healthy, availableConnections: 34 }, tried([]));
+    expect(modules).toMatchObject({
+      status: "warning",
+      summary: "Not enough database connections",
+    });
+    expect(modules?.details[0]).toContain("35 connections. The server has 34.");
+    expect(checks({ ...healthy, availableConnections: 35 }, tried([])).modules?.status).toBe(
+      "pass",
+    );
+  });
+
+  it("is skipped while one role does everything, and says what that means", () => {
+    const superuser = { ...healthy.session, name: "ekklesia", superuser: true };
+    const { modules } = checks({
+      ...healthy,
+      moduleLogins: [],
+      owner: undefined,
+      runtime: undefined,
+      sealer: undefined,
+      session: { ...superuser, sessionUser: "ekklesia" },
+    });
+    expect(modules).toMatchObject({
+      status: "skipped",
+      summary: "Modules share the one database role",
+    });
+  });
+});
+
 describe("database.privileges", () => {
   it("passes on exactly the manifest for both roles, and says the audit worker is separated (P4)", () => {
     const { privileges } = checks(healthy);
@@ -596,7 +741,14 @@ describe("database.owner-rights (D10)", () => {
           ...healthy.triggers,
           { function: "signage_log()", table: "ekklesia_core_user", trigger: "signage_on_core" },
         ],
-        types: [{ kind: "domain", object: "signage_positive", owner: "ekklesia_owner" }],
+        types: [
+          {
+            kind: "domain",
+            name: "signage_positive",
+            object: "signage_positive",
+            owner: "ekklesia_owner",
+          },
+        ],
       },
       ["signage_"],
     );
@@ -628,7 +780,7 @@ describe("database.owner-rights (D10)", () => {
     expect(
       checks({
         ...healthy,
-        types: [{ kind: "range", object: "signage_r", owner: "ekklesia_owner" }],
+        types: [{ kind: "range", name: "signage_r", object: "signage_r", owner: "ekklesia_owner" }],
       }).ownerRights?.status,
     ).toBe("failure");
   });

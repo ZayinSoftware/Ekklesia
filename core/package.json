@@ -20,6 +20,10 @@
       "types": "./dist/modules/index.d.ts",
       "import": "./dist/modules/index.js"
     },
+    "./platform-update": {
+      "types": "./dist/platform-update/index.d.ts",
+      "import": "./dist/platform-update/index.js"
+    },
     "./storage": {
       "types": "./dist/storage/index.d.ts",
       "import": "./dist/storage/index.js"
@@ -44,6 +48,10 @@
       "types": "./dist/installation/index.d.ts",
       "import": "./dist/installation/index.js"
     },
+    "./installation/checks": {
+      "types": "./dist/installation/checks.d.ts",
+      "import": "./dist/installation/checks.js"
+    },
     "./audit": {
       "types": "./dist/audit/index.d.ts",
       "import": "./dist/audit/index.js"
@@ -60,6 +68,10 @@
       "types": "./dist/devices/index.d.ts",
       "import": "./dist/devices/index.js"
     },
+    "./encryption": {
+      "types": "./dist/encryption/index.d.ts",
+      "import": "./dist/encryption/index.js"
+    },
     "./mail": {
       "types": "./dist/mail/index.d.ts",
       "import": "./dist/mail/index.js"
@@ -71,6 +83,10 @@
     "./setup": {
       "types": "./dist/setup/index.d.ts",
       "import": "./dist/setup/index.js"
+    },
+    "./backup": {
+      "types": "./dist/backup/index.d.ts",
+      "import": "./dist/backup/index.js"
     }
   },
   "scripts": {

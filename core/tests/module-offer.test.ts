@@ -9,6 +9,7 @@ import {
   inspectModulePackage,
   MODULE_REQUEST_REASONS,
   MODULE_REQUEST_STEPS,
+  type ModuleAccess,
   moduleAccess,
   type ModuleOffer,
   ModulePackageVerificationError,
@@ -22,7 +23,6 @@ import {
 } from "./support/module-package-fixture.js";
 
 const platform = {
-  databaseRuntime: { "drizzle-orm": "0.45.2" },
   moduleSdkVersion: "0.2.0",
   platformVersion: "0.2.0",
 } as const;
@@ -69,9 +69,53 @@ const manifest = {
   entrypoints: { server: "./dist/server/index.js" },
 };
 
-describe("what a module can do (ADR 0143 §9)", () => {
+const VIDEO = { id: "video", name: "Example Video", purpose: "Shows your videos." };
+
+/** The same module as each manifest version states it. */
+const versions = [
+  { manifest, permission: {}, version: 10 },
+  {
+    manifest: {
+      ...manifest,
+      manifestVersion: 11,
+      compatibility: { platform: ">=0.2.15 <0.3.0", moduleSdk: ">=0.2.15 <0.3.0" },
+      dataReadableBy: [],
+      externalConnections: [],
+    },
+    permission: { access: "read", label: "Screens" },
+    version: 11,
+  },
+] as const;
+
+describe.each(versions)("what a module can do, manifest version $version (ADR 0143 §9)", ({
+  manifest,
+  permission,
+}) => {
   it("says nothing of a module that asks for nothing", () => {
     expect(moduleAccess(parseModuleManifest(manifest))).toEqual([]);
+  });
+
+  it("is one of the kinds that the installer knows, too, each in its own form", async () => {
+    // Another kind doesn't compile without its form here. The installer has to know it as well, or it takes no module
+    // along that asks for it (`module_access_known`, tests/installer-modules-for-release.test.ts).
+    const every: { readonly [Kind in ModuleAccess["kind"]]: ModuleAccess & { kind: Kind } } = {
+      accounts: { kind: "accounts" },
+      files: { kind: "files" },
+      module: { kind: "module", module: "check-in", required: true },
+      names: { kind: "names" },
+      screens: { kind: "screens" },
+      service: {
+        kind: "service",
+        service: "video",
+        name: 'Example "Video" [beta]',
+        purpose: "Shows the videos you choose.",
+      },
+      "sign-up": { kind: "sign-up" },
+    };
+    const known = new URL("fixtures/platform-update/access.jsonl", import.meta.url);
+    expect((await readFile(known, "utf8")).trim().split("\n")).toEqual(
+      Object.values(every).map((access) => JSON.stringify(access)),
+    );
   });
 
   it("comes from the manifest alone, each other module once, and never the module itself", () => {
@@ -115,6 +159,7 @@ describe("what a module can do (ADR 0143 §9)", () => {
             baseline: "restricted",
             description: "Show announcements on a screen.",
             protection: "internal",
+            ...permission,
           },
         ],
         storage: { buckets: [{ id: "pictures", protection: "internal" }] },
@@ -128,6 +173,45 @@ describe("what a module can do (ADR 0143 §9)", () => {
       { kind: "module", module: "people", required: true },
       { kind: "module", module: "signage", required: false },
     ]);
+  });
+});
+
+describe("the services outside a module says it talks to", () => {
+  const { manifest: later } = versions[1];
+  const mail = { id: "mail", name: "Example Mail", purpose: "Sends what you write." };
+  const access = [
+    { kind: "service", service: "video", name: VIDEO.name, purpose: VIDEO.purpose },
+    { kind: "service", service: "mail", name: mail.name, purpose: mail.purpose },
+  ];
+  const connected = describeModule(
+    parseModuleManifest({ ...later, externalConnections: [VIDEO, mail] }),
+    "any",
+  );
+
+  it("are each one it declares, in its own words and order", () => {
+    expect(connected.access).toEqual(access);
+    expect(describeModule(parseModuleManifest(manifest), "any").access).toEqual([]);
+  });
+
+  it("are in its offer, and read only as the manifest could have said them", () => {
+    const offered = (services: readonly unknown[]) =>
+      parseModuleOffer(JSON.stringify({ ...offer, module: { ...offer.module, access: services } }))
+        ?.module.access;
+    expect(offered(access)).toEqual(access);
+    const [video] = access;
+    for (const change of [
+      { service: "Video" },
+      { service: undefined },
+      { name: "" },
+      { name: " Example Video" },
+      { name: "x".repeat(41) },
+      { name: "Example\nVideo" },
+      { purpose: "x".repeat(81) },
+      { purpose: undefined },
+      { address: "https://video.example.org" },
+    ]) {
+      expect(offered([{ ...video, ...change }]), JSON.stringify(change)).toBeUndefined();
+    }
   });
 });
 
@@ -212,13 +296,24 @@ describe("inspecting a module package without running it (ADR 0143 §4)", () => 
     });
     expect(inspection).toMatchObject({
       introduction: { id: "example", name: "Example", version: "0.1.0" },
+      needs: "newer",
       suits: false,
     });
     await expect(readdir(extractTo)).rejects.toMatchObject({ code: "ENOENT" });
-    expect(describeInspection(inspection).slice(0, 2)).toEqual([
+    expect(describeInspection(inspection).slice(0, 3)).toEqual([
       "identity=example 0.1.0 any",
       "suits=no",
+      "needs=newer",
     ]);
+  });
+
+  it.each([
+    ["the platform", { platform: ">=0.1.0 <0.2.0", moduleSdk: ">=0.2.0" }],
+    ["the module SDK", { platform: ">=0.2.0", moduleSdk: "^0.1.4" }],
+  ])("says of one that was made for older versions of %s", async (_label, compatibility) => {
+    const { inspection } = await inspected({ manifest: (made) => ({ ...made, compatibility }) });
+    expect(inspection).toMatchObject({ needs: "older", suits: false });
+    expect(describeInspection(inspection)).toContain("needs=older");
   });
 
   it("introduces a module whose manifest version this platform doesn't read yet", async () => {
@@ -239,6 +334,7 @@ describe("inspecting a module package without running it (ADR 0143 §4)", () => 
         description: "From later.",
         version: "0.1.0",
       },
+      needs: "newer",
       suits: false,
     });
   });
@@ -333,6 +429,11 @@ const findings = {
   modules: [
     { state: "ready", digest, offer },
     { state: "needs-platform", module: { id: "calendar", name: "Calendar", version: "0.3.0" } },
+    { state: "needs-release", module: { id: "rota", name: "Rota", version: "0.4.0" } },
+  ],
+  left: [
+    { id: "rota", name: "Rota", version: "0.3.0" },
+    { id: "songs", name: "Songs", description: "What to sing.", version: "0.1.0", icon: "music" },
   ],
 };
 const status = {
@@ -366,7 +467,9 @@ describe("reading what the installer wrote", () => {
       "ready",
       "needs-module",
       "needs-platform",
+      "needs-release",
     ]);
+    expect(read?.left.map(({ id }) => id)).toEqual(["rota"]);
     const statuses = (await written("statuses.jsonl")).trimEnd().split("\n");
     const reasons = new Set<string | null | undefined>();
     const steps = new Set<string | null | undefined>();
@@ -406,7 +509,33 @@ describe("reading what the installer wrote", () => {
     expect(parseModuleOffer(JSON.stringify(given))).toBeUndefined();
   });
 
+  it("reads what is told before the first look, and by an installer from before modules were left", () => {
+    const before = {
+      format: 1,
+      lookedAt: null,
+      completeAt: null,
+      modules: [],
+      left: findings.left,
+    };
+    expect(parseModuleFindings(JSON.stringify(before))).toEqual(before);
+    expect(parseModuleFindings(JSON.stringify({ ...findings, left: undefined }))).toEqual({
+      ...findings,
+      left: [],
+    });
+  });
+
+  it("lists a module that was left behind with an icon this platform can't draw, without it", () => {
+    const [rota] = findings.left;
+    const told = { ...findings, left: [{ ...rota, icon: "from-before" }] };
+    expect(parseModuleFindings(JSON.stringify(told))?.left).toEqual([rota]);
+  });
+
   it("refuses findings that name a module twice, or that are not whole", () => {
+    expect(
+      parseModuleFindings(
+        JSON.stringify({ ...findings, left: [findings.left[0], findings.left[0]] }),
+      ),
+    ).toBeUndefined();
     expect(
       parseModuleFindings(
         JSON.stringify({ ...findings, modules: [findings.modules[0], findings.modules[0]] }),

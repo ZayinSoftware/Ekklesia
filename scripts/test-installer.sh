@@ -522,7 +522,7 @@ network_refusal public-not-public "PUBLIC_HOSTNAMES authorizes a public path, bu
   "PUBLIC_HOSTNAMES=${d}.installer.test storage.${d}.installer.test"
 pass "networking answers are refused before anything is made: the managed proxy without its CERTIFICATES, with HTTP-01 in private mode, with DNS-01 (a later part), or its answers for another path; a Dashboard host name without split origins or on the API's, a public path not authorized by exactly its host names, a routing group that is root's, missing, or for another path, and a tunnel that is managed without its Cloudflare account, private, unnamed, for another path or without its token file"
 installer upgrade 64 upgrade --plan --confirm d --answers "${stage}/answers/d.env"
-expect_output "upgrade" "ekklesia-install upgrade [--answers FILE] [--instance NAME] [--to VERSION] [--confirm NAME]"
+expect_output "upgrade" "ekklesia-install upgrade [--answers FILE] [--instance NAME] [--to VERSION] [--with-modules] [--confirm NAME]"
 installer rollback 1 rollback --answers "${stage}/answers/d.env"
 expect_output "rollback" "there is nothing to roll back"
 pass "an upgrade's plan takes no confirmation, and a rollback needs an upgrade under way"
@@ -4575,6 +4575,18 @@ if hrun curl -s --noproxy '*' -o /dev/null --max-time 5 "https://${w_ip}/"; then
 fi
 code="$(hrun curl -s --noproxy '*' -o /dev/null -w '%{http_code}' --max-time 5 "http://${w_ip}:8443/" || true)"
 [[ "$code" == 400 ]] || fail "W's storage port answered plain HTTP with ${code}."
+# As an update asks the new release's proxy before it is decided (ADR 0152 §4): at its own address on the
+# ingress network, from where nothing reaches W's address.
+w_ingress="$(docker inspect --format "{{(index .NetworkSettings.Networks \"ekklesia-${w}_ingress\").IPAddress}}" "$w_routing")"
+w_asked="$(docker run --rm --network "ekklesia-${w}_ingress" --read-only --cap-drop ALL "${label[@]}" \
+  -v "${stage}/src/deploy/scripts/ingress-check.mjs:/check/ingress-check.mjs:ro" -v "${stage}/w-site-ca.crt:/check/ca.crt:ro" \
+  -e "CHECK_API_ORIGIN=https://${w_ip}" -e "CHECK_DASHBOARD_ORIGIN=https://${w_ip}" \
+  -e "CHECK_ADDRESS=${w_ingress}" -e CHECK_CA_FILE=/check/ca.crt \
+  --entrypoint node "$(image_of "$w")" /check/ingress-check.mjs 2>&1)" || {
+  printf '%s\n' "$w_asked" >&2
+  fail "W's proxy, asked at its own address on the ingress network, does not answer as W."
+}
+pass "W's proxy answers at its own address on the ingress network too, with the certificate of W's address, as an update asks it"
 # TEST-ONLY: Core's own storage provider, as the API composes it, but reaching object storage through
 # W's storage port, as a browser reaches it; Node trusts the exported site CA alone besides its own.
 cat <<'SCRIPT' | put "${stage}/w-storage.mjs"
@@ -4913,7 +4925,7 @@ module_build="$(mktemp -d)"
 git clone --quiet --depth 1 "file://${repository_root}" "${module_build}/src"
 DOCKER_BUILDKIT=1 docker build --file scripts/lib/build-module-package.Dockerfile "${label[@]}" \
   --build-arg SOURCE_REVISION="$revision" \
-  --build-arg NEWER_VERSIONS="0.1.5+with-migration+with-work+does-not-start 0.1.6+with-work 0.2.0 0.3.0+with-migration" \
+  --build-arg NEWER_VERSIONS="0.1.5+with-migration+with-work+does-not-start 0.1.6+with-work 0.2.0 0.3.0+with-migration 0.4.0+alone" \
   --output "type=local,dest=${module_build}/out" "${module_build}/src" \
   >"${module_build}/build.log" 2>&1 || {
   tail -n 30 "${module_build}/build.log" >&2
@@ -4924,9 +4936,9 @@ module_file=example-0.1.0-any.tar.gz
 [[ -f "${module_build}/out/${module_file}" ]] || fail "the module package is not ${module_file}."
 module_sha256="$(sha256sum "${module_build}/out/${module_file}" | awk '{ print $1 }')"
 hrun sh -c 'cat >"$1"' x "${stage}/${module_file}" <"${module_build}/out/${module_file}"
-# Newer versions of it (newer-example-module.mjs): the last two change it, without a migration and with one.
+# Newer versions of it (newer-example-module.mjs): 0.2.0 and 0.3.0 change it, without a migration and with one.
 hrun mkdir "${stage}/newer-modules"
-for version in 0.1.5 0.1.6 0.2.0 0.3.0; do
+for version in 0.1.5 0.1.6 0.2.0 0.3.0 0.4.0; do
   hrun sh -c 'cat >"$1"' x "${stage}/newer-modules/example-${version}-any.tar.gz" \
     <"${module_build}/out/example-${version}-any.tar.gz" || fail "module example ${version} was not packaged."
 done
@@ -5475,8 +5487,8 @@ m_database() { # m_database <SQL>: as the superuser, through the container's own
     sh -c 'psql -XAtq -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "$1"' x "$1"
 }
 m_api() { docker ps --quiet --filter "label=com.docker.compose.project=ekklesia-${m}" --filter "label=com.docker.compose.service=api"; }
-m_answers() { # whether the API answers anyone
-  docker exec "$(m_api)" node -e "fetch('http://127.0.0.1:3000/api/v1/health/live').then(() => process.exit(0), () => process.exit(1))"
+m_answers() { # whether the API answers anyone; the waiting page, which stands in its place meanwhile, says 503
+  docker exec "$(m_api)" node -e "fetch('http://127.0.0.1:3000/api/v1/health/live').then((answer) => process.exit(answer.ok ? 0 : 1), () => process.exit(1))"
 }
 m_waits_unanswered() { # m_waits_unanswered <when>: every module has started, and the API answers nobody
   for _ in $(seq 1 60); do
@@ -5489,12 +5501,30 @@ m_waits_unanswered() { # m_waits_unanswered <when>: every module has started, an
 m_running() {
   [[ "$(docker ps --filter "label=com.docker.compose.project=ekklesia-${m}" --filter "label=com.docker.compose.service=api" --format '{{.Status}}')" == *"(healthy)"* ]]
 }
+# The module's own database login (ADR 0153): open while the module is installed, otherwise closed. Its
+# tables belong to a role of their own all along, though every undoing puts them back as Core's owner role.
+expect_login() { # expect_login <open or closed> <when>
+  local login
+  login="$(m_database "SELECT CASE WHEN rolcanlogin AND rolpassword IS NOT NULL THEN 'open'
+      WHEN NOT rolcanlogin AND rolpassword IS NULL THEN 'closed' ELSE 'neither' END
+    FROM pg_authid WHERE shobj_description(oid, 'pg_authid') LIKE '%purpose=module; module=example; database=%'")"
+  [[ "$login" == "$1" ]] || fail "the module's database login is ${login:-missing}, not $1, $2."
+  [[ "$(m_database "SELECT count(*) > 0 AND bool_and(shobj_description(relowner, 'pg_authid') IS NOT DISTINCT FROM
+        'ekklesia database role v1; purpose=module-tables; module=example; database=' || current_database())
+      FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relkind = 'r' AND starts_with(relname, 'example_')")" == t ]] ||
+    fail "the module's tables do not belong to the module, $2."
+}
+expect_login open "once its installation was made"
 none_told='"step":null,"reason":null,"blockedBy":null'
 [[ "$(hrun stat -c '%u %a' "${m_requests}/asked" "${m_requests}/told")" == $'1000 700\n0 750' ]] ||
   fail "the Dashboard's requests are not in a directory of the API's own, and their answers in one it can only read."
 api="$(docker ps --quiet --filter "label=com.docker.compose.project=ekklesia-${m}" --filter "label=com.docker.compose.service=api")"
 docker exec "$api" sh -c ': >"$EKKLESIA_MODULE_REQUESTS_DIR/asked/not-a-request" && ! touch "$EKKLESIA_MODULE_REQUESTS_DIR/told/x"' 2>/dev/null ||
   fail "the API cannot ask, or can write what it is told."
+# The audit worker is told of the closed door and nothing else (ADR 0152 §6).
+docker exec "$(docker ps --quiet --filter "label=com.docker.compose.project=ekklesia-${m}" --filter "label=com.docker.compose.service=audit")" \
+  sh -c 'cd "$EKKLESIA_MODULE_REQUESTS_DIR" && test "$(ls)" = told && ls told >/dev/null && ! touch told/x' 2>/dev/null ||
+  fail "the audit worker cannot read what it is told, can write it, or sees what the API asks."
 before="$(hrun cat "$m_record")"
 m_ask look
 m_module_run look 0
@@ -5505,7 +5535,7 @@ expect_told "a look" done "$none_told"
 expect_output "another signer" "module example 0.1.3's release was refused: its release authorization did not verify (AUTHORIZATION_REFUSED"
 expect_output "a package not covered" "module example 0.1.2's release was refused: its release authorization did not verify (AUTHORIZATION_MISMATCH"
 expect_output "a package the image refuses" "module example 0.1.1's package was refused by the image's checks; it is not offered."
-hrun grep -q '"modules":\[\]}$' "${m_requests}/told/modules.json" || fail "a release that was refused is offered."
+hrun grep -q '"modules":\[\],"left":\[\]}$' "${m_requests}/told/modules.json" || fail "a release that was refused is offered."
 output_has_text "$api" docker ps --quiet --no-trunc || fail "a look stopped the API."
 pass "a look asks about every module of the catalog, offers no release whose authorization or package is refused, and stops nothing; what the API writes that is no request is removed, and it cannot write what it is told"
 
@@ -5522,6 +5552,7 @@ expect_told "a removal" done "$none_told"
 [[ -z "$(hrun ls -A "$m_storage")" && "$(hrun cat "$m_record")" == selection=0 ]] ||
   fail "a removed module is still in module storage, or in the record."
 m_running || fail "the API is not healthy once a module was removed."
+expect_login closed "once it was removed"
 [[ "$(m_database "SELECT count(*) FROM example_records WHERE value = 'kept through a removal'")" == 1 ]] ||
   fail "removing a module removed its data."
 [[ "$(hrun cat "$m_access")" == "$active" && "$(m_permissions dormant)" == "$active" ]] ||
@@ -5541,7 +5572,7 @@ m_offer() { # m_offer <version>: the digest of the offer of that version of exam
 offer="$(m_offer 0.1.0)"
 [[ -n "$offer" && "$offer" == "$(hrun sha256sum "${state_root}/${m}/module-offers/example/offer.json" | awk '{ print $1 }')" ]] ||
   fail "the removed module's newest release that suits is not offered by its offer's SHA-256."
-pass "a module is removed as asked: its package and its record go, its data stays, the API is healthy without it, and its newest release that suits is offered, with the access that comes back named"
+pass "a module is removed as asked: its package and its record go, its data stays, its database login is closed, the API is healthy without it, and its newest release that suits is offered, with the access that comes back named"
 
 m_ask "install.example.$(printf '0%.0s' {1..64})"
 m_module_run other-offer 0
@@ -5552,6 +5583,7 @@ m_module_run cut-off 137
 fault=""
 [[ "$(hrun ls -A "$m_storage")" == example && -z "$(docker ps --quiet --filter "label=com.docker.compose.project=ekklesia-${m}" --filter "label=com.docker.compose.service=api")" ]] ||
   fail "the run was not killed with the module in place and the API stopped."
+expect_login open "once its migrations were applied"
 installer m-during-module-change 1 install --answers "${stage}/answers/m-install.env"
 expect_output "an install during a module change" "instance ${m}'s modules are being changed (module example being installed"
 m_module_run resumed 0
@@ -5560,6 +5592,7 @@ expect_told "a cut-off installation" failed '"step":null,"reason":"FAILED","bloc
 hrun sh -c '! test -e "$1/module-change.journal" && ! test -e "$1/module-change"' x "${state_root}/${m}" ||
   fail "a module change that was undone left its journal, or what it held."
 m_running || fail "the API is not healthy once a cut-off installation was undone."
+expect_login closed "once a cut-off installation was undone"
 pass "an offer that was never made installs nothing; an installation cut off with the API stopped keeps every other run out, and the next one undoes it and starts the API again"
 
 # Cut off once everything about it is well, but before it is decided. Nobody may be answered then: not by
@@ -5577,6 +5610,7 @@ m_module_run install 0
 expect_told "an installation" done "$none_told"
 m_answers || fail "the API does not answer once the installation is decided."
 m_running || fail "the API is not healthy with the module installed."
+expect_login open "once it was installed again"
 [[ "$(hrun cat "$m_record")" == "$before" ]] || fail "the record of a module installed again is not what its first install recorded."
 [[ "$(m_database "SELECT count(*) FROM example_records WHERE value = 'kept through a removal'")" == 1 ]] ||
   fail "a module installed again did not find its data."
@@ -5658,6 +5692,7 @@ m_ask "install.example.${offer}"
 m_module_run not-starting 0
 expect_told "a version that does not start" failed '"step":null,"reason":"NOT_STARTED","blockedBy":null'
 m_running || fail "the API is not healthy once an installation was undone."
+expect_login closed "once a version that does not start was undone"
 [[ -z "$(hrun ls -A "$m_storage")" ]] || fail "a version that does not start is still in module storage."
 [[ "$(m_stored)" == "$stored_before" ]] || fail "undoing an installation did not put back exactly what the module had stored."
 unchanged_elsewhere "though the installation was undone"
@@ -5686,6 +5721,7 @@ expect_told "a version that reaches further" done "$none_told"
 m_running || fail "the API is not healthy with the version that reaches further."
 [[ "$(m_permissions active)" == "$returning" && "$(m_permissions pending_review)" == "$in_review" ]] ||
   fail "the access the module had was not given back once, though an installation in between was undone."
+expect_login open "once a newer version was installed"
 for _ in $(seq 1 30); do
   [[ "$(m_files)" != picture=new || -z "$(heard)" ]] || break
   sleep 1
@@ -5756,6 +5792,42 @@ m_running || fail "the API is not healthy once a decided update was finished."
 installer m-after-finished-update 3 install --answers "${stage}/answers/m-install.env"
 expect_output "an install after a finished update" "modules: done, and verified again"
 pass "an update cut off once it was decided is finished, with what was entered in the meantime"
+
+# What an update of the platform does before anyone is asked (ADR 0176): it looks for each module's version
+# that goes with the new release, and has that release check them together, which loads what each says of its
+# tables. 0.4.0 refuses to say it where anything of an installation is in reach (newer-example-module.mjs). The
+# release in hand here is the installed one. The same checks beside the installation show that 0.4.0 does look.
+github_publish_module 0.4.0
+hrun sh -c 'cat >"$1"' x "${stage}/modules-for-release.sh" <<'EOF'
+source deploy/ekklesia-install
+module_look_due() {
+  local kept="${state_directory}/update-offer/modules"
+  modules_for "$kept" "$checkout" "$(recorded_composition revision)" "$image_tag"
+  release_checks=$((release_checks + 100))
+  modules_look
+  modules_fit || die "what becomes of the modules could not be said."
+  sed 's/^/It fits: /' "$kept/fit"
+  in_module_set "$kept/set" migrate node core/dist/cli/validate-modules.js || true
+  rm -rf -- "${kept%/*}"
+  return 1
+}
+main "$@"
+EOF
+m_untouched() { # everything of M but what the installer writes down for itself
+  hrun cat "$m_record"
+  host tree "$m_storage"
+  m_stored
+  docker ps --all --no-trunc --filter "label=com.docker.compose.project=ekklesia-${m}" --format '{{.Names}} {{.ID}} {{.State}}' | sort
+}
+before="$(m_untouched)"
+output="$(hrun bash "${stage}/modules-for-release.sh" maintenance modules --answers "${stage}/answers/m-install.env" 2>&1)" || {
+  printf '%s\n' "$output" | tail -n 40 >&2
+  fail "the modules for another release could not be looked for."
+}
+expect_output "a module's version for another release" "It fits: example update 0.4.0"
+expect_output "the same checks beside the installation" "[MODULE_SCHEMA_IMPORT_FAILED] example"
+[[ "$(m_untouched)" == "$before" ]] || fail "looking for the modules that go with another release changed the installation."
+pass "the modules that go with another release of the platform are looked for and checked together out of reach of the installation's credentials, files and network, and nothing of it changes"
 
 step "First use: the password breach check, and the initial owner"
 hrun grep -qx 'password-breach-check=off' "${etc_root}/${m}/first-use" ||
@@ -5872,8 +5944,8 @@ stand_in_client() {
   address="$(ingress_address "$instance")"
   # The edge checks exhaust the sign-in limiter for their own address on purpose. The session check
   # signs in from a fixed address of its own, outside the range Docker hands out, as the deploy smoke's
-  # does, so its limiter bucket is its own.
-  [[ "$mode" != session ]] || own=(--ip "${address%.254}.252")
+  # does, so its limiter bucket is its own. The API itself is at .252 (ADR 0152 §10).
+  [[ "$mode" != session ]] || own=(--ip "${address%.254}.250")
   image="$(docker image ls --filter "label=org.ekklesia.install.instance=${instance}" --format '{{.Repository}}:{{.Tag}}')" ||
     fail "${instance}'s image could not be listed."
   hosts=(--add-host "${instance}.installer.test:${address}" --add-host "storage.${instance}.installer.test:${address}")

@@ -2,8 +2,9 @@ import type { Dirent } from "node:fs";
 import { readdir, readFile, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import {
-  isProtectedLevel,
   describeCompatibilityVersion,
+  isClassifiedManifest,
+  isProtectedLevel,
   isVersionCompatible,
   type ModuleCapabilityDeclaration,
   type ModuleManifest,
@@ -19,6 +20,7 @@ import {
   type ProtectionEnvironment,
   protectedLevelRefusal,
 } from "../authorization/protection.js";
+import { overlappingModules } from "../database/module-roles.js";
 import { claimsCoreDatabaseNamespace, isReservedModuleId } from "./reserved-ids.js";
 
 export const MODULE_MANIFEST_FILENAME = "ekklesia.module.json";
@@ -43,6 +45,7 @@ export type ModuleDiscoveryIssueCode =
   | "DISCOVERY_CONFIGURATION_INVALID"
   | "MODULE_CAPABILITY_INCOMPATIBLE"
   | "MODULE_CAPABILITY_MISSING"
+  | "MODULE_DATABASE_UNDECLARED"
   | "MODULE_DEPENDENCY_CYCLE"
   | "MODULE_DEPENDENCY_INCOMPATIBLE"
   | "MODULE_DEPENDENCY_MISSING"
@@ -50,6 +53,7 @@ export type ModuleDiscoveryIssueCode =
   | "MODULE_ENTRYPOINT_INVALID"
   | "MODULE_ENTRYPOINT_MISSING"
   | "MODULE_ID_DUPLICATE"
+  | "MODULE_ID_OVERLAP"
   | "MODULE_ID_RESERVED"
   | "MODULE_MANIFEST_INVALID"
   | "MODULE_MANIFEST_MISSING"
@@ -120,12 +124,24 @@ type DeepReadonly<T> = T extends string | number | boolean | bigint | symbol | n
 
 export type ReadonlyModuleManifest = DeepReadonly<ModuleManifest>;
 
+/** Something that a module uses only if it is there, and that is there in a version it doesn't fit. */
+export interface ModuleLinkOff {
+  readonly kind: "module" | "capability";
+  readonly id: string;
+  /** The version that is installed, and the one the module declares. */
+  readonly version: string;
+  readonly range: string;
+}
+
 export interface DiscoveredModule {
   readonly directory: string;
   /** Declared browser contributions, in manifest order, each resolved to a canonical artifact path
    * inside this module package. Empty for a module that contributes nothing. */
   readonly contributions: readonly ResolvedModuleContribution[];
   readonly entrypoints: ResolvedModuleEntrypoints;
+  /** Its optional dependencies that are off: for this module they are not there, as when they are not installed (ADR
+   * 0176 §5). Present only when there are any. */
+  readonly linksOff?: readonly ModuleLinkOff[];
   readonly manifest: ReadonlyModuleManifest;
   readonly manifestPath: string;
   readonly packageName: string;
@@ -548,11 +564,22 @@ async function resolveEntrypoints(
 }
 
 /**
- * Refuses every protected level (`sensitive`, `safeguarding`) a version 10 manifest declares while
- * this platform cannot protect it (ADR 0078 implementation step 1, Stage 2 plan decision D5): on a
- * permission, a storage bucket, or an audit action. Each is named with its path, so the author can
- * see exactly what to change, and nothing else about the module is accepted in the meantime: like
- * every discovery issue, this refuses the module as a whole.
+ * Whether a module brings tables or migrations without declaring the database contract they need. Such a
+ * module once got a shared connection, which can't be held to its own tables (ADR 0153 §7).
+ */
+export function hasUndeclaredDatabase(manifest: ModuleManifest): boolean {
+  return (
+    manifest.database === undefined &&
+    (manifest.entrypoints.schema !== undefined || manifest.entrypoints.migrations !== undefined)
+  );
+}
+
+/**
+ * Refuses every protected level (`sensitive`, `safeguarding`) a manifest of version 10 or later
+ * declares while this platform cannot protect it (ADR 0078 implementation step 1, Stage 2 plan
+ * decision D5): on a permission, a storage bucket, or an audit action. Each is named with its path,
+ * so the author can see exactly what to change, and nothing else about the module is accepted in the
+ * meantime: like every discovery issue, this refuses the module as a whole.
  *
  * Versions 8 and 9 declare no levels, so they are never refused here; their permissions are
  * unclassified, which ADR 0078 already treats as `sensitive` wherever access would widen.
@@ -563,7 +590,7 @@ function refuseProtectedLevels(
   reason: ProtectedLevelRefusalReason,
   issues: ModuleDiscoveryIssue[],
 ): void {
-  if (manifest.manifestVersion !== 10) return;
+  if (!isClassifiedManifest(manifest)) return;
   const declared: { path: string; name: string; level: Parameters<typeof isProtectedLevel>[0] }[] =
     [
       ...manifest.permissions.map((permission, index) => ({
@@ -710,6 +737,16 @@ async function scanModuleDirectory(
       moduleDirectory: directoryName,
       moduleId: manifest.id,
       path: "id",
+    });
+  }
+
+  if (hasUndeclaredDatabase(manifest)) {
+    issues.push({
+      code: "MODULE_DATABASE_UNDECLARED",
+      message: `Module ${manifest.id} has database tables but does not declare "database": { "abi": 1 }. Update it to a version that does.`,
+      moduleDirectory: directoryName,
+      moduleId: manifest.id,
+      path: "database",
     });
   }
 
@@ -927,6 +964,17 @@ export async function discoverModules(
       .map((candidate) => [candidate.manifest.id, candidate] as const),
   );
 
+  for (const { shorter, longer } of overlappingModules([...modulesById.keys()], [])) {
+    // Whose a table is must be plain from its name (ADR 0153): `signage_extra_rows` could be either's.
+    issues.push({
+      code: "MODULE_ID_OVERLAP",
+      message: `Module ID ${longer} begins with ${shorter}, which is installed too, so their tables' names could not be told apart. Install only one of them.`,
+      moduleDirectory: modulesById.get(longer)?.directoryName ?? longer,
+      moduleId: longer,
+      path: "id",
+    });
+  }
+
   const capabilityProviders = new Map<string, CapabilityProvider>();
   for (const candidate of modulesById.values()) {
     // Checked for every installed module, enabled or not, before enablement is consulted (ADR 0028):
@@ -967,7 +1015,12 @@ export async function discoverModules(
     indegrees.set(moduleId, 0);
   }
 
+  // What a module requires in a version that isn't there refuses the set. What it uses only if it is there never does:
+  // that link is off, orders nothing, and closes no circle (ADR 0176 §5).
+  const linksOff = new Map<string, ModuleLinkOff[]>();
   for (const candidate of modulesById.values()) {
+    const off: ModuleLinkOff[] = [];
+    linksOff.set(candidate.manifest.id, off);
     for (const dependencyKind of ["required", "optional"] as const) {
       for (const [dependencyId, versionRange] of Object.entries(
         candidate.manifest.dependencies.modules[dependencyKind],
@@ -986,6 +1039,15 @@ export async function discoverModules(
           continue;
         }
         if (!isVersionCompatible(dependency.manifest.version, versionRange)) {
+          if (dependencyKind === "optional") {
+            off.push({
+              id: dependencyId,
+              kind: "module",
+              range: versionRange,
+              version: dependency.manifest.version,
+            });
+            continue;
+          }
           issues.push({
             code: "MODULE_DEPENDENCY_INCOMPATIBLE",
             message: `${dependencyId} ${dependency.manifest.version} does not satisfy ${versionRange}.`,
@@ -1015,7 +1077,21 @@ export async function discoverModules(
           }
           continue;
         }
-        if (!isVersionCompatible(provider.declaration.version, versionRange)) {
+        const moduleOff =
+          dependencyKind === "optional"
+            ? off.find(({ id, kind }) => kind === "module" && id === provider.candidate.manifest.id)
+            : undefined;
+        const fits = isVersionCompatible(provider.declaration.version, versionRange);
+        if (dependencyKind === "optional" && (moduleOff !== undefined || !fits)) {
+          off.push({
+            id: capability,
+            kind: "capability",
+            range: versionRange,
+            version: provider.declaration.version,
+          });
+          continue;
+        }
+        if (!fits) {
           issues.push({
             code: "MODULE_CAPABILITY_INCOMPATIBLE",
             message: `Capability ${capability} ${provider.declaration.version} does not satisfy ${versionRange}.`,
@@ -1041,7 +1117,11 @@ export async function discoverModules(
         throw new Error(`Internal discovery error: ${moduleId} was not indexed.`);
       }
       const { directoryName: _directoryName, ...discoveredModule } = candidate;
-      return freezeRecursively(discoveredModule);
+      const off = linksOff.get(moduleId) ?? [];
+      return freezeRecursively({
+        ...discoveredModule,
+        ...(off.length === 0 ? {} : { linksOff: off }),
+      });
     }),
   );
 }

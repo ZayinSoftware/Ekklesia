@@ -70,6 +70,7 @@ export const SECURITY_AUDIT_TARGET_KINDS = Object.freeze([
   "custodianship-gap",
   "device",
   "pairing-request",
+  "room",
   "module",
   "module-configuration",
   "installation",
@@ -1043,9 +1044,13 @@ export const CORE_SECURITY_AUDIT_ACTIONS = Object.freeze({
     targetKind: "pairing-request",
     subjectAccount: "none",
     // The display permission the approval chose, and the module whose display it opens. A platform
-    // display approved with no module yet holds neither (ADR 0065).
+    // display approved with no module yet holds neither (ADR 0065). The room it was given, if any
+    // (ADR 0138 §12), added within version 1: no earlier record changes meaning.
     permission: "optional",
-    metadata: { moduleId: { kind: "identifier", optional: true } },
+    metadata: {
+      moduleId: { kind: "identifier", optional: true },
+      roomId: { kind: "identifier", optional: true },
+    },
   }),
   "device.pairing.complete": action({
     action: "device.pairing.complete",
@@ -1068,6 +1073,63 @@ export const CORE_SECURITY_AUDIT_ACTIONS = Object.freeze({
     permission: "none",
     // How many active permissions the revocation ended with the device.
     metadata: { permissionsRevoked: { kind: "count" } },
+  }),
+  // A device's name and room (ADR 0138 §12). That it was renamed, never a name; where it was and
+  // where it went, either absent for no room.
+  "device.rename": action({
+    action: "device.rename",
+    category: "device",
+    actionVersion: 1,
+    retentionClass: "administrative",
+    targetKind: "device",
+    subjectAccount: "none",
+    permission: "none",
+    metadata: {},
+  }),
+  "device.move": action({
+    action: "device.move",
+    category: "device",
+    actionVersion: 1,
+    retentionClass: "administrative",
+    targetKind: "device",
+    subjectAccount: "none",
+    permission: "none",
+    metadata: {
+      fromRoomId: { kind: "identifier", optional: true },
+      roomId: { kind: "identifier", optional: true },
+    },
+  }),
+  // Rooms (ADR 0138 §2 and §12). The order of the list is not a security event and is not recorded.
+  "room.create": action({
+    action: "room.create",
+    category: "device",
+    actionVersion: 1,
+    retentionClass: "administrative",
+    targetKind: "room",
+    subjectAccount: "none",
+    permission: "none",
+    metadata: {},
+  }),
+  "room.rename": action({
+    action: "room.rename",
+    category: "device",
+    actionVersion: 1,
+    retentionClass: "administrative",
+    targetKind: "room",
+    subjectAccount: "none",
+    permission: "none",
+    metadata: {},
+  }),
+  "room.archive": action({
+    action: "room.archive",
+    category: "device",
+    actionVersion: 1,
+    retentionClass: "administrative",
+    targetKind: "room",
+    subjectAccount: "none",
+    permission: "none",
+    // How many devices it held, each moved to no room by its own `device.move`.
+    metadata: { devicesMoved: { kind: "count" } },
   }),
   "device.permission.grant": action({
     action: "device.permission.grant",
@@ -1214,6 +1276,56 @@ export const CORE_SECURITY_AUDIT_ACTIONS = Object.freeze({
     permission: "none",
     metadata: {},
   }),
+  // Updating the platform itself (ADR 0152 §2). An owner's request is recorded before the server is asked,
+  // and names the release that was approved and the plan it made or cancelled; one that can't be recorded
+  // isn't asked. What became of it is recorded once, under the plan's id, by the API that is told (`system`):
+  // each one's end stays with the server until it is.
+  "platform.update.request": action({
+    action: "platform.update.request",
+    category: "platform",
+    actionVersion: 1,
+    retentionClass: "administrative",
+    targetKind: "installation",
+    subjectAccount: "none",
+    permission: "none",
+    metadata: {
+      planId: { kind: "identifier" },
+      change: { kind: "enum", values: ["now", "at", "cancel"] },
+      version: { kind: "identifier", optional: true },
+      offerSha256: { kind: "identifier", optional: true },
+      at: { kind: "identifier", optional: true },
+      // How many modules it updates along, and how many it leaves out (ADR 0176). Which they are is the approved
+      // offer's to say, and recorded for each once the API starts with them (`module.version.changed`,
+      // `module.removed`).
+      modulesUpdated: { kind: "count", optional: true },
+      modulesLeftOut: { kind: "count", optional: true },
+    },
+  }),
+  "platform.update.result": action({
+    action: "platform.update.result",
+    category: "platform",
+    actionVersion: 1,
+    retentionClass: "administrative",
+    targetKind: "installation",
+    subjectAccount: "none",
+    permission: "none",
+    metadata: {
+      planId: { kind: "identifier" },
+      // Not of one that the server refused: its request has the version.
+      version: { kind: "identifier", optional: true },
+    },
+  }),
+  // Someone had the server look for a newer version, and prepare it. It changes nothing that runs.
+  "platform.update.look": action({
+    action: "platform.update.look",
+    category: "platform",
+    actionVersion: 1,
+    retentionClass: "routine",
+    targetKind: null,
+    subjectAccount: "none",
+    permission: "none",
+    metadata: {},
+  }),
   // The module inventory's reconciliation (ADR 0080 §3's `module` row, ADR 0086 §2–§3): what
   // changed since the last recorded inventory. `system` at startup; an Account for a live install
   // later. A version is carried as its release and its build metadata, separately, because
@@ -1342,10 +1454,11 @@ export const CORE_SECURITY_AUDIT_ACTIONS = Object.freeze({
     targetKind: "installation",
     subjectAccount: "none",
     permission: "none",
-    // Which of the church's name, its logo, or the sidebar's choice changed, and whether it was set
-    // or cleared. One record per changed field. The sidebar's choice is always set, never cleared.
+    // Which of the church's name, its logo, the sidebar's choice, or its time zone (ADR 0142) changed,
+    // and whether it was set or cleared. One record per changed field. The sidebar's choice is always
+    // set, never cleared.
     metadata: {
-      field: { kind: "enum", values: ["name", "logo", "sidebar"] },
+      field: { kind: "enum", values: ["name", "logo", "sidebar", "time-zone"] },
       change: { kind: "enum", values: ["set", "cleared"] },
     },
   }),
@@ -1452,6 +1565,97 @@ export const CORE_SECURITY_AUDIT_ACTIONS = Object.freeze({
     subjectAccount: "none",
     permission: "none",
     metadata: {},
+  }),
+  // An owner asked this server for a backup now, from the Dashboard (ADR 0167 §13). Recorded before the
+  // server is asked. What became of it is the installer's to say, as with every other backup.
+  "settings.backup.run": action({
+    action: "settings.backup.run",
+    category: "administration",
+    actionVersion: 1,
+    retentionClass: "administrative",
+    targetKind: "installation",
+    subjectAccount: "none",
+    permission: "none",
+    metadata: {},
+  }),
+  // Platform encryption's keys (ADR 0081 §10; plan task 50). Never a key, a wrapped key, a value, an
+  // envelope, or whose data it is: a domain names a kind of data, such as `core:audit.justification`.
+  // A single decryption is not recorded (§10): who was allowed to read is, elsewhere.
+  "encryption.root.create": action({
+    action: "encryption.root.create",
+    category: "platform",
+    actionVersion: 1,
+    retentionClass: "administrative",
+    targetKind: "installation",
+    subjectAccount: "none",
+    permission: "none",
+    metadata: {
+      version: { kind: "count" },
+      provider: { kind: "enum", values: ["local"] },
+      // SHA-256 of 256 random bits under a label of its own: it names the key and reveals nothing.
+      fingerprint: { kind: "identifier" },
+    },
+  }),
+  // A domain's first domain key, or its first data key.
+  "encryption.key.create": action({
+    action: "encryption.key.create",
+    category: "platform",
+    actionVersion: 1,
+    retentionClass: "administrative",
+    targetKind: "installation",
+    subjectAccount: "none",
+    permission: "none",
+    metadata: {
+      keyId: { kind: "identifier" },
+      purpose: { kind: "enum", values: ["domain", "data"] },
+      domain: { kind: "identifier" },
+      dataClass: { kind: "enum", values: ["personal", "sensitive", "safeguarding"] },
+      version: { kind: "count" },
+    },
+  }),
+  // A new data key in place of one that reached its limit of uses, or a year (ADR 0081 §2 and §3).
+  "encryption.key.rotate": action({
+    action: "encryption.key.rotate",
+    category: "platform",
+    actionVersion: 1,
+    retentionClass: "administrative",
+    targetKind: "installation",
+    subjectAccount: "none",
+    permission: "none",
+    metadata: {
+      keyId: { kind: "identifier" },
+      purpose: { kind: "enum", values: ["domain", "data"] },
+      domain: { kind: "identifier" },
+      dataClass: { kind: "enum", values: ["personal", "sensitive", "safeguarding"] },
+      version: { kind: "count" },
+    },
+  }),
+  // Critical (ADR 0081 §10). A key that is recorded and should be usable is not: always `failed`,
+  // with why as its reason. A boundary record: best effort and flood-bounded.
+  "encryption.key.unavailable": action({
+    action: "encryption.key.unavailable",
+    category: "platform",
+    actionVersion: 1,
+    retentionClass: "administrative",
+    targetKind: "installation",
+    subjectAccount: "none",
+    permission: "none",
+    metadata: {},
+  }),
+  // Critical (ADR 0081 §2 and §10). Several stored values in one domain failed their integrity check
+  // within a short time: how many, and in which domain, never which record.
+  "encryption.integrity.failure": action({
+    action: "encryption.integrity.failure",
+    category: "platform",
+    actionVersion: 1,
+    retentionClass: "administrative",
+    targetKind: "installation",
+    subjectAccount: "none",
+    permission: "none",
+    metadata: {
+      domain: { kind: "identifier" },
+      failures: { kind: "count" },
+    },
   }),
 } satisfies Record<string, SecurityAuditActionDefinition>);
 
@@ -1596,6 +1800,8 @@ export const TABLE_SECURITY_AUDIT_ACTIONS = Object.freeze({
           "ekklesia_core_permission_record",
           // Migration 0019 (ADR 0088 §6): added within version 1, likewise.
           "ekklesia_core_account_status",
+          // Rooms (ADR 0138 §12): added within version 1, likewise.
+          "ekklesia_core_room",
         ],
       },
       operation: { kind: "enum", values: ["insert", "update", "delete", "truncate"] },

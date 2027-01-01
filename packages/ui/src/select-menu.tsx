@@ -97,6 +97,14 @@ export function SelectMenu<Value extends string>(props: SelectMenuProps<Value>):
     return () => root.removeEventListener("pointerdown", onPointerDown);
   }, [open]);
 
+  // Opened low in a dialog or on a phone, the list can start below what is in view: whatever scrolls
+  // around it shows it, as little as that takes, and a list already in view moves nothing.
+  useEffect(() => {
+    if (open) {
+      listRef.current?.scrollIntoView({ block: "nearest" });
+    }
+  }, [open]);
+
   // Keeps the active choice visible by scrolling the list itself, never the page.
   useEffect(() => {
     const list = listRef.current;

@@ -57,6 +57,13 @@ export interface NamedDigest {
   readonly name: string;
   readonly sha256: string;
 }
+export declare const UPDATE_IMAGES: readonly ["object-storage", "postgres"];
+/** What a release states about being updated to (ADR 0152 §14). */
+export interface UpdateFacts {
+  readonly attended: readonly string[];
+  readonly from: readonly string[];
+  readonly previousImagesOpen: readonly string[];
+}
 export interface ReleaseManifestFacts {
   readonly assets: readonly NamedDigest[];
   readonly base: string;
@@ -65,6 +72,8 @@ export interface ReleaseManifestFacts {
   readonly prerelease: boolean;
   readonly repository: string;
   readonly tag: string;
+  /** Only when it states them as this verifier knows them: without, the terminal's attended upgrade. */
+  readonly update?: UpdateFacts;
   readonly version: string;
 }
 export interface Run {
@@ -94,6 +103,8 @@ export declare function signerOf(
   repository: string,
   signers?: Readonly<Record<string, Partial<Signer>>>,
 ): Signer;
+export declare function releasePrecedes(earlier: string, later: string): boolean;
+export declare function parseUpdateFacts(value: unknown, version: string): UpdateFacts | undefined;
 export declare function parseReleaseManifest(bytes: Uint8Array): ReleaseManifestFacts;
 export declare function authorizationStatement(
   options: Readonly<{
@@ -136,6 +147,7 @@ export interface VerifiedRelease {
   readonly repository: string;
   readonly run: Run;
   readonly tag: string;
+  readonly update?: UpdateFacts;
   readonly version: string;
 }
 export declare function verifyReleaseAuthorization(

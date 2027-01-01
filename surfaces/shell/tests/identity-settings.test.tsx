@@ -41,7 +41,7 @@ declare global {
 
 const apiBaseUrl = "https://api.example.test";
 const NAME = "Grace Church";
-const OWNER_SECTIONS = ["branding", "email", "displays", "navigation", "system"];
+const OWNER_SECTIONS = ["branding", "email", "devices", "navigation", "system"];
 
 let container: HTMLDivElement;
 let root: Root;
@@ -1244,6 +1244,7 @@ describe("which answers say that nothing changed", () => {
     name: [[400, "INSTALLATION_NAME_INVALID"]],
     "remove-logo": [],
     sidebar: [[400, "INSTALLATION_SIDEBAR_INVALID"]],
+    "time-zone": [[400, "INSTALLATION_TIME_ZONE_INVALID"]],
     upload: [
       [400, "INSTALLATION_LOGO_INVALID"],
       [415, "INSTALLATION_LOGO_INVALID"],
@@ -1266,7 +1267,13 @@ describe("which answers say that nothing changed", () => {
     [0, "HOST_REQUEST_FAILED"],
     [200, "HOST_RESPONSE_INVALID"],
   ] as const;
-  const ACTIONS: readonly IdentityAction[] = ["name", "sidebar", "upload", "remove-logo"];
+  const ACTIONS: readonly IdentityAction[] = [
+    "name",
+    "sidebar",
+    "upload",
+    "remove-logo",
+    "time-zone",
+  ];
 
   for (const action of ACTIONS) {
     it(`${action}: only the listed refusals say nothing changed; anything else is unknown`, () => {
@@ -1521,7 +1528,7 @@ describe("the Settings landing page", () => {
   });
 
   it("doesn't read them for someone who can't open them", async () => {
-    const { platform } = await render("/settings", { name: NAME }, { sections: ["displays"] });
+    const { platform } = await render("/settings", { name: NAME }, { sections: ["devices"] });
 
     expect(query("settings-summary-branding")).toBeNull();
     expect(platform.calls.filter((call) => call.path.endsWith("/settings"))).toHaveLength(0);

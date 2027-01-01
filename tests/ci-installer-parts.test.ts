@@ -164,6 +164,13 @@ describe("the installer suite's parts", () => {
     expect(client).toBeGreaterThan(-1);
     expect(job.steps[client]?.if).toBe(host?.if);
     expect(client).toBeLessThan(job.steps.indexOf(host as Step));
+    // The power cuts of ADR 0152 §7, as root too, once what makes their disks is there.
+    const [plug] = running("scripts/test-update-power-cuts.sh");
+    expect(running("scripts/test-update-power-cuts.sh")).toHaveLength(1);
+    expect(plug?.if).toBe(host?.if);
+    expect(plug?.run).toBe("sudo bash scripts/test-update-power-cuts.sh");
+    expect(job.steps[client]?.run).toContain("xfsprogs");
+    expect(client).toBeLessThan(job.steps.indexOf(plug as Step));
     // Every leg still ends with the sweep of its own stacks.
     expect(job.steps.at(-1)?.run).toBe("bash scripts/ci-sweep.sh --job");
     const hostScript = await read("scripts/test-upgrade-host.sh");

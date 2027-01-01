@@ -42,7 +42,7 @@ const OWNER_ACCESS = {
   roles: true,
 } as const;
 // In the server's own order (`SETTINGS_SECTION_NAMES`), which the shell keeps.
-const OWNER_SECTIONS = ["branding", "accounts", "access", "displays", "navigation", "system"];
+const OWNER_SECTIONS = ["branding", "accounts", "access", "devices", "navigation", "system"];
 
 const SAM = directoryAccount({
   displayName: "Sam Rivera",

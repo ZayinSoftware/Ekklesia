@@ -6,6 +6,7 @@ import {
   createIdentityDrizzleDatabase,
   IdentityConfigError,
   resolveConfiguredIdentityOrigins,
+  switchOffIdentityTelemetry,
 } from "../identity/index.js";
 import {
   findOwnerForPasswordReset,
@@ -127,6 +128,7 @@ export function requireTerminal(stdinIsTerminal: boolean): void {
 }
 
 async function main(): Promise<void> {
+  switchOffIdentityTelemetry(process.env);
   const argv = process.argv.slice(2);
   const refusal = argumentRefusal(argumentExactness(argv), "an Account");
   if (refusal !== undefined) {

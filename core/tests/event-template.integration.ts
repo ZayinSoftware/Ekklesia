@@ -20,9 +20,11 @@ import {
   startModuleRuntime,
 } from "../src/modules/index.js";
 import {
+  adminUrlFor,
   assertRestrictedRuntime,
   createRestrictedDatabase,
   dropRestrictedDatabase,
+  moduleUrlFor,
   ownerUrlFor,
   privilegesFor,
 } from "./support/restricted-database.js";
@@ -38,7 +40,7 @@ import {
 const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const coreMigrationsDirectory = path.join(repositoryRoot, "core", "drizzle");
 const templateModule = path.join(repositoryRoot, "templates", "module");
-const versions = { moduleSdkVersion: "0.2.12", platformVersion: "0.2.12" } as const;
+const versions = { moduleSdkVersion: "0.2.15", platformVersion: "0.2.15" } as const;
 
 let name: string;
 let runtimeUrl: string;
@@ -93,9 +95,10 @@ interface Installation {
   stop(): Promise<void>;
 }
 
-/** One API process's worth of the template: its runtime and the dispatcher, over one pool. */
+/** One API process's worth of the template: its runtime and the dispatcher, over Core's pool and the module's. */
 async function startInstallation(): Promise<Installation> {
   const { pool, close } = createValidatedPostgresPool(runtimeUrl);
+  const own = createValidatedPostgresPool(moduleUrlFor(runtimeUrl, "example"));
   const runtime = await startModuleRuntime({
     ...versions,
     accountStatus: createAccountStatusLookup(pool),
@@ -103,7 +106,9 @@ async function startInstallation(): Promise<Installation> {
     services: new Map([
       [
         "example",
-        Object.freeze({ database: createModuleDatabaseExecutor(pool, { moduleId: "example" }) }),
+        Object.freeze({
+          database: createModuleDatabaseExecutor(own.pool, { moduleId: "example" }),
+        }),
       ],
     ]),
   });
@@ -112,7 +117,8 @@ async function startInstallation(): Promise<Installation> {
     connect: () => connect(runtimeUrl),
     subscriptions: runtime.accountEventSubscriptions,
     executorFor: (moduleId) =>
-      createModuleDatabaseExecutor(pool, { moduleId: moduleId as "example" }),
+      createModuleDatabaseExecutor(own.pool, { moduleId: moduleId as "example" }),
+    moduleAccess: "logins",
     intervalMs: 3_600_000,
     maintenanceIntervalMs: 3_600_000,
     log: () => undefined,
@@ -136,13 +142,18 @@ async function startInstallation(): Promise<Installation> {
     async stop() {
       await dispatcher.stop();
       await runtime.stop();
+      await own.close();
       await close();
     },
   };
 }
 
-async function query<Row>(text: string, values: unknown[] = []): Promise<Row[]> {
-  const client = await connect(runtimeUrl);
+async function query<Row>(
+  text: string,
+  values: unknown[] = [],
+  url: string = runtimeUrl,
+): Promise<Row[]> {
+  const client = await connect(url);
   try {
     return (await client.query(text, values)).rows as Row[];
   } finally {
@@ -152,7 +163,11 @@ async function query<Row>(text: string, values: unknown[] = []): Promise<Row[]> 
 
 const links = async () =>
   (
-    await query<{ account_id: string }>("SELECT account_id FROM example_account_links ORDER BY 1")
+    await query<{ account_id: string }>(
+      "SELECT account_id FROM example_account_links ORDER BY 1",
+      [],
+      moduleUrlFor(runtimeUrl, "example"),
+    )
   ).map((row) => row.account_id);
 const handledCreated = async (accountId: string) =>
   Number(
@@ -162,6 +177,8 @@ const handledCreated = async (accountId: string) =>
            JOIN ekklesia_core_event AS e ON e.id = h.event_id
           WHERE e.stream = $1 AND e.type = 'core.account.created'`,
         [`account:${accountId}`],
+        // The module's table and Core's together, which only the superuser reads (ADR 0153).
+        adminUrlFor(runtimeUrl),
       )
     )[0]?.n,
   );

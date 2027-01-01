@@ -1,3 +1,13 @@
+import { type ModuleId, moduleTablePrefix } from "@ekklesia/contracts";
+import {
+  MODULE_LOGIN_CONNECTION_LIMIT,
+  MODULE_POOL_CONNECTIONS,
+  moduleIdOfTablePrefix,
+  moduleLoginRoleName,
+  moduleTablesRoleName,
+  overlappingModules,
+  owningModulePrefix,
+} from "../database/module-roles.js";
 import {
   CORE_FUNCTION_MANIFEST,
   CORE_TABLE_MANIFEST,
@@ -7,26 +17,31 @@ import {
   MODULE_TABLE_PRIVILEGES,
   normalizeModulePrefixes,
 } from "../database/privileges.js";
-import type { DatabaseRoleDiagnosis } from "../database/role-diagnosis.js";
+import type { DatabaseRoleDiagnosis, EffectivePrivilege } from "../database/role-diagnosis.js";
 
 /**
- * `pnpm doctor`'s three database role checks (ADR 0084, phase P1a):
+ * `pnpm doctor`'s database role checks (ADR 0084, phase P1a; ADR 0153):
  *
  * - `database.roles`: which role the installation connects as. A superuser is a **warning** in
  *   single-role mode, as D6 decides until activation; anything else wrong is a failure.
- * - `database.privileges`: the runtime and sealer roles' grants compared **exactly** with Core's
- *   manifest and the module rule (the sealer role gets no module grant). A missing or an extra
+ * - `database.modules`: each installed module's own login, whether it can sign in, whether the server
+ *   has connections enough for all of them (ADR 0153 §3), and the owner of each module's tables, a
+ *   removed module's included: it can't sign in, and only Core's owner role may act as it (§1).
+ * - `database.privileges`: the grants of the runtime role, the sealer role and each module's login
+ *   compared **exactly** with Core's manifest and the module rule (which is for the logins alone). A
+ *   missing or an extra
  *   privilege, a `PUBLIC` grant, a wrong owner, a default privilege, or an `ekklesia.*` setting is a
  *   failure; an extra privilege is never a pass.
  * - `database.owner-rights`: D10's detection of objects through which code runs with the owner's
- *   privileges whoever triggers it. Any one is a failure, so Doctor never reports a database as ready
- *   while one exists.
+ *   privileges whoever triggers it: Core's owner role's, or a module's tables' owner's. Any one is a
+ *   failure, so Doctor never reports a database as ready while one exists.
  *
  * What these checks cannot see is stated on the passing results, not hidden.
  */
 
 export type DatabaseRoleCheckId =
   | "database.roles"
+  | "database.modules"
   | "database.privileges"
   | "database.owner-rights";
 export type DatabaseRoleCheckStatus = "failure" | "pass" | "skipped" | "warning";
@@ -47,7 +62,21 @@ export interface DatabaseRoleCheckOptions {
   readonly sealerCredentialInEnvironment?: boolean;
   /** Whether `EKKLESIA_BACKUP_DATABASE_URL` is in this process's environment (ADR 0102 §6). */
   readonly backupCredentialInEnvironment?: boolean;
+  /** Which installed modules could not sign in as themselves, or why that was not tried
+   * (`checkModuleSignIns`). Absent where the caller only reads the catalogs. */
+  readonly moduleSignIns?: ModuleSignIns | undefined;
 }
+
+/** What came of signing in as each installed module. */
+export type ModuleSignIns =
+  | { readonly kind: "tried"; readonly refused: readonly string[] }
+  | { readonly kind: "secret-missing" }
+  | { readonly kind: "secret-invalid" };
+
+/** The connections everything but modules may open, at most: the API's own pool (10), one for each
+ * event consumer being delivered to (4), the audit worker, the operator's commands, provisioning and
+ * backups. Rounded up, for `database.modules` to warn in time. */
+export const CORE_CONNECTIONS = 30;
 
 /** The most entries one check lists; the rest are counted. */
 export const DATABASE_ROLE_CHECK_LISTED = 20;
@@ -83,6 +112,7 @@ const sealerCredentialLine =
 export function skippedDatabaseRoleChecks(detail: string): readonly DatabaseRoleCheck[] {
   return Object.freeze([
     check("database.roles", "skipped", "Database roles skipped", [detail]),
+    check("database.modules", "skipped", "Modules' database logins skipped", [detail]),
     check("database.privileges", "skipped", "Database privileges skipped", [detail]),
     check("database.owner-rights", "skipped", "Owner-rights objects skipped", [detail]),
   ]);
@@ -92,6 +122,9 @@ export function unavailableDatabaseRoleChecks(): readonly DatabaseRoleCheck[] {
   return Object.freeze([
     check("database.roles", "failure", "Database roles unavailable", [
       "The database's roles and grants could not be read safely.",
+    ]),
+    check("database.modules", "skipped", "Modules' database logins skipped", [
+      "The database's roles could not be read.",
     ]),
     check("database.privileges", "skipped", "Database privileges skipped", [
       "The database's roles could not be read.",
@@ -204,6 +237,18 @@ function backupProblems(backup: NonNullable<DatabaseRoleDiagnosis["backup"]>): s
   return problems;
 }
 
+/** The modules this database may hold tables of: the installed ones, and those that were removed and
+ * left theirs (ADR 0048), by their prefixes. */
+function knownModulePrefixes(
+  diagnosis: DatabaseRoleDiagnosis,
+  modulePrefixes: readonly string[],
+): readonly string[] {
+  return normalizeModulePrefixes([
+    ...modulePrefixes,
+    ...diagnosis.retainedModules.map((moduleId) => moduleTablePrefix(moduleId as ModuleId)),
+  ]);
+}
+
 type Mode = "split" | "superuser" | "unexpected-role";
 
 function modeOf(diagnosis: DatabaseRoleDiagnosis): Mode {
@@ -278,7 +323,16 @@ function rolesCheck(
   if (diagnosis.owner === undefined) {
     problems.push(`The owner role ${expected.owner} does not exist.`);
   } else {
-    problems.push(...roleProblems("owner", diagnosis.owner));
+    // It may act as the owners of modules' tables, and `database.modules` checks how (ADR 0153 §1).
+    const tablesRoles = knownModulePrefixes(diagnosis, options.modulePrefixes).map((prefix) =>
+      moduleTablesRoleName(diagnosis.database, moduleIdOfTablePrefix(prefix)),
+    );
+    problems.push(
+      ...roleProblems("owner", {
+        ...diagnosis.owner,
+        memberOf: diagnosis.owner.memberOf.filter((role) => !tablesRoles.includes(role)),
+      }),
+    );
   }
   if (diagnosis.sealer === undefined) {
     problems.push(
@@ -325,6 +379,174 @@ function rolesCheck(
   );
 }
 
+/** The pairs that provisioning, the migration run and reconciliation refuse (ADR 0153), found here from
+ * the installed modules and the database's own migration history. */
+function overlapLines(
+  diagnosis: DatabaseRoleDiagnosis,
+  modulePrefixes: readonly string[],
+): readonly string[] {
+  return overlappingModules(
+    normalizeModulePrefixes(modulePrefixes).map(moduleIdOfTablePrefix),
+    diagnosis.retainedModules,
+  ).map(
+    ({ shorter, longer }) =>
+      `Modules ${shorter} and ${longer}: a table named ${moduleTablePrefix(longer as ModuleId)}… could be either's.`,
+  );
+}
+
+/** What is wrong with the owner of one module's tables (ADR 0153 §1). */
+function tablesRoleProblems(diagnosis: DatabaseRoleDiagnosis, moduleId: string): string[] {
+  const role = diagnosis.moduleTablesRoles.find((candidate) => candidate.moduleId === moduleId);
+  if (role === undefined) {
+    return [
+      `Module ${moduleId}'s tables have no owner role of their own (${moduleTablesRoleName(diagnosis.database, moduleId)}).`,
+    ];
+  }
+  const owner = diagnosis.expected.owner;
+  const problems = roleProblems(`${moduleId} module's tables`, {
+    ...role,
+    members: role.members.filter((member) => member !== owner),
+  });
+  if (role.login) {
+    problems.push(`The owner of module ${moduleId}'s tables can sign in; it never may.`);
+  }
+  const memberships = (diagnosis.ownerMemberships ?? []).filter(
+    (membership) => membership.role === role.name,
+  );
+  // Every grant counts, as for the backup role: PostgreSQL honours the most permissive one.
+  if (
+    memberships.length === 0 ||
+    memberships.some((membership) => membership.inherit || !membership.set || membership.admin)
+  ) {
+    problems.push(
+      `${owner} must be able to act as the owner of module ${moduleId}'s tables, and inherit nothing from it.`,
+    );
+  }
+  return problems;
+}
+
+/**
+ * Why a module's migrations may not run yet: what is wrong with the role they run as, or, when nothing
+ * is, what that role may do beyond the module's own objects (`readModuleTablesReachOn`). Reconciliation
+ * would take a grant back only after they ran, and nothing would show what they had done with it.
+ */
+export function moduleMigrationRoleProblems(
+  diagnosis: DatabaseRoleDiagnosis,
+  moduleId: string,
+  reach: readonly EffectivePrivilege[],
+): readonly string[] {
+  const problems = tablesRoleProblems(diagnosis, moduleId);
+  if (problems.length > 0) {
+    return Object.freeze(problems);
+  }
+  const who = `The owner of module ${moduleId}'s tables`;
+  return Object.freeze(
+    reach.map((entry) =>
+      entry.kind === "grant"
+        ? `${who} was given a right on ${entry.object}.`
+        : `${who} may ${entry.privilege} on ${entry.kind} ${entry.object}.`,
+    ),
+  );
+}
+
+function modulesCheck(
+  diagnosis: DatabaseRoleDiagnosis,
+  options: DatabaseRoleCheckOptions,
+): DatabaseRoleCheck {
+  const moduleIds = normalizeModulePrefixes(options.modulePrefixes).map(moduleIdOfTablePrefix);
+  const mode = modeOf(diagnosis);
+  if (mode === "unexpected-role") {
+    return check("database.modules", "skipped", "Modules' database logins skipped", [
+      "The comparison needs the derived runtime role; see database.roles.",
+    ]);
+  }
+  if (mode === "superuser") {
+    return check("database.modules", "skipped", "Modules share the one database role", [
+      "Until the roles are provisioned, a mistake in one module can reach every table; see database.roles.",
+    ]);
+  }
+
+  const overlapping = overlapLines(diagnosis, options.modulePrefixes);
+  if (overlapping.length > 0) {
+    return check("database.modules", "failure", "Two modules' tables can't be told apart", [
+      ...bounded(overlapping),
+      "Take one of them out of module storage, then provision the database roles again. Until then nothing says for certain whose their tables are.",
+    ]);
+  }
+
+  const problems = knownModulePrefixes(diagnosis, options.modulePrefixes)
+    .map(moduleIdOfTablePrefix)
+    .flatMap((moduleId) => tablesRoleProblems(diagnosis, moduleId));
+  for (const moduleId of moduleIds) {
+    const login = diagnosis.moduleLogins.find((candidate) => candidate.moduleId === moduleId);
+    if (login === undefined) {
+      problems.push(
+        `Module ${moduleId} has no database login of its own (${moduleLoginRoleName(diagnosis.database, moduleId)}).`,
+      );
+      continue;
+    }
+    problems.push(...roleProblems(`${moduleId} module's`, login));
+    if (!login.login) {
+      problems.push(`Module ${moduleId} is installed, but its database login is closed.`);
+    }
+    if (login.connectionLimit !== MODULE_LOGIN_CONNECTION_LIMIT) {
+      problems.push(
+        `Module ${moduleId}'s database login must be bounded to ${MODULE_LOGIN_CONNECTION_LIMIT} sessions.`,
+      );
+    }
+  }
+  for (const login of diagnosis.moduleLogins) {
+    if (login.login && !moduleIds.includes(login.moduleId)) {
+      problems.push(
+        `Module ${login.moduleId} is not installed, but its database login is still open.`,
+      );
+    }
+  }
+  const signIns = options.moduleSignIns;
+  if (moduleIds.length > 0 && signIns !== undefined) {
+    if (signIns.kind === "secret-missing") {
+      problems.push("EKKLESIA_MODULE_DATABASE_SECRET is not set, so no module can sign in.");
+    } else if (signIns.kind === "secret-invalid") {
+      problems.push("EKKLESIA_MODULE_DATABASE_SECRET is not 64 lowercase hexadecimal digits.");
+    } else if (problems.length === 0) {
+      problems.push(
+        ...signIns.refused.map(
+          (moduleId) => `Module ${moduleId} could not sign in to the database.`,
+        ),
+      );
+    }
+  }
+  if (problems.length > 0) {
+    return check("database.modules", "failure", "Modules' database roles need provisioning", [
+      ...bounded(problems),
+      "Provision the database roles again: in development, pnpm database:provision. The API does not start a module on another role instead.",
+    ]);
+  }
+
+  const needed = CORE_CONNECTIONS + moduleIds.length * MODULE_POOL_CONNECTIONS;
+  const connections = `Together with everything else they may open ${needed} connections. The server has ${diagnosis.availableConnections}.`;
+  if (needed > diagnosis.availableConnections) {
+    return check("database.modules", "warning", "Not enough database connections", [
+      connections,
+      "Raise PostgreSQL's max_connections, or an installed module may have to wait.",
+    ]);
+  }
+  return check(
+    "database.modules",
+    "pass",
+    moduleIds.length === 0
+      ? "No module needs a database login"
+      : "Each module has a database login of its own",
+    moduleIds.length === 0
+      ? []
+      : [
+          `${moduleIds.join(", ")}: each reaches its own tables and Core's functions for modules, and nothing else. Its migrations run as the owner of its tables, which can't sign in.`,
+          connections,
+          "This limits mistakes and SQL injection. Modules still run in the API's process, so it does not stop a module written to do harm (ADR 0084 §3).",
+        ],
+  );
+}
+
 function key(kind: string, object: string, grantee: string, privilege: string): string {
   return `${kind}\u0000${object}\u0000${grantee}\u0000${privilege}`;
 }
@@ -334,12 +556,8 @@ function describeKey(value: string): string {
   return `${privilege} on ${kind} ${object} for ${grantee}`;
 }
 
-function matchesPrefix(name: string, prefixes: readonly string[]): boolean {
-  return !isCoreObjectName(name) && prefixes.some((prefix) => name.startsWith(prefix));
-}
-
-/** The exact grants Core's manifest and the module rule call for: the session's role (the runtime
- * role) and the sealer role, which gets Core's sealer grants and nothing from the module rule. */
+/** The exact grants Core's manifest and the module rule call for: for the runtime role, the sealer
+ * role, and each installed module's login, which alone gets anything from the module rule. */
 export function expectedRuntimeGrants(
   diagnosis: DatabaseRoleDiagnosis,
   modulePrefixes: readonly string[],
@@ -347,7 +565,22 @@ export function expectedRuntimeGrants(
   // The derived runtime role: Doctor compares as that role, the migration runner as the owner.
   const runtime = diagnosis.expected.runtime;
   const sealer = diagnosis.expected.sealer;
-  const prefixes = normalizeModulePrefixes(modulePrefixes);
+  const installed = normalizeModulePrefixes(modulePrefixes);
+  const logins = new Map(
+    installed.map((prefix) => [
+      prefix,
+      moduleLoginRoleName(diagnosis.database, moduleIdOfTablePrefix(prefix)),
+    ]),
+  );
+  const owning = [
+    ...installed,
+    ...diagnosis.retainedModules.map((moduleId) => moduleTablePrefix(moduleId as ModuleId)),
+  ];
+  /** The login of the installed module a name belongs to; nobody's when two modules' names fit it. */
+  const loginOf = (name: string): string | undefined => {
+    const prefix = isCoreObjectName(name) ? undefined : owningModulePrefix(name, owning);
+    return prefix === undefined ? undefined : logins.get(prefix);
+  };
   const expected = new Set<string>([
     key("database", diagnosis.database, runtime, "CONNECT"),
     key("database", diagnosis.database, diagnosis.expected.owner, "CONNECT"),
@@ -359,6 +592,18 @@ export function expectedRuntimeGrants(
     ...(diagnosis.backup === undefined
       ? []
       : [key("database", diagnosis.database, diagnosis.expected.backup, "CONNECT")]),
+    ...[...logins.values()].flatMap((login) => [
+      key("database", diagnosis.database, login, "CONNECT"),
+      key("schema", "public", login, "USAGE"),
+    ]),
+    ...knownModulePrefixes(diagnosis, modulePrefixes).map((prefix) =>
+      key(
+        "schema",
+        "public",
+        moduleTablesRoleName(diagnosis.database, moduleIdOfTablePrefix(prefix)),
+        "USAGE",
+      ),
+    ),
   ]);
   for (const relation of diagnosis.relations) {
     if (relation.schema !== "public") {
@@ -376,10 +621,13 @@ export function expectedRuntimeGrants(
       for (const column of core.sealerUpdateColumns ?? []) {
         expected.add(key("column", `${object}.${column}`, sealer, "UPDATE"));
       }
-    } else if (matchesPrefix(relation.name, prefixes)) {
+      continue;
+    }
+    const login = loginOf(relation.name);
+    if (login !== undefined) {
       if (relation.kind === "S") {
         for (const privilege of MODULE_SEQUENCE_PRIVILEGES) {
-          expected.add(key("sequence", object, runtime, privilege));
+          expected.add(key("sequence", object, login, privilege));
         }
       } else if (
         relation.kind === "r" ||
@@ -387,7 +635,7 @@ export function expectedRuntimeGrants(
         (relation.kind === "v" && relation.securityInvoker)
       ) {
         for (const privilege of MODULE_TABLE_PRIVILEGES) {
-          expected.add(key("table", object, runtime, privilege));
+          expected.add(key("table", object, login, privilege));
         }
       }
     }
@@ -405,12 +653,20 @@ export function expectedRuntimeGrants(
       if (core.sealerExecute) {
         expected.add(key("routine", object, sealer, "EXECUTE"));
       }
-    } else if (
-      matchesPrefix(routine.name, prefixes) &&
+      if (core.moduleExecute) {
+        for (const login of logins.values()) {
+          expected.add(key("routine", object, login, "EXECUTE"));
+        }
+      }
+      continue;
+    }
+    const login = loginOf(routine.name);
+    if (
+      login !== undefined &&
       !routine.securityDefiner &&
       (routine.kind === "f" || routine.kind === "p")
     ) {
-      expected.add(key("routine", object, runtime, "EXECUTE"));
+      expected.add(key("routine", object, login, "EXECUTE"));
     }
   }
   return expected;
@@ -422,7 +678,7 @@ const auditSeparationLines = (sealer: string) => [
 ];
 
 /**
- * The runtime and sealer roles' grants, object ownership, settings, and default privileges compared
+ * The runtime role's, the sealer role's and modules' logins' grants, object ownership, settings, and default privileges compared
  * **exactly** with Core's manifest and the module rule: each difference as one sanitized line, or
  * none. Doctor's `database.privileges` reports them for the runtime role's session; the migration
  * runner checks them as the owner, inside its transaction, before commit (database trust boundaries
@@ -440,32 +696,48 @@ export function privilegeDifferences(
   const extra = [...actual].filter((value) => !expected.has(value)).sort();
 
   const owner = diagnosis.expected.owner;
+  const known = knownModulePrefixes(diagnosis, modulePrefixes);
+  /** A module's objects belong to the owner of that module's tables, and everything else to Core's
+   * owner role (ADR 0153 §1). */
+  const ownerOf = (name: string): string => {
+    const prefix = isCoreObjectName(name) ? undefined : owningModulePrefix(name, known);
+    return prefix === undefined
+      ? owner
+      : moduleTablesRoleName(diagnosis.database, moduleIdOfTablePrefix(prefix));
+  };
   const wrongOwners = [
     ...diagnosis.schemas
-      .filter((schema) => schema.name === "public" && schema.owner !== owner)
-      .map((schema) => `schema ${schema.name} (owned by ${schema.owner})`),
-    ...diagnosis.relations
-      .filter((relation) => relation.owner !== owner)
-      .map(
-        (relation) => `relation ${relation.schema}.${relation.name} (owned by ${relation.owner})`,
-      ),
-    ...diagnosis.routines
-      .filter((routine) => routine.owner !== owner)
-      .map(
-        (routine) => `routine ${routine.schema}.${routine.signature} (owned by ${routine.owner})`,
-      ),
-    ...diagnosis.types
-      .filter((type) => type.owner !== undefined && type.owner !== owner)
-      .map((type) => `${type.kind} ${type.object} (owned by ${type.owner})`),
-  ];
+      .filter((schema) => schema.name === "public")
+      .map((schema) => ({ ...schema, expected: owner, what: `schema ${schema.name}` })),
+    ...diagnosis.relations.map((relation) => ({
+      expected: ownerOf(relation.name),
+      owner: relation.owner,
+      what: `relation ${relation.schema}.${relation.name}`,
+    })),
+    ...diagnosis.routines.map((routine) => ({
+      expected: ownerOf(routine.name),
+      owner: routine.owner,
+      what: `routine ${routine.schema}.${routine.signature}`,
+    })),
+    ...diagnosis.types.map((type) => ({
+      expected: ownerOf(type.name),
+      owner: type.owner,
+      what: `${type.kind} ${type.object}`,
+    })),
+  ].filter((object) => object.owner !== undefined && object.owner !== object.expected);
 
   const problems = [
+    ...bounded(overlapLines(diagnosis, modulePrefixes)),
     ...bounded(missing.map((value) => `Missing: ${describeKey(value)}.`)),
     ...bounded(extra.map((value) => `Not in the manifest: ${describeKey(value)}.`)),
-    ...bounded(wrongOwners.map((value) => `Not owned by ${owner}: ${value}.`)),
+    ...bounded(
+      wrongOwners.map(
+        (object) => `Not owned by ${object.expected}: ${object.what} (owned by ${object.owner}).`,
+      ),
+    ),
     ...diagnosis.settings.map(
       (setting) =>
-        `A ${setting.replace(/^(database|role): /u, "$1-level setting ")} is set; it can change how the runtime role behaves without appearing in any grant.`,
+        `A ${setting.replace(/^(database|role): /u, "$1-level setting ")} is set; it can change how the runtime role or a module's login behaves without appearing in any grant.`,
     ),
     ...(diagnosis.defaultPrivilegeEntries > 0
       ? [
@@ -501,8 +773,8 @@ function privilegesCheck(
     ]);
   }
   return check("database.privileges", "pass", "Database privileges match the manifest", [
-    `${expected.size} grants, exactly as Core's manifest and the module rule require; no PUBLIC grant, and every object is owned by ${diagnosis.expected.owner}.`,
-    "The runtime role cannot change triggers, functions, grants, or ownership, or change or delete audit records.",
+    `${expected.size} grants, exactly as Core's manifest and the module rule require; no PUBLIC grant. Core's objects are owned by ${diagnosis.expected.owner}, and each module's by the owner of that module's tables.`,
+    "The runtime role cannot change triggers, functions, grants, or ownership, or change or delete audit records, and holds nothing on a module's tables.",
     ...auditSeparationLines(diagnosis.expected.sealer),
   ]);
 }
@@ -637,7 +909,7 @@ export function ownerRightsFindings(
 const ownerRightsLimits = [
   "Covers: SECURITY DEFINER and role-switching functions, rules, views without security_invoker, materialized views, operators, casts, aggregates, domains and other non-allowed kinds, functions without a module prefix, functions reached from expression indexes or statistics, and triggers, defaults, and checks reached through cascading foreign keys (D10).",
   "The migration runner refuses these objects when a module's migrations leave one behind, and refuses any change to Core's objects (database trust boundaries P3).",
-  "Not covered: an object a migration created, used, and removed within its own run without touching Core's objects, and a module migration's changes to data. Isolating a malicious module needs a separate process (ADR 0084 §3).",
+  "Not covered: an object a migration created, used, and removed within its own run without touching Core's objects. A module's migrations run as the owner of its own tables, so they reach no other module's data, nor Core's (ADR 0153 §5). Isolating a malicious module needs a separate process (ADR 0084 §3).",
 ];
 
 function ownerRightsCheck(
@@ -652,7 +924,7 @@ function ownerRightsCheck(
       `${findings.length} owner-rights object${findings.length === 1 ? "" : "s"} found`,
       [
         ...bounded(findings),
-        "Each lets code run with the owner role's privileges, which include altering the audit's protections. Remove the module or the object; nothing here is changed by Doctor.",
+        "Each lets code run with the privileges of the role that owns it: for a module's object, the owner of that module's tables; for any other, Core's owner role, which can alter the audit's protections. Remove the module or the object; nothing here is changed by Doctor.",
       ],
     );
   }
@@ -665,6 +937,7 @@ export function databaseRoleChecks(
 ): readonly DatabaseRoleCheck[] {
   return Object.freeze([
     rolesCheck(diagnosis, options),
+    modulesCheck(diagnosis, options),
     privilegesCheck(diagnosis, options),
     ownerRightsCheck(diagnosis, options),
   ]);
