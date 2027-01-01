@@ -106,6 +106,7 @@ const SETTINGS: DashboardSettings = {
     { available: true, id: "signage", name: "Signage" },
   ],
   sections: [],
+  systemUpdate: false,
   updates: 0,
 };
 

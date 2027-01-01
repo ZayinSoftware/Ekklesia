@@ -1262,6 +1262,36 @@ what any browser decided. Checking `has()` and then calling your API is still fu
 server-side; skipping the check is still denied. The point is that a user does not see a button that
 would fail.
 
+### A save that gets no answer
+
+The server goes away for a few seconds when a module is changed, and for minutes when the platform is updated
+([ADR 0152](../architecture/decisions/0152-the-platform-is-updated-from-the-dashboard.md) §10). The Dashboard stays
+open meanwhile. It says at the foot of the page that the server is coming back, and your UI stays mounted with everything
+that was typed. A request you make then fails: with `503` and no JSON, or with no answer at all.
+
+**A save without an answer isn't known to be saved, and isn't known not to be.** The server may have kept it, and only
+the answer was lost. The host says so to the person, and **never sends a module's request again**. Whether your UI
+does is decided by one question: is doing it twice the same as doing it once?
+
+| The save | When it got no answer |
+| --- | --- |
+| Creates something, under an id that your UI chose (`crypto.getRandomValues`) and your server stores with it, in the same transaction | Send it again. The server finds the id and answers as it did the first time. |
+| Changes something, and names the version it was based on | Send it again. When your server refuses it as out of date, compare what is there with what you sent: the same is saved, anything else is somebody's newer version. |
+| Sets one value, whatever was there before | Only if nobody else can have changed it meanwhile. Otherwise name the version. |
+| Creates something under an id that the server chooses; counts, adds, sends, or starts something | **Never send it again by yourself.** Keep what was typed, read what is there now, and let the person decide. |
+
+- **Only a refusal (4xx) says that nothing was saved.** Your server may fail (5xx) after it kept the change, for example
+  while it reads it back for the answer. Treat that as an answer that was lost.
+- **Uploads too.** Say that a file may be there, not that it was not added, and find out by something of the file's own,
+  such as its SHA-256.
+- **Keep what is on the page.** When reading something again fails, go on showing what you had. Never replace a page that
+  someone types on with an error.
+- **Try again unhurriedly:** every five seconds is enough.
+- **The person stays the same.** After the server was away, the Dashboard finds out who is signed in before it sends
+  the first change, and sends none for somebody else.
+
+A test proves it: have your server do the change and drop the answer, let your UI go on, and count what is stored.
+
 ### Your UI is trusted code in the host's page
 
 Module UI runs in the same browser JavaScript realm as the host shell. There is no iframe, no

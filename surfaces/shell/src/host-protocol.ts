@@ -52,7 +52,7 @@ export type HostEventSourceFactory = (url: string, options: HostEventSourceOptio
  * endpoint a standalone host would consume, but Ekklesia's own shell needs the arrangement too, so
  * it reads the navigation view instead. Keeping an unused client for it here would be speculative
  * code for a consumer that does not exist. */
-const PRINCIPAL_PATH = "/api/v1/principal";
+export const PRINCIPAL_PATH = "/api/v1/principal";
 const DASHBOARD_NAVIGATION_PATH = "/api/v1/dashboard/navigation";
 const DASHBOARD_SETTINGS_PATH = "/api/v1/dashboard/settings";
 const MODULE_DISPLAYS_PATH = "/api/v1/module-displays";
@@ -1811,6 +1811,8 @@ export interface DashboardSettings {
   readonly access: DashboardSettingsAccess;
   /** How many modules wait for this viewer to update them (ADR 0143). */
   readonly updates: number;
+  /** Whether a newer version of the platform itself does (ADR 0152). */
+  readonly systemUpdate: boolean;
 }
 
 const settingsSectionNames: ReadonlySet<string> = new Set(SETTINGS_SECTION_NAMES);
@@ -1840,20 +1842,27 @@ function parseSettingsAccess(value: unknown): DashboardSettingsAccess {
  * strings. Anything else is a malformed response.
  *
  * A response without `access`, as an API from before ADR 0097 sends, is read as authorizing no view,
- * and one without `updates`, from before ADR 0143, as having none.
+ * and one without `updates` or `systemUpdate`, from before ADR 0143 and 0152, as having none.
  * Every known section name is accepted, but only the sections this build has pages for are kept.
  */
 export function parseDashboardSettings(value: unknown): DashboardSettings {
   if (
     !hasExactKeys(value, ["modules", "sections"]) &&
     !hasExactKeys(value, ["access", "modules", "sections"]) &&
-    !hasExactKeys(value, ["access", "modules", "sections", "updates"])
+    !hasExactKeys(value, ["access", "modules", "sections", "updates"]) &&
+    !hasExactKeys(value, ["access", "modules", "sections", "systemUpdate", "updates"])
   ) {
     throw new HostProtocolError("HOST_RESPONSE_INVALID");
   }
   const { modules, sections } = value;
   const updates = "updates" in value ? value.updates : 0;
-  if (typeof updates !== "number" || !Number.isSafeInteger(updates) || updates < 0) {
+  const systemUpdate = "systemUpdate" in value ? value.systemUpdate : false;
+  if (
+    typeof systemUpdate !== "boolean" ||
+    typeof updates !== "number" ||
+    !Number.isSafeInteger(updates) ||
+    updates < 0
+  ) {
     throw new HostProtocolError("HOST_RESPONSE_INVALID");
   }
   if (!Array.isArray(sections) || !Array.isArray(modules)) {
@@ -1895,6 +1904,7 @@ export function parseDashboardSettings(value: unknown): DashboardSettings {
         shippedSettingsSections.has(section),
       ),
     ),
+    systemUpdate,
     updates,
   });
 }
@@ -2008,6 +2018,7 @@ const EMPTY_SETTINGS: DashboardSettings = Object.freeze({
   access: NO_SETTINGS_ACCESS,
   modules: Object.freeze([]),
   sections: Object.freeze([]),
+  systemUpdate: false,
   updates: 0,
 });
 

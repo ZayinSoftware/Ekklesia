@@ -112,6 +112,7 @@ export {
   resolveApiUrl,
   saveHostAccountPreferences,
 } from "./host-protocol.js";
+export { changesFrom, saveInstallationName } from "./installation-protocol.js";
 export {
   type CreateModuleUiContextOptions,
   createModuleUiContext,
@@ -126,3 +127,13 @@ export {
   readModuleInstaller,
   readModuleRequest,
 } from "./module-installer-protocol.js";
+export {
+  askToCancelUpdate,
+  askToLookForUpdate,
+  askToUpdatePlatform,
+  type PlatformUpdateView,
+  readPlatformUpdate,
+  readPlatformUpdateRequest,
+  readServerNotice,
+  type ServerNotice,
+} from "./platform-update-protocol.js";

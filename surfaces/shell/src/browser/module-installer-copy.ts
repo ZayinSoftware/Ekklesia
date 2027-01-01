@@ -22,7 +22,7 @@ import type { ShellIconName } from "./shell-icons.js";
 export type ModuleActionKind = "install" | "return" | "update" | "remove" | "on" | "off";
 
 /** "Countdown", "Countdown and Songs", "Countdown, Songs and Teams". */
-function together(modules: readonly NamedModule[]): string {
+export function together(modules: readonly NamedModule[]): string {
   const names = modules.map(({ name }) => name);
   const last = names.at(-1) ?? "";
   return names.length < 2 ? last : `${names.slice(0, -1).join(", ")} and ${last}`;
@@ -250,10 +250,11 @@ export const SLOW_LINE = Object.freeze({
   long: "This takes longer than usual.",
 });
 
+export const NEEDS_HELP = "Ask the person who looks after it.";
 const NOTHING_CHANGED = "Nothing was changed.";
 
 /** "Calendar’s", and "Announcements’". */
-const whose = (name: string): string => `${name}’${name.endsWith("s") ? "" : "s"}`;
+export const whose = (name: string): string => `${name}’${name.endsWith("s") ? "" : "s"}`;
 
 /** What a module that didn't start left behind, by what was done to it. */
 function notStarted(action: ModuleActionKind, name: string): string {
@@ -321,7 +322,7 @@ export function failureCopy(
         ...(action === "update" ? { title: `${whose(name)} update didn’t start` } : {}),
       };
     case "NOT_UNDONE":
-      return { again: false, text: "The server needs help. Ask the person who looks after it." };
+      return { again: false, text: `The server needs help. ${NEEDS_HELP}` };
     case "MODULE_INSTALLER_UNAVAILABLE":
       return { again: false, text: `This server isn’t set up for it. ${NOTHING_CHANGED}` };
     case "AUTHORIZATION_DENIED":
@@ -346,13 +347,13 @@ export function failureCopy(
 const DAY_MS = 24 * 60 * 60_000;
 
 /** How many midnights ago, where the reader is. */
-function daysAgo(then: Date, now: Date): number {
+export function daysAgo(then: Date, now: Date): number {
   const midnight = (date: Date): number =>
     new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
   return Math.round((midnight(now) - midnight(then)) / DAY_MS);
 }
 
-const timeOfDay = (date: Date, locale?: string): string =>
+export const timeOfDay = (date: Date, locale?: string): string =>
   new Intl.DateTimeFormat(locale, { timeStyle: "short" }).format(date);
 
 /** "3:10 AM", "yesterday", "Tuesday" or "Dec 1, 2026", whichever is the nearest that is clear. */

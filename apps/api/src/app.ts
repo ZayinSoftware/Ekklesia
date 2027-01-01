@@ -81,8 +81,10 @@ import { mountModuleRealtimeRoutes } from "./module-realtime-routes.js";
 import type { ModulePermissionScopeTypes } from "./module-request-authorization.js";
 import { createModuleUiInventoryRoutes } from "./module-ui-inventory.js";
 import { createModuleUiRoutes } from "./module-ui-routes.js";
+import { createPeopleAtWork } from "./people-at-work.js";
 import { createPermissionCatalogRoutes } from "./permission-catalog-routes.js";
 import { createPermissionReviewRoutes } from "./permission-review-routes.js";
+import { FROM_ACCOUNT_HEADER } from "./platform-owner-gate.js";
 import {
   createPlatformUpdateRoutes,
   type PlatformUpdateOptions,
@@ -90,6 +92,7 @@ import {
 import { getRequestId, requestIdMiddleware } from "./request-id.js";
 import { createRoleRoutes } from "./role-routes.js";
 import type { ScopeDirectoryAccess } from "./scope-directory-access.js";
+import { createServerNoticeRoutes } from "./server-notice-routes.js";
 
 export interface CreateApiAppAuthorizationOptions {
   readonly evaluator: AuthorizationEvaluator;
@@ -507,7 +510,7 @@ export function createApiApp(options: CreateApiAppOptions): Hono {
   const corsMiddleware = withCanonicalVary(
     withExposureOnlyToAllowedOrigins(
       cors({
-        allowHeaders: ["Content-Type"],
+        allowHeaders: ["Content-Type", FROM_ACCOUNT_HEADER],
         allowMethods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
         credentials: true,
         exposeHeaders: [...BROWSER_READABLE_RESPONSE_HEADERS],
@@ -793,9 +796,29 @@ export function createApiApp(options: CreateApiAppOptions): Hono {
         ? {}
         : { moduleRequests: options.moduleInstaller.requests }),
       platformOwners: options.authorization.store,
+      ...(options.platformUpdate === undefined
+        ? {}
+        : { platformUpdateRequests: options.platformUpdate.requests }),
       registry: options.authorization.registry,
       runtime,
       snapshot: options.moduleLifecycle.snapshot,
+    }),
+  );
+
+  // What everyone who has the Dashboard open is told: that the server goes away soon, and whether there is a newer
+  // Dashboard (ADR 0152 §10). See `./server-notice-routes.js`.
+  const people = createPeopleAtWork();
+  app.route(
+    "/",
+    createServerNoticeRoutes({
+      assets: options.dashboardHostAssets,
+      evaluator: options.authorization.evaluator,
+      people,
+      registry: options.authorization.registry,
+      ...(options.platformUpdate === undefined
+        ? {}
+        : { requests: options.platformUpdate.requests }),
+      runtime,
     }),
   );
 
@@ -932,6 +955,7 @@ export function createApiApp(options: CreateApiAppOptions): Hono {
             manifest.name,
           ]),
         ),
+        people,
         platformOwners: options.authorization.store,
         platformUpdate: options.platformUpdate,
         runtime,

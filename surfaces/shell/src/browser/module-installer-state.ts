@@ -108,10 +108,10 @@ export interface ModuleInstallerControls {
   readonly reload: () => void;
 }
 
-const UNREACHABLE: InstallationFailure = { code: "UNREACHABLE", status: 0 };
+export const UNREACHABLE: InstallationFailure = { code: "UNREACHABLE", status: 0 };
 
 /** A failure, with every answer that isn't the API's own as no answer. */
-function failureOf(error: unknown): InstallationFailure {
+export function failureOf(error: unknown): InstallationFailure {
   if (!(error instanceof HostInstallationError)) {
     return UNREACHABLE;
   }

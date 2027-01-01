@@ -95,6 +95,8 @@ import { ResetPasswordForm } from "./ResetPasswordForm.js";
 import { RolesAccessPage } from "./RolesAccessPage.js";
 import { NewRolePage, RolePage, RolesPage } from "./RolesPages.js";
 import { ServerAwayStrip } from "./ServerAwayStrip.js";
+import { createServerReturn, ServerReturnContext } from "./server-return.js";
+import { type ServerNoticeTiming, useServerNotice } from "./server-notice-state.js";
 import { SystemReviewCard } from "./review-count.js";
 import {
   ModuleSettingsPage,
@@ -224,10 +226,14 @@ export interface HostAppProps {
   readonly appearance?: AppearancePreference;
   /**
    * Whether the server is answering, watched through {@link config}'s own requests. While it starts
-   * again the Dashboard says so, and then shows the modules there are. The entry point passes it; left
-   * unset, nothing is watched. Must be a stable reference.
+   * again or is updated the Dashboard says so, and then shows the modules there are. The entry point passes
+   * it; left unset, nothing is watched. Must be a stable reference.
    */
   readonly presence?: ServerPresence;
+  /** Loads this page again, when the person asks for it because the server has a newer Dashboard. */
+  readonly reload?: () => void;
+  /** For tests: how often the server is asked what everyone has to know. Must be a stable reference. */
+  readonly noticeTiming?: ServerNoticeTiming;
   /** Test-only seam, forwarded to {@link ModuleUiFrame}. Production composition leaves it unset. */
   readonly importModule?: ModuleUiImporter;
   /**
@@ -285,11 +291,14 @@ function SettingsPageView(props: {
   readonly hasModulePage: (moduleId: string) => boolean;
   /** How often the server was away and came back. */
   readonly serverReturns: number;
+  readonly serverAway: boolean;
   /** What Branding shares with the shell: what it reads or saves, and the shell's own read after a
    * change whose outcome isn't known. */
   readonly identity: SharedIdentity;
   /** Told the church's time zone whenever Settings → System reads or saves it (ADR 0142). */
   readonly onTimeZone: (timeZone: string | null) => void;
+  /** The church's time zone as it was last read. */
+  readonly timeZone: string | null | undefined;
   readonly returnTo: SettingsReturn;
   readonly access: (settings: DashboardSettings) => AccessEnvironment;
   readonly settings: DashboardSettings | undefined;
@@ -452,6 +461,7 @@ function SettingsPageView(props: {
           back={settingsBack(history, returnTo)}
           config={config}
           onNavigationChanged={props.onNavigationChanged}
+          serverReturns={props.serverReturns}
           // What the top of the sidebar shows is the platform owner's (ADR 0134), whom Settings
           // offers Branding.
           sidebarChoice={
@@ -463,9 +473,14 @@ function SettingsPageView(props: {
       ) : page.section === "system" ? (
         // What the installation runs (ADR 0130), under Permission review's card (design §3.15).
         <SystemSettingsPage
+          away={props.serverAway}
           back={settingsBack(history, returnTo)}
           config={config}
+          onOpenModules={() => history.push(dashboardPath({ kind: "discover", view: "installed" }))}
           onTimeZone={props.onTimeZone}
+          onUpdatesChanged={props.onModulesChanged}
+          revision={props.serverReturns}
+          timeZone={props.timeZone}
         >
           {props.settings !== undefined && showsSystemReviewCard(props.settings) ? (
             <SystemReviewCard
@@ -829,6 +844,7 @@ export function HostApp(props: HostAppProps): ReactElement {
 
   const { presence } = props;
   const [serverReturns, setServerReturns] = useState(0);
+  const [serverAway, setServerAway] = useState(false);
   useEffect(() => {
     if (presence === undefined) {
       return;
@@ -836,6 +852,7 @@ export function HostApp(props: HostAppProps): ReactElement {
     let was = presence.state();
     return presence.subscribe(() => {
       const now = presence.state();
+      setServerAway(now !== "here");
       if (was !== "here" && now === "here") {
         setServerReturns((count) => count + 1);
         void refreshModules();
@@ -843,6 +860,34 @@ export function HostApp(props: HostAppProps): ReactElement {
       was = now;
     });
   }, [presence, refreshModules]);
+
+  const notice = useServerNotice(config, presence, viewerId, props.noticeTiming);
+  const serverReturn = useMemo(
+    () =>
+      presence === undefined || viewerId === undefined
+        ? undefined
+        : createServerReturn(presence, viewerId),
+    [presence, viewerId],
+  );
+  useEffect(() => presence?.openFor(viewerId), [presence, viewerId]);
+  // Someone else signed in in this browser while the server was away: this page isn't theirs to see.
+  useEffect(() => {
+    if (presence === undefined || viewerId === undefined || serverReturns === 0) {
+      return;
+    }
+    let left = false;
+    void presence.signedIn().then((who) => {
+      if (!left && typeof who === "string" && who !== viewerId) {
+        setBootstrapAttempt((attempt) => attempt + 1);
+      }
+    });
+    return () => {
+      left = true;
+    };
+  }, [presence, serverReturns, viewerId]);
+  // What was typed on a page went with it: the next one has no change that isn't saved.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: another page is what this waits for.
+  useEffect(() => presence?.changes.forget(), [pathname, presence, viewerId]);
 
   /** A saved preference, as the account answered, kept in the bootstrap's copy of the account. */
   const recordSavedPreferences = useCallback((preferences: HostAccountPreferences): void => {
@@ -1297,7 +1342,7 @@ export function HostApp(props: HostAppProps): ReactElement {
   });
 
   return (
-    <>
+    <ServerReturnContext.Provider value={serverReturn}>
       <ShellLayout
         history={history}
         mainRef={mainRef}
@@ -1325,10 +1370,12 @@ export function HostApp(props: HostAppProps): ReactElement {
               }
               onModulesChanged={refreshModules}
               onNavigationChanged={refreshNavigation}
+              serverAway={serverAway}
               serverReturns={serverReturns}
               identity={sharedIdentity}
               onRetry={retryBootstrap}
               onTimeZone={recordTimeZone}
+              timeZone={bootstrap.timeZone}
               page={settingsPage}
               returnTo={{
                 moduleName: (moduleId) =>
@@ -1350,7 +1397,13 @@ export function HostApp(props: HostAppProps): ReactElement {
               <AccessEnvironmentProvider
                 value={accessEnvironment(
                   bootstrap.settings === "unavailable"
-                    ? { access: NO_SETTINGS_ACCESS, modules: [], sections: [], updates: 0 }
+                    ? {
+                        access: NO_SETTINGS_ACCESS,
+                        modules: [],
+                        sections: [],
+                        systemUpdate: false,
+                        updates: 0,
+                      }
                     : bootstrap.settings,
                 )}
               >
@@ -1404,7 +1457,14 @@ export function HostApp(props: HostAppProps): ReactElement {
           )
         }
       </ShellLayout>
-      {presence === undefined ? undefined : <ServerAwayStrip presence={presence} />}
-    </>
+      {presence === undefined ? undefined : (
+        <ServerAwayStrip
+          notice={notice}
+          onReload={props.reload}
+          plannedHere={settingsPage?.kind === "section" && settingsPage.section === "system"}
+          presence={presence}
+        />
+      )}
+    </ServerReturnContext.Provider>
   );
 }

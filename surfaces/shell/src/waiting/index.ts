@@ -14,7 +14,10 @@ export {
   parseWaitingState,
   WAITING_STATE_MAX_BYTES,
   WAITING_STATE_UNKNOWN,
+  WAITING_NOW_HEADER,
+  WAITING_UPDATE_HEADER,
   type WaitingState,
+  waitingNow,
 } from "./state.js";
 
 /**

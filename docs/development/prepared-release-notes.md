@@ -27,6 +27,27 @@ This entry stays, shortened, until each check below is recorded on #50.
   installer refuses one that doesn't.
 - **Recovering after a break-in** has only been tested automatically.
 
+## The platform is updated in the Dashboard (ADR 0152)
+
+**For owners:** **Settings → System** says when a newer version is ready, and updates to it: now, or tonight at 3 AM in the
+church's time zone. The server makes a backup first, tries the new version, and puts the old one back by itself if anything
+is wrong. A planned update can be cancelled until it begins, and **History** says how each one ended. Nothing updates by
+itself.
+
+**For everyone who has the Dashboard open:** it says when the Dashboard goes away and for about how long: two minutes
+ahead for *now*, a quarter of an hour ahead for a planned update. The page stays open with everything that was typed, and
+says whether the last change was saved. Afterwards a small line says that there is a new version. It never reloads by
+itself.
+
+- Offered where the installation runs a release, on a host with systemd. Everywhere else, and for a release that says
+  that someone has to be there, it is still `ekklesia-install upgrade` at the server.
+- **The first update made this way is the one after this release.**
+
+**For module authors:** what a module's UI does with a save that got no answer is decided by whether twice is the same as
+once ([A save that gets no answer](../module-development/README.md#a-save-that-gets-no-answer)).
+
+No migration.
+
 ## An update of the platform undoes itself (ADR 0152)
 
 **For operators:** `ekklesia-install upgrade` now tries a new release before it stays, when that release says
