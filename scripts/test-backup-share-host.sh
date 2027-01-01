@@ -1045,6 +1045,7 @@ requests="$work/ekklesia-backup-share/service/backup-requests"
 report="$work/ekklesia-backup-share/service/report/installation-report.json"
 ask_for_a_backup() { install -o 1000 -g 1000 -m 600 /dev/null "$requests/asked/$1" || fail "a backup could not be asked for."; }
 under_way() { jq -e '.backups.runs.startedAt' "$report" >/dev/null 2>&1; }
+made() { journalctl -u "${maintenance}.service" --no-pager -o cat | grep -c '^Backed up: run '; }
 systemctl is-enabled --quiet "${maintenance}.path" && systemctl is-active --quiet "${maintenance}.path" ||
   fail "what listens for the Dashboard's request is not enabled and active."
 [[ "$(systemctl show -p FragmentPath --value "${maintenance}.path")" == "/etc/systemd/system/${maintenance}.path" &&
@@ -1053,7 +1054,8 @@ systemctl is-enabled --quiet "${maintenance}.path" && systemctl is-active --quie
 [[ -f "$requests/told/ready" && "$(stat -c '%a %u' -- "$requests/asked")" == "700 1000" &&
   "$(stat -c '%a %u:%g' -- "$requests/told")" == "750 0:1000" ]] ||
   fail "the Dashboard is not told that it can ask, or its directories are not as they should be."
-asked_since="$(date +%s)"
+# Counted, not by the time: the night's may have ended in the same second.
+made_before="$(made)"
 ask_for_a_backup one
 ask_for_a_backup two
 for _ in $(seq 1 600); do ! under_way || break; sleep 0.1; done
@@ -1072,9 +1074,10 @@ asked_run="$(sed -n 's/^run=//p' "$status_file")"
 [[ -z "$(ls -A "$requests/asked")" && ! -e "$requests/told/request" ]] || fail "a request is left after its backup."
 # The path unit looks again once the service has ended.
 sleep 2
-[[ "$(journalctl -u "${maintenance}.service" --since "@${asked_since}" --no-pager -o cat | grep -c '^Backed up: run ')" == 1 &&
-  "$(sed -n 's/^run=//p' "$status_file")" == "$asked_run" && "$(slot backup)" == "$now_slot" ]] ||
-  fail "three requests did not make one backup, or it was taken for a night's: $(cat "$slot_file")"
+made_now="$(($(made) - made_before))"
+[[ "$made_now" == 1 && "$(sed -n 's/^run=//p' "$status_file")" == "$asked_run" ]] ||
+  fail "three requests made ${made_now} backups, not one: $(journalctl -u "${maintenance}.service" --no-pager -o short-precise | tail -n 30)"
+[[ "$(slot backup)" == "$now_slot" ]] || fail "what was asked for was taken for a night's: $(cat "$slot_file")"
 ticked="$asked_run"
 pass "what is asked for in the Dashboard starts the nightly's own service at once, three requests make one backup, and the night's still comes"
 
