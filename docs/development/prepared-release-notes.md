@@ -383,6 +383,26 @@ the UI context, both optional members. Once the church's time zone is set, it wi
 setting of a module's own. No manifest or ABI version changes. See "The church's time zone" in the module
 development guide.
 
+## Settings → Displays is now Settings → Devices, with rooms (ADR 0138)
+
+- **Every screen stays paired.** Nothing has to be set up again, and `/settings/displays` opens the new
+  page.
+- **Rooms.** Make a list of your rooms in the order you like, and put each screen in one. Removing a room
+  leaves its screens paired, in no room.
+- **Each screen has its own page,** where its name, its room, and what it shows change and save by
+  themselves. A screen can be renamed without pairing it again.
+- **Names are unique.** Two screens can't share a name any more, whatever its capital letters or spaces.
+  If some already do, the one paired first keeps the name, and the page asks for a new name for the
+  others. Until then they work as before.
+
+**For operators.** Migration `core:0032_rooms_and_device_names` is applied by `pnpm migrations:apply`, as
+every migration is. It adds a table for the rooms and gives each device a room and a kind. It changes no
+credential. If you go back to an earlier version, screens keep working and can still be paired, but the
+security audit isn't sealed until this version runs again.
+
+**For module authors:** `devices` is now a reserved module id. No permission or module contract changes:
+modules can't read rooms or devices yet.
+
 ## Each module has its own database login (ADR 0153)
 
 Each module now signs in to the database as itself, and can read and change only its own tables. Before,

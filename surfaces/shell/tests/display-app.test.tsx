@@ -1413,7 +1413,7 @@ describe("display host — following what the screen is set to show (ADR 0065)",
     await wait(60);
     expect(openDisplay).not.toHaveBeenCalled();
 
-    // Settings → Displays moves it to another module (or to nothing).
+    // Settings → Devices moves it to another module (or to nothing).
     server.state.shows = ["bulletin"];
     await wait(60);
     expect(openDisplay).toHaveBeenCalledWith("/display/setup");

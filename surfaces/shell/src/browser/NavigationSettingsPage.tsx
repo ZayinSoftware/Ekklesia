@@ -16,7 +16,6 @@ import {
 import {
   type FormEvent,
   type ReactElement,
-  type PointerEvent as ReactPointerEvent,
   useCallback,
   useEffect,
   useId,
@@ -49,6 +48,7 @@ import {
   moveModule,
   sameContainer,
 } from "./navigation-arrangement.js";
+import { gapAtRow, type RowDrag, type RowDragHandleProps, useRowDrag } from "./row-drag.js";
 import { SidebarChoiceSection } from "./SidebarChoiceSection.js";
 import { ShellIcon } from "./shell-icons.js";
 
@@ -128,189 +128,57 @@ interface DropTarget {
   readonly slot: number;
 }
 
-interface DragState {
-  readonly moduleId: string;
-  readonly pointerId: number;
-  readonly target: DropTarget | undefined;
+type DragState = RowDrag<DropTarget>;
+
+function sameTarget(left: DropTarget, right: DropTarget): boolean {
+  return left.slot === right.slot && sameContainer(left.container, right.container);
 }
 
-/** How close to the top or bottom of the window a drag scrolls the page, and how fast. */
-const AUTOSCROLL_EDGE_PX = 56;
-const AUTOSCROLL_STEP_PX = 12;
-
-/**
- * Pointer dragging for the drag handles — mouse, pen, and touch alike, through Pointer Events
- * rather than HTML5 drag and drop, which phones do not support. The handle captures the pointer, so
- * the drag follows the finger anywhere on the page; where it would land is read from what is under
- * the pointer, and shown as a line; the page scrolls when the pointer nears the top or bottom.
- * Nothing is saved until the pointer is released over a place it can go. Escape, or a cancelled
- * touch, puts everything back.
- *
- * The handle is for pointers only and is hidden from assistive technology: the Move menu beside it
- * does everything a drag can, from the keyboard and a screen reader.
- */
+/** Dragging a module by its handle ({@link useRowDrag}) to a place in this arrangement. */
 function useArrangeDrag(options: {
   readonly layout: NavigationLayout | undefined;
   readonly disabled: boolean;
   readonly onDrop: (moduleId: string, container: ArrangementContainer, index: number) => void;
 }) {
-  const [drag, setDrag] = useState<DragState | undefined>(undefined);
-  const dragRef = useRef<DragState | undefined>(undefined);
-  const point = useRef<{ x: number; y: number } | undefined>(undefined);
-  const ownerRef = useRef<Document | undefined>(undefined);
-  const layoutRef = useRef(options.layout);
-  layoutRef.current = options.layout;
-  const onDropRef = useRef(options.onDrop);
-  onDropRef.current = options.onDrop;
-
-  const update = useCallback((next: DragState | undefined) => {
-    dragRef.current = next;
-    setDrag(next);
-  }, []);
-
-  const resolve = useCallback((x: number, y: number): DropTarget | undefined => {
-    const layout = layoutRef.current;
-    const owner = ownerRef.current;
-    if (!layout || !owner || typeof owner.elementFromPoint !== "function") {
-      return undefined;
-    }
-    const containers = containersByKey(layout);
-    const element = owner.elementFromPoint(x, y);
-    const row = element?.closest<HTMLElement>("[data-arrange-row]");
-    if (row) {
-      const container = containers.get(row.dataset.arrangeContainer ?? "");
-      const index = Number(row.dataset.arrangeIndex);
-      if (container !== undefined && Number.isInteger(index)) {
-        const rect = row.getBoundingClientRect();
-        return { container, slot: y < rect.top + rect.height / 2 ? index : index + 1 };
+  const { layout } = options;
+  return useRowDrag<DropTarget>({
+    disabled: options.disabled,
+    locate: (element, y) => {
+      if (!layout) {
+        return undefined;
       }
-    }
-    const list = element?.closest<HTMLElement>("[data-arrange-list]");
-    const container = containers.get(list?.dataset.arrangeList ?? "");
-    return container === undefined
-      ? undefined
-      : { container, slot: modulesOf(layout, container).length };
-  }, []);
-
-  const retarget = useCallback(() => {
-    const current = dragRef.current;
-    if (!current || !point.current) {
-      return;
-    }
-    const target = resolve(point.current.x, point.current.y);
-    const same =
-      target === current.target ||
-      (target !== undefined &&
-        current.target !== undefined &&
-        target.slot === current.target.slot &&
-        sameContainer(target.container, current.target.container));
-    if (!same) {
-      update({ ...current, target });
-    }
-  }, [resolve, update]);
-
-  const finish = useCallback(
-    (commit: boolean) => {
-      const current = dragRef.current;
-      const layout = layoutRef.current;
-      update(undefined);
-      point.current = undefined;
-      if (!commit || !current?.target || !layout) {
-        return;
+      const containers = containersByKey(layout);
+      const row = element?.closest<HTMLElement>("[data-arrange-row]");
+      if (row) {
+        const container = containers.get(row.dataset.arrangeContainer ?? "");
+        const index = Number(row.dataset.arrangeIndex);
+        if (container !== undefined && Number.isInteger(index)) {
+          return { container, slot: gapAtRow(row, index, y) };
+        }
       }
-      const from = locateModule(layout, current.moduleId);
+      const list = element?.closest<HTMLElement>("[data-arrange-list]");
+      const container = containers.get(list?.dataset.arrangeList ?? "");
+      return container === undefined
+        ? undefined
+        : { container, slot: modulesOf(layout, container).length };
+    },
+    onDrop: (moduleId, { container, slot }) => {
+      const from = layout === undefined ? undefined : locateModule(layout, moduleId);
       if (!from) {
         return;
       }
       // The slot is a gap in the list as it is now; once the module has left its own place, every
       // gap after it is one earlier.
-      const { container, slot } = current.target;
       const index = sameContainer(from.container, container) && slot > from.index ? slot - 1 : slot;
-      onDropRef.current(current.moduleId, container, index);
+      options.onDrop(moduleId, container, index);
     },
-    [update],
-  );
-
-  // While dragging: scroll near the window's edges, and let Escape put everything back.
-  const dragging = drag !== undefined;
-  useEffect(() => {
-    const owner = ownerRef.current;
-    const view = owner?.defaultView;
-    if (!dragging || !owner || !view) {
-      return;
-    }
-    let frame = 0;
-    const step = (): void => {
-      const y = point.current?.y;
-      if (y !== undefined) {
-        if (y < AUTOSCROLL_EDGE_PX) {
-          view.scrollBy?.(0, -AUTOSCROLL_STEP_PX);
-          retarget();
-        } else if (y > view.innerHeight - AUTOSCROLL_EDGE_PX) {
-          view.scrollBy?.(0, AUTOSCROLL_STEP_PX);
-          retarget();
-        }
-      }
-      frame = view.requestAnimationFrame?.(step) ?? 0;
-    };
-    frame = view.requestAnimationFrame?.(step) ?? 0;
-    const onKey = (event: KeyboardEvent): void => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        finish(false);
-      }
-    };
-    owner.addEventListener("keydown", onKey);
-    return () => {
-      view.cancelAnimationFrame?.(frame);
-      owner.removeEventListener("keydown", onKey);
-    };
-  }, [dragging, finish, retarget]);
-
-  const handleProps = (moduleId: string) => ({
-    onLostPointerCapture: () => {
-      if (dragRef.current) {
-        finish(false);
-      }
-    },
-    onPointerCancel: () => finish(false),
-    onPointerDown: (event: ReactPointerEvent<HTMLElement>) => {
-      if (
-        options.disabled ||
-        dragRef.current ||
-        (event.pointerType === "mouse" && event.button !== 0)
-      ) {
-        return;
-      }
-      event.preventDefault();
-      ownerRef.current = event.currentTarget.ownerDocument;
-      event.currentTarget.setPointerCapture?.(event.pointerId);
-      point.current = { x: event.clientX, y: event.clientY };
-      update({ moduleId, pointerId: event.pointerId, target: undefined });
-    },
-    onPointerMove: (event: ReactPointerEvent<HTMLElement>) => {
-      if (dragRef.current?.pointerId !== event.pointerId) {
-        return;
-      }
-      point.current = { x: event.clientX, y: event.clientY };
-      retarget();
-    },
-    onPointerUp: (event: ReactPointerEvent<HTMLElement>) => {
-      if (dragRef.current?.pointerId !== event.pointerId) {
-        return;
-      }
-      point.current = { x: event.clientX, y: event.clientY };
-      retarget();
-      finish(true);
-    },
+    sameTarget,
   });
-
-  return { drag, handleProps };
 }
 
 /** Whether a drop target would leave the module exactly where it is (so no line is drawn there). */
 function isNoOpTarget(layout: NavigationLayout, drag: DragState): boolean {
-  const from = locateModule(layout, drag.moduleId);
+  const from = locateModule(layout, drag.id);
   return (
     drag.target === undefined ||
     (from !== undefined &&
@@ -517,7 +385,7 @@ function ModuleRow(props: {
   readonly layout: NavigationLayout;
   readonly dragging: boolean;
   readonly busy: boolean;
-  readonly handleProps: ReturnType<ReturnType<typeof useArrangeDrag>["handleProps"]> | undefined;
+  readonly handleProps: RowDragHandleProps | undefined;
   readonly onMove: (container: ArrangementContainer, index: number) => void;
 }): ReactElement {
   const { module, container, index, count, layout } = props;
@@ -618,9 +486,7 @@ function ModuleList(props: {
   readonly modules: readonly NavigationLayoutModule[];
   readonly drag: DragState | undefined;
   readonly busy: boolean;
-  readonly handleProps: (
-    moduleId: string,
-  ) => ReturnType<ReturnType<typeof useArrangeDrag>["handleProps"]>;
+  readonly handleProps: (moduleId: string) => RowDragHandleProps;
   readonly onMove: (moduleId: string, container: ArrangementContainer, index: number) => void;
   readonly empty: string;
 }): ReactElement {
@@ -654,7 +520,7 @@ function ModuleList(props: {
               busy={props.busy}
               container={container}
               count={modules.length}
-              dragging={drag?.moduleId === module.id}
+              dragging={drag?.id === module.id}
               handleProps={props.busy ? undefined : props.handleProps(module.id)}
               index={index}
               layout={layout}
@@ -688,9 +554,7 @@ function GroupCard(props: {
   readonly layout: NavigationLayout;
   readonly drag: DragState | undefined;
   readonly busy: boolean;
-  readonly handleProps: (
-    moduleId: string,
-  ) => ReturnType<ReturnType<typeof useArrangeDrag>["handleProps"]>;
+  readonly handleProps: (moduleId: string) => RowDragHandleProps;
   readonly onMoveModule: (moduleId: string, container: ArrangementContainer, index: number) => void;
   readonly onMoveGroup: (delta: number) => void;
   readonly onEdit: () => void;

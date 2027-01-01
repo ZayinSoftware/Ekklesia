@@ -152,6 +152,8 @@ describe("what the runs take for proven", () => {
     journal: "Started.",
     listens: "tcp LISTEN 0 4096 0.0.0.0:22 0.0.0.0:*",
     log: "Listening.",
+    units:
+      "ekklesia-main-0a1b2c3d-maintenance.service loaded inactive dead Scheduled maintenance of Ekklesia instance main",
   };
   const put = (file: string, content: string): void => {
     const at = path.join(server, file);
@@ -171,6 +173,7 @@ describe("what the runs take for proven", () => {
     program("ss", answer("listens"));
     program("ps", answer("args"));
     program("journalctl", answer("journal"));
+    program("systemctl", answer("units"));
     program(
       "docker",
       [
@@ -198,6 +201,7 @@ describe("what the runs take for proven", () => {
           "source scripts/lib/setup-lab-proofs.sh",
           'lab_fail() { echo "FAIL: $*"; exit 1; }',
           'pass() { echo "PASS: $*"; }',
+          'lab_wait() { local what="$2" lab_said=""; shift 2; for _ in {1..5}; do ! "$@" || return 0; done; lab_fail "this didn\'t happen: ${what} (${lab_said})"; }',
           `lab_known() { printf '%s\\n' ${secret} ${code} ${code.replace("-", "")}; }`,
           reached
             ? 'lab_run() { PATH="$LAB_ROOT/bin:$PATH" bash -c "${2//\\/run\\/lab-known/$LAB_ROOT/run/lab-known}"; }'
@@ -329,6 +333,51 @@ describe("what the runs take for proven", () => {
     chmodSync(path.join(server, "root/share.credentials"), 0o644);
     expect(prove("no_secrets first /root/share.credentials").output).toContain(
       "others than root can read",
+    );
+  });
+
+  it("lets a backup that the server makes by itself end, and finds what one left behind", async () => {
+    const copy = "var/lib/ekklesia/main/backup-staging/1/configuration/etc/env/ekklesia.env";
+    /** Such a backup runs until it was asked for the `ends`th time; whether its copy goes with it. */
+    const backup = (ends: number, removes: boolean): ReturnType<typeof prove> => {
+      says();
+      put(copy, files["etc/ekklesia/main/env/ekklesia.env"] ?? "");
+      rmSync(path.join(server, "said/asks"), { force: true });
+      program(
+        "systemctl",
+        [
+          `echo >>"${server}/said/asks"`,
+          `(($(wc -l <"${server}/said/asks") >= ${ends})) || { sed "s/inactive dead/activating start/" "${server}/said/units"; exit; }`,
+          removes ? `rm -rf "${server}/var/lib/ekklesia/main/backup-staging"` : "",
+          `cat "${server}/said/units"`,
+        ].join("\n"),
+      );
+      return prove("no_secrets first");
+    };
+    expect(backup(3, true)).toMatchObject({ status: 0 });
+    expect(readFileSync(path.join(server, "said/asks"), "utf8")).toHaveLength(3);
+    const { output, status } = backup(3, false);
+    expect(status).toBe(1);
+    expect(output).toMatch(/a secret is where it doesn't belong: .*\/backup-staging\/1\//u);
+    // One that never ends isn't waited for without end, and whether one runs has to be told.
+    const never = "FAIL: this didn't happen: the backup that first makes by itself ends";
+    expect(backup(99, true)).toEqual({
+      output: `${never} (still at work: ekklesia-main-0a1b2c3d-maintenance.service)\n`,
+      status: 1,
+    });
+    rmSync(path.join(server, "var/lib/ekklesia/main/backup-staging"), { recursive: true });
+    says({}, ["units"]);
+    expect(prove("no_secrets first").output).toBe(
+      `${never} (it can't be told whether a backup runs)\n`,
+    );
+    // One that failed has ended too, and a server without any has none.
+    for (const units of [said.units.replace("inactive dead", "failed failed"), ""]) {
+      says({ units });
+      expect(prove("no_secrets first").status).toBe(0);
+    }
+    // By the name that the installer gives it.
+    expect(await read("deploy/ekklesia-install")).toContain(
+      "maintenance_unit_base() { printf 'ekklesia-%s-%s-maintenance' ",
     );
   });
 
@@ -629,13 +678,16 @@ ${readFileSync(file, "utf8")}`,
       ([, name = ""]) => name,
     );
     expect(names).toHaveLength(14);
-    // As this release checks it.
+    // As this release checks them.
+    const integrity = await read("core/src/audit/integrity.ts");
+    const checked = (name: string): string => {
+      const [, digest = ""] =
+        /^\s+"([0-9a-f]{64})"/u.exec(integrity.split(`"${name}",`)[1] ?? "") ?? [];
+      expect(digest).not.toBe("");
+      return digest;
+    };
     const kind = "ekklesia_core_security_audit_client_kind(text)";
-    const [, digest = ""] =
-      /"ekklesia_core_security_audit_client_kind\(text\)",\s+"([0-9a-f]{64})"/u.exec(
-        await read("core/src/audit/integrity.ts"),
-      ) ?? [];
-    expect(digest).not.toBe("");
+    const digest = checked(kind);
     const before = [
       identity({}),
       sealed("ekklesia_core_security_audit_append(text)"),
@@ -644,8 +696,9 @@ ${readFileSync(file, "utf8")}`,
     const compare = (
       planned: readonly string[],
       after: readonly string[],
+      from: readonly string[] = before,
     ): { output: string; status: number | null } => {
-      put("before", `${[...before].sort().join("\n")}\n`);
+      put("before", `${[...from].sort().join("\n")}\n`);
       const records = planned.map((name) =>
         row("ekklesia_core_migrations", { identity: `core:${name}`, checksum: "bb" }),
       );
@@ -714,6 +767,39 @@ ${readFileSync(file, "utf8")}`,
       ],
     ] as const) {
       expect(compare(planned, after)).toMatchObject({ status: 1 });
+    }
+    // The other function that a migration replaces, beside that one.
+    const capture = "ekklesia_core_security_audit_capture_platform()";
+    const rooms = "0032_rooms_and_device_names";
+    const replaced = sealed(capture, checked(capture), "now");
+    // A screen, and the request that it was paired with, as that migration leaves them.
+    const lobby = { id: "5b", name: "Lobby early", revoked_at: null };
+    const keyed = { name_key: "lobby early", kind: "screen", room_id: null };
+    const screen = (more: object): string => row("ekklesia_core_device", { ...lobby, ...more });
+    const request = (more: object): string =>
+      row("ekklesia_core_device_pairing_request", { id: "51", device_id: "5b", ...more });
+    const paired = [screen(keyed), request({ room_id: null })];
+    for (const [status, planned, after] of [
+      [0, [rooms], [was, replaced, ...paired]],
+      [0, [session, rooms], [changed, replaced, ...paired]],
+      [1, [session], [changed, replaced, ...paired]],
+      [1, [rooms], [changed, replaced, ...paired]],
+      [1, [rooms], [was, sealed(capture, digest, "now"), ...paired]],
+      // Not in the plan; under another name, key, kind or room; or gone.
+      [1, [], [was, sealed(capture), ...paired]],
+      [1, [rooms], [was, replaced, screen(keyed), request({ room_id: "7c" })]],
+      ...[{ name: "Lobby" }, { name_key: "lobby" }, { kind: "computer" }, { room_id: "7c" }].map(
+        (other) =>
+          [
+            1,
+            [rooms],
+            [was, replaced, screen({ ...keyed, ...other }), request({ room_id: null })],
+          ] as const,
+      ),
+      [1, [rooms], [was, replaced, request({ room_id: null })]],
+    ] as const) {
+      const from = [was, sealed(capture), screen({}), request({})];
+      expect(compare(planned, after, from)).toMatchObject({ status });
     }
   });
 

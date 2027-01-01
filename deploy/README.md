@@ -3801,6 +3801,18 @@ ADR 0102 §9).**
   what the previous image stored as soon as its API runs, also in sessions still in use. Nobody is
   signed out.
 
+**Rolling back past rooms and device names (`core:0032_rooms_and_device_names`, ADR 0138 §12).**
+**Writable rollback onto the migrated database is not supported.**
+- **What the previous image does.** It runs, and every screen stays paired. It lists screens under the
+  names they have now, and pairs and removes them. It shows no rooms.
+- **Its sealer stops.** Its protection check fails on the capture function that the migration replaced, so
+  nothing is sealed until you roll forward. Its Doctor fails `audit.capture`, and names the rooms table,
+  which it doesn't know.
+- **It cannot migrate.** Its `migrations:apply` refuses the database and changes nothing.
+- **To recover,** restore the backup taken in step 2, or roll forward: nothing is applied again, sealing
+  resumes with what waited, and Settings → Devices asks for a new name for a screen that the previous
+  image gave a name another one has.
+
 **Rolling back past the administrative Account reads (ADR 0097 §16, task 19a).** It adds no
 migration, so the previous image runs and is ready.
 - **Its audit keeps working.** It seals and verifies the chain this release wrote, the

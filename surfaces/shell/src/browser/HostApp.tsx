@@ -72,7 +72,7 @@ import {
   startPresentationRead,
   titleWithName,
 } from "./branding.js";
-import { DisplaysSettingsPage } from "./DisplaysSettingsPage.js";
+import { DevicesSettingsPage } from "./DevicesSettingsPage.js";
 import { dashboardBack } from "./dashboard-back.js";
 import { EmailSettingsPage } from "./EmailSettingsPage.js";
 import { ForgotPasswordForm } from "./ForgotPasswordForm.js";
@@ -327,6 +327,18 @@ function SettingsPageView(props: {
       fallback: { kind: "access-review" },
       label: () => "Back to Permission review",
     });
+  /** The devices, or one of them: one element for both, so that moving between them keeps what was
+   * read. */
+  const devices = (deviceId: string | undefined): ReactElement => (
+    <DevicesSettingsPage
+      back={settingsBack(history, returnTo)}
+      config={config}
+      deviceId={deviceId}
+      history={history}
+      key="devices"
+      moduleName={returnTo.moduleName}
+    />
+  );
   switch (page.kind) {
     case "home":
       return (
@@ -350,6 +362,8 @@ function SettingsPageView(props: {
         </AccessEnvironmentProvider>
       );
     }
+    case "device":
+      return devices(page.deviceId);
     case "account-link":
       return <AccountLinkPage history={history} page={page} />;
     case "access-account":
@@ -423,12 +437,8 @@ function SettingsPageView(props: {
         <AccessEnvironmentProvider key="overview" value={props.access(props.settings)}>
           <RolesAccessPage back={settingsBack(history, returnTo)} />
         </AccessEnvironmentProvider>
-      ) : page.section === "displays" ? (
-        <DisplaysSettingsPage
-          back={settingsBack(history, returnTo)}
-          config={config}
-          moduleName={returnTo.moduleName}
-        />
+      ) : page.section === "devices" ? (
+        devices(undefined)
       ) : page.section === "email" ? (
         <EmailSettingsPage back={settingsBack(history, returnTo)} config={config} />
       ) : page.section === "branding" ? (
@@ -1092,6 +1102,7 @@ export function HostApp(props: HostAppProps): ReactElement {
       route.kind === "settings-section" ||
       route.kind === "discover" ||
       route.kind === "module-settings" ||
+      route.kind === "device" ||
       route.kind === "account-details" ||
       route.kind === "access-account" ||
       route.kind === "account-link" ||

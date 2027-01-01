@@ -8,35 +8,15 @@ import {
   securityAuditContextFields,
 } from "../audit/writer.js";
 import type { DeviceDrizzleDatabase } from "./database.js";
+import { DeviceStoreError, rethrowAsStoreError } from "./errors.js";
+import { nameKeyOf } from "./names.js";
+import { type DeviceTransaction, isLiveRoom, lockRoomsAndNames } from "./rooms.js";
 import {
+  type DeviceKind,
   ekklesiaCoreDevice,
   ekklesiaCoreDevicePairingRequest,
   ekklesiaCoreDevicePermission,
 } from "./schema.js";
-
-export type DeviceStoreErrorCode =
-  | "DEVICE_PAIRING_CODE_UNAVAILABLE"
-  | "DEVICE_STORE_FAILED"
-  | "DEVICE_NOT_FOUND";
-
-const deviceStoreMessages: Readonly<Record<DeviceStoreErrorCode, string>> = Object.freeze({
-  DEVICE_NOT_FOUND: "The device does not exist.",
-  DEVICE_PAIRING_CODE_UNAVAILABLE: "A pairing code could not be allocated. Try again.",
-  DEVICE_STORE_FAILED: "The device operation could not be completed.",
-});
-
-/** Never carries a credential, a claim secret, SQL, a driver error, or a cause. */
-export class DeviceStoreError extends Error {
-  readonly code: DeviceStoreErrorCode;
-
-  constructor(code: DeviceStoreErrorCode) {
-    super(deviceStoreMessages[code]);
-    this.name = "DeviceStoreError";
-    this.code = code;
-    this.stack = `${this.name}: ${this.message}`;
-    Object.freeze(this);
-  }
-}
 
 /**
  * How long a pairing code is worth showing on a screen.
@@ -145,6 +125,12 @@ export interface ConsumedPairing {
 export interface DeviceSummary {
   readonly id: EkklesiaDeviceId;
   readonly name: string;
+  readonly kind: DeviceKind;
+  /** The room it is in, or absent. */
+  readonly roomId?: string;
+  /** Whether another device has this name and had it first (ADR 0138 §3). It works as it did; the
+   * Dashboard asks for a new name. */
+  readonly needsNewName: boolean;
   readonly createdAt: Date;
   readonly lastSeenAt?: Date;
   readonly revokedAt?: Date;
@@ -172,10 +158,15 @@ export interface DeviceStore {
    * module display the administrator chose for a platform request; it is refused (the request is
    * left pending and `undefined` returned) for a request that already names a different module,
    * and ignored when it names the same one.
+   *
+   * `deviceName` is a name `normalizeDeviceName` returned. A name another device has is
+   * `DEVICE_NAME_TAKEN`, and a `roomId` that is not one of the rooms is `ROOM_NOT_FOUND`; either
+   * leaves the request waiting, so the administrator can choose again.
    */
   approvePairingRequest(input: {
     readonly code: string;
     readonly deviceName: string;
+    readonly roomId?: string;
     readonly approvedBy: EkklesiaUserId;
     readonly now: Date;
     readonly display?: { readonly moduleId: string; readonly permissionId: PermissionId };
@@ -211,6 +202,28 @@ export interface DeviceStore {
     readonly now: Date;
     readonly audit?: SecurityAuditRequestContext;
   }): Promise<boolean>;
+  /**
+   * Gives a device another name, one `normalizeDeviceName` returned (ADR 0138 §3). Throws
+   * `DEVICE_NOT_FOUND` for a device that does not exist or is revoked, and `DEVICE_NAME_TAKEN` for a
+   * name another device has. The name it already has changes nothing and records nothing.
+   */
+  renameDevice(input: {
+    readonly deviceId: EkklesiaDeviceId;
+    readonly name: string;
+    readonly changedBy: EkklesiaUserId;
+    readonly now: Date;
+    readonly audit?: SecurityAuditRequestContext;
+  }): Promise<void>;
+  /**
+   * Puts a device in a room, or in none (ADR 0138 §2). Throws `DEVICE_NOT_FOUND` as `renameDevice`
+   * does, and `ROOM_NOT_FOUND` for a room that does not exist or is archived.
+   */
+  moveDevice(input: {
+    readonly deviceId: EkklesiaDeviceId;
+    readonly roomId: string | undefined;
+    readonly changedBy: EkklesiaUserId;
+    readonly audit?: SecurityAuditRequestContext;
+  }): Promise<void>;
   revokeDevice(input: {
     readonly deviceId: EkklesiaDeviceId;
     readonly revokedBy: EkklesiaUserId;
@@ -219,11 +232,63 @@ export interface DeviceStore {
   }): Promise<void>;
 }
 
-function rethrowAsStoreError(error: unknown): never {
-  if (error instanceof DeviceStoreError) {
-    throw error;
+/**
+ * Whether another device that is not revoked has this name, by what names are compared by (ADR 0138
+ * §3). The names themselves are compared, not the stored keys, so a device that holds no key still
+ * keeps others from taking its name. Under {@link lockRoomsAndNames}, so the answer holds until commit.
+ */
+async function deviceNameTaken(
+  tx: DeviceTransaction,
+  name: string,
+  exceptDeviceId?: string,
+): Promise<boolean> {
+  const rows = await tx
+    .select({ id: ekklesiaCoreDevice.id })
+    .from(ekklesiaCoreDevice)
+    .where(
+      and(
+        isNull(ekklesiaCoreDevice.revokedAt),
+        eq(nameKeyOf(ekklesiaCoreDevice.name), nameKeyOf(name)),
+        ...(exceptDeviceId === undefined ? [] : [ne(ekklesiaCoreDevice.id, exceptDeviceId)]),
+      ),
+    )
+    .limit(1);
+  return rows.length > 0;
+}
+
+/** Whether a screen approved but not yet connected was given this name. It has the name already: the
+ * device it becomes is made in the next few seconds. */
+async function nameAwaitingClaim(tx: DeviceTransaction, name: string, now: Date): Promise<boolean> {
+  const rows = await tx
+    .select({ id: ekklesiaCoreDevicePairingRequest.id })
+    .from(ekklesiaCoreDevicePairingRequest)
+    .where(
+      and(
+        eq(ekklesiaCoreDevicePairingRequest.state, "approved"),
+        gt(ekklesiaCoreDevicePairingRequest.expiresAt, now),
+        eq(nameKeyOf(ekklesiaCoreDevicePairingRequest.deviceName), nameKeyOf(name)),
+      ),
+    )
+    .limit(1);
+  return rows.length > 0;
+}
+
+/** The device, held for this change, or `DEVICE_NOT_FOUND` when there is none or it is revoked. */
+async function lockLiveDevice(tx: DeviceTransaction, deviceId: EkklesiaDeviceId) {
+  const [device] = await tx
+    .select({
+      name: ekklesiaCoreDevice.name,
+      nameKey: ekklesiaCoreDevice.nameKey,
+      roomId: ekklesiaCoreDevice.roomId,
+    })
+    .from(ekklesiaCoreDevice)
+    .where(and(eq(ekklesiaCoreDevice.id, deviceId), isNull(ekklesiaCoreDevice.revokedAt)))
+    .for("update")
+    .limit(1);
+  if (device === undefined) {
+    throw new DeviceStoreError("DEVICE_NOT_FOUND");
   }
-  throw new DeviceStoreError("DEVICE_STORE_FAILED");
+  return device;
 }
 
 export function createDeviceStore(db: DeviceDrizzleDatabase): DeviceStore {
@@ -278,12 +343,21 @@ export function createDeviceStore(db: DeviceDrizzleDatabase): DeviceStore {
         // request can never be redirected to a different module's permission.
         const chosen = input.display;
         return await db.transaction(async (tx) => {
+          await lockRoomsAndNames(tx);
+          const refusal =
+            (await deviceNameTaken(tx, input.deviceName)) ||
+            (await nameAwaitingClaim(tx, input.deviceName, input.now))
+              ? "DEVICE_NAME_TAKEN"
+              : input.roomId !== undefined && !(await isLiveRoom(tx, input.roomId))
+                ? "ROOM_NOT_FOUND"
+                : undefined;
           const rows = await tx
             .update(ekklesiaCoreDevicePairingRequest)
             .set({
               approvedAt: input.now,
               approvedByUserId: input.approvedBy,
               deviceName: input.deviceName,
+              roomId: refusal === undefined ? (input.roomId ?? null) : null,
               state: "approved",
               ...(chosen === undefined
                 ? {}
@@ -315,11 +389,19 @@ export function createDeviceStore(db: DeviceDrizzleDatabase): DeviceStore {
           if (row === undefined) {
             return undefined;
           }
+          // Answered only once the code is known to be a waiting screen's, and by throwing, which puts
+          // the request back as it was.
+          if (refusal !== undefined) {
+            throw new DeviceStoreError(refusal);
+          }
           await appendSecurityAuditRecord(tx, {
             action: "device.pairing.approve",
             actor: { id: input.approvedBy, kind: "account" },
             ...securityAuditContextFields(input.audit),
-            ...(row.moduleId === null ? {} : { metadata: { moduleId: row.moduleId } }),
+            metadata: {
+              ...(row.moduleId === null ? {} : { moduleId: row.moduleId }),
+              ...(input.roomId === undefined ? {} : { roomId: input.roomId }),
+            },
             ...(row.permissionId === null ? {} : { permissionId: row.permissionId }),
             targetId: row.id,
           });
@@ -349,6 +431,7 @@ export function createDeviceStore(db: DeviceDrizzleDatabase): DeviceStore {
               expiresAt: ekklesiaCoreDevicePairingRequest.expiresAt,
               id: ekklesiaCoreDevicePairingRequest.id,
               permissionId: ekklesiaCoreDevicePairingRequest.permissionId,
+              roomId: ekklesiaCoreDevicePairingRequest.roomId,
               state: ekklesiaCoreDevicePairingRequest.state,
               approvedByUserId: ekklesiaCoreDevicePairingRequest.approvedByUserId,
             })
@@ -374,13 +457,26 @@ export function createDeviceStore(db: DeviceDrizzleDatabase): DeviceStore {
 
           // The single-use gate is the row lock taken above: a concurrent second claim waits for
           // this transaction, then reads the request as consumed and is told it is gone.
+          //
+          // The approval already chose a free name and a room. An earlier release, or a room archived
+          // since, can have changed that. A screen that is waiting is never turned away for it: it
+          // keeps the name without its key, and Settings → Devices asks for another, or has no room.
+          await lockRoomsAndNames(tx);
+          const name = request.deviceName ?? "Display device";
+          const nameTaken = await deviceNameTaken(tx, name);
+          const roomId =
+            request.roomId !== null && (await isLiveRoom(tx, request.roomId))
+              ? request.roomId
+              : null;
           const credential = generateSecret();
           const created = await tx
             .insert(ekklesiaCoreDevice)
             .values({
               createdByUserId: request.approvedByUserId,
               credentialHash: hashDeviceSecret(credential),
-              name: request.deviceName ?? "Display device",
+              name,
+              nameKey: nameTaken ? null : nameKeyOf(name),
+              roomId,
             })
             .returning({ id: ekklesiaCoreDevice.id });
           const deviceId = created[0]?.id;
@@ -594,9 +690,13 @@ export function createDeviceStore(db: DeviceDrizzleDatabase): DeviceStore {
           .select({
             createdAt: ekklesiaCoreDevice.createdAt,
             id: ekklesiaCoreDevice.id,
+            kind: ekklesiaCoreDevice.kind,
             lastSeenAt: ekklesiaCoreDevice.lastSeenAt,
             name: ekklesiaCoreDevice.name,
+            nameKey: ekklesiaCoreDevice.nameKey,
+            comparedBy: nameKeyOf(ekklesiaCoreDevice.name),
             revokedAt: ekklesiaCoreDevice.revokedAt,
+            roomId: ekklesiaCoreDevice.roomId,
           })
           .from(ekklesiaCoreDevice)
           .orderBy(ekklesiaCoreDevice.createdAt);
@@ -607,12 +707,23 @@ export function createDeviceStore(db: DeviceDrizzleDatabase): DeviceStore {
           })
           .from(ekklesiaCoreDevicePermission)
           .where(isNull(ekklesiaCoreDevicePermission.revokedAt));
+        const shared = new Map<string, number>();
+        for (const device of devices.filter((candidate) => candidate.revokedAt === null)) {
+          shared.set(device.comparedBy, (shared.get(device.comparedBy) ?? 0) + 1);
+        }
         return Object.freeze(
           devices.map((device) =>
             Object.freeze({
               createdAt: device.createdAt,
               id: device.id as EkklesiaDeviceId,
+              kind: device.kind,
               name: device.name,
+              // A device an earlier release paired holds no key either, and there is nothing to ask
+              // when no other device has its name.
+              needsNewName:
+                device.revokedAt === null &&
+                device.nameKey === null &&
+                (shared.get(device.comparedBy) ?? 0) > 1,
               permissions: Object.freeze(
                 permissions
                   .filter((permission) => permission.deviceId === device.id)
@@ -621,6 +732,7 @@ export function createDeviceStore(db: DeviceDrizzleDatabase): DeviceStore {
               ),
               ...(device.lastSeenAt === null ? {} : { lastSeenAt: device.lastSeenAt }),
               ...(device.revokedAt === null ? {} : { revokedAt: device.revokedAt }),
+              ...(device.roomId === null ? {} : { roomId: device.roomId }),
             }),
           ),
         );
@@ -732,6 +844,68 @@ export function createDeviceStore(db: DeviceDrizzleDatabase): DeviceStore {
             }
           }
           return true;
+        });
+      } catch (error) {
+        rethrowAsStoreError(error);
+      }
+    },
+
+    async renameDevice(input): Promise<void> {
+      try {
+        await db.transaction(async (tx) => {
+          await lockRoomsAndNames(tx);
+          const device = await lockLiveDevice(tx, input.deviceId);
+          if (device.name === input.name && device.nameKey !== null) {
+            return;
+          }
+          if (
+            (await deviceNameTaken(tx, input.name, input.deviceId)) ||
+            (await nameAwaitingClaim(tx, input.name, input.now))
+          ) {
+            throw new DeviceStoreError("DEVICE_NAME_TAKEN");
+          }
+          await tx
+            .update(ekklesiaCoreDevice)
+            .set({ name: input.name, nameKey: nameKeyOf(input.name) })
+            .where(eq(ekklesiaCoreDevice.id, input.deviceId));
+          await appendSecurityAuditRecord(tx, {
+            action: "device.rename",
+            actor: { id: input.changedBy, kind: "account" },
+            ...securityAuditContextFields(input.audit),
+            targetId: input.deviceId,
+          });
+        });
+      } catch (error) {
+        rethrowAsStoreError(error);
+      }
+    },
+
+    async moveDevice(input): Promise<void> {
+      try {
+        await db.transaction(async (tx) => {
+          await lockRoomsAndNames(tx);
+          const device = await lockLiveDevice(tx, input.deviceId);
+          const from = device.roomId ?? undefined;
+          if (input.roomId !== undefined && !(await isLiveRoom(tx, input.roomId))) {
+            throw new DeviceStoreError("ROOM_NOT_FOUND");
+          }
+          if (from === input.roomId) {
+            return;
+          }
+          await tx
+            .update(ekklesiaCoreDevice)
+            .set({ roomId: input.roomId ?? null })
+            .where(eq(ekklesiaCoreDevice.id, input.deviceId));
+          await appendSecurityAuditRecord(tx, {
+            action: "device.move",
+            actor: { id: input.changedBy, kind: "account" },
+            ...securityAuditContextFields(input.audit),
+            metadata: {
+              ...(from === undefined ? {} : { fromRoomId: from }),
+              ...(input.roomId === undefined ? {} : { roomId: input.roomId }),
+            },
+            targetId: input.deviceId,
+          });
         });
       } catch (error) {
         rethrowAsStoreError(error);

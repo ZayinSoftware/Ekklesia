@@ -34,6 +34,7 @@ import {
   Palette,
   PanelLeftClose,
   PanelLeftOpen,
+  PcCase,
   Pencil,
   Plus,
   Power,
@@ -44,6 +45,7 @@ import {
   SunMoon,
   Tag,
   Trash2,
+  Tv,
   Undo2,
   Upload,
   UserPlus,
@@ -74,7 +76,8 @@ export const SHELL_ICONS = Object.freeze({
   accessService: Globe,
   accessSignUp: UserPlus,
   account: CircleUserRound,
-  addDisplay: Plus,
+  /** Settings → Devices: adding a device. */
+  addDevice: Plus,
   /** Leaving a module's own navigation for the list of every module. */
   allModules: ArrowLeft,
   appearance: SunMoon,
@@ -93,6 +96,13 @@ export const SHELL_ICONS = Object.freeze({
   done: Check,
   /** Grabbing an item to drag it to a new place (Settings → Navigation). */
   dragHandle: GripVertical,
+  /** At the end of a row that opens something. */
+  openItem: ChevronRight,
+  /** What a device is, on its row (ADR 0138 §1). */
+  deviceComputer: PcCase,
+  deviceScreen: Tv,
+  roomRemove: Trash2,
+  roomRename: Pencil,
   /** Opening a menu of actions on one item. */
   moreActions: EllipsisVertical,
   expandSidebar: PanelLeftOpen,
@@ -132,7 +142,7 @@ export const SHELL_ICONS = Object.freeze({
   /** Roles & Access (ADR 0097). */
   settingsAccess: ShieldCheck,
   settingsBranding: Palette,
-  settingsDisplays: MonitorSmartphone,
+  settingsDevices: MonitorSmartphone,
   settingsDiscover: Compass,
   /** Email, how the installation sends it (ADR 0107). */
   settingsEmail: Mail,
